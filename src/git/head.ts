@@ -1,0 +1,103 @@
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * Parse `.git/HEAD` directly without spawning git. This is the hot path for
+ * D8 reconciliation; must stay sub-millisecond on warm cache.
+ * Returns the current commit SHA, or null if HEAD is detached and unborn
+ * (fresh repo with no commits).
+ */
+export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
+  const gitDir = resolveGitDir(repoRoot);
+  const headFile = path.join(gitDir, "HEAD");
+  const head = fs.readFileSync(headFile, "utf8").trim();
+
+  if (head.startsWith("ref: ")) {
+    const ref = head.substring(5).trim();
+    const sha = resolveRefDirect(gitDir, ref);
+    return { sha, ref, gitDir };
+  }
+  // Detached HEAD: file contains a SHA directly.
+  return { sha: head || null, ref: null, gitDir };
+}
+
+/**
+ * Resolve the git dir for a repo root. Handles linked worktrees where
+ * `<repoRoot>/.git` is a file containing `gitdir: <path-to-worktree-git-dir>`.
+ */
+export function resolveGitDir(repoRoot: string): string {
+  const dotGit = path.join(repoRoot, ".git");
+  const stat = fs.statSync(dotGit);
+  if (stat.isDirectory()) {
+    return dotGit;
+  }
+  const content = fs.readFileSync(dotGit, "utf8").trim();
+  const line = content.split(/\r?\n/).find((l) => l.startsWith("gitdir: "));
+  if (!line) {
+    throw new Error(`Invalid .git file at ${dotGit}: missing gitdir: directive`);
+  }
+  const gd = line.substring("gitdir: ".length).trim();
+  return path.isAbsolute(gd) ? gd : path.resolve(repoRoot, gd);
+}
+
+/**
+ * Resolve a ref like `refs/heads/main` directly via fs. Falls back to
+ * packed-refs if the loose ref file doesn't exist. Returns null for unborn
+ * branches (HEAD points at a ref that has no commits yet).
+ */
+export function resolveRefDirect(gitDir: string, ref: string): string | null {
+  const loose = path.join(gitDir, ...ref.split("/"));
+  if (fs.existsSync(loose)) {
+    return fs.readFileSync(loose, "utf8").trim();
+  }
+  const packed = path.join(gitDir, "packed-refs");
+  if (!fs.existsSync(packed)) {
+    return null;
+  }
+  const content = fs.readFileSync(packed, "utf8");
+  for (const line of content.split(/\r?\n/)) {
+    if (!line || line.startsWith("#") || line.startsWith("^")) {
+      continue;
+    }
+    const [sha, name] = line.split(/\s+/);
+    if (name === ref) {
+      return sha;
+    }
+  }
+  return null;
+}
+
+/**
+ * Determine the worktree name. Main worktree returns "main". Linked
+ * worktrees return their dir name under `<main>/.git/worktrees/<wt>/`.
+ */
+export function worktreeName(repoRoot: string): string {
+  const dotGit = path.join(repoRoot, ".git");
+  const stat = fs.statSync(dotGit);
+  if (stat.isDirectory()) {
+    return "main";
+  }
+  const gitDir = resolveGitDir(repoRoot);
+  return path.basename(gitDir);
+}
+
+/**
+ * For linked worktrees, returns the main repo's git dir (which holds the
+ * shared object store). Useful for any plumbing that needs --git-dir of the
+ * primary repo.
+ */
+export function mainGitDir(repoRoot: string): string {
+  const dotGit = path.join(repoRoot, ".git");
+  const stat = fs.statSync(dotGit);
+  if (stat.isDirectory()) {
+    return dotGit;
+  }
+  const wtGitDir = resolveGitDir(repoRoot);
+  const commondir = path.join(wtGitDir, "commondir");
+  if (fs.existsSync(commondir)) {
+    const rel = fs.readFileSync(commondir, "utf8").trim();
+    return path.isAbsolute(rel) ? rel : path.resolve(wtGitDir, rel);
+  }
+  // Heuristic fallback for older worktree layouts.
+  return path.resolve(wtGitDir, "..", "..");
+}

@@ -1,0 +1,177 @@
+# soda
+
+> Microsoft Source Depot (`sd`) command emulator on top of any local **git** repo.
+
+`soda` is an internal Microsoft tool. It ships a binary called **`sd`** whose
+command surface, flags, exit codes, and stdout/stderr formats are intended to
+match the original Source Depot client as closely as possible. Under the hood
+it translates every command into git plumbing against the repo in the current
+working directory. State that has no git equivalent (named pending
+changelists, shelves, the SD-style change number map, etc.) lives in a
+sidecar under `~/.sd/`, so the git repo itself is never modified by sd in
+ways git cannot account for.
+
+The point: any tool, script, or muscle memory that drives `sd` keeps working,
+even though the working tree is a normal git repo you can also drive with
+`git` (or VS Code, or any other git client).
+
+## Why
+
+Tooling, scripts, and engineers across Microsoft still speak Source Depot.
+Where the underlying repos have moved to git, the `sd` muscle memory and the
+tooling on top of `sd` has not. `soda` lets you keep using those tools and
+that muscle memory without forking either world.
+
+## Quick start
+
+```bash
+git clone <this repo> ~/repos/soda
+cd ~/repos/soda
+npm install
+npm run build
+npm link           # makes `sd` available on PATH
+```
+
+Then in any git repo:
+
+```bash
+cd ~/repos/my-git-project
+sd info
+sd edit src/foo.ts
+sd opened
+sd submit -d "fix foo"
+sd changes -m 5
+```
+
+Requires Node 22+ and git on PATH.
+
+## Command surface
+
+MVP (production):
+
+| Command | What it does |
+| --- | --- |
+| `sd info` | Identifies workspace, current change, depot root, HEAD. |
+| `sd where <path>` | Maps a local path to its depot path (and vice versa). |
+| `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
+| `sd add <path>` | Opens a new file for add. |
+| `sd delete <path>` | Opens a file for delete. |
+| `sd opened` | Lists files open in the current workspace. |
+| `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
+| `sd diff [<path>]` | Diffs opened files against the depot version. |
+| `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
+
+v1:
+
+| Command | What it does |
+| --- | --- |
+| `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. |
+| `sd change [-d <desc>] [-o] [-i]` | Create or print a pending changelist. |
+| `sd status` | Workspace-wide status (opened + untracked + local). |
+| `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
+| `sd files <pattern>` | Lists depot files matching SD-style glob (`...`, `*`, `?`). |
+| `sd have [<path>]` | Reports the synced revision for files. |
+| `sd print [<rev>] <path>` | Prints file contents at a revision. |
+| `sd describe <cl>` | Shows the full description and file list of a CL. |
+| `sd changes [-m <n>]` | Lists historical CLs (lazily mints them from git log). |
+| `sd pending` | Lists pending CLs in this workspace. |
+| `sd filelog <path>` | Per-file revision history. |
+| `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
+| `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
+| `sd help [<command>]` | Help text. |
+| `sd integrate`, `sd resolve` | Stubs — explicit refusal in v1 (see v2 roadmap). |
+
+Run `sd schema` for a machine-readable catalog of every command, flag, and
+output shape.
+
+## Sidecar storage
+
+Everything `soda` needs that git cannot express lives under `~/.sd/`:
+
+```
+~/.sd/
+  config.json
+  repos/
+    <sha1-of-realpath>/
+      meta.json            # repoId, originUrl, bootstrappedAt, firstCommitSha
+      cl-counter           # monotonically incrementing CL number
+      revmap.json          # CL number <-> git sha bidirectional map
+      shelves/<cl>/        # plain file copies (no git stash, no refs/sd/*)
+      worktrees/<wt>/
+        pending.json       # named pending CLs (default + numbered)
+        state.json         # lastKnownHEAD for D8 lazy reconciliation
+        scratch.idx        # GIT_INDEX_FILE used during submit; never reused
+```
+
+The git repo itself is untouched. No new refs, no new files, no commit
+trailers, no hooks. Run `git` against the repo and it behaves exactly the
+way it always has.
+
+## Drift handling (D8)
+
+`soda` does not own the git ref. The user (or VS Code, or any other tool) can
+move HEAD at any time without telling `soda`. Every `sd` invocation does a
+**cheap** check: read `.git/HEAD` directly off disk, compare to
+`state.lastKnownHEAD`. If equal, no work. If different, run lazy
+reconciliation against the new HEAD and emit a one-line drift warning on
+stderr. Cost in the common case (nothing moved) is one file read.
+
+## Conventions
+
+- **Lean deps.** Runtime: `commander`, `chalk`, `zod`, `simple-git`,
+  `proper-lockfile`. Adding a runtime dep needs a clear reason.
+- **No env var reads in product code.** `process.env` reads are restricted
+  to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing).
+- **Registry first.** `src/registry.ts` is the source of truth for `schema`,
+  docs, help examples, and generated skill prompts.
+- **`schema` ships in v0.1.0** so agents can discover the command surface
+  without scraping help text.
+- **`--json` and `-ztag` everywhere** for machine-readable output, matching
+  Source Depot's global flag set.
+
+## Development
+
+```bash
+npm run build               # eslint + tsc
+npm run lint                # type-check (src + test)
+npm test                    # all tests
+npm run test:unit           # unit only
+npm run test:integration    # integration only (spawns real git)
+npm run clean               # remove dist/
+```
+
+CI runs on Ubuntu + Windows via GitHub Actions
+(`.github/workflows/ci.yml`).
+
+## Project structure
+
+```
+src/
+  cli.ts                # Entry point: preprocessor + commander wiring
+  registry.ts           # Command catalog for schema/docs/skill parity
+  context.ts            # Per-invocation context: findRepo, reconcile
+  runtime.ts            # runCommand wrapper, formatters, exit codes
+  errors.ts             # SodaError + factory functions
+  domain/               # depotPath, ResultSet, types
+  grammar/preprocess.ts # SD argv normalization (globals, short flags)
+  formatters/           # text / ztag / json (marshal deferred)
+  git/                  # head, plumbing, refs (CAS update-ref)
+  reconcile/            # D8 lazy reconciliation
+  sidecar/              # paths, repoMeta, pending, shelves, locks, revmap
+  commands/             # one file per `sd` command
+test/
+  run.mjs               # HOME-sandboxed cross-platform test runner
+  unit/                 # pure-logic tests (no git)
+  integration/          # spawns real git + real sd binary
+```
+
+## Roadmap
+
+- **v1.5** — DPK pack/apply (binary-compatible with SDPack).
+- **v2**   — integrate / resolve, label, branch, dirs, client, reopen.
+- **v?**   — golden test corpus captured from real SD output for byte-exact
+  parity validation.
+
+## License
+
+MIT (internal Microsoft use only).

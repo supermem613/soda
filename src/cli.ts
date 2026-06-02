@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+
+import { Command } from "commander";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { doctorCommand } from "./commands/doctor.js";
+import { schemaCommand } from "./commands/schema.js";
+import { updateCommand } from "./commands/update.js";
+import { preprocessArgv } from "./grammar/preprocess.js";
+import { registerInfo } from "./commands/info.js";
+import { registerWhere } from "./commands/where.js";
+import { registerEdit } from "./commands/edit.js";
+import { registerAdd } from "./commands/add.js";
+import { registerDelete } from "./commands/delete.js";
+import { registerOpened } from "./commands/opened.js";
+import { registerRevert } from "./commands/revert.js";
+import { registerDiff } from "./commands/diff.js";
+import { registerSubmit } from "./commands/submit.js";
+import { registerChange } from "./commands/change.js";
+import { registerStatus } from "./commands/status.js";
+import { registerFstat } from "./commands/fstat.js";
+import { registerFiles } from "./commands/files.js";
+import { registerHave } from "./commands/have.js";
+import { registerPrint } from "./commands/print.js";
+import { registerDescribe } from "./commands/describe.js";
+import { registerChanges } from "./commands/changes.js";
+import { registerPending } from "./commands/pending.js";
+import { registerFilelog } from "./commands/filelog.js";
+import { registerShelve } from "./commands/shelve.js";
+import { registerUnshelve } from "./commands/unshelve.js";
+import { registerSync } from "./commands/sync.js";
+import { registerHelp } from "./commands/help.js";
+import { registerStubRefuse } from "./commands/stub.js";
+
+const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
+
+// Strip SD-specific globals (-ztag, -Mj, -G, --json, -u, -p, -P, -d, -i, -M, -Z)
+// before commander sees them. commander would otherwise mis-parse these.
+const argv = process.argv.slice(2);
+const { globals, remaining } = preprocessArgv(argv);
+
+const program = new Command();
+
+program
+  .name("sd")
+  .description("Source Depot (sd) command emulator on top of git repos")
+  .version(VERSION);
+
+program
+  .command("doctor")
+  .description("Health check: verify environment and configuration")
+  .option("--json", "Emit machine-readable JSON instead of human output")
+  .action(doctorCommand);
+
+program
+  .command("schema [path...]")
+  .description("Emit the machine-readable command catalog")
+  .option("--summary", "Return only version, command count, and command paths")
+  .action((pathArgs: string[] | undefined, opts: { summary?: boolean }) => schemaCommand(pathArgs ?? [], opts, VERSION));
+
+program
+  .command("update")
+  .description("Self-update: git pull, npm install, and rebuild sd")
+  .option("--json", "Emit machine-readable JSON instead of human output")
+  .action(updateCommand);
+
+// MVP commands.
+program.command("info").description("Display client/server/user info").action(registerInfo(globals));
+program.command("where [files...]").description("Show depot/client/local path mappings").action(registerWhere(globals));
+program
+  .command("edit <files...>")
+  .description("Open file(s) for edit in a pending changelist")
+  .option("-c <cl>", "target changelist name (default: 'default')")
+  .action(registerEdit(globals));
+program
+  .command("add <files...>")
+  .description("Open file(s) for add")
+  .option("-c <cl>", "target changelist name (default: 'default')")
+  .action(registerAdd(globals));
+program
+  .command("delete <files...>")
+  .description("Open file(s) for delete")
+  .option("-c <cl>", "target changelist name (default: 'default')")
+  .action(registerDelete(globals));
+program
+  .command("opened")
+  .description("List opened files")
+  .option("-c <cl>", "filter by changelist")
+  .option("-a", "list all changelists")
+  .action(registerOpened(globals));
+program
+  .command("revert <files...>")
+  .description("Discard pending changes for file(s)")
+  .option("-c <cl>", "filter by changelist")
+  .action(registerRevert(globals));
+program
+  .command("diff [files...]")
+  .description("Diff opened files against have-revision")
+  .action(registerDiff(globals));
+program
+  .command("submit")
+  .description("Submit a pending changelist as a git commit")
+  .option("-c <cl>", "changelist to submit (default: 'default')")
+  .option("-d <description>", "override changelist description")
+  .action(registerSubmit(globals));
+
+// v1 fill-out.
+program
+  .command("sync [files...]")
+  .description("Update workspace from depot (fast-forward only)")
+  .option("-f", "force overwrite of local changes")
+  .option("-n", "preview without applying")
+  .action(registerSync(globals));
+program
+  .command("change [cl]")
+  .description("Create or edit a pending changelist description")
+  .option("-d <description>", "set description non-interactively")
+  .option("-o", "output the form to stdout (non-interactive)")
+  .option("-i", "read form from stdin")
+  .action(registerChange(globals));
+program
+  .command("status [files...]")
+  .description("Show files that would be opened by add/edit/delete")
+  .action(registerStatus(globals));
+program
+  .command("fstat <files...>")
+  .description("Tagged file metadata")
+  .option("--Ro", "limit to opened files")
+  .action(registerFstat(globals));
+program
+  .command("files <pattern...>")
+  .description("List files in the depot matching pattern(s)")
+  .action(registerFiles(globals));
+program
+  .command("have [pattern...]")
+  .description("List files synced to workspace (have-revisions)")
+  .action(registerHave(globals));
+program
+  .command("print <files...>")
+  .description("Print contents of file(s) at a given revision (#have by default)")
+  .option("-q", "quiet header")
+  .action(registerPrint(globals));
+program
+  .command("describe <cls...>")
+  .description("Describe one or more changelists (submitted = commit)")
+  .option("-s", "short (no diff)")
+  .action(registerDescribe(globals));
+program
+  .command("changes [pattern...]")
+  .description("List submitted changelists (commits) matching pattern(s)")
+  .option("-m <count>", "max number of changes to list")
+  .action(registerChanges(globals));
+program
+  .command("pending")
+  .description("List pending changelists in this workspace")
+  .action(registerPending(globals));
+program
+  .command("filelog <files...>")
+  .description("Show revision history for file(s)")
+  .option("-m <count>", "max revisions per file")
+  .action(registerFilelog(globals));
+program
+  .command("shelve")
+  .description("Shelve files in a pending changelist (P4-style)")
+  .option("-c <cl>", "shelve a specific changelist (default: 'default')")
+  .option("-d", "delete shelf instead of creating")
+  .action(registerShelve(globals));
+program
+  .command("unshelve")
+  .description("Restore shelved changes into a pending changelist")
+  .option("-s <cl>", "shelf changelist source")
+  .option("-c <cl>", "target changelist (default: 'default')")
+  .action(registerUnshelve(globals));
+program.command("help [topic]").description("Show help for a command or topic").action(registerHelp(globals, program));
+
+// Stub-refuse commands. They report a clean refusal so wrapper tools detect
+// the missing capability without crashing.
+program.command("integrate [args...]").description("(not implemented in soda)").action(registerStubRefuse("integrate", globals));
+program.command("resolve [args...]").description("(not implemented in soda)").action(registerStubRefuse("resolve", globals));
+
+if (remaining.length === 0) {
+  process.stdout.write(`sd v${VERSION} (soda)\n\n`);
+  program.outputHelp();
+  process.exit(0);
+}
+
+// Splice the cleaned argv back together (node + script + remaining).
+program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
+  process.stderr.write((err instanceof Error ? err.message : String(err)) + "\n");
+  process.exit(1);
+});
+
