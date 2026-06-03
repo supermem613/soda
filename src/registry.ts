@@ -110,6 +110,8 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["label"], summary: "Create or delete a label (git tag).", effect: "local", input: { positionals: ["name"], flags: [{ name: "-o", type: "boolean", summary: "Delete label." }, { name: "-t", type: "string", summary: "Annotated message." }] }, output: { documented: false }, examples: ["label v1.0", "label -t 'GA' v1.0", "label -o v1.0"] },
   { path: ["labels"], summary: "List labels (git tags).", effect: "read", input: { positionals: ["pattern"], flags: [] }, output: { documented: false }, examples: ["labels", "labels release-*"] },
   { path: ["undo"], summary: "Undo a previously submitted changelist into a new pending CL.", effect: "local", input: { positionals: ["change"], flags: [{ name: "-f", type: "boolean", summary: "Overwrite later submitted changes with parent content." }] }, output: { documented: false }, examples: ["undo 1234.5", "undo 1234.5 -f"] },
+  { path: ["pack"], summary: "Pack a changelist into a portable .dpk archive.", effect: "local", input: { positionals: ["change"], flags: [{ name: "-o", type: "string", summary: "Output .dpk path (default: <cl>.dpk)." }] }, output: { documented: false }, examples: ["pack 1234.5", "pack default -o my.dpk"] },
+  { path: ["apply"], summary: "Apply a .dpk archive into a new pending changelist.", effect: "write", input: { positionals: ["file"], flags: [{ name: "-f", type: "boolean", summary: "Bypass base-revision mismatch and overwrite working files." }] }, output: { documented: false }, examples: ["apply my.dpk", "apply -f my.dpk"] },
   { path: ["help"], summary: "Show help for a command or topic.", effect: "read", input: { positionals: ["topic"], flags: [] }, output: { documented: false }, examples: ["help edit"] },
 ];
 

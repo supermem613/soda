@@ -1,0 +1,396 @@
+// E2E tests for `sd pack <cl>` and `sd apply <dpk>`.
+//
+// Pack semantics:
+//   - Default CL, numbered pending CL, and submitted CL all packable.
+//   - Output is a PKZIP archive containing _MANIFEST + facet entries.
+//   - Always emits OCD "oc_" for edits, "_c_" for adds, "o__"/"___" for deletes.
+//   - Deterministic seqno via lexicographic depot path sort.
+//   - Refuses empty CLs.
+//
+// Apply semantics:
+//   - Mints a new pending CL containing the applied files with appropriate actions.
+//   - Preflight refuses: already-opened files, staged-index changes, conflicting
+//     working-tree state, non-//depot/ prefixes, branch/integrate actions,
+//     apple/symlink types, missing changed facets.
+//   - On preflight failure no disk or sidecar state changes.
+//   - On mid-apply failure working tree rolls back from in-memory backups.
+//   - `-f` bypasses the base-rev mismatch check on edit records.
+//
+// Round-trip invariants:
+//   - pack -> apply -> working tree byte-for-byte equal to source repo state.
+//   - Binary content survives a round trip without encoding mangling.
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { TestRepo } from "../harness.js";
+
+const skipAll = false;
+
+function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): string {
+  const outPath = path.join(r.cwd, name);
+  const result = r.runSd(["pack", cl, "-o", outPath]);
+  assert.equal(result.status, 0, `pack failed: ${result.stderr || result.stdout}`);
+  assert.ok(fs.existsSync(outPath), `expected ${outPath} to exist`);
+  return outPath;
+}
+
+describe("sd pack / basic", () => {
+  it("packs a single-file pending edit", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "v2\n");
+      const dpk = packToTemp(r, "default");
+      const buf = fs.readFileSync(dpk);
+      assert.equal(buf.slice(0, 4).toString("hex"), "504b0304", "expected PKZIP magic");
+      assert.ok(buf.length > 50);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to pack a CL with no files", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const result = r.runSd(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr + result.stdout, /no files/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("packs a numbered pending CL with mixed actions", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [
+        ["a.txt", "a1\n", "init a"],
+        ["b.txt", "b1\n", "add b"],
+      ],
+    });
+    try {
+      const cl = r.newCl("mixed CL");
+      r.runSd(["edit", "-c", cl, "a.txt"]);
+      r.writeFile("a.txt", "a2\n");
+      r.writeFile("c.txt", "c-new\n");
+      r.runSd(["add", "-c", cl, "c.txt"]);
+      r.runSd(["delete", "-c", cl, "b.txt"]);
+
+      const dpk = packToTemp(r, cl);
+      const stat = fs.statSync(dpk);
+      assert.ok(stat.size > 0);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("packs a submitted CL", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a1\n", "init"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "a2\n");
+      const sub = r.runSd(["submit", "-d", "second"]);
+      const m = sub.stdout.match(/submitted as\s+(\S+)\s+\(commit/);
+      assert.ok(m, sub.stdout);
+      const cl = m![1];
+
+      const dpk = packToTemp(r, cl);
+      const out = fs.readFileSync(dpk);
+      assert.equal(out.slice(0, 4).toString("hex"), "504b0304");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("packs binary files without mangling", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
+    try {
+      r.runSd(["edit", "doc.bin"]);
+      const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
+      r.writeBytes("doc.bin", bytes);
+      packToTemp(r, "default");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("sd pack / apply round-trip", () => {
+  it("round-trips a single edit between two clones", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      a.runSd(["edit", "a.txt"]);
+      a.writeFile("a.txt", "v2-from-a\n");
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.equal(ap.status, 0, ap.stderr);
+      assert.match(ap.stdout, /Change\s+\S+\s+created with 1 open file\(s\)/);
+      assert.match(ap.stdout, /\/\/depot\/a\.txt\S* - opened for edit/);
+      assert.equal(b.readFile("a.txt"), "v2-from-a\n");
+
+      const op = b.runSd(["opened", "-a"]);
+      assert.match(op.stdout, /\/\/depot\/a\.txt#\S+ - edit/);
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("round-trips an add", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
+    const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
+    try {
+      a.writeFile("brand-new.txt", "hello world\n");
+      a.runSd(["add", "brand-new.txt"]);
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.equal(ap.status, 0, ap.stderr);
+      assert.match(ap.stdout, /\/\/depot\/brand-new\.txt\S* - opened for add/);
+      assert.equal(b.readFile("brand-new.txt"), "hello world\n");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("round-trips a delete", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
+    const b = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
+    try {
+      a.runSd(["delete", "doomed.txt"]);
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.equal(ap.status, 0, ap.stderr);
+      assert.match(ap.stdout, /\/\/depot\/doomed\.txt\S* - opened for delete/);
+      assert.ok(!b.exists("doomed.txt"), "delete must remove from working tree");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("round-trips a binary file byte-for-byte", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
+    try {
+      a.runSd(["edit", "img.bin"]);
+      const payload = Buffer.alloc(512);
+      for (let i = 0; i < payload.length; i++) {
+        payload[i] = i & 0xff;
+      }
+      a.writeBytes("img.bin", payload);
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.equal(ap.status, 0, ap.stderr);
+      const got = b.readBytes("img.bin");
+      assert.equal(got.length, payload.length);
+      assert.ok(got.equals(payload), "binary content must survive round trip");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("round-trips a multi-file mixed CL", { skip: skipAll }, () => {
+    const a = new TestRepo({
+      seed: [
+        ["a.txt", "a1\n", "init a"],
+        ["doomed.txt", "die\n", "add doomed"],
+      ],
+    });
+    const b = new TestRepo({
+      seed: [
+        ["a.txt", "a1\n", "init a"],
+        ["doomed.txt", "die\n", "add doomed"],
+      ],
+    });
+    try {
+      a.runSd(["edit", "a.txt"]);
+      a.writeFile("a.txt", "a2\n");
+      a.runSd(["delete", "doomed.txt"]);
+      a.writeFile("brand-new.txt", "hi\n");
+      a.runSd(["add", "brand-new.txt"]);
+
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.equal(ap.status, 0, ap.stderr);
+      assert.match(ap.stdout, /3 open file\(s\)/);
+      assert.equal(b.readFile("a.txt"), "a2\n");
+      assert.equal(b.readFile("brand-new.txt"), "hi\n");
+      assert.ok(!b.exists("doomed.txt"));
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+});
+
+describe("sd apply / refusals", () => {
+  it("refuses to apply when target file is already opened", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      a.runSd(["edit", "a.txt"]);
+      a.writeFile("a.txt", "v2\n");
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      b.runSd(["edit", "a.txt"]);
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.notEqual(ap.status, 0);
+      assert.match(ap.stderr + ap.stdout, /already opened/i);
+      // Working tree untouched by preflight failure.
+      assert.equal(b.readFile("a.txt"), "v1\n");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("refuses to apply add when target already exists", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
+    const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
+    try {
+      a.writeFile("new.txt", "hello\n");
+      a.runSd(["add", "new.txt"]);
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      b.writeFile("new.txt", "squat\n");
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.notEqual(ap.status, 0);
+      // Either the auto-discovery marks the squatter as opened for add
+      // (already opened error) or the add-target-exists guard fires.
+      // Both messages contain the offending path.
+      assert.match(ap.stderr + ap.stdout, /new\.txt.*(already exists|already opened)/i);
+      assert.equal(b.readFile("new.txt"), "squat\n");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("refuses to apply edit when base-rev mismatches; -f bypasses", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      a.runSd(["edit", "a.txt"]);
+      a.writeFile("a.txt", "v2\n");
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      // Diverge b's HEAD blob from the pack's orig.
+      b.externalCommit("a.txt", "v1-different\n", "diverge");
+
+      const fail = b.runSd(["apply", "in.dpk"]);
+      assert.notEqual(fail.status, 0);
+      assert.match(fail.stderr + fail.stdout, /base revision mismatch/i);
+      assert.equal(b.readFile("a.txt"), "v1-different\n", "tree untouched on refusal");
+
+      const force = b.runSd(["apply", "-f", "in.dpk"]);
+      assert.equal(force.status, 0, force.stderr);
+      assert.equal(b.readFile("a.txt"), "v2\n");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("refuses to apply edit when target does not exist", { skip: skipAll }, () => {
+    const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
+    try {
+      a.runSd(["edit", "a.txt"]);
+      a.writeFile("a.txt", "v2\n");
+      const dpk = packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      const ap = b.runSd(["apply", "in.dpk"]);
+      assert.notEqual(ap.status, 0);
+      assert.match(ap.stderr + ap.stdout, /does not exist/i);
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("refuses a corrupt archive (missing _MANIFEST)", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const bogus = path.join(r.cwd, "bogus.dpk");
+      // Minimal valid PKZIP central-directory-only archive (no entries).
+      const eocd = Buffer.from([
+        0x50, 0x4b, 0x05, 0x06,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0,
+      ]);
+      fs.writeFileSync(bogus, eocd);
+      const ap = r.runSd(["apply", bogus]);
+      assert.notEqual(ap.status, 0);
+      assert.match(ap.stderr + ap.stdout, /_MANIFEST|valid \.dpk|invalid/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to apply a non-existent .dpk file", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const ap = r.runSd(["apply", path.join(r.cwd, "nope.dpk")]);
+      assert.notEqual(ap.status, 0);
+      assert.match(ap.stderr + ap.stdout, /does not exist/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("sd pack / output stability", () => {
+  it("emits deterministic seqno order via lexicographic sort", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [
+        ["zeta.txt", "z\n", "init z"],
+        ["alpha.txt", "a\n", "init a"],
+        ["middle.txt", "m\n", "init m"],
+      ],
+    });
+    try {
+      r.runSd(["edit", "zeta.txt"]);
+      r.runSd(["edit", "alpha.txt"]);
+      r.runSd(["edit", "middle.txt"]);
+      r.writeFile("zeta.txt", "z2\n");
+      r.writeFile("alpha.txt", "a2\n");
+      r.writeFile("middle.txt", "m2\n");
+
+      const out = r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
+      assert.equal(out.status, 0, out.stderr);
+      // The body after the "Packed change ..." header lists files in
+      // lexicographic depot order. Filter to file lines only.
+      const lines = out.stdout
+        .trim()
+        .split("\n")
+        .filter((l) => /\/\/depot\/[^ ]+#\d+ - (edit|add|delete)/.test(l));
+      assert.equal(lines.length, 3, `expected 3 file lines, got:\n${out.stdout}`);
+      assert.match(lines[0], /\/\/depot\/alpha\.txt/);
+      assert.match(lines[1], /\/\/depot\/middle\.txt/);
+      assert.match(lines[2], /\/\/depot\/zeta\.txt/);
+    } finally {
+      r.destroy();
+    }
+  });
+});

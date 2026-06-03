@@ -33,6 +33,8 @@ import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
+import { registerPack } from "./commands/pack.js";
+import { registerApply } from "./commands/apply.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -201,6 +203,18 @@ program
   .description("Undo a previously submitted changelist into a new pending CL")
   .option("-f", "overwrite later submitted changes to the affected files with parent content")
   .action(registerUndo(globals));
+
+program
+  .command("pack <change>")
+  .description("Pack a changelist into a portable .dpk archive")
+  .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
+  .action(registerPack(globals));
+
+program
+  .command("apply <file>")
+  .description("Apply a .dpk archive into a new pending changelist")
+  .option("-f", "bypass base-revision mismatch and overwrite working files")
+  .action(registerApply(globals));
 
 if (remaining.length === 0) {
   process.stdout.write(`sd v${VERSION} (soda)\n\n`);

@@ -47,4 +47,7 @@ Commands:
                                   substring pattern
   undo [options] <change>         Undo a previously submitted changelist into a
                                   new pending CL
+  pack [options] <change>         Pack a changelist into a portable .dpk archive
+  apply [options] <file>          Apply a .dpk archive into a new pending
+                                  changelist
 
