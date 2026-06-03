@@ -45,4 +45,6 @@ Commands:
   label [options] <name>          Create, annotate, or delete a label (git tag)
   labels [pattern]                List labels (git tags) matching optional
                                   substring pattern
+  undo [options] <change>         Undo a previously submitted changelist into a
+                                  new pending CL
 

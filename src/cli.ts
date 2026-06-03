@@ -32,6 +32,7 @@ import { registerSync } from "./commands/sync.js";
 import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
+import { registerUndo } from "./commands/undo.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -194,6 +195,12 @@ program
   .command("labels [pattern]")
   .description("List labels (git tags) matching optional substring pattern")
   .action(registerLabels(globals));
+
+program
+  .command("undo <change>")
+  .description("Undo a previously submitted changelist into a new pending CL")
+  .option("-f", "overwrite later submitted changes to the affected files with parent content")
+  .action(registerUndo(globals));
 
 if (remaining.length === 0) {
   process.stdout.write(`sd v${VERSION} (soda)\n\n`);
