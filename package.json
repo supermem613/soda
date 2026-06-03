@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Source Depot-style (sd) CLI for git repos",
   "type": "module",
   "bin": {
@@ -9,6 +9,7 @@
   "scripts": {
     "prebuild": "eslint src/ test/ scripts/ && tsc --noEmit -p test/tsconfig.json",
     "build": "tsc",
+    "pretest": "npm run build",
     "test": "node test/run.mjs test/**/*.test.ts",
     "test:unit": "node test/run.mjs test/unit/**/*.test.ts",
     "test:integration": "node test/run.mjs test/integration/**/*.test.ts",
