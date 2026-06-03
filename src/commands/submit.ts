@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { assertNotSymlink, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
@@ -105,6 +105,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
                 sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
               });
             }
+            assertNotSymlink(f.workspacePath, f.depotPath);
             const content = fs.readFileSync(f.workspacePath);
             const blob = hashObjectStdin(content, ctx.repoRoot);
             const mode = currentFileMode(f.workspacePath);

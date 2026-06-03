@@ -86,3 +86,18 @@ export function fileExists(p: string): boolean {
     return false;
   }
 }
+
+export function assertNotSymlink(p: string, displayPath: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(p);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink()) {
+    throw new SodaError({
+      sdMessage: `${displayPath} - symbolic links are not supported.`,
+      hint: "Use git directly for symlink changes.",
+    });
+  }
+}

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { fileExists, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { assertNotSymlink, fileExists, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
 import { DEFAULT_CL } from "../domain/types.js";
@@ -48,6 +48,8 @@ export function registerAdd(globals: SdGlobalOpts) {
             );
             continue;
           }
+
+          assertNotSymlink(abs, depot);
 
           if (stat.isDirectory()) {
             throw new SodaError({

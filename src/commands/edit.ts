@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { fileExists, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { assertNotSymlink, fileExists, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
 import { fileAlreadyOpened, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
 import { lookupBlobAt } from "../git/plumbing.js";
@@ -75,6 +75,7 @@ export function registerEdit(globals: SdGlobalOpts) {
           if (!fileExists(abs)) {
             throw new SodaError({ sdMessage: `${depot} - no such file(s).` });
           }
+          assertNotSymlink(abs, depot);
 
           const rel = repoRelative(abs, ctx);
           const haveRev = head.sha ? (lookupBlobAt(head.sha, rel, ctx.repoRoot) ?? "0") : "0";
