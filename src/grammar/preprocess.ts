@@ -5,11 +5,11 @@ import type { OutputFormat, SdGlobalOpts } from "../domain/types.js";
  * `-z tag`), so we strip SD-specific global flags and output-format flags
  * before handing the rest to commander.
  *
- * Recognized global flags (subset for MVP):
+ * Recognized global flags (subset implemented today):
  *   -ztag       output format: tagged
  *   -Mj         output format: JSON
- *   -G          output format: Python marshal (deferred to v1.5; recognized
- *               for compatibility, currently emits SodaError)
+ *   -G          output format: Python marshal (recognized for compatibility,
+ *               currently emits SodaError; full support is a planned follow-up)
  *   --json      our own JSON output flag (consistent with doctor/schema)
  *   -c <name>   client (workspace) name [global form only]
  *   -u <user>   user override

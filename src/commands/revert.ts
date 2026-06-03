@@ -17,7 +17,7 @@ import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
  *             when HEAD has moved since edit).
  *   add     → workspace file is unlinked.
  *   delete  → workspace file is restored from haveRev.
- *   branch/integrate → not supported in MVP; explicit error, sidecar entry
+ *   branch/integrate → not yet supported; explicit error, sidecar entry
  *             is left in place so user can recover.
  *
  * Failure classification (recovery matters more than blind progress):

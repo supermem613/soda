@@ -26,11 +26,11 @@ import { depotToWorkspace } from "../domain/depotPath.js";
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
  * archive that any soda or SDPack consumer can apply.
  *
- * v1 scope:
+ * Scope:
  *  - Pending CL by number, default CL, or submitted CL by number.
  *  - Actions: edit, add, delete. Refuses branch and integrate.
  *  - Types: text, binary. Refuses apple and symlink.
- *  - Writes only format version 6.
+ *  - Writes only DPK record-format version 6.
  *  - Always emits a `changed` facet for non-delete records so the
  *    recipient never has to reconstruct from a normal diff.
  *

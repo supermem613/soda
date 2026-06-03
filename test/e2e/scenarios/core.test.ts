@@ -1,4 +1,4 @@
-// E2E scenarios for MVP commands: info, where, edit, add, delete, opened,
+// E2E scenarios for info, where, edit, add, delete, opened,
 // revert, diff, submit. Each test owns a fresh TestRepo and asserts both
 // stdout/stderr shape and observable side effects (git state, sidecar).
 
@@ -10,7 +10,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-describe("mvp / info", () => {
+describe("info", () => {
   it("reports workspace, HEAD, and origin in a git repo", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -55,7 +55,7 @@ describe("mvp / info", () => {
   });
 });
 
-describe("mvp / where", () => {
+describe("where", () => {
   it("maps a local path to depot path and client path", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["src/foo.ts", "x\n", "first"]] });
     try {
@@ -68,7 +68,7 @@ describe("mvp / where", () => {
   });
 });
 
-describe("mvp / edit", () => {
+describe("edit", () => {
   it("opens a file for edit and shows it in opened", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
@@ -107,7 +107,7 @@ describe("mvp / edit", () => {
   });
 });
 
-describe("mvp / add", () => {
+describe("add", () => {
   it("marks a new untracked file as opened for add", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -122,7 +122,7 @@ describe("mvp / add", () => {
   });
 });
 
-describe("mvp / delete", () => {
+describe("delete", () => {
   it("marks an existing file as opened for delete", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -136,7 +136,7 @@ describe("mvp / delete", () => {
   });
 });
 
-describe("mvp / opened", () => {
+describe("opened", () => {
   it("returns the canonical empty message when nothing is open", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -149,7 +149,7 @@ describe("mvp / opened", () => {
   });
 });
 
-describe("mvp / revert", () => {
+describe("revert", () => {
   it("removes a file from the pending CL and restores the workspace", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
@@ -165,7 +165,7 @@ describe("mvp / revert", () => {
   });
 });
 
-describe("mvp / diff", () => {
+describe("diff", () => {
   it("shows unified diff between have and workspace for edited file", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
@@ -192,7 +192,7 @@ describe("mvp / diff", () => {
   });
 });
 
-describe("mvp / submit", () => {
+describe("submit", () => {
   it("submits the default CL, advances HEAD, and produces a git commit", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {

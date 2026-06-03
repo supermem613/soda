@@ -6,17 +6,18 @@ import { fileAlreadyOpened, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import { nextCl } from "../sidecar/counter.js";
+import { shaForCl } from "../sidecar/revmap.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
-import type { OpenAction, OpenedFile, SdGlobalOpts } from "../domain/types.js";
+import { DEFAULT_CL, type OpenAction, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd apply <file.dpk> [-f] — unpack a soda or SDPack archive into a
  * new pending changelist.
  *
- * v1 scope and refusals:
- *  - Reads versions 1, 2, 3, and 6. Refuses other versions.
+ * Supported scope and refusals:
+ *  - Reads DPK record-format versions 1, 2, 3, and 6. Refuses other versions.
  *  - Applies records with a `changed` facet (or a delete with no
  *    facets). Refuses records that need normal-diff reconstruction.
  *  - Refuses branch / integrate actions and any pack containing
@@ -32,10 +33,10 @@ import type { OpenAction, OpenedFile, SdGlobalOpts } from "../domain/types.js";
  * are removed so the sidecar reflects reality.
  */
 export function registerApply(globals: SdGlobalOpts) {
-  return async (file: string | undefined, cmdOpts: { f?: boolean }) => {
+  return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string }) => {
     return runCommand("apply", globals, async (ctx) => {
       if (!file) {
-        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f]" });
+        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>]" });
       }
       const absPath = path.resolve(process.cwd(), file);
       if (!fs.existsSync(absPath)) {
@@ -51,26 +52,35 @@ export function registerApply(globals: SdGlobalOpts) {
 
       if (decoded.integrations.length > 0) {
         throw new SodaError({
-          sdMessage: `soda: ${absPath} contains integration adjunct records; soda v1 does not support branch/integrate.`,
+          sdMessage: `soda: ${absPath} contains integration adjunct records; branch/integrate is not supported.`,
         });
       }
 
       // Preflight every record before any disk mutation.
       const plan = preflightAll(decoded.records, entries, ctx.repoId, ctx.wtName, ctx.repoRoot, cmdOpts.f === true);
 
-      // Mint a new pending CL and apply.
-      const newCl = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
+      // Target CL: explicit -c selects a pending CL (default or
+      // numbered, existing or to-be-created). Default behaviour
+      // mints a new numbered CL.
+      const targetCl = cmdOpts.c;
+      let cl: string;
+      let mintedNew: boolean;
+      if (targetCl) {
+        validateTargetCl(targetCl, ctx.repoId);
+        cl = targetCl;
+        mintedNew = false;
+      } else {
+        cl = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
+        mintedNew = true;
+      }
 
       const backups = new Map<string, Buffer | null>();
       try {
         for (const step of plan) {
           if (step.action === "delete") {
-            // Capture pre-delete content for rollback then unlink.
             backups.set(step.absPath, fs.readFileSync(step.absPath));
             fs.unlinkSync(step.absPath);
           } else {
-            // For edit, capture existing content; for add, capture
-            // null sentinel meaning "did not exist".
             if (fs.existsSync(step.absPath)) {
               backups.set(step.absPath, fs.readFileSync(step.absPath));
             } else {
@@ -87,13 +97,19 @@ export function registerApply(globals: SdGlobalOpts) {
         });
       }
 
-      // Record sidecar entries under the new CL.
+      // Record sidecar entries under the target CL. For minted CLs
+      // and CLs created on demand we set the description from the
+      // pack; for pre-existing CLs we preserve the user's existing
+      // description so apply does not overwrite intent.
       await mutatePending(ctx.repoId, ctx.wtName, (state) => {
-        ensureChangelist(state, newCl);
-        const desc = decoded.meta.description.length > 0
-          ? decoded.meta.description
-          : `Apply of ${path.basename(absPath)}`;
-        state.changelists[newCl].description = desc;
+        const alreadyExisted = Object.prototype.hasOwnProperty.call(state.changelists, cl);
+        ensureChangelist(state, cl);
+        if (!alreadyExisted) {
+          const desc = decoded.meta.description.length > 0
+            ? decoded.meta.description
+            : `Apply of ${path.basename(absPath)}`;
+          state.changelists[cl].description = desc;
+        }
         const now = new Date().toISOString();
         for (const step of plan) {
           const opened: OpenedFile = {
@@ -104,20 +120,21 @@ export function registerApply(globals: SdGlobalOpts) {
             haveRev: step.action === "add" ? "0" : "head",
             openedAt: now,
           };
-          state.changelists[newCl].files.push(opened);
+          state.changelists[cl].files.push(opened);
         }
-        state.changelists[newCl].updatedAt = now;
+        state.changelists[cl].updatedAt = now;
       });
 
       const rs = new ResultSet("apply");
-      const lines: string[] = [`Change ${newCl} created with ${plan.length} open file(s).`];
+      const verb = mintedNew ? "created" : "updated";
+      const lines: string[] = [`Change ${cl} ${verb} with ${plan.length} open file(s).`];
       for (const step of plan) {
         const rev = step.action === "add" ? "0" : "head";
         lines.push(`${step.depot}#${rev} - opened for ${step.action}`);
       }
       rs.addRecord(
         [
-          { tag: "change", value: newCl },
+          { tag: "change", value: cl },
           { tag: "fileCount", value: plan.length },
           ...plan.map((s) => ({ tag: "depotFile" as const, value: s.depot })),
         ],
@@ -136,6 +153,37 @@ interface ApplyStep {
   contentBytes: Buffer | null;
 }
 
+/**
+ * `-c <cl>` must name a pending CL — either `default` or a CL number
+ * not present in the revmap. soda refuses to mix apply into an already
+ * submitted CL because the revmap tie would lie about what shipped.
+ *
+ * If the CL number is absent from pending and absent from revmap,
+ * mutatePending will create it on the fly.
+ */
+function validateTargetCl(cl: string, repoId: string): void {
+  if (cl.length === 0) {
+    throw new SodaError({ sdMessage: "soda: -c requires a changelist name." });
+  }
+  if (cl === DEFAULT_CL) {
+    return;
+  }
+  // CL id shape mirrors counter.ts: `<clonePrefix>.<seq>`.
+  if (!/^[A-Za-z0-9]+\.\d+$/.test(cl)) {
+    throw new SodaError({
+      sdMessage: `soda: -c "${cl}" is not a valid pending CL name.`,
+      hint: "Use 'default' or a CL like a1b2.3 (clonePrefix.seq).",
+    });
+  }
+  const submittedSha = shaForCl(repoId, cl);
+  if (submittedSha) {
+    throw new SodaError({
+      sdMessage: `soda: change ${cl} is already submitted (sha ${submittedSha.substring(0, 8)}).`,
+      hint: "Apply into 'default' or a new pending CL.",
+    });
+  }
+}
+
 function preflightAll(
   records: PackRecord[],
   entries: Map<string, Buffer>,
@@ -150,12 +198,12 @@ function preflightAll(
   for (const r of records) {
     if (r.action === "branch" || r.action === "integrate") {
       throw new SodaError({
-        sdMessage: `${r.depotSpec} - action "${r.action}" is not supported by soda v1.`,
+        sdMessage: `${r.depotSpec} - action "${r.action}" is not supported.`,
       });
     }
     if (r.type === "apple" || r.type === "symlink") {
       throw new SodaError({
-        sdMessage: `${r.depotSpec} - file type "${r.type}" is not supported by soda v1.`,
+        sdMessage: `${r.depotSpec} - file type "${r.type}" is not supported.`,
       });
     }
     if (!r.depotSpec.startsWith(DEPOT_PREFIX)) {
@@ -183,7 +231,7 @@ function preflightAll(
     if (r.action === "edit" || r.action === "add") {
       if (!presence.changed) {
         throw new SodaError({
-          sdMessage: `${r.depotSpec} - record requires diff-based reconstruction; soda v1 does not implement this. Use SDPack to apply.`,
+          sdMessage: `${r.depotSpec} - record requires diff-based reconstruction; soda does not implement this. Use SDPack to apply.`,
         });
       }
     }
@@ -250,8 +298,8 @@ function preflightAll(
 }
 
 /**
- * For v1/v2/v3 packs that lack an OCD field, infer facet presence
- * directly from which entries the archive contains.
+ * For DPK record-format versions 1, 2, and 3 (which lack an OCD field),
+ * infer facet presence directly from which entries the archive contains.
  */
 function presenceFromEntries(r: PackRecord, entries: Map<string, Buffer>): { orig: boolean; changed: boolean; diff: boolean } {
   const stem = facetStem(r.seqno, r.depotSpec, r.baseRev);

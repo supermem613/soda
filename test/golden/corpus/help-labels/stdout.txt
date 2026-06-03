@@ -1,0 +1,7 @@
+Usage: sd labels [options] [pattern]
+
+List labels (git tags) matching optional substring pattern
+
+Options:
+  -h, --help  display help for command
+

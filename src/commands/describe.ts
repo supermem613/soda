@@ -7,7 +7,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd describe [-s] <cls...> — describe one or more changelists (commits).
  *
- * MVP: looks up CL in revmap; if absent, treats argument as a SHA / git rev.
+ * Looks up CL in revmap; if absent, treats argument as a SHA / git rev.
  * Always shows commit header + paths. -s skips file list.
  */
 export function registerDescribe(globals: SdGlobalOpts) {

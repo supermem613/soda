@@ -391,20 +391,20 @@ describe("sd undo / round trip and integration", () => {
     try {
       // Seed phase wrote text. Replace with real binary content for the
       // PRE-CL state by force-writing through git directly.
-      const v1 = Buffer.from([0x00, 0xff, 0x10, 0x20, 0x00, 0x42]);
-      r.writeBytes("data.bin", v1);
+      const before = Buffer.from([0x00, 0xff, 0x10, 0x20, 0x00, 0x42]);
+      r.writeBytes("data.bin", before);
       r.runGit(["add", "data.bin"]);
-      r.runGit(["commit", "-qm", "v1"]);
-      const v2 = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x01]);
+      r.runGit(["commit", "-qm", "seed binary"]);
+      const after = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x01]);
       const ed = r.runSd(["edit", "data.bin"]);
       assert.equal(ed.status, 0, ed.stderr);
-      r.writeBytes("data.bin", v2);
-      const sub = r.runSd(["submit", "-d", "v2"]);
+      r.writeBytes("data.bin", after);
+      const sub = r.runSd(["submit", "-d", "replace binary"]);
       assert.equal(sub.status, 0, sub.stderr);
       const cl = sub.stdout.match(/submitted as\s+(\S+)/)![1];
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.deepEqual(r.readBytes("data.bin"), v1, "binary content must restore byte-for-byte");
+      assert.deepEqual(r.readBytes("data.bin"), before, "binary content must restore byte-for-byte");
     } finally {
       r.destroy();
     }

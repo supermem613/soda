@@ -379,7 +379,7 @@ describe("submit / cleanup", () => {
       r.writeFile("b.txt", "b-mod\n");
 
       // Submit only a.txt via a separate CL? Submit doesn't support
-      // per-file selection in MVP — submit submits the whole CL. So
+      // per-file selection today — submit submits the whole CL. So
       // instead: submit the WHOLE CL and assert pending is fully clean.
       const submit = r.runSd(["submit", "-c", cl, "-d", "both"]);
       assert.equal(submit.status, 0, submit.stderr);

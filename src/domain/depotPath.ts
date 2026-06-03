@@ -2,9 +2,10 @@ import path from "node:path";
 import { SodaError } from "../errors.js";
 
 /**
- * MVP view spec: //depot/<repo-relative-path> ↔ <repoRoot>/<repo-relative-path>.
- * The user-configurable client view ships in v1; until then this 1:1 mapping
- * is hard coded so depot path strings exist for SD output compatibility.
+ * View spec: //depot/<repo-relative-path> ↔ <repoRoot>/<repo-relative-path>.
+ * User-configurable client views are a planned follow-up; until then this
+ * 1:1 mapping is hard coded so depot path strings exist for SD output
+ * compatibility.
  *
  * Boundary rules enforced here so EVERY command path-resolves through one
  * choke point:

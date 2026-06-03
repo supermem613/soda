@@ -40,13 +40,14 @@ with one or more digits followed by `:`) appears.
 Format depends on `VerSDPak`:
 
 ```
-v1: <seqno>:<action>:<type>:<depotspec>:<base>
-v2: <seqno>:<action>:<type>:<depotspec>:<base>:<mappedspec>
-v6: <seqno>:<action>:<type>:<ocd>:<depotspec>:<base>:<mappedspec>
+version 1: <seqno>:<action>:<type>:<depotspec>:<base>
+version 2: <seqno>:<action>:<type>:<depotspec>:<base>:<mappedspec>
+version 6: <seqno>:<action>:<type>:<ocd>:<depotspec>:<base>:<mappedspec>
 ```
 
-soda writes v6 only. soda reads v1, v2, v3, and v6 (v3 uses v2 record
-layout but with the v3 header).
+soda writes record-format version 6 only. soda reads record-format
+versions 1, 2, 3, and 6 (version 3 uses the version-2 record layout but
+with a version-3 header).
 
 Field definitions:
 
@@ -54,11 +55,11 @@ Field definitions:
   the pack; matches the filename prefix of the facet entries in the
   zip.
 - `action` — one of `edit`, `add`, `delete`, `branch`, `integrate`.
-  soda v1 writes only `edit`, `add`, `delete` and rejects `branch` /
+  soda writes only `edit`, `add`, `delete` and rejects `branch` /
   `integrate` on apply with a clear error.
-- `type` — one of `text`, `binary`. soda v1 writes only these; `apple`,
-  `symlink`, and other variants seen in older v3 packs are rejected on
-  read.
+- `type` — one of `text`, `binary`. soda writes only these; `apple`,
+  `symlink`, and other variants seen in older version-3 packs are
+  rejected on read.
 - `ocd` — three characters, one per facet (orig, changed, diff).
   See "OCD encoding" below.
 - `depotspec` — server-side depot path, e.g. `//depot/path/to/file.txt`.
@@ -67,10 +68,10 @@ Field definitions:
 - `mappedspec` — client-side path. soda emits the depot path verbatim
   (no client view rewriting). Apply ignores it on incoming packs.
 
-### Integration adjunct records (v4+)
+### Integration adjunct records (version 4 and later)
 
 Lines of the form `<seqno>+<intno>:<how>:[<undo>:]<donorspec>:<srev>:<erev>`
-follow the main record they extend. soda v1 does not write these and
+follow the main record they extend. soda does not write these and
 refuses to apply packs that contain them (clear error pointing at the
 unsupported action).
 
@@ -100,7 +101,7 @@ Action / type / OCD combinations soda writes:
 | delete  | text   | `o__` | orig |
 | delete  | binary | `___` | (none) |
 
-soda v1 always carries a full `changed` facet for non-delete records, so
+soda always carries a full `changed` facet for non-delete records, so
 the recipient never needs to reconstruct content from a diff. This is
 the simplest interoperable choice — SDPack readers accept any valid OCD
 pattern, including the `oc_` form for text edits.
@@ -109,7 +110,7 @@ On read, soda accepts any OCD pattern produced by SDPack. soda can
 **apply** a record only when the `changed` facet is present (or the
 record is a delete with `orig` present). Records using `o_d` or `_cd`
 (diff-only text edits common in SDPack-generated packs) parse without
-error but `sd apply` refuses them with a clear message — soda v1 does
+error but `sd apply` refuses them with a clear message — soda does
 not implement the normal-diff `396c396,398` reconstruction.
 
 ## Facet entries inside the archive
@@ -142,7 +143,7 @@ Facet contents:
   preserves CRLF; on Linux it preserves LF.
 - `changed` — exact bytes of the file in the changelist's working state.
 - `diff` — SDPack-style normal diff (e.g. `396c396,398` hunks) from
-  `orig` to `changed`. soda v1 does not generate diff facets and does
+  `orig` to `changed`. soda does not generate diff facets and does
   not apply records that depend on them.
 
 `base` revision policy: soda emits a synthetic integer (`1` for edit
@@ -186,8 +187,8 @@ archive's `orig` facet. If they differ:
   verbatim.
 
 Records without a `changed` facet (`o_d`, `_cd`, etc.) cannot be
-applied by soda v1 even with `-f`. Apply refuses with
-`<depot> - record requires diff-based reconstruction; soda v1 does
+applied by soda even with `-f`. Apply refuses with
+`<depot> - record requires diff-based reconstruction; soda does
 not implement this. Use SDPack to apply.`
 
 ## Depot prefix on apply
@@ -224,17 +225,17 @@ records are an error rather than a silent path mistake.
 soda writes archives with deflate compression for facets larger than 64
 bytes and store for smaller ones.
 
-## v1 limitations
+## Current limitations
 
-The following are explicitly out of scope for soda v1 and produce a
+The following are explicitly out of scope today and produce a
 clear refusal:
 
 - `branch` / `integrate` actions and their `+<intno>:` adjunct records.
 - `apple` / `symlink` file types.
-- Apple resource fork side files (legacy v3 layout).
+- Apple resource fork side files (legacy version-3 layout).
 - Shelve / unshelve pack variants.
-- Format versions 4 and 5 on read (write-only versions 6 and read-only
-  versions 1, 2, 3, 6 are supported).
+- Format versions 4 and 5 on read (write supports version 6 only;
+  read supports versions 1, 2, 3, and 6).
 - Type-change records (edit where post-type differs from pre-type).
 
 These are well-understood extensions but are not needed for the

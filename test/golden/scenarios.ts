@@ -133,4 +133,76 @@ export const scenarios: GoldenScenario[] = [
       return { repo, result: repo.runSd(["help"]) };
     },
   },
+  {
+    name: "help-pack",
+    description: "sd help pack",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "pack"]) };
+    },
+  },
+  {
+    name: "help-apply",
+    description: "sd help apply",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "apply"]) };
+    },
+  },
+  {
+    name: "help-undo",
+    description: "sd help undo",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "undo"]) };
+    },
+  },
+  {
+    name: "help-reopen",
+    description: "sd help reopen",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "reopen"]) };
+    },
+  },
+  {
+    name: "help-label",
+    description: "sd help label",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "label"]) };
+    },
+  },
+  {
+    name: "help-labels",
+    description: "sd help labels",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "labels"]) };
+    },
+  },
+  {
+    name: "help-opened",
+    description: "sd help opened",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "opened"]) };
+    },
+  },
+  {
+    name: "help-change",
+    description: "sd help change",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "change"]) };
+    },
+  },
+  {
+    name: "help-submit",
+    description: "sd help submit",
+    run: () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: repo.runSd(["help", "submit"]) };
+    },
+  },
 ];

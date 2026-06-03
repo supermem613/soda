@@ -7,7 +7,7 @@ import { SodaError } from "../errors.js";
  * Thin async wrappers around yauzl (read) and yazl (write) for .dpk
  * archives. Buffers everything in memory because manifests are tiny
  * and facets cap out at the largest blob in a single changelist. A
- * streaming variant is a possible v2 optimization once we measure
+ * streaming variant is a possible follow-up once we measure
  * 50MB+ pack sizes hurt latency.
  *
  * Invariants:

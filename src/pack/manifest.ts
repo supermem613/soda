@@ -64,7 +64,10 @@ export interface PackRecord {
    * unknown types are treated as opaque bytes.
    */
   type: string;
-  /** Three-character facet presence string for v6. Empty for v1 and v2 reads. */
+  /**
+   * Three-character facet presence string emitted by DPK record-format
+   * version 6. Empty when reading version 1 or version 2 records.
+   */
   ocd: string;
   depotSpec: string;
   baseRev: number;
@@ -230,9 +233,9 @@ export function decodeManifest(text: string): DecodedManifest {
 
 function decodeRecord(key: string, value: string, version: number): PackRecord {
   const seqno = parseStrictInt(key, "record seqno");
-  // value field count and order vary by version. Parse v6 layout
-  // (7 fields including ocd) when the manifest is v6, otherwise the
-  // v1/v2/v3 layout (5 or 6 fields, no ocd).
+  // Field count and order vary by DPK record-format version. Parse the
+  // version-6 layout (7 fields including ocd) when the manifest is
+  // version 6; otherwise the version-1/2/3 layout (5 or 6 fields, no ocd).
   const parts = splitWithTrailingPaths(value);
   let action: string;
   let type: string;
@@ -244,13 +247,14 @@ function decodeRecord(key: string, value: string, version: number): PackRecord {
   if (version >= 6) {
     if (parts.length !== 6) {
       throw new SodaError({
-        sdMessage: `soda: v${version} record ${seqno} expects 6 colon-fields, got ${parts.length}.`,
+        sdMessage: `soda: version-${version} record ${seqno} expects 6 colon-fields, got ${parts.length}.`,
       });
     }
     [action, type, ocd, depotSpec, baseRev, mappedSpec] = parts;
     validateOcdString(ocd, `record ${seqno}`);
   } else {
-    // v1: 4 fields (action, type, depotSpec, baseRev). v2/v3: 5 fields adds mappedSpec.
+    // Version 1: 4 fields (action, type, depotSpec, baseRev).
+    // Versions 2 and 3: 5 fields (adds mappedSpec).
     if (parts.length === 4) {
       [action, type, depotSpec, baseRev] = parts;
       mappedSpec = depotSpec;

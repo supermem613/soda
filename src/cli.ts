@@ -74,7 +74,7 @@ program
   .option("--json", "Emit machine-readable JSON instead of human output")
   .action(updateCommand);
 
-// MVP commands.
+// Opened-files surface.
 program.command("info").description("Display client/server/user info").action(registerInfo(globals));
 program.command("where [files...]").description("Show depot/client/local path mappings").action(registerWhere(globals));
 program
@@ -121,7 +121,7 @@ program
   .option("-d <description>", "override changelist description")
   .action(registerSubmit(globals));
 
-// v1 fill-out.
+// Workspace / metadata surface.
 program
   .command("sync [files...]")
   .description("Update workspace from depot (fast-forward only)")
@@ -214,6 +214,7 @@ program
   .command("apply <file>")
   .description("Apply a .dpk archive into a new pending changelist")
   .option("-f", "bypass base-revision mismatch and overwrite working files")
+  .option("-c <cl>", "apply into existing/named pending CL (default: mint new)")
   .action(registerApply(globals));
 
 if (remaining.length === 0) {

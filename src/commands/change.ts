@@ -26,7 +26,8 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * that want to set a description non-interactively must pipe a form to
  * `sd change -i`.
  *
- * MVP: -d, -o, and -i implemented for scripting; interactive editor mode is v1.
+ * Only -d, -o, and -i are implemented; the interactive `$EDITOR`
+ * launcher is not yet wired up.
  */
 export function registerChange(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: { d?: string; o?: boolean; i?: boolean }) => {
@@ -58,7 +59,7 @@ export function registerChange(globals: SdGlobalOpts) {
         return applyForm(ctx.repoId, ctx.wtName, parsed.cl, parsed.description, "change");
       }
 
-      // No flags: refuse interactive editor mode in MVP. Tell the user to use -i.
+      // No flags: refuse interactive editor mode. Tell the user to use -i.
       throw new SodaError({
         sdMessage: "soda: 'sd change' requires -i (read form from stdin), -o (dump form), or -d <cl> (delete CL).",
         hint: "Interactive editor mode is not implemented in this release.",

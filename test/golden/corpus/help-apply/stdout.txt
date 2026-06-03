@@ -1,0 +1,9 @@
+Usage: sd apply [options] <file>
+
+Apply a .dpk archive into a new pending changelist
+
+Options:
+  -f          bypass base-revision mismatch and overwrite working files
+  -c <cl>     apply into existing/named pending CL (default: mint new)
+  -h, --help  display help for command
+

@@ -7,7 +7,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd files <pattern...> — list files matching depot-style patterns.
  *
- * MVP: convert //depot/<glob> → repo-relative glob, list via
+ * Converts //depot/<glob> → repo-relative glob, lists via
  * `git ls-tree -r HEAD --name-only` filtered in-process.
  */
 export function registerFiles(globals: SdGlobalOpts) {

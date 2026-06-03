@@ -1,4 +1,4 @@
-// E2E scenarios for v1 commands: change, fstat, files, have, print,
+// E2E scenarios for change, fstat, files, have, print,
 // describe, changes, pending, filelog, shelve, unshelve, sync, help.
 
 import { describe, it } from "node:test";
@@ -7,7 +7,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-describe("v1 / change", () => {
+describe("change", () => {
   it("change -i creates a numbered pending CL from a stdin form", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -47,7 +47,7 @@ describe("v1 / change", () => {
   });
 });
 
-describe("v1 / fstat", () => {
+describe("fstat", () => {
   it("returns metadata for an opened file", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -86,7 +86,7 @@ describe("v1 / fstat", () => {
   });
 });
 
-describe("v1 / files", () => {
+describe("files", () => {
   it("lists depot files matching a glob", { skip: skipAll }, () => {
     const r = new TestRepo({
       seed: [
@@ -107,7 +107,7 @@ describe("v1 / files", () => {
   });
 });
 
-describe("v1 / have", () => {
+describe("have", () => {
   it("reports a synced revision for tracked files", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
@@ -120,7 +120,7 @@ describe("v1 / have", () => {
   });
 });
 
-describe("v1 / print", () => {
+describe("print", () => {
   it("prints file contents at HEAD", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\nthere\n", "first"]] });
     try {
@@ -134,7 +134,7 @@ describe("v1 / print", () => {
   });
 });
 
-describe("v1 / describe", () => {
+describe("describe", () => {
   it("describes HEAD with description and file list", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "initial commit message"]] });
     try {
@@ -148,7 +148,7 @@ describe("v1 / describe", () => {
   });
 });
 
-describe("v1 / changes", () => {
+describe("changes", () => {
   it("lists historical CLs with -m N limit", { skip: skipAll }, () => {
     const r = new TestRepo({
       seed: [
@@ -169,7 +169,7 @@ describe("v1 / changes", () => {
   });
 });
 
-describe("v1 / pending", () => {
+describe("pending", () => {
   it("lists current pending CLs", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -183,7 +183,7 @@ describe("v1 / pending", () => {
   });
 });
 
-describe("v1 / filelog", () => {
+describe("filelog", () => {
   it("returns the per-file revision history", { skip: skipAll }, () => {
     const r = new TestRepo({
       seed: [
@@ -202,7 +202,7 @@ describe("v1 / filelog", () => {
   });
 });
 
-describe("v1 / shelve + unshelve", () => {
+describe("shelve + unshelve", () => {
   it("round-trips a pending CL through shelve/unshelve", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
@@ -227,7 +227,7 @@ describe("v1 / shelve + unshelve", () => {
   });
 });
 
-describe("v1 / sync", () => {
+describe("sync", () => {
   it("sync with no args is a no-op when HEAD is current", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -239,7 +239,7 @@ describe("v1 / sync", () => {
   });
 });
 
-describe("v1 / help", () => {
+describe("help", () => {
   it("sd help lists commands", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {

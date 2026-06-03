@@ -39,10 +39,10 @@ import type { OpenAction, SdGlobalOpts } from "../domain/types.js";
  * Apply phase keeps in-memory backups of every working-tree file we touch
  * so a mid-apply failure can roll back the working tree before surfacing.
  *
- * Limitations (v1; documented):
+ * Limitations (documented):
  *   - No git checkout filters (autocrlf, smudge/clean, LFS). We write raw
  *     blob bytes. Repos using filters will see different bytes after undo
- *     vs a normal checkout. Out of scope; v1.5 follow-up.
+ *     vs a normal checkout. Out of scope; tracked as a follow-up.
  *   - Symlinks and submodules: not handled; raw blob bytes will be wrong.
  *   - Renames are folded into add+delete via --no-renames; rename-with-edit
  *     restores via the original path pair.

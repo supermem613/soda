@@ -11,7 +11,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
  *
- * MVP: only operates on opened files. With no args, diffs all opened files
+ * Only operates on opened files. With no args, diffs all opened files
  * in any CL. Underlying engine: `git diff --no-index` against a tempfile
  * holding the have-rev blob.
  */

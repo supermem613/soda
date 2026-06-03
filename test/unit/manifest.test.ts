@@ -127,7 +127,7 @@ describe("manifest encode / decode", () => {
     assert.equal(dec.records[0].ocd, "");
   });
 
-  it("decodes a v1 manifest with the legacy 4-field record layout", () => {
+  it("decodes a version-1 manifest with the legacy 4-field record layout", () => {
     const text = [
       "VerSDPak:1",
       "User:u",

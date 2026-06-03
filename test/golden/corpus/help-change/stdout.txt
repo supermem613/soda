@@ -1,0 +1,10 @@
+Usage: sd change [options] [cl]
+
+Create, edit, or delete a pending changelist
+
+Options:
+  -d <cl>     delete the specified pending changelist
+  -o          output the form to stdout (non-interactive)
+  -i          read form from stdin
+  -h, --help  display help for command
+

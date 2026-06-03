@@ -9,7 +9,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd delete [-c <cl>] file... — open file(s) for deletion.
- * MVP: does not remove file from disk. submit handles actual removal.
+ * Does not remove file from disk; submit handles actual removal.
  */
 export function registerDelete(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {

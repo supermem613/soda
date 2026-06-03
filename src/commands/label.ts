@@ -17,7 +17,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *
  * Labels in SD are a named pointer to a depot state; git tags are the
  * closest equivalent. We deliberately do NOT mirror SD's `sd label` form
- * editor — for v1 we accept only the imperative create/delete shape.
+ * editor — only the imperative create/delete shape is supported.
  */
 export function registerLabel(globals: SdGlobalOpts) {
   return async (name: string | undefined, cmdOpts: { o?: boolean; t?: string }) => {

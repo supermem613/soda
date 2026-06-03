@@ -6,7 +6,7 @@ const REQUIRED_PATHS: string[] = [
   "doctor",
   "schema",
   "update",
-  // MVP
+  // Opened-files surface.
   "info",
   "where",
   "edit",
@@ -17,7 +17,7 @@ const REQUIRED_PATHS: string[] = [
   "reopen",
   "diff",
   "submit",
-  // v1
+  // Workspace / metadata surface.
   "sync",
   "change",
   "fstat",

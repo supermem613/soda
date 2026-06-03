@@ -394,3 +394,141 @@ describe("sd pack / output stability", () => {
     }
   });
 });
+
+describe("sd apply -c <cl>", () => {
+  // Build a source repo, pack default, then in a fresh repo apply into a
+  // chosen target. Use the source-repo file content as a verified payload.
+  function makeSourceDpk(): { dpk: string; cleanup: () => void } {
+    const src = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    src.runSd(["edit", "payload.txt"]);
+    src.writeFile("payload.txt", "v2\n");
+    const dpk = path.join(src.cwd, "src.dpk");
+    const out = src.runSd(["pack", "default", "-o", dpk]);
+    assert.equal(out.status, 0, out.stderr);
+    const buf = fs.readFileSync(dpk);
+    const stash = path.join(src.cwd, "stash.dpk");
+    fs.writeFileSync(stash, buf);
+    return { dpk: stash, cleanup: () => src.destroy() };
+  }
+
+  it("applies into default CL and reports 'updated'", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      const out = dst.runSd(["apply", "-c", "default", src.dpk]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /Change\s+default\s+updated with 1 open file\(s\)/);
+      const opened = dst.runSd(["opened", "-c", "default"]);
+      assert.equal(opened.status, 0);
+      assert.match(opened.stdout, /payload\.txt/);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("applies into a named pending CL, minting it if absent", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      // Mint a throwaway CL just to discover this repo's clonePrefix,
+      // then target a fresh number that has not yet been allocated.
+      const probe = dst.newCl("probe");
+      const prefix = probe.split(".")[0];
+      const cl = `${prefix}.999`;
+      const out = dst.runSd(["apply", "-c", cl, src.dpk]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated with 1 open file\\(s\\)`));
+      const opened = dst.runSd(["opened", "-c", cl]);
+      assert.equal(opened.status, 0);
+      assert.match(opened.stdout, /payload\.txt/);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("appends into an already-existing pending CL and preserves description", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({
+      seed: [
+        ["payload.txt", "v1\n", "init"],
+        ["other.txt", "o\n", "init"],
+      ],
+    });
+    try {
+      const cl = dst.newCl("handcrafted CL");
+
+      dst.runSd(["edit", "other.txt"]);
+      dst.runSd(["reopen", "-c", cl, "other.txt"]);
+
+      const out = dst.runSd(["apply", "-c", cl, src.dpk]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated with 1 open file\\(s\\)`));
+
+      const form = dst.runSd(["change", "-o", cl]);
+      assert.equal(form.status, 0);
+      assert.match(form.stdout, /handcrafted CL/);
+
+      const opened = dst.runSd(["opened", "-c", cl]);
+      assert.equal(opened.status, 0);
+      assert.match(opened.stdout, /payload\.txt/);
+      assert.match(opened.stdout, /other\.txt/);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("refuses to apply into a submitted CL", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({
+      seed: [
+        ["payload.txt", "v1\n", "init"],
+        ["other.txt", "x\n", "init"],
+      ],
+    });
+    try {
+      dst.runSd(["edit", "other.txt"]);
+      dst.writeFile("other.txt", "x2\n");
+      const submit = dst.runSd(["submit", "-d", "submitted CL"]);
+      assert.equal(submit.status, 0, submit.stderr);
+      const clMatch = submit.stdout.match(/submitted as\s+(\S+)\s+\(commit/i);
+      assert.ok(clMatch, `no submitted CL: ${submit.stdout}`);
+      const submittedCl = clMatch[1];
+
+      const out = dst.runSd(["apply", "-c", submittedCl, src.dpk]);
+      assert.notEqual(out.status, 0);
+      assert.match(out.stderr + out.stdout, /already submitted/i);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("refuses a malformed -c value", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      const out = dst.runSd(["apply", "-c", "not a cl", src.dpk]);
+      assert.notEqual(out.status, 0);
+      assert.match(out.stderr + out.stdout, /not a valid pending CL/i);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("defaults still mint a fresh CL when -c is omitted", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      const out = dst.runSd(["apply", src.dpk]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /Change\s+\S+\s+created with 1 open file\(s\)/);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+});

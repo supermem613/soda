@@ -58,8 +58,8 @@ function handleError(name: string, err: unknown, globals: SdGlobalOpts): void {
  * Resolve a file argument (which may be a depot path, workspace-relative,
  * absolute, or contain wildcards) to a list of workspace absolute paths.
  *
- * MVP: only literal paths, no wildcards. Wildcard expansion (//depot/...,
- * `dir/...`, `*.cpp`) is a v1 follow-up.
+ * Only literal paths today; no wildcards. Wildcard expansion
+ * (//depot/..., `dir/...`, `*.cpp`) is a planned follow-up.
  */
 export function resolveFileArg(arg: string, ctx: SdContext): string {
   if (arg.startsWith(DEPOT_PREFIX)) {

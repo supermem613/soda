@@ -62,9 +62,9 @@ describe("edit / move CL", () => {
       r.runSd(["edit", "a.txt"]); // default CL
       const sideCl = r.newCl("side");
       const move = r.runSd(["edit", "-c", sideCl, "a.txt"]);
-      // SD calls this "reopen". For MVP either: succeeds with move, OR
-      // refuses with "already opened". What MUST NOT happen: duplicate
-      // entries in both CLs.
+      // SD calls this "reopen". Either: succeeds with move, OR refuses
+      // with "already opened". What MUST NOT happen: duplicate entries
+      // in both CLs.
       if (move.status === 0) {
         const opened = r.runSd(["opened", "-a"]).stdout;
         const matches = (opened.match(/a\.txt/g) ?? []).length;

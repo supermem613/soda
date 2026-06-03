@@ -55,7 +55,7 @@ Requires Node 22+ and git on PATH.
 
 ## Command surface
 
-MVP (production):
+Opened-files surface:
 
 | Command | What it does |
 | --- | --- |
@@ -65,27 +65,41 @@ MVP (production):
 | `sd add <path>` | Opens a new file for add. |
 | `sd delete <path>` | Opens a file for delete. |
 | `sd opened` | Lists files open in the current workspace. |
+| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against the depot version. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
 
-v1:
+Changelist / workspace surface:
 
 | Command | What it does |
 | --- | --- |
-| `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. |
-| `sd change [-d <desc>] [-o] [-i]` | Create or print a pending changelist. |
+| `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. |
+| `sd change [-d <cl>] [-o] [-i]` | Create, dump (`-o`), edit-via-form (`-i`), or delete (`-d`) a pending CL. |
 | `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
 | `sd files <pattern>` | Lists depot files matching SD-style glob (`...`, `*`, `?`). |
 | `sd have [<path>]` | Reports the synced revision for files. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd changes [-m <n>]` | Lists historical CLs (lazily mints them from git log). |
+| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | Lists historical or pending CLs. |
 | `sd pending` | Lists pending CLs in this workspace. |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
+| `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
+| `sd label <name>` / `sd labels` / `sd label -o <name>` | Map SD labels to git tags. |
 | `sd help [<command>]` | Help text. |
+
+DPK pack / apply:
+
+| Command | What it does |
+| --- | --- |
+| `sd pack <cl> -o <out.dpk>` | Builds a binary-compatible `.dpk` archive of a pending or submitted CL. |
+| `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
+
+The DPK format is validated against 5598 real SDPack archives (100% parse rate,
+edit/add/delete actions interop end-to-end). See `docs/PACK-FORMAT.md` for the
+clean-room spec.
 
 Run `sd schema` for a machine-readable catalog of every command, flag, and
 output shape.
@@ -173,10 +187,8 @@ test/
 
 ## Roadmap
 
-- **v1.5** — DPK pack/apply (binary-compatible with SDPack).
-- **v2**   — integrate / resolve, label, branch, dirs, client, reopen.
-- **v?**   — golden test corpus captured from real SD output for byte-exact
-  parity validation.
+See [`ROADMAP.md`](./ROADMAP.md) for the full feature matrix (what is
+implemented today, what is not yet, and why).
 
 ## License
 

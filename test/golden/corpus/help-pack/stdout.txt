@@ -1,0 +1,8 @@
+Usage: sd pack [options] <change>
+
+Pack a changelist into a portable .dpk archive
+
+Options:
+  -o <file>   output .dpk path (default: <cl>.dpk)
+  -h, --help  display help for command
+

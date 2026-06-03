@@ -1,0 +1,10 @@
+Usage: sd opened [options]
+
+List opened files
+
+Options:
+  -c <cl>       filter by changelist
+  -a            list all changelists
+  -p, --pretty  grouped-by-CL pretty output with action colors (sdop-style)
+  -h, --help    display help for command
+

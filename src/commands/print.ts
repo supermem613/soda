@@ -7,7 +7,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd print [-q] <files...> — output file contents at a revision.
- * MVP: always prints HEAD content of named files.
+ * Always prints HEAD content of named files.
  */
 export function registerPrint(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { q?: boolean }) => {
