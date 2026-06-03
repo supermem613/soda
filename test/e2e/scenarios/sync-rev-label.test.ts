@@ -8,48 +8,48 @@ const skipAll = !distAvailable();
 
 describe("sync / @cl", () => {
   it("syncs workspace to a submitted CL by revmap lookup", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       // Build two CLs via sd submit so the revmap has both.
       r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v2\n");
-      const sub1 = r.runSd(["submit", "-d", "v2"]);
+      r.writeFile("a.txt", "target\n");
+      const sub1 = r.runSd(["submit", "-d", "target"]);
       assert.equal(sub1.status, 0, sub1.stderr);
       const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
       assert.ok(cl1, `could not capture cl1 from: ${sub1.stdout}`);
 
       r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v3\n");
-      const sub2 = r.runSd(["submit", "-d", "v3"]);
+      r.writeFile("a.txt", "tip\n");
+      const sub2 = r.runSd(["submit", "-d", "tip"]);
       assert.equal(sub2.status, 0, sub2.stderr);
 
-      // Workspace is now at v3. Sync back to cl1 (which holds v2).
+      // Workspace is now at the tip. Sync back to cl1 (which holds target).
       const out = r.runSd(["sync", `@${cl1}`]);
       assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.readFile("a.txt"), "v2\n", "sync to CL must produce v2 content");
+      assert.equal(r.readFile("a.txt"), "target\n", "sync to CL must produce target content");
     } finally {
       r.destroy();
     }
   });
 
   it("syncs a single path by path@cl form (no HEAD movement)", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v2\n");
-      const sub1 = r.runSd(["submit", "-d", "v2"]);
+      r.writeFile("a.txt", "target\n");
+      const sub1 = r.runSd(["submit", "-d", "target"]);
       const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
       assert.ok(cl1);
 
       r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v3\n");
-      r.runSd(["submit", "-d", "v3"]);
+      r.writeFile("a.txt", "tip\n");
+      r.runSd(["submit", "-d", "tip"]);
 
       // Per-path sync rewinds a.txt without moving HEAD.
       const out = r.runSd(["sync", `a.txt@${cl1}`]);
       assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.readFile("a.txt"), "v2\n");
-      // HEAD still points at v3 commit (not detached).
+      assert.equal(r.readFile("a.txt"), "target\n");
+      // HEAD still points at the tip commit (not detached).
       const branchRef = r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
       assert.notEqual(branchRef, "", "HEAD should still be on a branch after per-path sync");
     } finally {
@@ -58,11 +58,11 @@ describe("sync / @cl", () => {
   });
 
   it("refuses to sync @rev when opened files exist (without -f)", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v2\n");
-      const sub1 = r.runSd(["submit", "-d", "v2"]);
+      r.writeFile("a.txt", "target\n");
+      const sub1 = r.runSd(["submit", "-d", "target"]);
       const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
       assert.ok(cl1);
 
@@ -75,8 +75,36 @@ describe("sync / @cl", () => {
     }
   });
 
+  it("previews @rev with opened files without changing HEAD or workspace files", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "target\n");
+      const sub1 = r.runSd(["submit", "-d", "target"]);
+      const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
+      assert.ok(cl1);
+
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "tip\n");
+      assert.equal(r.runSd(["submit", "-d", "tip"]).status, 0);
+      const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "pending edit\n");
+      const out = r.runSd(["sync", "-n", `@${cl1}`]);
+
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /would checkout/i);
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "preview must not move HEAD");
+      assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
+      assert.match(r.runSd(["opened"]).stdout, /a\.txt/, "preview must leave opened file tracking intact");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("errors clearly on unresolvable @rev", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       const out = r.runSd(["sync", "@nope.99"]);
       assert.notEqual(out.status, 0);
@@ -87,14 +115,33 @@ describe("sync / @cl", () => {
   });
 });
 
+describe("sync / preview", () => {
+  it("previews unqualified sync with opened files without requiring -f", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "pending edit\n");
+
+      const out = r.runSd(["sync", "-n"]);
+
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /up.to.date/i);
+      assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
+      assert.match(r.runSd(["opened"]).stdout, /a\.txt/, "preview must leave opened file tracking intact");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("label / create + delete", () => {
   it("creates a lightweight label at HEAD", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["label", "v1.0"]);
+      const out = r.runSd(["label", "release-alpha"]);
       assert.equal(out.status, 0, out.stderr);
       const tags = r.runGit(["tag"]).stdout;
-      assert.match(tags, /^v1\.0$/m, `tag not created: ${tags}`);
+      assert.match(tags, /^release-alpha$/m, `tag not created: ${tags}`);
     } finally {
       r.destroy();
     }
@@ -103,10 +150,10 @@ describe("label / create + delete", () => {
   it("creates an annotated label with -t", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["label", "-t", "GA release", "v2.0"]);
+      const out = r.runSd(["label", "-t", "GA release", "release-ga"]);
       assert.equal(out.status, 0, out.stderr);
-      const show = r.runGit(["tag", "-l", "v2.0", "-n"]).stdout;
-      assert.match(show, /v2\.0.*GA release/);
+      const show = r.runGit(["tag", "-l", "release-ga", "-n"]).stdout;
+      assert.match(show, /release-ga.*GA release/);
     } finally {
       r.destroy();
     }

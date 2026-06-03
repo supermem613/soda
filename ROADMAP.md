@@ -34,7 +34,7 @@ yet implemented.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd sync [-f] [-n] [<rev>]` | 🟡 | Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. `-n` preview mode registered but not yet wired. |
+| `sd sync [-f] [-n] [<rev>]` | ✅ | Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. `-n` previews without moving HEAD, overwriting workspace files, or requiring `-f` for opened files. |
 | `sd change [-d <cl>] [-o] [-i]` | 🟡 | Form-on-stdin (`-i`), dump (`-o`), delete (`-d`). Interactive `$EDITOR` launcher not yet wired. |
 | `sd fstat [-Ro] <path>` | ✅ | Text, ztag, and json output. |
 | `sd files <pattern>` | ✅ | SD-style globs `...`, `*`, `?` against `git ls-tree -r HEAD`. |
@@ -76,7 +76,7 @@ edit/add/delete actions round-trip byte-for-byte). See
 | Behavior | Status | Notes |
 | --- | --- | --- |
 | Sidecar storage under `~/.sd/` (no new git refs, no commit trailers) | ✅ | |
-| Lazy reconciliation when HEAD moves outside soda | ✅ | One-line drift warning on stderr; cheap fast-path read of `.git/HEAD`. |
+| Lazy reconciliation when HEAD moves outside soda | ✅ | Silent auto-refresh on benign fast-forwards; one-line stderr warning only for risky rewinds, divergence, or unborn HEAD. Cheap fast-path read of `.git/HEAD`. |
 | Auto-discovery of untracked working-tree edits at command start | ✅ | Existing CLs preserved; new edits added to default. |
 | CAS-style HEAD advance on submit (no force-push, no overwrite of concurrent commits) | ✅ | |
 | Per-workspace pending CL counter (`<clonePrefix>.<seq>`) | ✅ | |

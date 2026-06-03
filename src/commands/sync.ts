@@ -58,8 +58,9 @@ export function registerSync(globals: SdGlobalOpts) {
           }
         }
 
-        // Refuse if any target path is opened, unless -f.
-        if (!cmdOpts.f) {
+        // A preview never mutates HEAD or the workspace, so opened files are
+        // allowed without -f. Real sync still protects pending edits.
+        if (!cmdOpts.f && !cmdOpts.n) {
           for (const r of resolved) {
             if (r.path) {
               const abs = resolveFileArg(r.path, ctx);
@@ -130,7 +131,7 @@ export function registerSync(globals: SdGlobalOpts) {
 
       // No @rev forms: original fast-forward semantics.
       const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
-      if (openedTotal > 0 && !cmdOpts.f) {
+      if (openedTotal > 0 && !cmdOpts.f && !cmdOpts.n) {
         throw new SodaError({
           sdMessage: "soda: cannot sync with opened files. Run 'sd revert' first, or pass -f to force.",
         });
