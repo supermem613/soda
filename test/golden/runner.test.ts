@@ -49,11 +49,11 @@ describe("golden corpus", () => {
         const actualStdout = normalize(result.stdout, normCtx);
         const actualStderr = normalize(result.stderr, normCtx);
 
-        const expectedStdout = fs.readFileSync(expectedStdoutPath, "utf8");
+        const expectedStdout = normalize(fs.readFileSync(expectedStdoutPath, "utf8"), normCtx);
         assert.equal(actualStdout, expectedStdout, "stdout mismatch");
 
         if (fs.existsSync(expectedStderrPath)) {
-          const expectedStderr = fs.readFileSync(expectedStderrPath, "utf8");
+          const expectedStderr = normalize(fs.readFileSync(expectedStderrPath, "utf8"), normCtx);
           assert.equal(actualStderr, expectedStderr, "stderr mismatch");
         }
 

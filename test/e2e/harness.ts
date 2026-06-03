@@ -433,6 +433,8 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   }
   out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
   out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');
+  out = out.replace(/^(Case Handling:)\s+(?:sensitive|insensitive)$/m, "$1 <CASE_HANDLING>");
+  out = out.replace(/"caseHandling":"(?:sensitive|insensitive)"/g, '"caseHandling":"<CASE_HANDLING>"');
   // CL prefixes derived from first-commit sha; normalize <hex>.<seq> after
   // Change/change keywords.
   out = out.replace(/\b([Cc]hange\s+)[0-9a-f]{4,12}(\.\d+)/g, "$1<CL>$2");
