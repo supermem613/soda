@@ -1,7 +1,8 @@
 // D8 drift reconciliation scenarios. Use runGit() to simulate external git
 // activity (VS Code, manual user, automation) between sd invocations, then
-// assert that the next sd call emits a drift warning, reconciles state, and
-// does not lose opened-file tracking.
+// assert that the next sd call reconciles state silently on benign
+// fast-forward advances and warns loudly only when something genuinely risky
+// happened (HEAD rewound, history rewritten, branch diverged, unborn HEAD).
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -23,27 +24,34 @@ describe("drift / no-op fast path", () => {
   });
 });
 
-describe("drift / external commit", () => {
-  it("warns on the next sd invocation after an external git commit", { skip: skipAll }, () => {
+describe("drift / external commit (ff-advanced, silent)", () => {
+  it("is silent on the next sd invocation after an external ff-only git commit", { skip: skipAll }, () => {
+    // Why silent: ff-advance is the common case (someone did `git pull` or
+    // committed in another window). Soda has already auto-refreshed
+    // lastKnownHEAD by the time this assertion runs. There is nothing the
+    // user needs to do, so we do not pollute stderr.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["info"]); // prime state.lastKnownHEAD
       r.externalCommit("b.txt", "b\n", "external commit");
       const second = r.runSd(["info"]);
       assert.equal(second.status, 0, second.stderr);
-      assert.match(second.stderr, /HEAD advanced|drift|reconciled/i);
+      assert.doesNotMatch(second.stderr, /HEAD advanced|drift|reconciled/i, "ff-advance must be silent");
+      // sd sync hint must never appear: sync is a network op, not a state refresh.
+      assert.doesNotMatch(second.stderr, /sd sync/i, "must not suggest sd sync after ff-advance");
     } finally {
       r.destroy();
     }
   });
 
-  it("only warns once: the invocation after that is silent", { skip: skipAll }, () => {
+  it("stays silent on subsequent invocations too", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["info"]);
       r.externalCommit("b.txt", "b\n", "external");
-      r.runSd(["info"]); // consumes the warning + updates lastKnownHEAD
+      const second = r.runSd(["info"]);
       const third = r.runSd(["info"]);
+      assert.doesNotMatch(second.stderr, /HEAD advanced|drift/i);
       assert.doesNotMatch(third.stderr, /HEAD advanced|drift/i);
     } finally {
       r.destroy();
@@ -67,8 +75,9 @@ describe("drift / preserved opened files", () => {
   });
 });
 
-describe("drift / git checkout branch", () => {
-  it("warns when a different branch is checked out under sd", { skip: skipAll }, () => {
+describe("drift / ff-only merge of side branch (silent)", () => {
+  it("is silent when a side branch ff-merges back into main", { skip: skipAll }, () => {
+    // Net effect on main is an ff-advance, so this is still benign.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["info"]);
@@ -78,7 +87,49 @@ describe("drift / git checkout branch", () => {
       r.runGit(["merge", "-q", "--ff-only", "feature"]);
       const out = r.runSd(["info"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stderr, /HEAD advanced|drift|reconciled/i);
+      assert.doesNotMatch(out.stderr, /HEAD advanced|drift|reconciled/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("drift / ff-rewound (warns)", () => {
+  it("warns when HEAD is reset backward to an earlier commit", { skip: skipAll }, () => {
+    // ff-rewound is risky: opened-file refs may reference state that no
+    // longer exists in history. The user needs to know before they submit.
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const firstSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.externalCommit("b.txt", "b\n", "second");
+      r.runSd(["info"]); // prime lastKnownHEAD at the new tip
+      r.runGit(["reset", "--hard", firstSha]);
+      const after = r.runSd(["info"]);
+      assert.equal(after.status, 0, after.stderr);
+      assert.match(after.stderr, /rewound|drift/i, "ff-rewound must warn");
+      assert.doesNotMatch(after.stderr, /sd sync/i, "rewound message must not suggest sd sync");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("drift / branch switch with divergence (warns)", () => {
+  it("warns when HEAD jumps sideways onto a divergent branch", { skip: skipAll }, () => {
+    // Real divergence: not an ancestor in either direction. Pending edits
+    // would land on the wrong line of history if the user submits.
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
+    try {
+      r.runGit(["checkout", "-q", "-b", "feature"]);
+      r.externalCommit("f.txt", "f\n", "feature only");
+      r.runGit(["checkout", "-q", "main"]);
+      r.externalCommit("m.txt", "m\n", "main only");
+      r.runSd(["info"]); // prime lastKnownHEAD at main tip
+      r.runGit(["checkout", "-q", "feature"]);
+      const out = r.runSd(["info"]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stderr, /diverged|rewrite|drift/i, "divergent branch switch must warn");
+      assert.doesNotMatch(out.stderr, /sd sync/i, "divergence message must not suggest sd sync");
     } finally {
       r.destroy();
     }

@@ -404,10 +404,10 @@ describe("submit / recovery", () => {
     // time will pick up the new HEAD, but its pre-CAS revParse will match,
     // and CAS will succeed. We can't race CAS without instrumentation.
     //
-    // Realistic fallback assertion: when sd's reconcile detects HEAD drift
+    // Realistic fallback assertion: when sd's reconcile detects HEAD ff-advance
     // BEFORE submit, the submit must still succeed against the new HEAD
-    // (advancing it once more) — the user gets a drift warning, not a
-    // refusal. This is the actual contract.
+    // (advancing it once more) — silently, since ff-advance is benign and
+    // soda has already reconciled lastKnownHEAD by the time submit runs.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.runSd(["edit", "a.txt"]);
@@ -415,9 +415,9 @@ describe("submit / recovery", () => {
       // Externally advance HEAD past where soda thinks it is.
       r.externalCommit("b.txt", "b\n", "external advance");
       const submit = r.runSd(["submit", "-d", "x"]);
-      // Contract: submit succeeds against current HEAD; we got a drift warning.
+      // Contract: submit succeeds against current HEAD with no drift noise.
       assert.equal(submit.status, 0, `submit should succeed against new HEAD: ${submit.stderr}`);
-      assert.match(submit.stderr, /HEAD advanced|drift/i, "expected drift warning on stderr");
+      assert.doesNotMatch(submit.stderr, /HEAD advanced|drift/i, "ff-advance must not emit a drift warning");
       // After successful submit, pending must be empty.
       const opened = r.runSd(["opened", "-a"]);
       assert.match(opened.stdout + opened.stderr, /not opened/i);

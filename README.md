@@ -133,8 +133,16 @@ way it always has.
 move HEAD at any time without telling `soda`. Every `sd` invocation does a
 **cheap** check: read `.git/HEAD` directly off disk, compare to
 `state.lastKnownHEAD`. If equal, no work. If different, run lazy
-reconciliation against the new HEAD and emit a one-line drift warning on
-stderr. Cost in the common case (nothing moved) is one file read.
+reconciliation against the new HEAD and update `state.lastKnownHEAD` in place.
+Cost in the common case (nothing moved) is one file read.
+
+Reconciliation is silent on benign fast-forward advances. The sidecar is
+auto-refreshed and opened files keep applying. A drift warning is written to
+stderr only when HEAD did something risky: rewound to an earlier commit,
+jumped sideways onto a divergent branch, or went unborn. Those are the
+states where pending edits could land on the wrong line of history, so
+they get a one-line `soda:` notice that tells the user what changed and
+to review with `sd opened` before submitting.
 
 ## Conventions
 
