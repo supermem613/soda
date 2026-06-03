@@ -27,7 +27,7 @@ yet implemented.
 | `sd opened [-a] [-c <cl>] [-p]` | ✅ | `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs. |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`. |
-| `sd diff [<path>]` | 🟡 | Opened-file diff. Diff variants `-du`, `-dn`, `-dc` not implemented. |
+| `sd diff [-c <cl>] [<path>]` | 🟡 | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. Diff variants `-du`, `-dn`, `-dc` not implemented. |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | CAS HEAD advance via `git update-ref`. |
 
 ### Changelists, workspace, history

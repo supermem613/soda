@@ -113,6 +113,7 @@ program
 program
   .command("diff [files...]")
   .description("Diff opened files against have-revision")
+  .option("-c <cl>", "filter by changelist")
   .action(registerDiff(globals));
 program
   .command("submit")
@@ -230,4 +231,3 @@ program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
   process.stderr.write((err instanceof Error ? err.message : String(err)) + "\n");
   process.exit(1);
 });
-

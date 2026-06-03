@@ -1,12 +1,11 @@
-import fs from "node:fs";
-import path from "node:path";
-import os from "node:os";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { fileNotOpened } from "../errors.js";
+import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { catBlob, git } from "../git/plumbing.js";
-import type { SdGlobalOpts } from "../domain/types.js";
+import { shaForCl } from "../sidecar/revmap.js";
+import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
+import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
@@ -16,21 +15,54 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * holding the have-rev blob.
  */
 export function registerDiff(globals: SdGlobalOpts) {
-  return async (files: string[]) => {
+  return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
       const pending = readPending(ctx.repoId, ctx.wtName);
       const rs = new ResultSet("diff");
 
-      const targets: { abs: string; depot: string; haveRev: string; action: string }[] = [];
+      const targets: { abs: string; depot: string; haveRev: string; action: string; change?: string; header?: string }[] = [];
 
-      if (files.length === 0) {
-        for (const ch of Object.values(pending.changelists)) {
-          for (const f of ch.files) {
+      if (cmdOpts.c) {
+        const submittedSha = shaForCl(ctx.repoId, cmdOpts.c);
+        if (submittedSha) {
+          const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
+          if (r.status !== 0) {
+            throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+          }
+          rs.addRecord(
+            [
+              { tag: "change", value: cmdOpts.c },
+              { tag: "commit", value: submittedSha },
+              { tag: "diff", value: r.stdout },
+            ],
+            `Change ${cmdOpts.c} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
+          );
+          return rs;
+        }
+        const ch = pending.changelists[cmdOpts.c];
+        if (!ch) {
+          throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+        }
+        for (const [index, f] of ch.files.entries()) {
+          targets.push({
+            abs: f.workspacePath,
+            depot: f.depotPath,
+            haveRev: f.haveRev,
+            action: f.action,
+            change: cmdOpts.c,
+            header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
+          });
+        }
+      } else if (files.length === 0) {
+        for (const [cl, ch] of orderedChangelists(pending.changelists)) {
+          for (const [index, f] of ch.files.entries()) {
             targets.push({
               abs: f.workspacePath,
               depot: f.depotPath,
               haveRev: f.haveRev,
               action: f.action,
+              change: cl,
+              header: index === 0 ? changeHeader(cl, ch) : undefined,
             });
           }
         }
@@ -50,47 +82,59 @@ export function registerDiff(globals: SdGlobalOpts) {
         }
       }
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-diff-"));
-      try {
-        for (const t of targets) {
-          const header = `==== ${t.depot}#have - ${t.abs} ====\n`;
-          let body = "";
-          if (t.action === "add") {
-            const workspaceExists = fs.existsSync(t.abs);
-            const cur = workspaceExists ? fs.readFileSync(t.abs, "utf8") : "";
-            body = cur.split(/\r?\n/).map((l) => `> ${l}`).join("\n");
-          } else if (t.action === "delete") {
-            if (t.haveRev && t.haveRev !== "0") {
-              const old = catBlob(t.haveRev, ctx.repoRoot).toString("utf8");
-              body = old.split(/\r?\n/).map((l) => `< ${l}`).join("\n");
-            }
-          } else {
-            // edit / branch / integrate
-            if (t.haveRev && t.haveRev !== "0") {
-              const oldPath = path.join(tmpDir, `have-${path.basename(t.abs)}`);
-              fs.writeFileSync(oldPath, catBlob(t.haveRev, ctx.repoRoot));
-              const r = git(
-                ["diff", "--no-index", "--no-color", "--", oldPath, t.abs],
-                { cwd: ctx.repoRoot },
-              );
-              body = r.stdout;
-            } else {
-              body = `(no have-revision; opened-for-edit without baseline)`;
-            }
-          }
-          rs.addRecord(
-            [
-              { tag: "depotFile", value: t.depot },
-              { tag: "action", value: t.action },
-              { tag: "diff", value: body },
-            ],
-            header + body,
-          );
-        }
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+      for (const rendered of renderClDiffTargets(
+        targets.map((t): ClDiffTarget => ({
+          depotPath: t.depot,
+          workspacePath: t.abs,
+          action: t.action,
+          change: t.change,
+          header: t.header,
+          baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
+          targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
+        })),
+        ctx.repoRoot,
+      )) {
+        rs.addRecord(
+          [
+            { tag: "depotFile", value: rendered.depotPath },
+            { tag: "action", value: rendered.action },
+            ...(rendered.change ? [{ tag: "change", value: rendered.change }] : []),
+            { tag: "diff", value: rendered.diff },
+          ],
+          rendered.display,
+        );
       }
       return rs;
     });
   };
+}
+
+function firstDescriptionLine(description: string): string {
+  for (const line of description.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return "";
+}
+
+function changeHeader(cl: string, changelist: PendingChangelist): string {
+  const desc = firstDescriptionLine(changelist.description);
+  const suffix = desc ? `: ${desc}` : "";
+  return `==== Change ${cl}${suffix} ====\n\n`;
+}
+
+function orderedChangelists(changelists: Record<string, PendingChangelist>): Array<[string, PendingChangelist]> {
+  return Object.entries(changelists)
+    .filter(([, changelist]) => changelist.files.length > 0)
+    .sort(([left], [right]) => {
+      if (left === DEFAULT_CL && right !== DEFAULT_CL) {
+        return 1;
+      }
+      if (right === DEFAULT_CL && left !== DEFAULT_CL) {
+        return -1;
+      }
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
 }

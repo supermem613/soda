@@ -20,7 +20,7 @@ Commands:
   opened [options]                List opened files
   revert [options] [files...]     Discard pending changes for file(s)
   reopen [options] <files...>     Move opened files between pending changelists
-  diff [files...]                 Diff opened files against have-revision
+  diff [options] [files...]       Diff opened files against have-revision
   submit [options]                Submit a pending changelist as a git commit
   sync [options] [files...]       Update workspace from depot (fast-forward
                                   only)
