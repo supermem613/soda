@@ -1,18 +1,21 @@
 {
   "name": "soda",
   "version": "0.1.0",
-  "description": "Source Depot (sd) command emulator on top of git repos",
+  "description": "Source Depot-style (sd) CLI for git repos",
   "type": "module",
   "bin": {
     "sd": "./dist/cli.js"
   },
   "scripts": {
-    "prebuild": "eslint src/ test/ && tsc --noEmit -p test/tsconfig.json",
+    "prebuild": "eslint src/ test/ scripts/ && tsc --noEmit -p test/tsconfig.json",
     "build": "tsc",
     "test": "node test/run.mjs test/**/*.test.ts",
     "test:unit": "node test/run.mjs test/unit/**/*.test.ts",
     "test:integration": "node test/run.mjs test/integration/**/*.test.ts",
-    "lint": "eslint src/ test/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "test:e2e": "node test/run.mjs test/e2e/**/*.test.ts",
+    "test:golden": "node test/run.mjs test/golden/**/*.test.ts",
+    "update-goldens": "tsx scripts/update-goldens.ts",
+    "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "prepublishOnly": "npm run build"
   },

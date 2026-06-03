@@ -47,4 +47,10 @@ describe("preprocessArgv", () => {
     const { remaining } = preprocessArgv(["opened", "-a"]);
     assert.deepEqual(remaining, ["opened", "-a"]);
   });
+
+  it("does NOT eat the token after -p (reclaimed for per-command use, e.g. `sd opened -p`)", () => {
+    const { globals, remaining } = preprocessArgv(["opened", "-p", "-c", "1234.1"]);
+    assert.equal(globals.port, undefined, "globals.port must not be set");
+    assert.deepEqual(remaining, ["opened", "-p", "-c", "1234.1"]);
+  });
 });

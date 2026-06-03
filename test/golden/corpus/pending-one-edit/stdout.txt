@@ -1,0 +1,1 @@
+Change default *pending* '<created by soda; use 'sd change' to add description>' (1 file(s))

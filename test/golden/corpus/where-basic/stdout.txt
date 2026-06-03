@@ -1,0 +1,1 @@
+//depot/src/foo.ts //main/src/foo.ts <CWD>/src/foo.ts

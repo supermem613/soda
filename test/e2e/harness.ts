@@ -1,0 +1,465 @@
+// E2E test harness for soda.
+//
+// Each `TestRepo` instance owns:
+//   1. A fresh tmp git repo (cwd for the sd binary).
+//   2. A fresh tmp HOME used as ~/.sd/ root for the spawned sd process so
+//      scenarios cannot bleed sidecar state into each other.
+//
+// `runSd(args)` spawns the built CLI under node. `runGit(args)` mutates the
+// underlying git repo directly. Use runGit to simulate external git activity
+// (VS Code, manual user, automation) and exercise D8 drift reconciliation.
+
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..", "..");
+const DIST_CLI = path.join(REPO_ROOT, "dist", "cli.js");
+
+export interface RunResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunOptions {
+  input?: string;
+  extraEnv?: Record<string, string>;
+}
+
+export interface TestRepoOptions {
+  branch?: string;
+  /** Optional initial files to commit. Each entry is [relpath, content, msg]. */
+  seed?: Array<[string, string, string]>;
+}
+
+/**
+ * Owns a temp git repo and a temp HOME for one e2e scenario. Destroy when
+ * the scenario is done to reclaim disk.
+ */
+export class TestRepo {
+  readonly cwd: string;
+  readonly home: string;
+
+  constructor(opts: TestRepoOptions = {}) {
+    const branch = opts.branch ?? "main";
+    const template = ensureTemplate(branch);
+    this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
+    this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-home-")));
+    // Copy the pre-initialized template git dir rather than re-running
+    // `git init` + 3x `git config` (~500ms saved per test on Windows).
+    fs.cpSync(template, this.cwd, { recursive: true });
+    if (opts.seed) {
+      for (const [rel, content, msg] of opts.seed) {
+        this.writeFile(rel, content);
+        this.runGit(["add", rel]);
+        this.runGit(["commit", "-qm", msg]);
+      }
+    }
+  }
+
+  private env(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    return {
+      ...process.env,
+      HOME: this.home,
+      USERPROFILE: this.home,
+      LOCALAPPDATA: path.join(this.home, "AppData", "Local"),
+      // Force git to ignore the developer's global config so per-user hooks,
+      // signing keys, or templateDir do not leak in.
+      GIT_CONFIG_GLOBAL: path.join(this.home, ".gitconfig-empty"),
+      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+      ...(extra ?? {}),
+    };
+  }
+
+  /** Run a git command in the test repo. */
+  runGit(args: string[], opts: RunOptions = {}): RunResult {
+    return spawnToResult("git", args, this.cwd, this.env(opts.extraEnv), opts.input);
+  }
+
+  /** Run the built sd binary in the test repo. */
+  runSd(args: string[], opts: RunOptions = {}): RunResult {
+    if (!fs.existsSync(DIST_CLI)) {
+      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+    }
+    return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+  }
+
+  writeFile(rel: string, content: string): void {
+    const full = path.join(this.cwd, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+
+  /** Binary writer for round-trip and NUL-byte tests. */
+  writeBytes(rel: string, bytes: Buffer): void {
+    const full = path.join(this.cwd, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, bytes);
+  }
+
+  readFile(rel: string): string {
+    return fs.readFileSync(path.join(this.cwd, rel), "utf8");
+  }
+
+  readBytes(rel: string): Buffer {
+    return fs.readFileSync(path.join(this.cwd, rel));
+  }
+
+  exists(rel: string): boolean {
+    return fs.existsSync(path.join(this.cwd, rel));
+  }
+
+  /** Helper: stage + commit a file via git directly (simulates external git). */
+  externalCommit(rel: string, content: string, msg: string): string {
+    this.writeFile(rel, content);
+    this.runGit(["add", rel]);
+    this.runGit(["commit", "-qm", msg]);
+    return this.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  }
+
+  /** Set a key in the test repo's local git config. */
+  setGitConfig(key: string, value: string): void {
+    this.runGit(["config", "--local", key, value]);
+  }
+
+  /** Append a line to .gitignore, creating it if absent. */
+  appendGitignore(line: string): void {
+    const full = path.join(this.cwd, ".gitignore");
+    const cur = fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "";
+    fs.writeFileSync(full, cur + (cur.endsWith("\n") || cur === "" ? "" : "\n") + line + "\n");
+  }
+
+  /**
+   * Create a symbolic link inside the test repo. Throws if the platform
+   * doesn't allow it (Windows requires admin/developer mode for non-junctions).
+   * Tests that need this should gate on `canSymlink(this)`.
+   */
+  mkSymlink(linkRel: string, targetRel: string): void {
+    const linkAbs = path.join(this.cwd, linkRel);
+    fs.mkdirSync(path.dirname(linkAbs), { recursive: true });
+    fs.symlinkSync(targetRel, linkAbs);
+  }
+
+  /**
+   * Create a fresh numbered pending changelist via the canonical SD form-
+   * on-stdin pathway (`sd change -i`). Returns the assigned CL identifier
+   * (e.g. "a361.1"). Replaces the old `sd change -d "<desc>"` shortcut now
+   * that `-d` means "delete CL" (canonical SD semantics).
+   */
+  newCl(desc = "test"): string {
+    const form = `Change: new\nDescription:\n\t${desc}\n`;
+    const out = this.runSd(["change", "-i"], { input: form });
+    if (out.status !== 0) {
+      throw new Error(`sd change -i failed: ${out.stderr || out.stdout}`);
+    }
+    const m = out.stdout.match(/Change\s+(\S+)\s+(?:created|updated)/);
+    if (!m) {
+      throw new Error(`could not parse CL from: ${out.stdout}`);
+    }
+    return m[1];
+  }
+
+  /** Absolute path inside the test repo. */
+  abs(rel: string): string {
+    return path.join(this.cwd, rel);
+  }
+
+  /**
+   * Return the on-disk path to soda's sidecar dir for THIS repo. Assumes the
+   * spawned sd binary has run at least once so the layout exists. The test
+   * HOME contains exactly one ~/.sd/repos/<id>/ entry for the duration of
+   * each test, so we return that uniquely.
+   */
+  sidecarRepoDir(): string {
+    const reposRoot = path.join(this.home, ".sd", "repos");
+    if (!fs.existsSync(reposRoot)) {
+      throw new Error("sidecar layout not yet created; run an sd command first");
+    }
+    const entries = fs.readdirSync(reposRoot);
+    if (entries.length === 0) {
+      throw new Error(`no sidecar repo dir under ${reposRoot}`);
+    }
+    if (entries.length > 1) {
+      throw new Error(`expected exactly one sidecar repo dir, found ${entries.length}`);
+    }
+    return path.join(reposRoot, entries[0]);
+  }
+
+  /** Path of the worktree subdir; assumes the default single-worktree. */
+  sidecarWorktreeDir(): string {
+    const wts = path.join(this.sidecarRepoDir(), "worktrees");
+    const entries = fs.readdirSync(wts);
+    if (entries.length !== 1) {
+      throw new Error(`expected exactly one sidecar worktree dir, found ${entries.length}`);
+    }
+    return path.join(wts, entries[0]);
+  }
+
+  sidecarPendingPath(): string {
+    return path.join(this.sidecarWorktreeDir(), "pending.json");
+  }
+
+  sidecarStatePath(): string {
+    return path.join(this.sidecarWorktreeDir(), "state.json");
+  }
+
+  /**
+   * Read pending.json directly (bypasses locks). For inspection only.
+   */
+  readPending(): { version: 1; changelists: Record<string, { description: string; files: Array<{ workspacePath: string; depotPath: string; action: string; type: string; haveRev: string; openedAt: string }>; createdAt: string; updatedAt: string }> } {
+    return JSON.parse(fs.readFileSync(this.sidecarPendingPath(), "utf8"));
+  }
+
+  /**
+   * Overwrite pending.json directly. For sidecar-corruption + bookkeeping tests.
+   * Bypasses sd's locks — only call when no sd process is running.
+   */
+  writePendingRaw(content: string): void {
+    fs.writeFileSync(this.sidecarPendingPath(), content);
+  }
+
+  /** Overwrite state.json directly. */
+  writeStateRaw(content: string): void {
+    fs.writeFileSync(this.sidecarStatePath(), content);
+  }
+
+  /**
+   * Spawn the built CLI without blocking. Returns a promise of RunResult.
+   * Use for concurrency tests where multiple sd invocations must race.
+   */
+  runSdAsync(args: string[], opts: RunOptions = {}): Promise<RunResult> {
+    if (!fs.existsSync(DIST_CLI)) {
+      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+    }
+    return spawnAsync("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+  }
+
+  destroy(): void {
+    rmrf(this.cwd);
+    rmrf(this.home);
+  }
+}
+
+function spawnToResult(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  input?: string,
+): RunResult {
+  const r: SpawnSyncReturns<string> = spawnSync(cmd, args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    input,
+  });
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? "",
+    stderr: r.stderr ?? "",
+  };
+}
+
+/**
+ * Lazily build a template git dir per branch name. The template is initialized
+ * with `git init`, three git configs, and nothing else. Per-test TestRepo
+ * instances are copied via `fs.cpSync(template, cwd, {recursive: true})` instead
+ * of re-running git, saving ~500ms per test on Windows.
+ *
+ * The template dir is cleaned up at process exit.
+ */
+const templateCache = new Map<string, string>();
+let templateCleanupRegistered = false;
+
+function ensureTemplate(branch: string): string {
+  const cached = templateCache.get(branch);
+  if (cached) {
+    return cached;
+  }
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `soda-tpl-${branch}-`)));
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: path.join(dir, ".gitconfig-empty"),
+    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+  };
+  const init = spawnSync("git", ["init", "-q", "-b", branch], { cwd: dir, env });
+  if (init.status !== 0) {
+    throw new Error(`template git init failed: ${init.stderr?.toString()}`);
+  }
+  // Write all three config values in a single git invocation. -f rewrites the
+  // file directly so we skip per-call .git/config locks.
+  const cfgPath = path.join(dir, ".git", "config");
+  fs.appendFileSync(
+    cfgPath,
+    "[user]\n\temail = t@t\n\tname = tester\n[commit]\n\tgpgsign = false\n",
+  );
+  templateCache.set(branch, dir);
+  if (!templateCleanupRegistered) {
+    templateCleanupRegistered = true;
+    process.once("exit", () => {
+      for (const d of templateCache.values()) {
+        try {
+          fs.rmSync(d, { recursive: true, force: true });
+        } catch {
+          // best-effort
+        }
+      }
+    });
+  }
+  return dir;
+}
+
+function spawnAsync(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  input?: string,
+): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd, env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d: string) => {
+      stderr += d;
+    });
+    child.on("close", (code) => {
+      resolve({ status: code ?? -1, stdout, stderr });
+    });
+    if (input != null) {
+      child.stdin.write(input);
+    }
+    child.stdin.end();
+  });
+}
+
+/**
+ * Returns true when the current platform allows creating symlinks without
+ * elevated privileges. Used to gate symlink-rejection tests on Windows where
+ * `fs.symlinkSync` may fail with EPERM in non-developer-mode shells.
+ */
+export function canSymlink(repo: TestRepo): boolean {
+  const probe = path.join(repo.cwd, `.soda-symlink-probe-${process.pid}`);
+  const target = path.join(repo.cwd, "soda-symlink-probe-target");
+  try {
+    fs.writeFileSync(target, "x");
+    fs.symlinkSync(target, probe);
+    fs.unlinkSync(probe);
+    fs.unlinkSync(target);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(target);
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+}
+
+function rmrf(p: string): void {
+  try {
+    fs.rmSync(p, { recursive: true, force: true });
+  } catch {
+    // best effort
+  }
+}
+
+/**
+ * Convenience: build a repo, run a scenario function, always destroy.
+ */
+export function withRepo<T>(opts: TestRepoOptions, fn: (r: TestRepo) => T): T {
+  const r = new TestRepo(opts);
+  try {
+    return fn(r);
+  } finally {
+    r.destroy();
+  }
+}
+
+/**
+ * Did the spawned sd build succeed? Use to short-circuit a whole suite when
+ * the build artifact is missing instead of throwing in every scenario.
+ */
+export function distAvailable(): boolean {
+  return fs.existsSync(DIST_CLI);
+}
+
+/**
+ * Normalizer for golden snapshot comparisons. Replaces sources of
+ * environmental variation with stable placeholders so a captured stdout can
+ * be diffed across machines.
+ */
+export interface NormalizeContext {
+  cwd: string;
+  home?: string;
+  user?: string;
+  host?: string;
+}
+
+export function normalize(s: string, ctx: NormalizeContext): string {
+  let out = s;
+  // Replace HOME and CWD in raw, forward-slash, and JSON-escaped backslash
+  // forms so JSON-encoded paths in info --json also get caught.
+  for (const [needle, token] of [
+    ...(ctx.home ? [[ctx.home, "<HOME>"] as const] : []),
+    [ctx.cwd, "<CWD>"] as const,
+  ]) {
+    out = replaceAll(out, needle, token);
+    out = replaceAll(out, needle.replace(/\\/g, "/"), token);
+    out = replaceAll(out, needle.replace(/\\/g, "\\\\"), token);
+  }
+  out = out.replace(/<CWD>([\\/][^\s"']*)/g, (_m, rest: string) => "<CWD>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
+  out = out.replace(/<HOME>([\\/][^\s"']*)/g, (_m, rest: string) => "<HOME>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
+  // Per-user / per-host fields in sd info output, both text and JSON forms.
+  const user = ctx.user ?? os.userInfo().username;
+  const host = ctx.host ?? os.hostname();
+  if (user) {
+    out = replaceAll(out, `"userName":"${user}"`, '"userName":"<USER>"');
+    out = out.replace(/^(User name:)\s+.+$/m, "$1 <USER>");
+  }
+  if (host) {
+    out = replaceAll(out, `"clientHost":"${host}"`, '"clientHost":"<HOST>"');
+    out = out.replace(/^(Client host:)\s+.+$/m, "$1 <HOST>");
+  }
+  out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
+  out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');
+  // CL prefixes derived from first-commit sha; normalize <hex>.<seq> after
+  // Change/change keywords.
+  out = out.replace(/\b([Cc]hange\s+)[0-9a-f]{4,12}(\.\d+)/g, "$1<CL>$2");
+  // Generic SHA placeholders.
+  out = out.replace(/\b[0-9a-f]{40}\b/g, "<SHA40>");
+  out = out.replace(/\b[0-9a-f]{12}\b/g, "<SHA12>");
+  out = out.replace(/\b[0-9a-f]{7,11}\b/g, "<SHA>");
+  // ISO 8601 and SD-style timestamps.
+  out = out.replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g, "<TS>");
+  out = out.replace(/\b\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\b/g, "<TS>");
+  // JS Date.toString() form.
+  out = out.replace(
+    /(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) \w{3} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-]\d{4}(?: \([^)]+\))?/g,
+    "<TS>",
+  );
+  // git log default date form.
+  out = out.replace(
+    /(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) \w{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4} [+-]\d{4}/g,
+    "<TS>",
+  );
+  out = out.replace(/\r\n/g, "\n");
+  return out;
+}
+
+function replaceAll(s: string, from: string, to: string): string {
+  if (from === "") {
+    return s;
+  }
+  return s.split(from).join(to);
+}

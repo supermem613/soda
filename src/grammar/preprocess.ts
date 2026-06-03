@@ -13,7 +13,6 @@ import type { OutputFormat, SdGlobalOpts } from "../domain/types.js";
  *   --json      our own JSON output flag (consistent with doctor/schema)
  *   -c <name>   client (workspace) name [global form only]
  *   -u <user>   user override
- *   -p <port>   server port
  *   -P <pass>   password
  *   -d <dir>    working directory override
  *   -i <ini>    sd.ini path
@@ -22,6 +21,12 @@ import type { OutputFormat, SdGlobalOpts } from "../domain/types.js";
  *
  * Command-local `-c <cl>` (changelist number) on commands like opened/revert/
  * submit is NOT stripped here — those are parsed per-command.
+ *
+ * `-p` is NOT preprocessed: soda doesn't connect to a server, so the SD-
+ * canonical `-p <port>` global has no behavior anyway. Reclaiming the
+ * short lets commands use `-p` for their own meaning (e.g. `sd opened -p`
+ * for pretty). The old preprocessor variant silently consumed the next
+ * token, which broke `sd opened -p -c <cl>` style invocations.
  */
 
 export interface ParseResult {
@@ -29,10 +34,12 @@ export interface ParseResult {
   remaining: string[];
 }
 
-const VALUE_FLAGS = new Set(["-u", "-p", "-P", "-M"]);
+const VALUE_FLAGS = new Set(["-u", "-P", "-M"]);
 // Removed: -d (working dir), -i (ini file). These collide with per-command
 // flag usage (-d <description> on change/submit, -i on change for stdin).
-// soda-on-git doesn't connect to a server, so these globals were ceremony.
+// soda doesn't connect to a server, so these globals were ceremony.
+// Removed: -p (port). Same rationale, and the short is now used by commands
+// (e.g. `sd opened -p` → pretty).
 
 export function preprocessArgv(argv: string[]): ParseResult {
   const globals: SdGlobalOpts = { outputFormat: "text" };
@@ -73,9 +80,6 @@ export function preprocessArgv(argv: string[]): ParseResult {
       switch (a) {
         case "-u":
           globals.user = v;
-          break;
-        case "-p":
-          globals.port = v;
           break;
         case "-P":
           globals.password = v;

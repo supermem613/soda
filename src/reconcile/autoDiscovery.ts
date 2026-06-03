@@ -1,0 +1,304 @@
+import fs from "node:fs";
+import path from "node:path";
+import { git, lookupBlobsAtBatch } from "../git/plumbing.js";
+import { readHeadDirect } from "../git/head.js";
+import { mutatePendingIfChanged, normalizePath } from "../sidecar/pending.js";
+import { workspaceToDepot } from "../domain/depotPath.js";
+import { detectFileType } from "../commands/edit.js";
+import { DEFAULT_CL } from "../domain/types.js";
+import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
+
+const LARGE_BATCH_THRESHOLD = 100;
+
+interface DiscoveredEntry {
+  rel: string;
+  abs: string;
+  depot: string;
+  action: OpenAction;
+}
+
+/**
+ * Auto-discovery is THE source of "what's opened in default CL". Every
+ * runCommand path calls this through buildContext so `sd opened`, `sd
+ * status`, `sd submit`, etc. all see a sidecar that mirrors git working
+ * tree state without requiring explicit `sd edit/add/delete` calls.
+ *
+ * Invariants:
+ *  - Auto-entries live ONLY in the default changelist.
+ *  - Explicit entries (auto !== true) are NEVER touched here. User intent
+ *    in numbered CLs, or explicit default-CL edits the user made, are
+ *    preserved across reconciles.
+ *  - Idempotent. A second run with no workspace changes is a no-op and
+ *    skips the pending.json write.
+ *  - Best-effort. If git status fails we return silently rather than
+ *    blocking every command.
+ *
+ * Classification:
+ *  - List of "interesting" paths comes from `git status --porcelain=v1
+ *    -z --no-renames --untracked-files=all --ignore-submodules=all`.
+ *  - For each path we use file-existence + HEAD-presence to derive action:
+ *      not-in-HEAD + in-worktree  → add
+ *      in-HEAD     + not-in-worktree → delete
+ *      in-HEAD     + in-worktree   → edit
+ *  - Unmerged (U/* or AA/DD), type-change (T), and ignored (!!) entries
+ *    are skipped with a stderr warning. Directories (untracked dir
+ *    reported as `dir/`) and other non-regular-files are skipped silently.
+ */
+export async function autoDiscoverPending(
+  repoId: string,
+  wtName: string,
+  repoRoot: string,
+): Promise<void> {
+  const status = git(
+    [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--no-renames",
+      "--untracked-files=all",
+      "--ignore-submodules=all",
+    ],
+    { cwd: repoRoot },
+  );
+  if (status.status !== 0) {
+    return;
+  }
+
+  const head = readHeadDirect(repoRoot);
+  const warnings: string[] = [];
+  const raw = parseStatus(status.stdout, warnings);
+
+  // Batch every HEAD-presence + haveRev lookup into one `git cat-file
+  // --batch-check`. The previous per-file `ls-tree` loop dominated wall time
+  // on dirty workspaces (one spawn × ~70ms × N paths). Filter to file paths
+  // only — directories (path ends with `/`) and paths that workspaceToDepot
+  // rejects don't belong in the lookup set.
+  const lookupPaths: string[] = [];
+  for (const r of raw) {
+    const rel = r.pathRel.split("\\").join("/");
+    if (rel.endsWith("/")) {
+      continue;
+    }
+    lookupPaths.push(rel);
+  }
+  const headBlobs = head.sha
+    ? lookupBlobsAtBatch(head.sha, lookupPaths, repoRoot)
+    : new Map<string, string | null>();
+
+  const discovered = classify(raw, repoRoot, headBlobs, warnings);
+
+  // Collapse case-insensitive path collisions on the discovered set. If two
+  // raw paths normalize to the same key, neither is auto-managed; the user
+  // resolves via explicit commands.
+  const byKey = new Map<string, DiscoveredEntry>();
+  const collisions = new Set<string>();
+  for (const d of discovered) {
+    const key = normalizePath(d.abs);
+    if (byKey.has(key)) {
+      const prev = byKey.get(key)!;
+      if (prev.rel !== d.rel || prev.action !== d.action) {
+        collisions.add(key);
+      }
+      continue;
+    }
+    byKey.set(key, d);
+  }
+  for (const key of collisions) {
+    byKey.delete(key);
+    warnings.push(`soda: path case collision at ${key}; skipping auto-discovery for this path.`);
+  }
+
+  let addedCount = 0;
+  await mutatePendingIfChanged(repoId, wtName, (state) => {
+    const explicit = new Set<string>();
+    for (const [cl, ch] of Object.entries(state.changelists)) {
+      for (const f of ch.files) {
+        const key = normalizePath(f.workspacePath);
+        if (cl === DEFAULT_CL && f.auto) {
+          continue;
+        }
+        explicit.add(key);
+      }
+    }
+
+    let changed = false;
+
+    const defaultCh = state.changelists[DEFAULT_CL];
+    if (defaultCh) {
+      const before = defaultCh.files.length;
+      defaultCh.files = defaultCh.files.filter((f) => {
+        if (!f.auto) {
+          return true;
+        }
+        const key = normalizePath(f.workspacePath);
+        const want = byKey.get(key);
+        if (!want) {
+          return false;
+        }
+        if (want.action !== f.action) {
+          return false;
+        }
+        return true;
+      });
+      if (defaultCh.files.length !== before) {
+        changed = true;
+      }
+    }
+
+    const haveAuto = new Set<string>(
+      (state.changelists[DEFAULT_CL]?.files ?? [])
+        .filter((f) => f.auto)
+        .map((f) => normalizePath(f.workspacePath)),
+    );
+
+    for (const [key, d] of byKey) {
+      if (explicit.has(key)) {
+        continue;
+      }
+      if (haveAuto.has(key)) {
+        continue;
+      }
+      ensureDefault(state);
+      const haveRev = headBlobs.get(d.rel) ?? "0";
+      const type = d.action === "delete" ? "text" : safeDetectType(d.abs);
+      const entry: OpenedFile = {
+        workspacePath: d.abs,
+        depotPath: d.depot,
+        action: d.action,
+        type,
+        haveRev,
+        openedAt: new Date().toISOString(),
+        auto: true,
+      };
+      state.changelists[DEFAULT_CL].files.push(entry);
+      state.changelists[DEFAULT_CL].updatedAt = new Date().toISOString();
+      addedCount += 1;
+      changed = true;
+    }
+
+    return changed;
+  });
+
+  for (const w of warnings) {
+    process.stderr.write(`${w}\n`);
+  }
+  if (addedCount >= LARGE_BATCH_THRESHOLD) {
+    process.stderr.write(
+      `soda: auto-discovered ${addedCount} files into default changelist. ` +
+        `Check .gitignore if this is unexpected.\n`,
+    );
+  }
+}
+
+function ensureDefault(state: PendingState): void {
+  if (!state.changelists[DEFAULT_CL]) {
+    const now = new Date().toISOString();
+    state.changelists[DEFAULT_CL] = {
+      description: "",
+      files: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+}
+
+interface RawStatus {
+  xy: string;
+  pathRel: string;
+}
+
+function parseStatus(raw: string, warnings: string[]): RawStatus[] {
+  const out: RawStatus[] = [];
+  let i = 0;
+  while (i < raw.length) {
+    if (i + 3 > raw.length) {
+      break;
+    }
+    const xy = raw.substring(i, i + 2);
+    // raw[i+2] is a space delimiter
+    i += 3;
+    const nul = raw.indexOf("\0", i);
+    if (nul < 0) {
+      break;
+    }
+    const pathRel = raw.substring(i, nul);
+    i = nul + 1;
+
+    const x = xy[0];
+    const y = xy[1];
+
+    if (x === "!" && y === "!") {
+      continue;
+    }
+    if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) {
+      warnings.push(`soda: skipping unmerged path ${pathRel}; resolve the conflict first.`);
+      continue;
+    }
+    if (x === "T" || y === "T") {
+      warnings.push(`soda: skipping type-change at ${pathRel}; not yet supported.`);
+      continue;
+    }
+    out.push({ xy, pathRel });
+  }
+  return out;
+}
+
+function classify(
+  raw: RawStatus[],
+  repoRoot: string,
+  headBlobs: Map<string, string | null>,
+  warnings: string[],
+): DiscoveredEntry[] {
+  const out: DiscoveredEntry[] = [];
+  for (const r of raw) {
+    const rel = r.pathRel.split("\\").join("/");
+    // Untracked directories show as "dir/"; skip them. Individual files
+    // already appear because we pass --untracked-files=all.
+    if (rel.endsWith("/")) {
+      continue;
+    }
+    const abs = path.resolve(repoRoot, rel);
+
+    let depot: string;
+    try {
+      depot = workspaceToDepot(abs, repoRoot);
+    } catch {
+      continue;
+    }
+
+    const inHead = (headBlobs.get(rel) ?? null) !== null;
+    const inWorktree = isRegularFile(abs);
+
+    let action: OpenAction;
+    if (!inHead && inWorktree) {
+      action = "add";
+    } else if (inHead && !inWorktree) {
+      action = "delete";
+    } else if (inHead && inWorktree) {
+      action = "edit";
+    } else {
+      warnings.push(`soda: ${rel} reported by git status but neither in HEAD nor workspace; skipping.`);
+      continue;
+    }
+
+    out.push({ rel, abs, depot, action });
+  }
+  return out;
+}
+
+function isRegularFile(abs: string): boolean {
+  try {
+    const st = fs.lstatSync(abs);
+    return st.isFile() || st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function safeDetectType(abs: string): string {
+  try {
+    return detectFileType(abs);
+  } catch {
+    return "text";
+  }
+}

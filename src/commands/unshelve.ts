@@ -4,6 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending } from "../sidecar/pending.js";
 import { readShelfMeta, shelfFileContent } from "../sidecar/shelves.js";
+import { catBlob, lookupBlobAt } from "../git/plumbing.js";
+import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -12,8 +14,13 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * sd unshelve -s <source-cl> [-c <target-cl>] — restore shelved files.
  *
  * Copies blob content back into the workspace and adds entries to the
- * target pending CL. If a target file already exists with different
- * content, refuses with an error. (No silent overwrite.)
+ * target pending CL.
+ *
+ * Safety guard: refuses to overwrite a workspace file only when it carries
+ * real WIP (workspace differs from have-rev AND from shelf). A pristine
+ * workspace file at have-rev is safe to overwrite even when its content
+ * happens to differ from the shelved version. This avoids spurious refusals
+ * for the common case of unshelving onto a clean workspace.
  */
 export function registerUnshelve(globals: SdGlobalOpts) {
   return async (cmdOpts: { s?: string; c?: string }) => {
@@ -27,6 +34,7 @@ export function registerUnshelve(globals: SdGlobalOpts) {
       if (!meta) {
         throw new SodaError({ sdMessage: `soda: no shelf for change ${src}.` });
       }
+      const head = readHeadDirect(ctx.repoRoot);
 
       const rs = new ResultSet("unshelve");
 
@@ -39,10 +47,19 @@ export function registerUnshelve(globals: SdGlobalOpts) {
             const current = fs.readFileSync(abs);
             const shelved = shelfFileContent(ctx.repoId, src, f.depotPath);
             if (shelved && !current.equals(shelved)) {
-              throw new SodaError({
-                sdMessage: `soda: workspace file ${f.depotPath} differs from shelf; refusing to overwrite.`,
-                hint: "Move the local file aside or revert it, then re-run unshelve.",
-              });
+              // Workspace differs from shelf. Only refuse when the
+              // workspace also differs from have-rev, i.e., there's real
+              // WIP that would be lost.
+              const rel = path.relative(ctx.repoRoot, abs).split("\\").join("/");
+              const haveBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
+              const haveContent = haveBlob ? catBlob(haveBlob, ctx.repoRoot) : null;
+              const isPristine = haveContent !== null && current.equals(haveContent);
+              if (!isPristine) {
+                throw new SodaError({
+                  sdMessage: `soda: workspace file ${f.depotPath} differs from shelf and has local edits; refusing to overwrite.`,
+                  hint: "Move the local file aside or revert it, then re-run unshelve.",
+                });
+              }
             }
           }
           if (f.action !== "delete") {

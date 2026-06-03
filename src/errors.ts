@@ -39,11 +39,3 @@ export function unknownChangelist(cl: string): SodaError {
     sdMessage: `Change ${cl} unknown.`,
   });
 }
-
-export function commandNotImplemented(cmd: string, suggestion?: string): SodaError {
-  return new SodaError({
-    sdMessage: `soda: ${cmd} not implemented in this release.`,
-    hint: suggestion,
-    exitCode: 1,
-  });
-}

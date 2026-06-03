@@ -1,0 +1,48 @@
+Usage: sd [options] [command]
+
+Source Depot-style (sd) CLI for git repos
+
+Options:
+  -V, --version                   output the version number
+  -h, --help                      display help for command
+
+Commands:
+  doctor [options]                Health check: verify environment and
+                                  configuration
+  schema [options] [path...]      Emit the machine-readable command catalog
+  update [options]                Self-update: git pull, npm install, and
+                                  rebuild sd
+  info                            Display client/server/user info
+  where [files...]                Show depot/client/local path mappings
+  edit [options] <files...>       Open file(s) for edit in a pending changelist
+  add [options] <files...>        Open file(s) for add
+  delete [options] <files...>     Open file(s) for delete
+  opened [options]                List opened files
+  revert [options] [files...]     Discard pending changes for file(s)
+  reopen [options] <files...>     Move opened files between pending changelists
+  diff [files...]                 Diff opened files against have-revision
+  submit [options]                Submit a pending changelist as a git commit
+  sync [options] [files...]       Update workspace from depot (fast-forward
+                                  only)
+  change [options] [cl]           Create, edit, or delete a pending changelist
+  fstat [options] <files...>      Tagged file metadata
+  files <pattern...>              List files in the depot matching pattern(s)
+  have [pattern...]               List files synced to workspace
+                                  (have-revisions)
+  print [options] <files...>      Print contents of file(s) at a given revision
+                                  (#have by default)
+  describe [options] <cls...>     Describe one or more changelists (submitted =
+                                  commit)
+  changes [options] [pattern...]  List submitted or pending changelists matching
+                                  pattern(s)
+  pending                         List pending changelists in this workspace
+  filelog [options] <files...>    Show revision history for file(s)
+  shelve [options]                Shelve files in a pending changelist
+                                  (P4-style)
+  unshelve [options]              Restore shelved changes into a pending
+                                  changelist
+  help [topic]                    Show help for a command or topic
+  label [options] <name>          Create, annotate, or delete a label (git tag)
+  labels [pattern]                List labels (git tags) matching optional
+                                  substring pattern
+

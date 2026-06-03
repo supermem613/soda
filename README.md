@@ -1,26 +1,34 @@
 # soda
 
-> Microsoft Source Depot (`sd`) command emulator on top of any local **git** repo.
+> A `sd`-style CLI emulator for git, **inspired by** the classic Source Depot
+> command surface used at Microsoft in the 2000s.
 
-`soda` is an internal Microsoft tool. It ships a binary called **`sd`** whose
-command surface, flags, exit codes, and stdout/stderr formats are intended to
-match the original Source Depot client as closely as possible. Under the hood
-it translates every command into git plumbing against the repo in the current
+`soda` ships a binary called **`sd`** whose command surface, flags, exit
+codes, and stdout/stderr formats are intended to feel like the Source Depot
+client that many of us spent a decade typing into. Under the hood it
+translates every command into git plumbing against the repo in the current
 working directory. State that has no git equivalent (named pending
 changelists, shelves, the SD-style change number map, etc.) lives in a
 sidecar under `~/.sd/`, so the git repo itself is never modified by sd in
 ways git cannot account for.
 
-The point: any tool, script, or muscle memory that drives `sd` keeps working,
-even though the working tree is a normal git repo you can also drive with
-`git` (or VS Code, or any other git client).
+`soda` is an independent project. It is **not** derived from, built on, or
+distributing any Microsoft-owned source. It is a clean-room re-creation of
+the documented public command shape ("`sd edit`, `sd opened`, `sd submit`,
+`sd revert`, …") on top of git, written from scratch in TypeScript and
+released under MIT.
+
+The point: any tool, script, or muscle memory that drove an `sd`-style CLI
+keeps working, even though the working tree is a normal git repo you can
+also drive with `git` (or VS Code, or any other git client).
 
 ## Why
 
-Tooling, scripts, and engineers across Microsoft still speak Source Depot.
-Where the underlying repos have moved to git, the `sd` muscle memory and the
-tooling on top of `sd` has not. `soda` lets you keep using those tools and
-that muscle memory without forking either world.
+The Source Depot command surface — short verbs, numbered changelists,
+opened-files model, shelve/unshelve — is a remarkably well-shaped CLI, and a
+lot of useful wrapper tooling was written against it. `soda` lets those
+habits and that tooling style live on top of git, without forking either
+world. If you remember `sd opened` and miss it, this is for you.
 
 ## Quick start
 
@@ -67,7 +75,6 @@ v1:
 | --- | --- |
 | `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. |
 | `sd change [-d <desc>] [-o] [-i]` | Create or print a pending changelist. |
-| `sd status` | Workspace-wide status (opened + untracked + local). |
 | `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
 | `sd files <pattern>` | Lists depot files matching SD-style glob (`...`, `*`, `?`). |
 | `sd have [<path>]` | Reports the synced revision for files. |
@@ -79,7 +86,6 @@ v1:
 | `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
 | `sd help [<command>]` | Help text. |
-| `sd integrate`, `sd resolve` | Stubs — explicit refusal in v1 (see v2 roadmap). |
 
 Run `sd schema` for a machine-readable catalog of every command, flag, and
 output shape.
@@ -174,4 +180,4 @@ test/
 
 ## License
 
-MIT (internal Microsoft use only).
+MIT

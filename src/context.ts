@@ -3,6 +3,7 @@ import { worktreeName, readHeadDirect } from "./git/head.js";
 import { firstCommit, originUrl } from "./git/plumbing.js";
 import { ensureRepoBootstrapped } from "./sidecar/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
+import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 
 /**
@@ -47,6 +48,12 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   });
 
   const reconcileReport = await reconcile(repoId, wtName, repoRoot);
+
+  // Auto-discovery: walk git status and mirror working-tree changes into
+  // the sidecar's default changelist. This is the ONLY mode — there is no
+  // opt-out flag. Explicit user-promised entries (auto !== true, or in any
+  // numbered CL) are preserved across reconciles.
+  await autoDiscoverPending(repoId, wtName, repoRoot);
 
   // Touch readHeadDirect once early so any malformed HEAD blows up here with
   // a clean error rather than mid-command.

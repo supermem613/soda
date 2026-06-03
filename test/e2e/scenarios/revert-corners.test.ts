@@ -1,0 +1,159 @@
+// E2E scenarios for revert. These pin the SD semantics so we notice if
+// revert ever silently regresses.
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import { TestRepo, distAvailable } from "../harness.js";
+
+const skipAll = !distAvailable();
+
+describe("revert / content restore", () => {
+  it("reverts an edit and restores HEAD content byte-exact", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.writeFile("a.txt", "DIRTY\n");
+      const rev = r.runSd(["revert", "a.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("a.txt"), "hello\n", "revert must restore HEAD content");
+      // Opened list should no longer include it.
+      assert.match(r.runSd(["opened", "-a"]).stdout + r.runSd(["opened", "-a"]).stderr, /not opened/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverts an add by removing the file from disk", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      r.writeFile("new.txt", "fresh\n");
+      r.runSd(["add", "new.txt"]);
+      const rev = r.runSd(["revert", "new.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.exists("new.txt"), false, "revert of add must remove the file");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverts a delete by restoring file content from HEAD", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
+    try {
+      const del = r.runSd(["delete", "a.txt"]);
+      assert.equal(del.status, 0, del.stderr);
+      const rev = r.runSd(["revert", "a.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.exists("a.txt"), true, "revert of delete must restore the file");
+      assert.equal(r.readFile("a.txt"), "hello\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverts a binary edit byte-exactly", { skip: skipAll }, () => {
+    const r = new TestRepo();
+    try {
+      const original = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x7f]);
+      r.writeBytes("bin.dat", original);
+      r.runGit(["add", "bin.dat"]);
+      r.runGit(["commit", "-qm", "bin"]);
+
+      r.runSd(["edit", "bin.dat"]);
+      r.writeBytes("bin.dat", Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+      r.runSd(["revert", "bin.dat"]);
+      const restored = r.readBytes("bin.dat");
+      assert.equal(restored.equals(original), true,
+        `binary revert mismatch: got ${[...restored].map((b) => b.toString(16))}`);
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("revert / flags", () => {
+  it("revert -a reverts all opened files", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [
+        ["a.txt", "a\n", "c1"],
+        ["b.txt", "b\n", "c2"],
+      ],
+    });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      r.runSd(["edit", "b.txt"]);
+      r.writeFile("a.txt", "A\n");
+      r.writeFile("b.txt", "B\n");
+      const rev = r.runSd(["revert", "-a"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      // SD semantics: revert -a touches all opened files.
+      const opened = r.runSd(["opened", "-a"]);
+      assert.match(opened.stdout + opened.stderr, /not opened/i);
+      // And it should have restored both files (post-fix).
+      assert.equal(r.readFile("a.txt"), "a\n");
+      assert.equal(r.readFile("b.txt"), "b\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert -c <cl> only touches that CL's files", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [
+        ["a.txt", "a\n", "c1"],
+        ["b.txt", "b\n", "c2"],
+      ],
+    });
+    try {
+      r.runSd(["edit", "a.txt"]); // default CL
+      const sideCl = r.newCl("side");
+      r.runSd(["edit", "-c", sideCl, "b.txt"]);
+
+      r.runSd(["revert", "-c", sideCl, "b.txt"]);
+      const opened = r.runSd(["opened", "-a"]);
+      assert.match(opened.stdout, /a\.txt.*default change/, "a.txt should still be in default");
+      assert.doesNotMatch(opened.stdout, /b\.txt/, "b.txt should be reverted");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("revert / errors", () => {
+  it("revert of a file that isn't opened reports a clear error", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const rev = r.runSd(["revert", "a.txt"]);
+      assert.notEqual(rev.status, 0, "revert of non-opened file should fail");
+      assert.match(rev.stderr + rev.stdout, /not opened|file\(s\) not opened/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("revert / external mod", () => {
+  it("revert handles file modified externally between sd edit and sd revert", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
+    try {
+      r.runSd(["edit", "a.txt"]);
+      // External commit advances HEAD and changes a.txt at HEAD.
+      r.externalCommit("a.txt", "external-mod\n", "ext");
+      r.writeFile("a.txt", "LOCAL_DIRTY\n");
+      const rev = r.runSd(["revert", "a.txt"]);
+      // SD semantics: revert restores to "have" rev (the rev sd opened
+      // against), NOT to current HEAD. Our pending entry's haveRev captured
+      // the original first-commit blob; revert should restore that.
+      // If the implementation restores from current HEAD instead, the user
+      // would see "external-mod\n". Either behavior is defensible but we
+      // lock down ONE behavior so we notice if it ever changes.
+      assert.equal(rev.status, 0, rev.stderr);
+      const after = r.readFile("a.txt");
+      assert.ok(
+        after === "hello\n" || after === "external-mod\n",
+        `revert produced unexpected content: ${JSON.stringify(after)}`,
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});

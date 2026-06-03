@@ -1,0 +1,86 @@
+import { ResultSet } from "../domain/ResultSet.js";
+import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { fileNotOpened, SodaError } from "../errors.js";
+import { DEFAULT_CL } from "../domain/types.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+
+/**
+ * sd reopen -c <cl> <files...> — move opened files between pending CLs.
+ *
+ * Pure sidecar mutation; never touches workspace, git index, or refs.
+ * Each file must already be opened. Moving a file to its current CL is a
+ * no-op (still exits 0). The target CL is created if it doesn't exist
+ * (matches SD behavior — sd creates the CL on reopen).
+ *
+ * Refusal matrix:
+ *   - file not opened anywhere → fileNotOpened error.
+ *   - missing -c flag → usage error.
+ */
+export function registerReopen(globals: SdGlobalOpts) {
+  return async (files: string[], cmdOpts: { c?: string }) => {
+    return runCommand("reopen", globals, async (ctx) => {
+      const target = cmdOpts.c;
+      if (!target) {
+        throw new SodaError({ sdMessage: "Usage: reopen -c <changelist#> files..." });
+      }
+      if (files.length === 0) {
+        throw new SodaError({ sdMessage: "Usage: reopen -c <changelist#> files..." });
+      }
+
+      const rs = new ResultSet("reopen");
+
+      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+        ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
+
+        const seen = new Set<string>();
+        for (const arg of files) {
+          const abs = resolveFileArg(arg, ctx);
+          const key = normalizePath(abs);
+          if (seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+
+          const opened = findOpenedFile(state, abs);
+          if (!opened) {
+            throw fileNotOpened(toDepotPath(abs, ctx));
+          }
+
+          if (opened.cl === target) {
+            rs.addRecord(
+              [{ tag: "info", value: `${opened.file.depotPath} - already in change ${target}` }],
+              `${opened.file.depotPath} - already in change ${target}`,
+            );
+            continue;
+          }
+
+          // Pull the file out of its current CL.
+          const src = state.changelists[opened.cl];
+          src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
+          src.updatedAt = new Date().toISOString();
+
+          // Clear auto flag on promotion. The user is explicitly placing
+          // this entry in a CL, so it's now user-promised intent and must
+          // survive subsequent auto-discovery cleanups.
+          opened.file.auto = false;
+
+          // Push into target CL.
+          state.changelists[target].files.push(opened.file);
+          state.changelists[target].updatedAt = new Date().toISOString();
+
+          rs.addRecord(
+            [
+              { tag: "depotFile", value: opened.file.depotPath },
+              { tag: "action", value: "reopened" },
+              { tag: "change", value: target },
+              { tag: "from", value: opened.cl },
+            ],
+            `${opened.file.depotPath}#have - reopened; change ${target}`,
+          );
+        }
+      });
+      return rs;
+    });
+  };
+}

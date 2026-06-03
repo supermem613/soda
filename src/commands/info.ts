@@ -8,7 +8,7 @@ import { sodaHome } from "../sidecar/paths.js";
 /**
  * sd info — print client / server / user info. We synthesize fields that map
  * cleanly to a git repo. Server-side fields (Server address, Server version,
- * Server license) are reported as "soda-on-git/<version>" surrogates.
+ * Server license) are reported as "soda/<version>" surrogates.
  */
 export function registerInfo(globals: SdGlobalOpts) {
   return async () => {
@@ -21,10 +21,10 @@ export function registerInfo(globals: SdGlobalOpts) {
       lines.push(`Client root: ${ctx.repoRoot}`);
       lines.push(`Current directory: ${process.cwd()}`);
       lines.push(`Client address: 127.0.0.1`);
-      lines.push(`Server address: soda-on-git`);
+      lines.push(`Server address: soda`);
       lines.push(`Server root: ${sodaHome()}`);
       lines.push(`Server date: ${new Date().toString()}`);
-      lines.push(`Server version: soda-on-git/${ctx.meta.version}`);
+      lines.push(`Server version: soda/${ctx.meta.version}`);
       lines.push(`Server license: internal use`);
       lines.push(`Case Handling: ${process.platform === "win32" ? "insensitive" : "sensitive"}`);
       lines.push(`Repo origin: ${ctx.meta.originUrl ?? "<none>"}`);
@@ -39,9 +39,9 @@ export function registerInfo(globals: SdGlobalOpts) {
           { tag: "clientHost", value: os.hostname() },
           { tag: "clientRoot", value: ctx.repoRoot },
           { tag: "currentDirectory", value: process.cwd() },
-          { tag: "serverAddress", value: "soda-on-git" },
+          { tag: "serverAddress", value: "soda" },
           { tag: "serverRoot", value: sodaHome() },
-          { tag: "serverVersion", value: `soda-on-git/${ctx.meta.version}` },
+          { tag: "serverVersion", value: `soda/${ctx.meta.version}` },
           { tag: "caseHandling", value: process.platform === "win32" ? "insensitive" : "sensitive" },
           { tag: "repoOrigin", value: ctx.meta.originUrl ?? "" },
           { tag: "head", value: head.sha ?? "" },

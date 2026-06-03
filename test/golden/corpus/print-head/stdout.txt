@@ -1,0 +1,4 @@
+//depot/a.txt#head - <SHA>
+line1
+line2
+

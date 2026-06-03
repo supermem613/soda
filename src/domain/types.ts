@@ -9,6 +9,14 @@ export interface OpenedFile {
   type: string;
   haveRev: string;
   openedAt: string;
+  /**
+   * True when this entry was created by auto-discovery from git status,
+   * not by an explicit sd edit/add/delete. Auto entries live exclusively
+   * in the default changelist and are cleaned up when the underlying git
+   * change disappears. Promoted to false the moment the user makes any
+   * explicit move ("sd edit -c 123 file" or "sd reopen -c 123 file").
+   */
+  auto?: boolean;
 }
 
 export interface PendingChangelist {

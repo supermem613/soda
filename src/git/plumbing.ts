@@ -24,10 +24,15 @@ export interface GitRunOptions {
 }
 
 export function git(args: string[], opts: GitRunOptions): GitResult {
+  // When encoding is "buffer", Node tries Buffer.from(input, encoding) on
+  // string input, which throws "Unknown encoding: buffer". Convert strings
+  // to a Buffer ourselves so callers can pass either.
+  const stdin =
+    typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const spawnOpts: SpawnSyncOptions = {
     cwd: opts.cwd,
     env: opts.env ?? process.env,
-    input: opts.stdin,
+    input: stdin,
     encoding: "buffer",
     maxBuffer: 256 * 1024 * 1024,
   };
@@ -109,6 +114,60 @@ export function lookupBlobAt(ref: string, repoRelPath: string, cwd: string): str
   }
   const m = line.match(/^\d+\s+blob\s+([0-9a-f]{40,64})\s+/);
   return m ? m[1] : null;
+}
+
+/**
+ * Batched form of `lookupBlobAt`. Resolves many `<ref>:<path>` lookups in a
+ * single `git cat-file --batch-check` spawn. Returns a map from input path
+ * to blob OID, or null when the path is not a blob at that ref (missing, or
+ * a tree). De-duplicates input. Returns an empty map when paths is empty.
+ *
+ * Hot path: auto-discovery calls this once per command with every path that
+ * git status flagged. Avoids the previous O(N) `ls-tree` spawn-per-file cost
+ * that made `sd opened` measurably slow on dirty workspaces.
+ *
+ * Paths containing newline bytes are silently dropped because the
+ * `cat-file --batch-check` protocol is line-delimited.
+ */
+export function lookupBlobsAtBatch(
+  ref: string,
+  paths: string[],
+  cwd: string,
+): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  if (paths.length === 0) {
+    return out;
+  }
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const p of paths) {
+    if (p.includes("\n") || p.includes("\r")) {
+      continue;
+    }
+    if (seen.has(p)) {
+      continue;
+    }
+    seen.add(p);
+    unique.push(p);
+  }
+  if (unique.length === 0) {
+    return out;
+  }
+  const stdin = unique.map((p) => `${ref}:${p}`).join("\n") + "\n";
+  const r = git(["cat-file", "--batch-check"], { cwd, stdin });
+  if (r.status !== 0) {
+    for (const p of unique) {
+      out.set(p, null);
+    }
+    return out;
+  }
+  const lines = r.stdout.split("\n");
+  for (let i = 0; i < unique.length; i += 1) {
+    const line = lines[i] ?? "";
+    const m = line.match(/^([0-9a-f]{40,64}) blob\b/);
+    out.set(unique[i], m ? m[1] : null);
+  }
+  return out;
 }
 
 /**

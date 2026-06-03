@@ -18,7 +18,6 @@ import { registerRevert } from "./commands/revert.js";
 import { registerDiff } from "./commands/diff.js";
 import { registerSubmit } from "./commands/submit.js";
 import { registerChange } from "./commands/change.js";
-import { registerStatus } from "./commands/status.js";
 import { registerFstat } from "./commands/fstat.js";
 import { registerFiles } from "./commands/files.js";
 import { registerHave } from "./commands/have.js";
@@ -31,7 +30,8 @@ import { registerShelve } from "./commands/shelve.js";
 import { registerUnshelve } from "./commands/unshelve.js";
 import { registerSync } from "./commands/sync.js";
 import { registerHelp } from "./commands/help.js";
-import { registerStubRefuse } from "./commands/stub.js";
+import { registerReopen } from "./commands/reopen.js";
+import { registerLabel, registerLabels } from "./commands/label.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -43,9 +43,14 @@ const { globals, remaining } = preprocessArgv(argv);
 
 const program = new Command();
 
+// Lock commander's help to a fixed width so output is identical across TTY,
+// piped, and CI invocations. Without this the golden corpus would flake on
+// any line that is close to the terminal-width wrap boundary.
+program.configureHelp({ helpWidth: 80 });
+
 program
   .name("sd")
-  .description("Source Depot (sd) command emulator on top of git repos")
+  .description("Source Depot-style (sd) CLI for git repos")
   .version(VERSION);
 
 program
@@ -89,12 +94,19 @@ program
   .description("List opened files")
   .option("-c <cl>", "filter by changelist")
   .option("-a", "list all changelists")
+  .option("-p, --pretty", "grouped-by-CL pretty output with action colors (sdop-style)")
   .action(registerOpened(globals));
 program
-  .command("revert <files...>")
+  .command("revert [files...]")
   .description("Discard pending changes for file(s)")
   .option("-c <cl>", "filter by changelist")
+  .option("-a", "revert all opened files (use with -c to limit to one CL)")
   .action(registerRevert(globals));
+program
+  .command("reopen <files...>")
+  .description("Move opened files between pending changelists")
+  .option("-c <cl>", "target changelist")
+  .action(registerReopen(globals));
 program
   .command("diff [files...]")
   .description("Diff opened files against have-revision")
@@ -115,15 +127,11 @@ program
   .action(registerSync(globals));
 program
   .command("change [cl]")
-  .description("Create or edit a pending changelist description")
-  .option("-d <description>", "set description non-interactively")
+  .description("Create, edit, or delete a pending changelist")
+  .option("-d <cl>", "delete the specified pending changelist")
   .option("-o", "output the form to stdout (non-interactive)")
   .option("-i", "read form from stdin")
   .action(registerChange(globals));
-program
-  .command("status [files...]")
-  .description("Show files that would be opened by add/edit/delete")
-  .action(registerStatus(globals));
 program
   .command("fstat <files...>")
   .description("Tagged file metadata")
@@ -149,8 +157,10 @@ program
   .action(registerDescribe(globals));
 program
   .command("changes [pattern...]")
-  .description("List submitted changelists (commits) matching pattern(s)")
+  .description("List submitted or pending changelists matching pattern(s)")
   .option("-m <count>", "max number of changes to list")
+  .option("-u <user>", "filter by author (substring match against name or email)")
+  .option("-s <status>", "'submitted' (default) walks git log; 'pending' scans sidecar")
   .action(registerChanges(globals));
 program
   .command("pending")
@@ -174,16 +184,23 @@ program
   .option("-c <cl>", "target changelist (default: 'default')")
   .action(registerUnshelve(globals));
 program.command("help [topic]").description("Show help for a command or topic").action(registerHelp(globals, program));
-
-// Stub-refuse commands. They report a clean refusal so wrapper tools detect
-// the missing capability without crashing.
-program.command("integrate [args...]").description("(not implemented in soda)").action(registerStubRefuse("integrate", globals));
-program.command("resolve [args...]").description("(not implemented in soda)").action(registerStubRefuse("resolve", globals));
+program
+  .command("label <name>")
+  .description("Create, annotate, or delete a label (git tag)")
+  .option("-o", "delete the label instead of creating")
+  .option("-t <msg>", "create an annotated label with this message")
+  .action(registerLabel(globals));
+program
+  .command("labels [pattern]")
+  .description("List labels (git tags) matching optional substring pattern")
+  .action(registerLabels(globals));
 
 if (remaining.length === 0) {
   process.stdout.write(`sd v${VERSION} (soda)\n\n`);
   program.outputHelp();
-  process.exit(0);
+  // SD canonical: invoking the bare client with no command is an error; the
+  // help printed above is the "what to do" hint.
+  process.exit(1);
 }
 
 // Splice the cleaned argv back together (node + script + remaining).

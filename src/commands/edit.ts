@@ -2,7 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
 import { fileExists, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
-import { fileAlreadyOpened } from "../errors.js";
+import { fileAlreadyOpened, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
@@ -33,6 +33,35 @@ export function registerEdit(globals: SdGlobalOpts) {
 
           const existing = findOpenedFile(state, abs);
           if (existing) {
+            // Auto-promote: an auto-discovered entry is just "the file is
+            // modified, mirrored from git status". An explicit sd edit -c
+            // <cl> means "I want this in CL <cl>", so move + clear auto.
+            // Same-CL same-action explicit edit just clears auto so the
+            // entry survives git restore.
+            if (existing.file.auto) {
+              if (existing.cl !== cl) {
+                const src = state.changelists[existing.cl];
+                src.files = src.files.filter((f) => f !== existing.file);
+                src.updatedAt = new Date().toISOString();
+                ensureChangelist(state, cl);
+              }
+              existing.file.action = "edit";
+              existing.file.auto = false;
+              existing.file.openedAt = new Date().toISOString();
+              if (!state.changelists[cl].files.includes(existing.file)) {
+                state.changelists[cl].files.push(existing.file);
+              }
+              state.changelists[cl].updatedAt = new Date().toISOString();
+              rs.addRecord(
+                [
+                  { tag: "depotFile", value: depot },
+                  { tag: "action", value: "edit" },
+                  { tag: "change", value: cl },
+                ],
+                `${depot}#${existing.file.haveRev === "0" ? 1 : "head"} - opened for edit`,
+              );
+              continue;
+            }
             if (existing.cl === cl && existing.file.action === "edit") {
               rs.addRecord(
                 [{ tag: "info", value: `${depot} - currently opened for edit` }],
@@ -44,11 +73,7 @@ export function registerEdit(globals: SdGlobalOpts) {
           }
 
           if (!fileExists(abs)) {
-            rs.addRecord(
-              [{ tag: "warning", value: `${depot} - file(s) not in repo. Use 'sd add'.` }],
-              `${depot} - file(s) not in repo. Use 'sd add'.`,
-            );
-            continue;
+            throw new SodaError({ sdMessage: `${depot} - no such file(s).` });
           }
 
           const rel = repoRelative(abs, ctx);

@@ -107,3 +107,36 @@ export function ensureRepoLayout(repoId: string, wtName: string): void {
   ensureDir(worktreeDir(repoId, wtName));
   ensureDir(shelvesRoot(repoId));
 }
+
+/**
+ * List every repo id currently tracked under ~/.sd/repos/. Used by sd changes
+ * -s pending which spans repos so a user can see in-flight work from anywhere.
+ * Returns an empty list when the sodaHome doesn't exist yet.
+ */
+export function listRepoIds(): string[] {
+  const root = reposRoot();
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+
+export function listWorktreesForRepo(repoId: string): string[] {
+  const root = worktreesRoot(repoId);
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch {
+    return [];
+  }
+}

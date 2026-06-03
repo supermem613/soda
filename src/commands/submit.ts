@@ -77,17 +77,28 @@ export function registerSubmit(globals: SdGlobalOpts) {
         }
 
         const submittedDepotFiles: string[] = [];
+        interface CommittedEntry {
+          rel: string;
+          action: "delete" | "edit" | "add";
+          blob?: string;
+          mode?: string;
+        }
+        const committedEntries: CommittedEntry[] = [];
         for (const f of ch.files) {
           const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
           if (f.action === "delete") {
-            const r = git(["update-index", "--remove", rel], { cwd: ctx.repoRoot, env });
+            // --force-remove drops the entry from the index even when the file
+            // is still on disk. Plain --remove only removes entries when the
+            // file is already gone, which is not what sd delete wants here.
+            const r = git(["update-index", "--force-remove", rel], { cwd: ctx.repoRoot, env });
             if (r.status !== 0) {
-              throw new Error(`update-index --remove ${rel}: ${r.stderr}`);
+              throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
             }
-            // Also remove the file from the workspace at submit time (SD does this).
+            // sd also unlinks the file from the workspace at submit time.
             if (fs.existsSync(f.workspacePath)) {
               fs.rmSync(f.workspacePath, { force: true });
             }
+            committedEntries.push({ rel, action: "delete" });
           } else {
             if (!fs.existsSync(f.workspacePath)) {
               throw new SodaError({
@@ -104,6 +115,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
             if (r.status !== 0) {
               throw new Error(`update-index --add ${rel}: ${r.stderr}`);
             }
+            committedEntries.push({ rel, action: f.action as "edit" | "add", blob, mode });
           }
           submittedDepotFiles.push(f.depotPath);
         }
@@ -134,14 +146,33 @@ export function registerSubmit(globals: SdGlobalOpts) {
         }
         updateRefCas(`refs/heads/${branch}`, newSha, head.sha, ctx.repoRoot);
 
-        // Reset .git/index for the user's interactive git so it matches HEAD.
-        // I2 says we don't write to .git/sd/ but reseting the user's git
-        // index is what `git commit` would have done — it's safe.
-        const refresh = git(["read-tree", "--reset", "-u", newSha], { cwd: ctx.repoRoot });
-        if (refresh.status !== 0) {
-          process.stderr.write(
-            `soda: warning: failed to refresh .git/index after submit (${refresh.stderr.trim()}). Run 'git reset HEAD' to sync.\n`,
-          );
+        // Refresh .git/index for the submitted paths ONLY, so that the user's
+        // independently staged changes survive. `git read-tree --reset newSha`
+        // (the old approach) overwrites the whole index and would clobber
+        // anything the user staged via `git add` outside soda's view.
+        //
+        // For each committed entry, target only its path in the user's index:
+        //   - edit/add → update-index --add --cacheinfo mode,blob,rel
+        //   - delete   → update-index --force-remove rel
+        for (const e of committedEntries) {
+          if (e.action === "delete") {
+            const r = git(["update-index", "--force-remove", e.rel], { cwd: ctx.repoRoot });
+            if (r.status !== 0) {
+              process.stderr.write(
+                `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
+              );
+            }
+          } else {
+            const r = git(
+              ["update-index", "--add", "--cacheinfo", `${e.mode},${e.blob},${e.rel}`],
+              { cwd: ctx.repoRoot },
+            );
+            if (r.status !== 0) {
+              process.stderr.write(
+                `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
+              );
+            }
+          }
         }
 
         return { newSha, files: submittedDepotFiles };
@@ -157,10 +188,16 @@ export function registerSubmit(globals: SdGlobalOpts) {
         submittedAs = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
       }
       await recordSubmit(ctx.repoId, submittedAs, result.newSha);
+      // Path-specific cleanup: remove ONLY the exact depot paths we just
+      // submitted. Never `c.files = []` — between the lock release above
+      // and this mutate call, another invocation (or the auto-discovery
+      // pass on the next command) may have legitimately added new entries
+      // to this CL. Wiping wholesale would lose them.
+      const submittedSet = new Set(result.files);
       await mutatePending(ctx.repoId, ctx.wtName, (state) => {
         const c = state.changelists[cl];
         if (c) {
-          c.files = [];
+          c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
           c.updatedAt = new Date().toISOString();
         }
       });

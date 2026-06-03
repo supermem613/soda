@@ -2,17 +2,18 @@ import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending, readPending } from "../sidecar/pending.js";
+import { shelfExists } from "../sidecar/shelves.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd change [cl] — create or edit a pending changelist description.
+ * sd change [cl] — create, edit, or delete a pending changelist.
  *
  * Modes:
  *   sd change                 — create new pending CL, open form in $EDITOR
  *   sd change <cl>            — edit existing CL description in $EDITOR
- *   sd change -d <desc>       — set description non-interactively
+ *   sd change -d <cl>         — DELETE the named changelist
  *   sd change -o [cl]         — output form to stdout
  *   sd change -i              — read form from stdin and apply
  *
@@ -21,12 +22,21 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   Description:
  *           <multi-line text indented one tab>
  *
- * MVP: -o and -i implemented for scripting; interactive editor mode is v1.
+ * Note: `-d` matches canonical Source Depot semantics (delete CL). Callers
+ * that want to set a description non-interactively must pipe a form to
+ * `sd change -i`.
+ *
+ * MVP: -d, -o, and -i implemented for scripting; interactive editor mode is v1.
  */
 export function registerChange(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: { d?: string; o?: boolean; i?: boolean }) => {
     return runCommand("change", globals, async (ctx) => {
       const pending = readPending(ctx.repoId, ctx.wtName);
+
+      // -d <cl>: delete the named changelist.
+      if (cmdOpts.d !== undefined) {
+        return deleteChange(ctx.repoId, ctx.wtName, cmdOpts.d);
+      }
 
       // -o: dump the form for the named CL (or a fresh "new" template).
       if (cmdOpts.o) {
@@ -48,19 +58,49 @@ export function registerChange(globals: SdGlobalOpts) {
         return applyForm(ctx.repoId, ctx.wtName, parsed.cl, parsed.description, "change");
       }
 
-      // -d: set description non-interactively.
-      if (cmdOpts.d !== undefined) {
-        return applyForm(ctx.repoId, ctx.wtName, cl ?? "new", cmdOpts.d, "change");
-      }
-
-      // No flags: refuse interactive editor mode in MVP (would require env
-      // var reads). Tell the user to use -d or -i.
+      // No flags: refuse interactive editor mode in MVP. Tell the user to use -i.
       throw new SodaError({
-        sdMessage: "soda: 'sd change' requires -d <description>, -o (to dump form), or -i (to read form from stdin).",
+        sdMessage: "soda: 'sd change' requires -i (read form from stdin), -o (dump form), or -d <cl> (delete CL).",
         hint: "Interactive editor mode is not implemented in this release.",
       });
     });
   };
+}
+
+async function deleteChange(repoId: string, wtName: string, cl: string): Promise<ResultSet> {
+  if (cl === DEFAULT_CL) {
+    throw new SodaError({ sdMessage: "Default change can't be deleted." });
+  }
+  const pending = readPending(repoId, wtName);
+  const target = pending.changelists[cl];
+  if (!target) {
+    throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+  }
+  if (target.files && target.files.length > 0) {
+    const n = target.files.length;
+    throw new SodaError({
+      sdMessage: `Change ${cl} has ${n} opened file(s) associated with it and can't be deleted.`,
+      hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
+    });
+  }
+  if (shelfExists(repoId, cl)) {
+    throw new SodaError({
+      sdMessage: `Change ${cl} has shelved files associated with it and can't be deleted.`,
+      hint: `Run 'sd shelve -d -c ${cl}' to remove the shelf first.`,
+    });
+  }
+  await mutatePending(repoId, wtName, (state) => {
+    delete state.changelists[cl];
+  });
+  const rs = new ResultSet("change");
+  rs.addRecord(
+    [
+      { tag: "change", value: cl },
+      { tag: "action", value: "deleted" },
+    ],
+    `Change ${cl} deleted.`,
+  );
+  return rs;
 }
 
 function renderForm(cl: string, desc: string): string {
@@ -119,22 +159,30 @@ async function applyForm(
   cmd: string,
 ): Promise<ResultSet> {
   let assignedCl = cl;
-  if (cl === "new") {
+  const isFresh = cl === "new";
+  if (isFresh) {
     assignedCl = await pickFreshClName(repoId, wtName);
   }
+  // The default CL is pre-seeded by readPending so "wasCreated" tracks
+  // numbered CLs only. SD prints "Change N created." when the CL did not
+  // previously exist and "Change N updated." otherwise. The default CL is
+  // always "updated" because users never create it explicitly.
+  let wasCreated = false;
   await mutatePending(repoId, wtName, (state) => {
+    wasCreated = assignedCl !== DEFAULT_CL && !state.changelists[assignedCl];
     const ch = ensureChangelist(state, assignedCl);
     ch.description = description;
     ch.updatedAt = new Date().toISOString();
   });
   const rs = new ResultSet(cmd);
+  const action = wasCreated ? "created" : "updated";
   const label = assignedCl === DEFAULT_CL ? "default change" : `Change ${assignedCl}`;
   rs.addRecord(
     [
       { tag: "change", value: assignedCl },
-      { tag: "action", value: "updated" },
+      { tag: "action", value: action },
     ],
-    `${label} updated.`,
+    `${label} ${action}.`,
   );
   return rs;
 }

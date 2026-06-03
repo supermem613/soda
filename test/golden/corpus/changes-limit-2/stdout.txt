@@ -1,0 +1,2 @@
+Change <CL>.1 on <TS> by 'tester' 'c3'
+Change <CL>.2 on <TS> by 'tester' 'c2'

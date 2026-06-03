@@ -14,12 +14,12 @@ const REQUIRED_PATHS: string[] = [
   "delete",
   "opened",
   "revert",
+  "reopen",
   "diff",
   "submit",
   // v1
   "sync",
   "change",
-  "status",
   "fstat",
   "files",
   "have",
@@ -30,10 +30,9 @@ const REQUIRED_PATHS: string[] = [
   "filelog",
   "shelve",
   "unshelve",
+  "label",
+  "labels",
   "help",
-  // stub-refuse
-  "integrate",
-  "resolve",
 ];
 
 describe("schema", () => {

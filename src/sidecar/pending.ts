@@ -23,13 +23,49 @@ const EMPTY_STATE: SidecarState = {
   lastReconcileAt: null,
 };
 
-function readJson<T>(p: string, fallback: T): T {
+function readJsonStrict<T>(p: string, fallback: T): T {
+  if (!fs.existsSync(p)) {
+    return fallback;
+  }
+  let text: string;
   try {
-    if (!fs.existsSync(p)) {
-      return fallback;
-    }
+    text = fs.readFileSync(p, "utf8");
+  } catch (err) {
+    throw new Error(
+      `sidecar file ${p} could not be read: ${(err as Error).message}. ` +
+        `Investigate before re-running; soda will not silently reset your pending state.`,
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    throw new Error(
+      `sidecar file ${p} is corrupt (${(err as Error).message}). ` +
+        `Restore from backup or delete the file manually to reset; ` +
+        `soda will not silently overwrite it.`,
+    );
+  }
+}
+
+/**
+ * Lenient read used for sidecar files that are bookkeeping caches (e.g.
+ * state.json's lastKnownHEAD). If the file is corrupt we WARN to stderr and
+ * fall back to the empty default — losing one reconcile bookmark is a small
+ * cost compared to a user-facing crash on a derivable cache.
+ *
+ * Never use this for user-owned state (pending changelists, shelves): those
+ * must fail loud.
+ */
+function readJsonLenient<T>(p: string, fallback: T): T {
+  if (!fs.existsSync(p)) {
+    return fallback;
+  }
+  try {
     return JSON.parse(fs.readFileSync(p, "utf8")) as T;
-  } catch {
+  } catch (err) {
+    process.stderr.write(
+      `warning: sidecar cache ${p} unreadable (${(err as Error).message}); rebuilding.\n`,
+    );
     return fallback;
   }
 }
@@ -42,11 +78,11 @@ function writeJsonAtomic(p: string, value: unknown): void {
 }
 
 export function readPending(repoId: string, wtName: string): PendingState {
-  return readJson<PendingState>(pendingPath(repoId, wtName), structuredClone(EMPTY_PENDING));
+  return readJsonStrict<PendingState>(pendingPath(repoId, wtName), structuredClone(EMPTY_PENDING));
 }
 
 export function readState(repoId: string, wtName: string): SidecarState {
-  return readJson<SidecarState>(statePath(repoId, wtName), structuredClone(EMPTY_STATE));
+  return readJsonLenient<SidecarState>(statePath(repoId, wtName), structuredClone(EMPTY_STATE));
 }
 
 export async function mutatePending(
@@ -59,6 +95,26 @@ export async function mutatePending(
     const next = fn(cur) ?? cur;
     writeJsonAtomic(pendingPath(repoId, wtName), next);
     return next;
+  });
+}
+
+/**
+ * Variant of mutatePending that skips the disk write when the mutation
+ * callback reports nothing changed. Used by auto-discovery so a run with
+ * no detected drift costs zero IO.
+ */
+export async function mutatePendingIfChanged(
+  repoId: string,
+  wtName: string,
+  fn: (state: PendingState) => boolean,
+): Promise<PendingState> {
+  return withLock(worktreeDir(repoId, wtName), async () => {
+    const cur = readPending(repoId, wtName);
+    const changed = fn(cur);
+    if (changed) {
+      writeJsonAtomic(pendingPath(repoId, wtName), cur);
+    }
+    return cur;
   });
 }
 
@@ -95,8 +151,9 @@ export function findOpenedFile(
 }
 
 export function normalizePath(p: string): string {
-  // Case-insensitive on Windows; case-sensitive elsewhere.
-  const canonical = p.split("\\").join("/");
+  // Unicode NFC so café (NFC) and café (NFD) compare equal. Case-insensitive
+  // on Windows; case-sensitive elsewhere. Always forward-slash.
+  const canonical = p.split("\\").join("/").normalize("NFC");
   return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 

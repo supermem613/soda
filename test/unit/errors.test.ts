@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { SodaError, notInRepo, fileNotOpened, fileAlreadyOpened, commandNotImplemented } from "../../src/errors.js";
+import { SodaError, notInRepo, fileNotOpened, fileAlreadyOpened } from "../../src/errors.js";
 
 describe("errors", () => {
   it("SodaError defaults exitCode to 1", () => {
@@ -19,11 +19,6 @@ describe("errors", () => {
     const e = fileAlreadyOpened("//depot/x", "edit", "1234.5");
     assert.ok(e.sdMessage.includes("edit"));
     assert.ok(e.sdMessage.includes("1234.5"));
-  });
-
-  it("commandNotImplemented surfaces the command name", () => {
-    const e = commandNotImplemented("integrate");
-    assert.ok(e.sdMessage.includes("integrate"));
   });
 
   it("fileNotOpened includes depot path", () => {
