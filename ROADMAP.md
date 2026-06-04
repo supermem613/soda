@@ -75,7 +75,7 @@ edit/add/delete actions round-trip byte-for-byte). See
 
 | Behavior | Status | Notes |
 | --- | --- | --- |
-| Sidecar storage under `~/.sd/` (no new git refs, no commit trailers) | ✅ | |
+| Sidecar storage under `~/.sd/` (no new git refs, no commit trailers) | ✅ | Future garbage collection is explicit-only. No startup, background, threshold, submit-time, revert-time, or opportunistic cleanup should delete sidecar data. |
 | Lazy reconciliation when HEAD moves outside soda | ✅ | Silent auto-refresh on benign fast-forwards; one-line stderr warning only for risky rewinds, divergence, or unborn HEAD. Cheap fast-path read of `.git/HEAD`. |
 | Auto-discovery of untracked working-tree edits at command start | ✅ | Existing CLs preserved; new edits added to default. |
 | CAS-style HEAD advance on submit (no force-push, no overwrite of concurrent commits) | ✅ | |
@@ -146,6 +146,14 @@ edit/add/delete actions round-trip byte-for-byte). See
 | `sd verify` | ❌ | Content integrity audit. |
 | `sd obliterate` / `sd archive` | ❌ | History rewrites belong in `git filter-repo`, not the CLI emulator. |
 | `sd export` / `sd replicate` | ❌ | Server replication. |
+
+### Sidecar garbage collection
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| `sd gc` | ❌ | Explicit sidecar mark-and-sweep for unreachable repo-local cache data under `~/.sd/`. Must preserve pending CLs, shelves, revmap entries, workspace metadata, and any user-owned state. |
+| `sd gc --dry-run` | ❌ | Preview candidates and byte counts without deleting anything. |
+| `sd doctor --gc` | ❌ | Health-check entry point that may recommend or run explicit GC. There is intentionally no opportunistic GC trigger. |
 
 ### Diff and search variants
 
