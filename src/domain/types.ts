@@ -37,12 +37,6 @@ export interface SidecarState {
   lastReconcileAt: string | null;
 }
 
-export interface RevmapState {
-  version: 1;
-  clToSha: Record<string, string>;
-  shaToCl: Record<string, string>;
-}
-
 export interface RepoMeta {
   version: 1;
   repoId: string;

@@ -91,7 +91,7 @@ describe("sd pack / basic", () => {
       r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "a2\n");
       const sub = r.runSd(["submit", "-d", "second"]);
-      const m = sub.stdout.match(/submitted as\s+(\S+)\s+\(commit/);
+      const m = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/);
       assert.ok(m, sub.stdout);
       const cl = m![1];
 
@@ -480,7 +480,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses to apply into a submitted CL", { skip: skipAll }, () => {
+  it("refuses a commit sha as a -c apply target (not a pending CL)", { skip: skipAll }, () => {
     const src = makeSourceDpk();
     const dst = new TestRepo({
       seed: [
@@ -493,13 +493,15 @@ describe("sd apply -c <cl>", () => {
       dst.writeFile("other.txt", "x2\n");
       const submit = dst.runSd(["submit", "-d", "submitted CL"]);
       assert.equal(submit.status, 0, submit.stderr);
-      const clMatch = submit.stdout.match(/submitted as\s+(\S+)\s+\(commit/i);
-      assert.ok(clMatch, `no submitted CL: ${submit.stdout}`);
-      const submittedCl = clMatch[1];
+      const clMatch = submit.stdout.match(/submitted as\s+([0-9a-f]{7,40})/i);
+      assert.ok(clMatch, `no submitted sha: ${submit.stdout}`);
+      const submittedSha = clMatch[1];
 
-      const out = dst.runSd(["apply", "-c", submittedCl, src.dpk]);
+      // A submitted change is identified by its commit sha, which has no dot
+      // and so cannot match the `-c` pending-CL name shape. apply must refuse.
+      const out = dst.runSd(["apply", "-c", submittedSha, src.dpk]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /already submitted/i);
+      assert.match(out.stderr + out.stdout, /not a valid pending CL name/i);
     } finally {
       dst.destroy();
       src.cleanup();

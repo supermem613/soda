@@ -26,7 +26,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <submitted-cl> shows the submitted changelist patch", { skip: skipAll }, () => {
+  it("sd diff -c <submitted-sha> shows the submitted changelist patch", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       const cl = r.newCl("submitted a");
@@ -35,10 +35,13 @@ describe("sd diff changelist scope", () => {
       assert.equal(edit.status, 0, edit.stderr);
       const submit = r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
       assert.equal(submit.status, 0, submit.stderr);
+      // A submitted change is referenced by its commit sha, not the old
+      // pending CL name.
+      const sha = submit.stdout.match(/submitted as\s+([0-9a-f]{7,40})/)![1];
 
-      const out = r.runSd(["diff", "-c", cl]);
+      const out = r.runSd(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(cl)}`));
+      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(sha)}`));
       assert.match(out.stdout, /diff --git/);
       assert.match(out.stdout, /a\.txt/);
       assert.match(out.stdout, /a2/);

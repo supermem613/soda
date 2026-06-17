@@ -4,8 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
-import { git, gitBuf, lookupBlobAt } from "../git/plumbing.js";
-import { shaForCl } from "../sidecar/revmap.js";
+import { git, gitBuf, lookupBlobAt, resolveCommit } from "../git/plumbing.js";
 import { nextCl } from "../sidecar/counter.js";
 import { detectFileType } from "./edit.js";
 import type { OpenAction, SdGlobalOpts } from "../domain/types.js";
@@ -24,7 +23,7 @@ import type { OpenAction, SdGlobalOpts } from "../domain/types.js";
  * blob, so haveRev is "0" and the display rev is "1".
  *
  * Guards (always on):
- *   - CL must be in revmap (submitted). Pending CLs route to sd revert.
+ *   - Arg must resolve to a git commit. Pending CLs route to sd revert.
  *   - Commit must exist as a git object.
  *   - Commit must have exactly one parent (no root, no merge).
  *   - No affected file may be currently opened in any pending CL.
@@ -75,15 +74,18 @@ export function registerUndo(globals: SdGlobalOpts) {
         });
       }
 
-      const sha = shaForCl(ctx.repoId, cl);
+      // Pending CLs are not committed, so they have no commit to undo. Route
+      // those to sd revert. Everything else is resolved as a git rev so a
+      // full sha, short sha, branch, tag, or HEAD~N all work.
+      const pendingForArg = readPending(ctx.repoId, ctx.wtName);
+      if (pendingForArg.changelists[cl]) {
+        throw new SodaError({
+          sdMessage: `soda: change ${cl} is pending, not submitted.`,
+          hint: `Use 'sd revert -c ${cl}' to discard pending changes.`,
+        });
+      }
+      const sha = resolveCommit(cl, ctx.repoRoot);
       if (!sha) {
-        const pending = readPending(ctx.repoId, ctx.wtName);
-        if (pending.changelists[cl]) {
-          throw new SodaError({
-            sdMessage: `soda: change ${cl} is pending, not submitted.`,
-            hint: `Use 'sd revert -c ${cl}' to discard pending changes.`,
-          });
-        }
         throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
       }
 
@@ -263,7 +265,7 @@ export function registerUndo(globals: SdGlobalOpts) {
       }
 
       const now = new Date().toISOString();
-      const description = `Undo of change ${cl}.`;
+      const description = `Undo of change ${sha}.`;
       await mutatePending(ctx.repoId, ctx.wtName, (state) => {
         const ch = ensureChangelist(state, newCl);
         ch.description = description;
@@ -289,7 +291,7 @@ export function registerUndo(globals: SdGlobalOpts) {
       rs.addRecord(
         [
           { tag: "change", value: newCl },
-          { tag: "undoOf", value: cl },
+          { tag: "undoOf", value: sha },
           ...inverses.map((inv) => ({ tag: "depotFile" as const, value: inv.depotPath })),
         ],
         lines.join("\n"),

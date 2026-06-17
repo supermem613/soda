@@ -8,8 +8,6 @@ import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import { recordSubmit } from "../sidecar/revmap.js";
-import { nextCl } from "../sidecar/counter.js";
 import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -29,8 +27,10 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *        write-tree
  *   7. commit-tree -p HEAD -m <desc>
  *   8. CAS update-ref refs/heads/<branch>
- *   9. Record CL → SHA in revmap.json
- *  10. Remove submitted files from pending CL
+ *   9. Remove submitted files from pending CL
+ *
+ * The submitted change is identified by its commit sha. There is no separate
+ * changelist number to mint or record; the sha IS the identity.
  *
  * The user's .git/index is NEVER touched (I2). All staging happens through
  * GIT_INDEX_FILE pointed at our scratch index file.
@@ -182,13 +182,10 @@ export function registerSubmit(globals: SdGlobalOpts) {
       // Sidecar updates happen AFTER the outer repoDir lock is released to
       // avoid nested locking. The git commit is already durable; if a
       // sidecar update fails the user can re-run with a manual fix.
-      // Submitting from "default" mints a real CL number — matches P4 where
-      // the default changelist gets renumbered on submit.
-      let submittedAs = cl;
-      if (cl === DEFAULT_CL) {
-        submittedAs = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
-      }
-      await recordSubmit(ctx.repoId, submittedAs, result.newSha);
+      // The submitted change's identity is its commit sha — no CL number is
+      // minted or recorded. Submitting the default CL therefore reports the
+      // new commit sha directly, matching git semantics.
+      const submittedAs = result.newSha;
       // Path-specific cleanup: remove ONLY the exact depot paths we just
       // submitted. Never `c.files = []` — between the lock release above
       // and this mutate call, another invocation (or the auto-discovery
@@ -217,7 +214,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
         ],
         `Submitting change ${cl}.\nLocking ${result.files.length} file(s).` +
           result.files.map((f) => `\n${f}#head - submitted`).join("") +
-          `\nChange ${cl} submitted as ${submittedAs} (commit ${result.newSha}).`,
+          `\nChange ${cl} submitted as ${result.newSha}.`,
       );
       return rs;
     });

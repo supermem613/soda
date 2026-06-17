@@ -2,8 +2,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
-import { catBlob, git } from "../git/plumbing.js";
-import { shaForCl } from "../sidecar/revmap.js";
+import { catBlob, git, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 
@@ -23,25 +22,28 @@ export function registerDiff(globals: SdGlobalOpts) {
       const targets: { abs: string; depot: string; haveRev: string; action: string; change?: string; header?: string }[] = [];
 
       if (cmdOpts.c) {
-        const submittedSha = shaForCl(ctx.repoId, cmdOpts.c);
-        if (submittedSha) {
+        const ch = pending.changelists[cmdOpts.c];
+        if (!ch) {
+          // Not a pending CL: resolve as a git commit and show it. The
+          // displayed change id is the full sha so output never carries a
+          // short, ambiguity-prone form.
+          const submittedSha = resolveCommit(cmdOpts.c, ctx.repoRoot);
+          if (!submittedSha) {
+            throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+          }
           const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
           if (r.status !== 0) {
             throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
           }
           rs.addRecord(
             [
-              { tag: "change", value: cmdOpts.c },
+              { tag: "change", value: submittedSha },
               { tag: "commit", value: submittedSha },
               { tag: "diff", value: r.stdout },
             ],
-            `Change ${cmdOpts.c} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
+            `Change ${submittedSha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
           );
           return rs;
-        }
-        const ch = pending.changelists[cmdOpts.c];
-        if (!ch) {
-          throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
         }
         for (const [index, f] of ch.files.entries()) {
           targets.push({

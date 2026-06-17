@@ -40,8 +40,8 @@ yet implemented.
 | `sd files <pattern>` | ✅ | SD-style globs `...`, `*`, `?` against `git ls-tree -r HEAD`. |
 | `sd have [<path>]` | ✅ | |
 | `sd print [-q] <path>` | 🟡 | Always prints HEAD content. `[<rev>]` revspecs not yet wired. |
-| `sd describe [-s] <cl>` | ✅ | Resolves via revmap or git rev. |
-| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | ✅ | Lazy-mints submitted CLs from `git log`. |
+| `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
+| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | ✅ | Submitted CLs are identified by their full git commit sha, read straight from `git log`. Aliased as `sd log`. |
 | `sd pending` | ✅ | Lists pending CLs in this workspace. |
 | `sd filelog [-m <n>] <path>` | ✅ | |
 | `sd shelve [-c <cl>] [-d]` | ✅ | Plain file copies under `~/.sd/repos/<id>/shelves/`. |
@@ -151,7 +151,7 @@ edit/add/delete actions round-trip byte-for-byte). See
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| `sd gc` | ❌ | Explicit sidecar mark-and-sweep for unreachable repo-local cache data under `~/.sd/`. Must preserve pending CLs, shelves, revmap entries, workspace metadata, and any user-owned state. |
+| `sd gc` | ❌ | Explicit sidecar mark-and-sweep for unreachable repo-local cache data under `~/.sd/`. Must preserve pending CLs, shelves, workspace metadata, and any user-owned state. |
 | `sd gc --dry-run` | ❌ | Preview candidates and byte counts without deleting anything. |
 | `sd doctor --gc` | ❌ | Health-check entry point that may recommend or run explicit GC. There is intentionally no opportunistic GC trigger. |
 

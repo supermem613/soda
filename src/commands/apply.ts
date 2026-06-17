@@ -6,7 +6,6 @@ import { fileAlreadyOpened, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import { nextCl } from "../sidecar/counter.js";
-import { shaForCl } from "../sidecar/revmap.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
@@ -66,7 +65,7 @@ export function registerApply(globals: SdGlobalOpts) {
       let cl: string;
       let mintedNew: boolean;
       if (targetCl) {
-        validateTargetCl(targetCl, ctx.repoId);
+        validateTargetCl(targetCl);
         cl = targetCl;
         mintedNew = false;
       } else {
@@ -154,14 +153,13 @@ interface ApplyStep {
 }
 
 /**
- * `-c <cl>` must name a pending CL — either `default` or a CL number
- * not present in the revmap. soda refuses to mix apply into an already
- * submitted CL because the revmap tie would lie about what shipped.
- *
- * If the CL number is absent from pending and absent from revmap,
- * mutatePending will create it on the fly.
+ * `-c <cl>` must name a pending CL — either `default` or a CL of the shape
+ * `<clonePrefix>.<seq>`. A submitted change is identified by its commit sha,
+ * which has no dot and so cannot match the pending-name shape below; apply
+ * therefore never targets a submitted change. If the CL number is absent
+ * from pending, mutatePending will create it on the fly.
  */
-function validateTargetCl(cl: string, repoId: string): void {
+function validateTargetCl(cl: string): void {
   if (cl.length === 0) {
     throw new SodaError({ sdMessage: "soda: -c requires a changelist name." });
   }
@@ -173,13 +171,6 @@ function validateTargetCl(cl: string, repoId: string): void {
     throw new SodaError({
       sdMessage: `soda: -c "${cl}" is not a valid pending CL name.`,
       hint: "Use 'default' or a CL like a1b2.3 (clonePrefix.seq).",
-    });
-  }
-  const submittedSha = shaForCl(repoId, cl);
-  if (submittedSha) {
-    throw new SodaError({
-      sdMessage: `soda: change ${cl} is already submitted (sha ${submittedSha.substring(0, 8)}).`,
-      hint: "Apply into 'default' or a new pending CL.",
     });
   }
 }

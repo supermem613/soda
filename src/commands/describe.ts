@@ -1,14 +1,14 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
-import { clForSha } from "../sidecar/revmap.js";
+import { git, resolveCommit } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd describe [-s] <cls...> — describe one or more changelists (commits).
  *
- * Looks up CL in revmap; if absent, treats argument as a SHA / git rev.
- * Always shows commit header + paths. -s skips file list.
+ * Each argument is resolved with git rev-parse, so a full sha, short sha,
+ * branch, tag, or HEAD~N all work. Always shows commit header + paths. -s
+ * skips file list. The displayed change id is the full commit sha.
  */
 export function registerDescribe(globals: SdGlobalOpts) {
   return async (cls: string[], cmdOpts: { s?: boolean }) => {
@@ -16,8 +16,14 @@ export function registerDescribe(globals: SdGlobalOpts) {
       const rs = new ResultSet("describe");
 
       for (const cl of cls) {
-        const { shaForCl } = await import("../sidecar/revmap.js");
-        const sha = shaForCl(ctx.repoId, cl) ?? cl;
+        const sha = resolveCommit(cl, ctx.repoRoot);
+        if (!sha) {
+          rs.addRecord(
+            [{ tag: "error", value: `unknown changelist ${cl}` }],
+            `Change ${cl} unknown.`,
+          );
+          continue;
+        }
         const r = git(["show", "--no-color", "--name-status", cmdOpts.s ? "--stat" : "--patch", sha], { cwd: ctx.repoRoot });
         if (r.status !== 0) {
           rs.addRecord(
@@ -26,11 +32,10 @@ export function registerDescribe(globals: SdGlobalOpts) {
           );
           continue;
         }
-        const mapped = clForSha(ctx.repoId, sha) ?? cl;
-        const text = `Change ${mapped} by soda on ${new Date().toISOString()}\n\n${r.stdout}`;
+        const text = `Change ${sha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`;
         rs.addRecord(
           [
-            { tag: "change", value: mapped },
+            { tag: "change", value: sha },
             { tag: "commit", value: sha },
             { tag: "body", value: r.stdout },
           ],

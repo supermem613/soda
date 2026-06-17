@@ -4,7 +4,7 @@ import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
-import { shaForCl } from "../sidecar/revmap.js";
+import { resolveCommit } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -27,10 +27,10 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   -f  force. Required when there are opened files.
  *
  * Revspec resolution:
- *   - CL form (anything containing a dot or all digits) → revmap lookup.
  *   - date form (matches /^\d{4}\/\d{1,2}\/\d{1,2}/) → git rev-list --before.
- *   - bare hex (≥7 hex chars) → git rev-parse.
- *   - else → error.
+ *   - anything else → git rev-parse (full sha, short sha, branch, tag,
+ *     HEAD~N). Submitted changes are referenced by their commit sha.
+ *   - unresolvable → error.
  */
 export function registerSync(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { f?: boolean; n?: boolean }) => {
@@ -91,7 +91,7 @@ export function registerSync(globals: SdGlobalOpts) {
             if (cmdOpts.n) {
               rs.addRecord(
                 [{ tag: "preview", value: `${rel}@${r.rev}` }],
-                `would sync ${rel} to ${r.sha.substring(0, 7)} (@${r.rev})`,
+                `would sync ${rel} to ${r.sha} (@${r.rev})`,
               );
               continue;
             }
@@ -103,13 +103,13 @@ export function registerSync(globals: SdGlobalOpts) {
             }
             rs.addRecord(
               [{ tag: "depotPath", value: rel }, { tag: "rev", value: r.rev ?? "" }, { tag: "sha", value: r.sha }],
-              `${rel} synced to ${r.sha.substring(0, 7)} (@${r.rev})`,
+              `${rel} synced to ${r.sha} (@${r.rev})`,
             );
           } else {
             if (cmdOpts.n) {
               rs.addRecord(
                 [{ tag: "preview", value: `@${r.rev}` }],
-                `would checkout ${r.sha.substring(0, 7)} (@${r.rev})`,
+                `would checkout ${r.sha} (@${r.rev})`,
               );
               continue;
             }
@@ -122,7 +122,7 @@ export function registerSync(globals: SdGlobalOpts) {
             }
             rs.addRecord(
               [{ tag: "rev", value: r.rev ?? "" }, { tag: "sha", value: r.sha }],
-              `workspace synced to ${r.sha.substring(0, 7)} (@${r.rev}); HEAD is now detached`,
+              `workspace synced to ${r.sha} (@${r.rev}); HEAD is now detached`,
             );
           }
         }
@@ -197,8 +197,6 @@ function parseArg(raw: string): ParsedArg {
 }
 
 const DATE_RE = /^\d{4}\/\d{1,2}\/\d{1,2}([T :]\d{1,2}:\d{1,2}(:\d{1,2})?)?$/;
-const HEX_RE = /^[0-9a-f]{7,40}$/i;
-const CL_RE = /^[0-9a-z]+(\.[0-9]+)?$/i;
 
 function resolveRev(rev: string, ctx: { repoId: string; repoRoot: string }): string | null {
   // 1. Date form → git rev-list -1 --before=<rev> HEAD.
@@ -209,14 +207,6 @@ function resolveRev(rev: string, ctx: { repoId: string; repoRoot: string }): str
     const sha = r.stdout.trim();
     return sha || null;
   }
-  // 2. Bare hex → git rev-parse.
-  if (HEX_RE.test(rev)) {
-    const r = git(["rev-parse", rev], { cwd: ctx.repoRoot });
-    return r.status === 0 ? r.stdout.trim() : null;
-  }
-  // 3. CL form (prefix.number or plain number) → revmap lookup.
-  if (CL_RE.test(rev)) {
-    return shaForCl(ctx.repoId, rev);
-  }
-  return null;
+  // 2. Any git rev (sha, short sha, branch, tag, HEAD~N) → full commit sha.
+  return resolveCommit(rev, ctx.repoRoot);
 }

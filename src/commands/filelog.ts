@@ -1,7 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
 import { git } from "../git/plumbing.js";
-import { mintLazy } from "../sidecar/revmap.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -26,7 +25,7 @@ export function registerFilelog(globals: SdGlobalOpts) {
             continue;
           }
           const [sha, subj, when] = line.split("\t");
-          const cl = await mintLazy(ctx.repoId, ctx.meta.clonePrefix, sha);
+          const cl = sha;
           rs.addRecord(
             [
               { tag: "change", value: cl },

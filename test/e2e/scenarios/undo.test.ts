@@ -24,8 +24,8 @@ import { TestRepo } from "../harness.js";
 
 const skipAll = false;
 
-// Helpers: many tests need to submit a CL and capture the SD CL id, since
-// only submitted CLs (those in revmap) can be undone.
+// Helpers: many tests need to submit a CL and capture the resulting commit
+// sha, since a submitted change is identified by its sha.
 function seedAndSubmit(
   r: TestRepo,
   edits: Array<{ rel: string; content: string | null }>,
@@ -55,9 +55,9 @@ function seedAndSubmit(
   if (sub.status !== 0) {
     throw new Error(`submit failed: ${sub.stderr}`);
   }
-  const m = sub.stdout.match(/submitted as\s+(\S+)\s+\(commit/);
+  const m = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/);
   if (!m) {
-    throw new Error(`could not parse submitted CL from: ${sub.stdout}`);
+    throw new Error(`could not parse submitted sha from: ${sub.stdout}`);
   }
   return m[1];
 }
@@ -182,15 +182,10 @@ describe("sd undo / errors", () => {
   it("undoing the initial commit (no parent) → 'cannot undo initial commit' error", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      // The initial commit has no SD CL. We must lazily mint one via describe.
+      // A submitted change is identified by its commit sha; the initial
+      // commit has no parent and so cannot be undone.
       const sha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const desc = r.runSd(["describe", sha]);
-      assert.equal(desc.status, 0, desc.stderr);
-      // After describe, mintLazy assigned a CL. Read revmap.
-      const opened = r.runSd(["changes", "-m", "5"]);
-      const cl = (opened.stdout.match(/Change\s+(\S+)\s+on/) ?? [])[1];
-      assert.ok(cl, `could not parse minted CL: ${opened.stdout}`);
-      const undo = r.runSd(["undo", cl!]);
+      const undo = r.runSd(["undo", sha]);
       assert.notEqual(undo.status, 0);
       assert.match(undo.stderr, /initial commit|no parent|root/i);
     } finally {
@@ -208,12 +203,7 @@ describe("sd undo / errors", () => {
       r.runGit(["checkout", "-q", "main"]);
       r.runGit(["merge", "--no-ff", "-m", "merge", "feature"]);
       const mergeSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const desc = r.runSd(["describe", mergeSha]);
-      assert.equal(desc.status, 0, desc.stderr);
-      const ch = r.runSd(["changes", "-m", "5"]);
-      const m = ch.stdout.match(/Change\s+(\S+)\s+on/);
-      assert.ok(m, `could not parse minted CL: ${ch.stdout}`);
-      const undo = r.runSd(["undo", m![1]]);
+      const undo = r.runSd(["undo", mergeSha]);
       assert.notEqual(undo.status, 0);
       assert.match(undo.stderr, /merge|multiple parents/i);
     } finally {
@@ -221,11 +211,11 @@ describe("sd undo / errors", () => {
     }
   });
 
-  it("stale revmap (CL points at SHA no longer in git) → clean error, not crash", { skip: skipAll }, () => {
+  it("stale sha (commit no longer in git) → clean error, not crash", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      // Force a CL into revmap pointing at a non-existent sha by submitting,
-      // then expiring the commit via git gc + ref rewind.
+      // Submit to capture a sha, then expire the commit via reset + gc so
+      // the object is gone. undo must surface a clean error, not crash.
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "b\n" }], "real");
       r.runGit(["reset", "--hard", "HEAD~1"]);
       r.runGit(["reflog", "expire", "--expire=now", "--all"]);
@@ -401,7 +391,7 @@ describe("sd undo / round trip and integration", () => {
       r.writeBytes("data.bin", after);
       const sub = r.runSd(["submit", "-d", "replace binary"]);
       assert.equal(sub.status, 0, sub.stderr);
-      const cl = sub.stdout.match(/submitted as\s+(\S+)/)![1];
+      const cl = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/)![1];
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
       assert.deepEqual(r.readBytes("data.bin"), before, "binary content must restore byte-for-byte");

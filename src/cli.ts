@@ -161,6 +161,7 @@ program
   .action(registerDescribe(globals));
 program
   .command("changes [pattern...]")
+  .alias("log")
   .description("List submitted or pending changelists matching pattern(s)")
   .option("-m <count>", "max number of changes to list")
   .option("-u <user>", "filter by author (substring match against name or email)")

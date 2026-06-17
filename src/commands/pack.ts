@@ -4,8 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
-import { shaForCl } from "../sidecar/revmap.js";
-import { git, gitBuf } from "../git/plumbing.js";
+import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "./edit.js";
 import {
@@ -42,9 +41,20 @@ export function registerPack(globals: SdGlobalOpts) {
       if (!cl) {
         throw new SodaError({ sdMessage: "Usage: pack <change> [-o <file.dpk>]" });
       }
-      const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${cl}.dpk`);
 
-      const submittedSha = cl === DEFAULT_CL ? null : shaForCl(ctx.repoId, cl);
+      // A pending CL name (default or clonePrefix.seq) wins over rev parsing;
+      // those names are never valid git revs so the namespaces are disjoint.
+      // Anything else is resolved as a git commit. The canonical change id we
+      // print and name the archive with is the full sha for submitted CLs.
+      const pending = readPending(ctx.repoId, ctx.wtName);
+      const isPending = cl === DEFAULT_CL || !!pending.changelists[cl];
+      const submittedSha = isPending ? null : resolveCommit(cl, ctx.repoRoot);
+      if (!isPending && !submittedSha) {
+        throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+      }
+      const changeId = submittedSha ?? cl;
+      const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${changeId}.dpk`);
+
       const records: PackRecord[] = [];
       const entries: DpkEntry[] = [];
 
@@ -55,7 +65,7 @@ export function registerPack(globals: SdGlobalOpts) {
       }
 
       if (records.length === 0) {
-        throw new SodaError({ sdMessage: `soda: changelist ${cl} has no files; nothing to pack.` });
+        throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
       }
 
       const description = await loadDescription(ctx.repoId, ctx.wtName, cl, submittedSha, ctx.repoRoot);
@@ -67,13 +77,13 @@ export function registerPack(globals: SdGlobalOpts) {
       await writeArchive(outFile, [manifestEntry, ...entries]);
 
       const rs = new ResultSet("pack");
-      const lines: string[] = [`Packed change ${cl} with ${records.length} file(s) to ${outFile}.`];
+      const lines: string[] = [`Packed change ${changeId} with ${records.length} file(s) to ${outFile}.`];
       for (const r of records) {
         lines.push(`${r.depotSpec}#${r.baseRev} - ${r.action}`);
       }
       rs.addRecord(
         [
-          { tag: "change", value: cl },
+          { tag: "change", value: changeId },
           { tag: "file", value: outFile },
           { tag: "fileCount", value: records.length },
           ...records.map((r) => ({ tag: "depotFile" as const, value: r.depotSpec })),

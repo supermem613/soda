@@ -1,7 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { git } from "../git/plumbing.js";
-import { mintLazy } from "../sidecar/revmap.js";
 import { listRepoIds, listWorktreesForRepo } from "../sidecar/paths.js";
 import { readPending } from "../sidecar/pending.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -86,7 +85,10 @@ export function registerChanges(globals: SdGlobalOpts) {
             continue;
           }
         }
-        const cl = await mintLazy(ctx.repoId, ctx.meta.clonePrefix, sha);
+        // Submitted change identity IS the git commit sha. We emit the full
+        // 40-char sha so it round-trips into sd describe/undo/pack and raw
+        // git without any translation layer.
+        const cl = sha;
         rs.addRecord(
           [
             { tag: "change", value: cl },

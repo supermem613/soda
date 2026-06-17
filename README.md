@@ -8,7 +8,7 @@ codes, and stdout/stderr formats are intended to feel like the Source Depot
 client that many of us spent a decade typing into. Under the hood it
 translates every command into git plumbing against the repo in the current
 working directory. State that has no git equivalent (named pending
-changelists, shelves, the SD-style change number map, etc.) lives in a
+changelists, shelves, etc.) lives in a
 sidecar under `~/.sd/`, so the git repo itself is never modified by sd in
 ways git cannot account for.
 
@@ -81,7 +81,7 @@ Changelist / workspace surface:
 | `sd have [<path>]` | Reports the synced revision for files. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | Lists historical or pending CLs. |
+| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | Lists submitted CLs (identified by full commit sha) or pending CLs. Aliased as `sd log`. |
 | `sd pending` | Lists pending CLs in this workspace. |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
@@ -114,8 +114,7 @@ Everything `soda` needs that git cannot express lives under `~/.sd/`:
   repos/
     <sha1-of-realpath>/
       meta.json            # repoId, originUrl, bootstrappedAt, firstCommitSha
-      cl-counter           # monotonically incrementing CL number
-      revmap.json          # CL number <-> git sha bidirectional map
+      cl-counter           # monotonically incrementing pending CL number
       shelves/<cl>/        # plain file copies (no git stash, no refs/sd/*)
       worktrees/<wt>/
         pending.json       # named pending CLs (default + numbered)
@@ -185,7 +184,7 @@ src/
   formatters/           # text / ztag / json (marshal deferred)
   git/                  # head, plumbing, refs (CAS update-ref)
   reconcile/            # D8 lazy reconciliation
-  sidecar/              # paths, repoMeta, pending, shelves, locks, revmap
+  sidecar/              # paths, repoMeta, pending, shelves, locks
   commands/             # one file per `sd` command
 test/
   run.mjs               # HOME-sandboxed cross-platform test runner

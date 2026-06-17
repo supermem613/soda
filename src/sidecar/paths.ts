@@ -68,10 +68,6 @@ export function counterPath(repoId: string): string {
   return path.join(repoDir(repoId), "cl-counter");
 }
 
-export function revmapPath(repoId: string): string {
-  return path.join(repoDir(repoId), "revmap.json");
-}
-
 export function worktreesRoot(repoId: string): string {
   return path.join(repoDir(repoId), "worktrees");
 }

@@ -7,15 +7,15 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("sync / @cl", () => {
-  it("syncs workspace to a submitted CL by revmap lookup", { skip: skipAll }, () => {
+  it("syncs workspace to a submitted change by commit sha", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      // Build two CLs via sd submit so the revmap has both.
+      // Build two commits via sd submit; the first holds the target content.
       r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "target\n");
       const sub1 = r.runSd(["submit", "-d", "target"]);
       assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
+      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
       assert.ok(cl1, `could not capture cl1 from: ${sub1.stdout}`);
 
       r.runSd(["edit", "a.txt"]);
@@ -38,7 +38,7 @@ describe("sync / @cl", () => {
       r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "target\n");
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
+      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
       assert.ok(cl1);
 
       r.runSd(["edit", "a.txt"]);
@@ -63,7 +63,7 @@ describe("sync / @cl", () => {
       r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "target\n");
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
+      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
       assert.ok(cl1);
 
       r.runSd(["edit", "a.txt"]);
@@ -81,7 +81,7 @@ describe("sync / @cl", () => {
       r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "target\n");
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as (\S+)/) ?? [])[1];
+      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
       assert.ok(cl1);
 
       r.runSd(["edit", "a.txt"]);

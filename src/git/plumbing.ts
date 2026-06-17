@@ -100,6 +100,23 @@ export function revParse(rev: string, cwd: string): string | null {
 }
 
 /**
+ * Resolve any git rev expression to a full commit sha, or null when it does
+ * not name an existing commit. Unlike revParse, this peels to a commit and
+ * verifies existence, so a non-null result is a valid submitted-changelist
+ * identity. Accepts a full sha, any unambiguous short sha, a branch, a tag,
+ * or expressions like HEAD~3. Callers must never persist or print a short
+ * sha; resolve to the full sha returned here and use that.
+ */
+export function resolveCommit(rev: string, cwd: string): string | null {
+  const r = git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], { cwd });
+  if (r.status !== 0) {
+    return null;
+  }
+  const sha = r.stdout.trim();
+  return sha || null;
+}
+
+/**
  * Return the OID of the file at depot path under the given commit. Uses
  * `git ls-tree -r <ref> -- <path>` which is one cheap spawn.
  */
