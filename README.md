@@ -2,7 +2,8 @@
 
 > An agentic-first git wrapper. Drive your whole day-to-day git loop through
 > one binary, `sd`, with the three best ideas from Microsoft's classic Source
-> Depot grafted on: **changelists**, **`sd resolve`**, and **DPK packs**.
+> Depot grafted on: **changelists**, a **divergence-unioning `sd pull`/`sd
+> push`/`sd sync`**, and **DPK packs**.
 
 `soda` ships a binary called **`sd`** that wraps git. You use `sd` for the
 normal loop — status, branch, switch, diff, sync, submit — and only drop to
@@ -16,9 +17,10 @@ What soda adds on top of git:
   Where git has one staging area (the index), soda has N named, stackable
   stages over the working tree. An agent can keep each step of its work in its
   own CL, then revert, pack, shelve, or submit that step independently.
-- **`sd resolve`** — a divergence reconciler that removes git push/pull
-  friction on shared branches. It fast-forwards when behind and unions
-  append-only / disjoint-path divergence, aborting loudly only on a true
+- **`sd pull` / `sd push` / `sd sync`** — a divergence reconciler that removes
+  git push/pull friction on shared branches. `sd pull` reconciles inbound and
+  fast-forwards the workspace, `sd push` publishes, and `sd sync` does both. All
+  union append-only / disjoint-path divergence, aborting loudly only on a true
   same-path conflict.
 - **DPK packs** — pack a CL into a portable `.dpk` archive to back it up,
   rewind to it, ship it to another machine, or replay it later. Packs live
@@ -42,8 +44,9 @@ files. `soda` removes that friction without forking git:
   revertible, instead of one mutable index or a pile of provisional commits.
 - **Pack-per-step** gives cheap, portable, rewindable checkpoints that never
   touch git history.
-- **`sd resolve`** turns the false-conflict push/pull dance on shared
-  append-only state into a single reconciling command.
+- **`sd sync`** turns the false-conflict push/pull dance on shared
+  append-only state into a single reconciling command (use `sd pull` for the
+  inbound half, `sd push` for the publish half).
 
 If you also happen to remember `sd opened` from Source Depot, that muscle
 memory still works.
@@ -93,7 +96,7 @@ sd submit -d "what the change does"
 ```
 
 See [`docs/AGENTIC.md`](./docs/AGENTIC.md) for the full pack-per-step
-workflow, including replay across machines and `sd resolve`.
+workflow, including replay across machines and `sd sync`.
 
 ## Command surface
 
@@ -124,8 +127,9 @@ Changelist / workspace surface:
 
 | Command | What it does |
 | --- | --- |
-| `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. |
-| `sd resolve [-r <remote>]` | Reconciles the current branch with its upstream. Fast-forwards when behind; unions append-only / disjoint-path divergence; aborts loudly on a true same-path conflict. Removes git push/pull friction on shared branches. |
+| `sd sync [<rev>]` | Reconcile inbound and publish (pull + push) in one step. Bare-form unions append-only / disjoint-path divergence, fast-forwards the workspace, and publishes via a fast-forward CAS. Also supports `@<cl>`, `@<date>`, `<path>@<cl>` revspec checkouts. |
+| `sd pull [-r <remote>] [-n] [-f]` | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits for `sd push` to land. |
+| `sd push [-r <remote>] [-n]` | The publish half: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [-d <cl>] [-o] [-i]` | Create, dump (`-o`), edit-via-form (`-i`), or delete (`-d`) a pending CL. |
 | `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
 | `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
@@ -168,12 +172,12 @@ STEPS=~/.sd/steps/myproject                 # snapshots live under soda's home
 mkdir -p "$STEPS"
 sd pack default -o "$STEPS/01-step.dpk"      # snapshot a step
 sd revert -a && sd apply -f "$STEPS/01-step.dpk"   # rewind to it later
-sd resolve                                   # reconcile a shared branch
+sd sync                                      # reconcile a shared branch
 sd submit -d "what the change does"          # land it as one commit
 ```
 
 The full workflow — cumulative-snapshot semantics, cross-machine replay,
-`sd resolve` for shared append-only state, and an isolated-steps variant — is
+`sd sync` for shared append-only state, and an isolated-steps variant — is
 documented in [`docs/AGENTIC.md`](./docs/AGENTIC.md).
 
 ## Sidecar storage

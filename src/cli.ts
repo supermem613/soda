@@ -17,7 +17,8 @@ import { registerOpened } from "./commands/opened.js";
 import { registerRevert } from "./commands/revert.js";
 import { registerDiff } from "./commands/diff.js";
 import { registerSubmit } from "./commands/submit.js";
-import { registerResolve } from "./commands/resolve.js";
+import { registerPull } from "./commands/pull.js";
+import { registerPush } from "./commands/push.js";
 import { registerChange } from "./commands/change.js";
 import { registerFstat } from "./commands/fstat.js";
 import { registerFiles } from "./commands/files.js";
@@ -126,10 +127,18 @@ program
   .option("-d <description>", "override changelist description")
   .action(registerSubmit(globals));
 program
-  .command("resolve")
-  .description("Reconcile the current branch with its upstream (union append-only, abort on true conflict)")
+  .command("pull")
+  .description("Reconcile the current branch inbound (union append-only, fast-forward the workspace; no push)")
   .option("-r <remote>", "remote to reconcile against (default: 'origin')")
-  .action(registerResolve(globals));
+  .option("-n", "preview without applying")
+  .option("-f", "force overwrite of local changes")
+  .action(registerPull(globals));
+program
+  .command("push")
+  .description("Publish the current branch with a plain fast-forward push")
+  .option("-r <remote>", "remote to publish to (default: 'origin')")
+  .option("-n", "preview without pushing")
+  .action(registerPush(globals));
 
 // Git-wrapper daily loop. These let sd be a full git wrapper for routine
 // navigation so you never drop to raw `git`. Raw `git` stays available as the
@@ -152,7 +161,8 @@ program
 // Workspace / metadata surface.
 program
   .command("sync [files...]")
-  .description("Update workspace from depot (fast-forward only)")
+  .description("Reconcile inbound and publish (pull + push), or sync the workspace to a revision")
+  .option("-r <remote>", "remote to reconcile against (default: 'origin')")
   .option("-f", "force overwrite of local changes")
   .option("-n", "preview without applying")
   .action(registerSync(globals));

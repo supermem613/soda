@@ -111,22 +111,32 @@ git pull/push produces false conflicts on append-only files — the eidos
 `REPO_NOT_READY` race is the canonical example. Use:
 
 ```bash
-sd resolve            # reconcile the current branch with its upstream
-sd resolve -r upstream
+sd pull               # reconcile inbound: union divergence, fast-forward the workspace
+sd push               # publish the current branch with a plain fast-forward push
+sd sync               # the super-set: pull then push in one step
+sd sync -r upstream
 ```
 
-`sd resolve` is a divergence reconciler, not the integrate-style three-way
-merge. It fetches the upstream, fast-forwards if you are merely behind, and
-when the branch has diverged it:
+`sd pull` and `sd sync` are divergence reconcilers, not the integrate-style
+three-way merge. They fetch the upstream, fast-forward if you are merely
+behind, and when the branch has diverged they:
 
-- unions append-only files whose base content is a byte-prefix of both sides,
-- combines edits to disjoint paths,
-- **aborts loudly and changes nothing** on a true same-path conflict,
-- publishes the reconciled tree with a fast-forward-only push, retrying
-  against the remote if another writer won the race first.
+- union append-only files whose base content is a byte-prefix of both sides,
+- combine edits to disjoint paths,
+- **abort loudly and change nothing** on a true same-path conflict.
 
-It never touches your working tree or the git index — it operates on refs
-only — so it is safe to run mid-task.
+`sd sync` then publishes the reconciled tree with a fast-forward-only
+compare-and-swap push, retrying against the remote if another writer won the
+race first. `sd pull` stops before publishing and reports any local commits
+for `sd push` (or `sd sync`) to land. `sd push` on its own does a plain
+fast-forward push and fails loudly when the upstream has advanced, telling you
+to run `sd pull` or `sd sync` first.
+
+The reconciled tip is fast-forwarded into your working tree, so after a pull or
+sync the workspace matches the converged branch. Opened files block that
+fast-forward unless you pass `-f`, so in-progress edits are never clobbered.
+This is the friction removal eidos and agents rely on to keep a shared
+append-only branch converged.
 
 ## Inspect state
 
@@ -193,6 +203,8 @@ cumulative-snapshot loop unless you specifically need per-step isolation.
 | Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
 | Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
 | Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |
-| Reconcile a shared branch | `sd resolve` |
+| Reconcile a shared branch (pull + publish) | `sd sync` |
+| Reconcile inbound only | `sd pull` |
+| Publish the current branch | `sd push` |
 | Undo a submitted step | `sd undo <change>` |
 | Land the finished work | `sd submit -d "<summary>"` |

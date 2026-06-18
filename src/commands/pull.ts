@@ -1,0 +1,35 @@
+import { runCommand } from "../runtime.js";
+import { runReconcile } from "./reconcileShared.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+
+/**
+ * sd pull [-r <remote>] [-n] [-f] — reconcile the current branch inbound.
+ *
+ * Fetches the upstream, unions append-only and disjoint-path divergence, and
+ * fast-forwards the working tree and local branch to the reconciled tip. Never
+ * pushes: this is the inbound half of `sd sync`. When local commits are ahead
+ * of the upstream, pull reports it and leaves them for `sd push` (or `sd sync`)
+ * to publish.
+ *
+ * The append-union is the reason pull exists. eidos and agent per-turn change
+ * logs are append-only stores; git's default working-tree merge treats two
+ * concurrent appends as a conflict and stalls. Tree-level union dissolves that
+ * friction without ever entering a working-tree merge.
+ *
+ *   -r  remote name (default origin).
+ *   -n  preview. Reports behind/ahead counts without mutating anything.
+ *   -f  force. Discards conflicting local working-tree changes.
+ */
+export function registerPull(globals: SdGlobalOpts) {
+  return async (cmdOpts: { r?: string; n?: boolean; f?: boolean }) => {
+    return runCommand("pull", globals, async (ctx) =>
+      runReconcile(ctx, {
+        publish: false,
+        force: !!cmdOpts.f,
+        preview: !!cmdOpts.n,
+        remote: cmdOpts.r ?? "origin",
+        label: "pull",
+      }),
+    );
+  };
+}

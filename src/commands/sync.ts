@@ -5,13 +5,22 @@ import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { resolveCommit } from "../git/plumbing.js";
+import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd sync [files...] — fast-forward update or sync to a specific revision.
+ * sd sync [files...] — the super-set daily-loop command: reconcile inbound and
+ * publish in one step, or sync the workspace to a specific revision.
+ *
+ * Bare `sd sync` is exactly `sd pull` followed by `sd push`: it fetches the
+ * upstream, unions append-only / disjoint-path divergence, fast-forwards the
+ * working tree, and publishes the reconciled tip with a contention-retried
+ * compare-and-swap. This is what eidos and agents run to keep a shared
+ * append-only branch converged without git's merge friction. `sd pull` does
+ * the inbound half without publishing; `sd push` does the publish half alone.
  *
  * Arg forms supported:
- *   sd sync                    → ff-only from upstream (existing behavior).
+ *   sd sync                    → reconcile inbound + publish (pull + push).
  *   sd sync @<cl>              → checkout the commit recorded for CL <cl>;
  *                                detaches HEAD onto that commit.
  *   sd sync @<YYYY/MM/DD[...]> → checkout the commit at or before that date
@@ -23,6 +32,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *                                surfaces as "up-to-date" record.
  *
  * Flags:
+ *   -r  remote name (default origin) for the bare reconcile form.
  *   -n  preview. Lists what would change without applying.
  *   -f  force. Required when there are opened files.
  *
@@ -33,7 +43,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   - unresolvable → error.
  */
 export function registerSync(globals: SdGlobalOpts) {
-  return async (files: string[], cmdOpts: { f?: boolean; n?: boolean }) => {
+  return async (files: string[], cmdOpts: { f?: boolean; n?: boolean; r?: string }) => {
     return runCommand("sync", globals, async (ctx) => {
       const rs = new ResultSet("sync");
       const head = readHeadDirect(ctx.repoRoot);
@@ -129,16 +139,15 @@ export function registerSync(globals: SdGlobalOpts) {
         return rs;
       }
 
-      // No @rev forms: original fast-forward semantics.
-      const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
-      if (openedTotal > 0 && !cmdOpts.f && !cmdOpts.n) {
-        throw new SodaError({
-          sdMessage: "soda: cannot sync with opened files. Run 'sd revert' first, or pass -f to force.",
-        });
-      }
-
+      // No @rev forms.
       // Per-path sync without @rev: treat as "files already match HEAD".
       if (files.length > 0) {
+        const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
+        if (openedTotal > 0 && !cmdOpts.f && !cmdOpts.n) {
+          throw new SodaError({
+            sdMessage: "soda: cannot sync with opened files. Run 'sd revert' first, or pass -f to force.",
+          });
+        }
         for (const p of parsed) {
           rs.addRecord(
             [{ tag: "path", value: p.path ?? "" }, { tag: "result", value: "up-to-date" }],
@@ -148,35 +157,16 @@ export function registerSync(globals: SdGlobalOpts) {
         return rs;
       }
 
-      const upstream = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
-        cwd: ctx.repoRoot,
+      // Bare `sd sync`: reconcile inbound and publish (pull + push). This is the
+      // super-set form eidos and agents run to converge a shared append-only
+      // branch without git's working-tree merge friction.
+      return runReconcile(ctx, {
+        publish: true,
+        force: !!cmdOpts.f,
+        preview: !!cmdOpts.n,
+        remote: cmdOpts.r ?? "origin",
+        label: "sync",
       });
-      if (upstream.status !== 0) {
-        rs.addRecord([{ tag: "result", value: "up-to-date" }], "File(s) up-to-date.");
-        return rs;
-      }
-
-      const fetch = git(["fetch", "--quiet"], { cwd: ctx.repoRoot });
-      if (fetch.status !== 0) {
-        throw new SodaError({ sdMessage: `soda: git fetch failed: ${fetch.stderr.trim()}` });
-      }
-
-      if (cmdOpts.n) {
-        const log = git(["log", "--oneline", "HEAD..@{u}"], { cwd: ctx.repoRoot });
-        rs.addRecord([{ tag: "preview", value: log.stdout }], log.stdout || "(already up to date)");
-        return rs;
-      }
-
-      const merge = cmdOpts.f
-        ? git(["reset", "--hard", "@{u}"], { cwd: ctx.repoRoot })
-        : git(["merge", "--ff-only", "@{u}"], { cwd: ctx.repoRoot });
-      if (merge.status !== 0) {
-        throw new SodaError({
-          sdMessage: `soda: sync failed (non-fast-forward). Run 'git pull --rebase' interactively, or pass -f. Detail: ${merge.stderr.trim()}`,
-        });
-      }
-      rs.addRecord([{ tag: "result", value: "ok" }], merge.stdout.trim() || "Sync completed.");
-      return rs;
     });
   };
 }

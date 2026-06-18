@@ -7,16 +7,15 @@ import {
   resolveCommit,
   isAncestor,
 } from "./plumbing.js";
-import { updateRefCas } from "./refs.js";
 
 /**
- * Divergence reconciler for `sd resolve`. Reconciles a local branch with its
- * upstream by classifying every changed path at the tree level and combining
- * non-overlapping work. Append-only files (the upstream tip extends the merge
- * base, and so does ours) are unioned so neither side's appended lines are
- * lost. Disjoint-path edits are combined directly. A true same-path conflict
- * (both sides changed the same non-append region) aborts loudly and changes
- * nothing.
+ * Divergence reconciler shared by `sd pull` and `sd sync`. Reconciles a local
+ * branch with its upstream by classifying every changed path at the tree level
+ * and combining non-overlapping work. Append-only files (the upstream tip
+ * extends the merge base, and so does ours) are unioned so neither side's
+ * appended lines are lost. Disjoint-path edits are combined directly. A true
+ * same-path conflict (both sides changed the same non-append region) aborts
+ * loudly and changes nothing.
  *
  * The append-union is the reason this exists: eidos and agent per-turn change
  * logs are append-only stores. git's default working-tree merge treats two
@@ -24,56 +23,69 @@ import { updateRefCas } from "./refs.js";
  * level union plus a fast-forward compare-and-swap push removes that friction
  * without ever entering a working-tree merge.
  *
- * INVARIANT: this never touches the working tree or .git/index. All staging
- * happens through a caller-supplied scratch index (GIT_INDEX_FILE). Refs are
- * only advanced after a winning push, so an abort leaves every ref untouched.
- * The working tree is refreshed separately by `sd sync`.
+ * Two callers, one engine:
+ *   - `sd pull`  (publish=false): reconcile inbound and fast-forward the local
+ *     branch and working tree to the reconciled tip. Never pushes.
+ *   - `sd sync`  (publish=true): the pull reconcile plus a fast-forward
+ *     compare-and-swap push, retried under contention so concurrent appenders
+ *     all land. `sd push` publishes a tip that is already reconciled.
+ *
+ * The merged commit object is always built through a caller-supplied scratch
+ * index (GIT_INDEX_FILE) so the union never enters a working-tree merge. The
+ * branch ref and working tree advance only after the publish wins (when
+ * publishing) and only by a fast-forward, so an abort or a rejected push
+ * leaves both untouched. The fast-forward step is the same `git merge
+ * --ff-only` primitive the workspace refresh always used.
  */
 
-export type ResolveErrorCode =
+export type ReconcileErrorCode =
   | "no-upstream"
   | "fetch-failed"
   | "push-failed"
   | "unrelated-histories"
   | "conflict"
+  | "worktree-blocked"
   | "exhausted";
 
-export class ResolveError extends Error {
-  readonly code: ResolveErrorCode;
+export class ReconcileError extends Error {
+  readonly code: ReconcileErrorCode;
   readonly paths: string[];
 
-  constructor(code: ResolveErrorCode, message: string, paths: string[] = []) {
+  constructor(code: ReconcileErrorCode, message: string, paths: string[] = []) {
     super(message);
-    this.name = "ResolveError";
+    this.name = "ReconcileError";
     this.code = code;
     this.paths = paths;
   }
 }
 
-export type ResolveStatus =
+export type ReconcileStatus =
   | "up-to-date"
   | "published"
   | "already-ahead"
+  | "ahead"
   | "fast-forward"
   | "reconciled";
 
-export interface ResolveOutcome {
-  status: ResolveStatus;
+export interface ReconcileOutcome {
+  status: ReconcileStatus;
   branch: string;
   remote: string;
   upstreamLabel: string;
-  /** Branch tip after the resolve (local ref value). */
+  /** Branch tip after the reconcile (local ref value). */
   newSha: string;
-  /** Upstream tip observed during the resolve. */
+  /** Upstream tip observed during the reconcile. */
   upstreamTip: string | null;
   pushed: boolean;
+  /** Whether the working tree was advanced to the reconciled tip. */
+  worktreeUpdated: boolean;
   attempts: number;
   unionedPaths: string[];
   oursOnlyPaths: string[];
   theirsOnlyPaths: string[];
 }
 
-export interface ResolveOptions {
+export interface ReconcileOptions {
   repoRoot: string;
   branch: string;
   remote?: string;
@@ -83,8 +95,43 @@ export interface ResolveOptions {
   upstreamRef?: string;
   /** Absolute path to a scratch index file owned by the caller. */
   scratchIndex: string;
+  /** Publish the reconciled tip to the remote with a fast-forward push. */
+  publish: boolean;
+  /** Discard conflicting local changes when advancing the working tree. */
+  force?: boolean;
+  /** Command name used in user-facing messages ("sync" or "pull"). */
+  commandLabel?: string;
+  /**
+   * Called immediately before the working tree is advanced, and only on the
+   * paths that actually move it (fast-forward and reconciled). Lets the command
+   * layer refuse to clobber opened files without blocking the ahead, already
+   * ahead, published, or up-to-date paths that never touch the working tree.
+   */
+  worktreeGuard?: () => void;
   maxAttempts?: number;
   deadlineMs?: number;
+}
+
+export type FetchResult =
+  | { kind: "ok"; tip: string | null }
+  | { kind: "missing" }
+  | { kind: "fatal"; stderr: string };
+
+/**
+ * Fetch one upstream branch and classify the result. A missing remote branch is
+ * a publish case, not a failure, so it is reported as "missing" rather than
+ * "fatal". Every other nonzero fetch (an unknown remote, an auth failure, a
+ * network error) is "fatal" so callers never mistake it for "up to date".
+ */
+export function fetchUpstream(remote: string, branch: string, cwd: string): FetchResult {
+  const fr = git(["fetch", "--quiet", remote, branch], { cwd });
+  if (fr.status === 0) {
+    return { kind: "ok", tip: resolveCommit("FETCH_HEAD", cwd) };
+  }
+  if (/couldn't find remote ref|no such ref|not our ref|matches more than one/i.test(fr.stderr)) {
+    return { kind: "missing" };
+  }
+  return { kind: "fatal", stderr: fr.stderr };
 }
 
 interface TreeEntry {
@@ -112,11 +159,14 @@ interface ReconcilePlan {
   conflicts: string[];
 }
 
-export async function resolveBranch(opts: ResolveOptions): Promise<ResolveOutcome> {
+export async function reconcileBranch(opts: ReconcileOptions): Promise<ReconcileOutcome> {
   const remote = opts.remote ?? "origin";
   const branch = opts.branch;
   const cwd = opts.repoRoot;
   const doFetch = opts.fetch ?? true;
+  const publish = opts.publish;
+  const force = opts.force ?? false;
+  const label = opts.commandLabel ?? "sync";
   const upstreamLabel = opts.upstreamRef ?? `${remote}/${branch}`;
   const localRef = `refs/heads/${branch}`;
   const maxAttempts = opts.maxAttempts ?? 50;
@@ -127,67 +177,73 @@ export async function resolveBranch(opts: ResolveOptions): Promise<ResolveOutcom
   for (;;) {
     attempts += 1;
     if (attempts > maxAttempts || Date.now() - startedAt > deadlineMs) {
-      throw new ResolveError(
+      throw new ReconcileError(
         "exhausted",
-        `sd resolve: could not converge with ${upstreamLabel} after ${attempts - 1} attempt(s).`,
+        `sd ${label}: could not converge with ${upstreamLabel} after ${attempts - 1} attempt(s).`,
       );
     }
     if (attempts > 1) {
       await sleep(backoffMs(attempts));
     }
 
-    const theirs = learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd);
+    const theirs = learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd, label);
 
     const ours = revParse(localRef, cwd);
     if (!ours) {
-      throw new ResolveError("no-upstream", `sd resolve: local branch ${branch} has no commits.`);
+      throw new ReconcileError("no-upstream", `sd ${label}: local branch ${branch} has no commits.`);
     }
 
-    // Upstream branch does not exist yet: publish ours as the first version.
+    // Upstream branch does not exist yet: publish ours as the first version,
+    // or report that we are ahead when only reconciling inbound.
     if (theirs === null) {
+      if (!publish) {
+        return outcome("ahead", branch, remote, upstreamLabel, ours, null, false, false, attempts);
+      }
       const pr = pushFf(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
-        return outcome("published", branch, remote, upstreamLabel, ours, null, true, attempts);
+        return outcome("published", branch, remote, upstreamLabel, ours, null, true, false, attempts);
       }
       if (pr.kind === "retry") {
         continue;
       }
-      throw new ResolveError("push-failed", pushFailedMessage(remote, branch, pr.stderr));
+      throw new ReconcileError("push-failed", pushFailedMessage(label, remote, branch, pr.stderr));
     }
 
     if (ours === theirs) {
-      return outcome("up-to-date", branch, remote, upstreamLabel, ours, theirs, false, attempts);
+      return outcome("up-to-date", branch, remote, upstreamLabel, ours, theirs, false, false, attempts);
     }
 
-    // ours already contains theirs: nothing to reconcile, just publish.
+    // ours already contains theirs: nothing to reconcile. Publish when syncing,
+    // otherwise report that we are ahead so the user knows to push.
     if (isAncestor(theirs, ours, cwd)) {
+      if (!publish) {
+        return outcome("ahead", branch, remote, upstreamLabel, ours, theirs, false, false, attempts);
+      }
       const pr = pushFf(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
-        return outcome("already-ahead", branch, remote, upstreamLabel, ours, theirs, true, attempts);
+        return outcome("already-ahead", branch, remote, upstreamLabel, ours, theirs, true, false, attempts);
       }
       if (pr.kind === "retry") {
         continue;
       }
-      throw new ResolveError("push-failed", pushFailedMessage(remote, branch, pr.stderr));
+      throw new ReconcileError("push-failed", pushFailedMessage(label, remote, branch, pr.stderr));
     }
 
-    // We are strictly behind: fast-forward the local ref. The remote already
-    // has these commits so there is nothing to push.
+    // We are strictly behind: fast-forward the working tree and local ref to
+    // the upstream tip. The remote already has these commits, so nothing is
+    // pushed.
     if (isAncestor(ours, theirs, cwd)) {
-      try {
-        updateRefCas(localRef, theirs, ours, cwd);
-      } catch {
-        continue;
-      }
-      return outcome("fast-forward", branch, remote, upstreamLabel, theirs, theirs, false, attempts);
+      opts.worktreeGuard?.();
+      applyToWorktree(theirs, force, cwd, label);
+      return outcome("fast-forward", branch, remote, upstreamLabel, theirs, theirs, false, true, attempts);
     }
 
     // Genuine divergence: classify and combine.
     const base = mergeBase(ours, theirs, cwd);
     if (!base) {
-      throw new ResolveError(
+      throw new ReconcileError(
         "unrelated-histories",
-        `sd resolve: ${branch} and ${upstreamLabel} have no common ancestor.`,
+        `sd ${label}: ${branch} and ${upstreamLabel} have no common ancestor.`,
       );
     }
 
@@ -198,12 +254,17 @@ export async function resolveBranch(opts: ResolveOptions): Promise<ResolveOutcom
       cwd,
     );
     if (plan.conflicts.length > 0) {
-      throw new ResolveError(
+      throw new ReconcileError(
         "conflict",
-        `sd resolve: aborting on ${plan.conflicts.length} conflicting path(s).`,
+        `sd ${label}: aborting on ${plan.conflicts.length} conflicting path(s).`,
         plan.conflicts,
       );
     }
+
+    // This path advances the working tree, so refuse to clobber opened files
+    // before publishing or building anything. ahead / already-ahead / published
+    // never reach here, so they are never blocked by opened files.
+    opts.worktreeGuard?.();
 
     const merged = buildMerged(plan, {
       theirs,
@@ -212,25 +273,26 @@ export async function resolveBranch(opts: ResolveOptions): Promise<ResolveOutcom
       upstreamLabel,
       scratchIndex: opts.scratchIndex,
       cwd,
+      label,
     });
 
-    // Publish first. The remote ref is the real compare-and-swap: a fast-
-    // forward-only push lands the merge only if the upstream is still theirs.
-    // The local ref is advanced only after the push wins, so a rejected push
-    // or an abort leaves every ref untouched.
-    const pr = pushFf(remote, merged, branch, cwd);
-    if (pr.kind === "retry") {
-      continue;
+    // Publish first when syncing. The remote ref is the real compare-and-swap:
+    // a fast-forward-only push lands the merge only if the upstream is still
+    // theirs. The local working tree and ref advance only after the push wins,
+    // so a rejected push or an abort leaves both untouched.
+    if (publish) {
+      const pr = pushFf(remote, merged, branch, cwd);
+      if (pr.kind === "retry") {
+        continue;
+      }
+      if (pr.kind !== "ok") {
+        throw new ReconcileError("push-failed", pushFailedMessage(label, remote, branch, pr.stderr));
+      }
     }
-    if (pr.kind !== "ok") {
-      throw new ResolveError("push-failed", pushFailedMessage(remote, branch, pr.stderr));
-    }
-    try {
-      updateRefCas(localRef, merged, ours, cwd);
-    } catch {
-      // Remote already carries the merge. A failed local advance only means
-      // another local process advanced first. The data is durable regardless.
-    }
+
+    // Advance the working tree and local ref to the merged commit. merged
+    // descends from ours, so this is a fast-forward of the workspace.
+    applyToWorktree(merged, force, cwd, label);
     return outcome(
       "reconciled",
       branch,
@@ -238,9 +300,34 @@ export async function resolveBranch(opts: ResolveOptions): Promise<ResolveOutcom
       upstreamLabel,
       merged,
       theirs,
+      publish,
       true,
       attempts,
       plan,
+    );
+  }
+}
+
+/**
+ * Fast-forward the working tree and current branch to `target`. `target` must
+ * be a descendant of HEAD, which every caller guarantees. With force, discard
+ * any conflicting local changes; without it, `git merge --ff-only` refuses to
+ * clobber uncommitted edits and surfaces a worktree-blocked error the caller
+ * maps to a clear message.
+ */
+function applyToWorktree(target: string, force: boolean, cwd: string, label: string): void {
+  if (force) {
+    const r = git(["reset", "--hard", target], { cwd });
+    if (r.status !== 0) {
+      throw new ReconcileError("worktree-blocked", `sd ${label}: failed to update the working tree: ${r.stderr.trim()}`);
+    }
+    return;
+  }
+  const r = git(["merge", "--ff-only", target], { cwd });
+  if (r.status !== 0) {
+    throw new ReconcileError(
+      "worktree-blocked",
+      `sd ${label}: cannot update the working tree: ${r.stderr.trim()}`,
     );
   }
 }
@@ -251,21 +338,21 @@ function learnUpstreamTip(
   branch: string,
   upstreamLabel: string,
   cwd: string,
+  label: string,
 ): string | null {
   if (!doFetch) {
     return resolveCommit(upstreamLabel, cwd);
   }
-  const fr = git(["fetch", "--quiet", remote, branch], { cwd });
-  if (fr.status === 0) {
-    return resolveCommit("FETCH_HEAD", cwd);
+  const fr = fetchUpstream(remote, branch, cwd);
+  if (fr.kind === "ok") {
+    return fr.tip;
   }
-  // A missing upstream branch is a publish case, not a fetch failure.
-  if (/couldn't find remote ref|no such ref|not our ref|matches more than one/i.test(fr.stderr)) {
+  if (fr.kind === "missing") {
     return null;
   }
-  throw new ResolveError(
+  throw new ReconcileError(
     "fetch-failed",
-    fr.stderr.trim() || `sd resolve: git fetch ${remote} ${branch} failed.`,
+    fr.stderr.trim() || `sd ${label}: git fetch ${remote} ${branch} failed.`,
   );
 }
 
@@ -284,7 +371,7 @@ interface PushAttempt {
  * `exhausted` instead of the real remote error, so we classify it fatal and
  * carry the stderr up for the caller to report.
  */
-function pushFf(remote: string, sha: string, branch: string, cwd: string): PushAttempt {
+export function pushFf(remote: string, sha: string, branch: string, cwd: string): PushAttempt {
   const r = git(["push", remote, `${sha}:refs/heads/${branch}`], { cwd });
   if (r.status === 0) {
     return { kind: "ok", stderr: "" };
@@ -298,9 +385,9 @@ function pushFf(remote: string, sha: string, branch: string, cwd: string): PushA
   return { kind: "fatal", stderr: r.stderr };
 }
 
-function pushFailedMessage(remote: string, branch: string, stderr: string): string {
+export function pushFailedMessage(label: string, remote: string, branch: string, stderr: string): string {
   const detail = stderr.trim();
-  const base = `sd resolve: push to ${remote}/${branch} was rejected`;
+  const base = `sd ${label}: push to ${remote}/${branch} was rejected`;
   return detail ? `${base}: ${detail}` : `${base}.`;
 }
 
@@ -434,10 +521,11 @@ interface BuildMergedArgs {
   upstreamLabel: string;
   scratchIndex: string;
   cwd: string;
+  label: string;
 }
 
 function buildMerged(plan: ReconcilePlan, args: BuildMergedArgs): string {
-  const { theirs, ours, branch, upstreamLabel, scratchIndex, cwd } = args;
+  const { theirs, ours, branch, upstreamLabel, scratchIndex, cwd, label } = args;
   if (fs.existsSync(scratchIndex)) {
     fs.rmSync(scratchIndex, { force: true });
   }
@@ -477,7 +565,7 @@ function buildMerged(plan: ReconcilePlan, args: BuildMergedArgs): string {
   const tree = wt.stdout.trim();
 
   const ct = git(
-    ["commit-tree", tree, "-p", theirs, "-p", ours, "-m", `sd resolve: reconcile ${branch} with ${upstreamLabel}`],
+    ["commit-tree", tree, "-p", theirs, "-p", ours, "-m", `sd ${label}: reconcile ${branch} with ${upstreamLabel}`],
     { cwd },
   );
   if (ct.status !== 0) {
@@ -487,16 +575,17 @@ function buildMerged(plan: ReconcilePlan, args: BuildMergedArgs): string {
 }
 
 function outcome(
-  status: ResolveStatus,
+  status: ReconcileStatus,
   branch: string,
   remote: string,
   upstreamLabel: string,
   newSha: string,
   upstreamTip: string | null,
   pushed: boolean,
+  worktreeUpdated: boolean,
   attempts: number,
   plan?: ReconcilePlan,
-): ResolveOutcome {
+): ReconcileOutcome {
   return {
     status,
     branch,
@@ -505,6 +594,7 @@ function outcome(
     newSha,
     upstreamTip,
     pushed,
+    worktreeUpdated,
     attempts,
     unionedPaths: plan?.unionedPaths ?? [],
     oursOnlyPaths: plan?.oursOnlyPaths ?? [],

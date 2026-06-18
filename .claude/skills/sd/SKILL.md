@@ -1,0 +1,66 @@
+---
+name: sd
+description: |
+  Use `sd` (the soda binary), not raw `git`, for version control in this repo. Fires whenever you are about to commit, stage, diff, branch, switch, sync, pull, push, stash, log, revert, or cherry-pick — and for soda-native moves git has no verb for: pack / unpack / apply / restore / rewind / checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist. Reach for `sd` first; drop to raw `git` only when soda has no equivalent.
+---
+
+# sd — drive version control through soda, not git
+
+In this repo the day-to-day version-control loop runs through **`sd`**. It wraps
+git, adds changelists (a multi-level git stage), a divergence-unioning
+`sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
+bypass when `sd` has no command for the job.
+
+Output is **JSON by default** — parse the `data` field. Pass `--text` for the
+human form, `-ztag` for tagged.
+
+## When you'd reach for git, use sd
+
+| You'd reach for | Use instead |
+| --- | --- |
+| `git status` | `sd status` |
+| `git add <f>` (stage) | `sd edit <f>` (existing), `sd add <f>` (new), `sd delete <f>` (removal) |
+| `git commit -m "…"` | `sd submit -d "…"` |
+| `git diff` | `sd diff` |
+| `git switch` / `checkout <b>` | `sd switch <b>` (`-c` to create) |
+| `git branch` | `sd branch` |
+| `git pull` (catch up / reconcile) | `sd pull` |
+| `git push` (publish) | `sd push` |
+| `git pull && git push` (sync a shared branch) | `sd sync` |
+| `git stash` / `stash pop` | `sd shelve` / `sd unshelve` |
+| `git log` | `sd changes` (alias: `sd log`) |
+| `git show <commit>` | `sd describe <cl>` |
+| `git revert <commit>` | `sd undo <cl>` |
+| `git show <rev>:<path>` | `sd print <path>` |
+
+## Pack / unpack / restore — the soda-native moves git lacks
+
+A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
+branch, so checkpointing, rewinding, or shipping an approach never rewrites git
+history.
+
+| Goal | Command |
+| --- | --- |
+| Checkpoint the current step | `sd pack default -o ~/.sd/steps/<proj>/NN-step.dpk` |
+| Unpack / apply a snapshot | `sd apply -f <step.dpk>` |
+| Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
+| Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
+
+## Stacked changes — one changelist per step
+
+Keep each agent turn isolated in its own named changelist so it can be
+reverted, packed, or submitted on its own:
+
+```bash
+sd edit -c step-1 src/a.ts     # step 1's files
+sd edit -c step-2 src/b.ts     # step 2's files
+sd revert -c step-2 -a         # drop just step 2
+sd pack step-1 -o step-1.dpk   # snapshot just step 1
+sd submit -c step-1 -d "…"     # land just step 1
+```
+
+## Discover the surface
+
+`sd schema` emits the full machine-readable catalog of every command, flag, and
+output shape. `sd help <command>` shows per-command help. Trust those over this
+cheat sheet when in doubt.

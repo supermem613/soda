@@ -199,6 +199,19 @@ export function revListCount(from: string, to: string, cwd: string): number {
 }
 
 /**
+ * git rev-list <ref> --count → number of commits reachable from ref. Used to
+ * report how far a branch is ahead of an upstream that does not exist yet,
+ * where every local commit is unpublished.
+ */
+export function countCommits(ref: string, cwd: string): number {
+  const r = git(["rev-list", ref, "--count"], { cwd });
+  if (r.status !== 0) {
+    return 0;
+  }
+  return parseInt(r.stdout.trim(), 10) || 0;
+}
+
+/**
  * Determine if `ancestor` is an ancestor of `descendant`.
  */
 export function isAncestor(ancestor: string, descendant: string, cwd: string): boolean {

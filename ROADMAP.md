@@ -1,8 +1,8 @@
 # soda roadmap
 
 The feature matrix for soda, an agentic-first git wrapper that grafts three
-Source Depot ideas — changelists, `sd resolve`, and DPK packs — onto plain
-git. Status legend:
+Source Depot ideas — changelists, a divergence-unioning `sd pull`/`sd push`/`sd
+sync`, and DPK packs — onto plain git. Status legend:
 
 - ✅ — implemented and covered by tests.
 - 🟡 — partially implemented; flag or scope gaps documented inline.
@@ -44,8 +44,9 @@ to git or the git host.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd sync [-f] [-n] [<rev>]` | ✅ | Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. `-n` previews without moving HEAD, overwriting workspace files, or requiring `-f` for opened files. |
-| `sd resolve [-r <remote>]` | ✅ | Divergence reconciler (not integrate's three-way merge). Fetch upstream, fast-forward when behind; on divergence union append-only / disjoint-path changes via a fast-forward-only (CAS) push, abort unchanged on a true same-path conflict. Refs-only; never touches the working tree. Removes git push/pull friction on shared branches. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
+| `sd sync [-r <remote>] [-f] [-n] [<rev>]` | ✅ | Bare-form reconciles inbound and publishes (pull + push): fetch upstream, fast-forward when behind, union append-only / disjoint-path divergence on a fast-forward-only (CAS) push, abort unchanged on a true same-path conflict. Fast-forwards the workspace to the reconciled tip; opened files block it without `-f`. Also supports `@<cl>`, `@<date>`, `<path>@<cl>` revspec checkouts; `-n` previews. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
+| `sd pull [-r <remote>] [-n] [-f]` | ✅ | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits ahead of the upstream for `sd push` to land. |
+| `sd push [-r <remote>] [-n]` | ✅ | The publish half of sync: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [-d <cl>] [-o] [-i]` | 🟡 | Form-on-stdin (`-i`), dump (`-o`), delete (`-d`). Interactive `$EDITOR` launcher not yet wired. |
 | `sd fstat [-Ro] <path>` | ✅ | Text, ztag, and json output. |
 | `sd files <pattern>` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r HEAD`. |
@@ -106,8 +107,8 @@ git host and are not planned.
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd integrate` / `sd integ` | ❌ | Cross-branch merge. The git-side equivalents (`merge`, `cherry-pick`) exist but the SD-shaped surface and integration-record bookkeeping do not. |
-| `sd resolve` (integrate conflicts) | ❌ | The three-way merge flavor that finishes an `integrate`. Distinct from the shipped `sd resolve` divergence reconciler (see Changelists, workspace, history above). |
-| `sd merge` | ❌ | Three-way merge surface for resolve. |
+| `sd resolve` (integrate conflicts) | ❌ | The three-way merge flavor that finishes an `integrate`. Distinct from the shipped `sd pull`/`sd sync` divergence reconciler (see Changelists, workspace, history above). |
+| `sd merge` | ❌ | Three-way merge surface for integrate conflicts. |
 | `sd diff2` | ❌ | Two-revision diff (not opened-file diff). |
 | Branch / integrate adjunct records in `sd apply` | ❌ | About 0.5% of real-world DPKs include these; `apply` refuses them with a clear error today. |
 
