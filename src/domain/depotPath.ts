@@ -21,7 +21,18 @@ export const DEPOT_PREFIX = "//depot/";
 
 const GIT_DIR_RE = /(^|[\\/])\.git([\\/]|$)/;
 
-export function workspaceToDepot(workspacePath: string, repoRoot: string): string {
+/**
+ * The security boundary, as a standalone primitive independent of any output
+ * vocabulary. Resolves a workspace path to its repo-relative POSIX form while
+ * enforcing the invariants every command must preserve: the result never
+ * escapes the repo root and never names anything under .git/. Unicode is NFC
+ * so NFC and NFD spellings dedupe.
+ *
+ * Keep this decoupled from DEPOT_PREFIX. The agentic surface consumes
+ * repo-relative paths directly; the //depot/ string is layered on top only
+ * where SD/SDPack serialization still requires it.
+ */
+export function safeRepoRelative(workspacePath: string, repoRoot: string): string {
   const abs = path.resolve(workspacePath);
   const repoAbs = path.resolve(repoRoot);
   const rel = path.relative(repoAbs, abs);
@@ -34,8 +45,11 @@ export function workspaceToDepot(workspacePath: string, repoRoot: string): strin
   if (GIT_DIR_RE.test(rel)) {
     throw new SodaError({ sdMessage: `${workspacePath} - path is under .git/ and is not allowed.` });
   }
-  const posix = rel.split(path.sep).join("/").normalize("NFC");
-  return DEPOT_PREFIX + posix;
+  return rel.split(path.sep).join("/").normalize("NFC");
+}
+
+export function workspaceToDepot(workspacePath: string, repoRoot: string): string {
+  return DEPOT_PREFIX + safeRepoRelative(workspacePath, repoRoot);
 }
 
 export function depotToWorkspace(depotPath: string, repoRoot: string): string {
@@ -47,6 +61,16 @@ export function depotToWorkspace(depotPath: string, repoRoot: string): string {
     throw new SodaError({ sdMessage: `${depotPath} - depot path maps under .git/ and is not allowed.` });
   }
   return path.join(repoRoot, rel.split("/").join(path.sep));
+}
+
+/**
+ * Project an internal depot path to its repo-relative POSIX form for output.
+ * The //depot/ string still exists internally for sidecar storage and SDPack
+ * serialization. This one-way projection is what the agentic output surface
+ * emits so the depot prefix never reaches a user or an agent.
+ */
+export function depotToRepoRel(depotPath: string): string {
+  return depotPath.startsWith(DEPOT_PREFIX) ? depotPath.slice(DEPOT_PREFIX.length) : depotPath;
 }
 
 export function repoRelative(workspacePath: string, repoRoot: string): string {

@@ -127,3 +127,82 @@ describe("change / -i form input (description set)", () => {
     }
   });
 });
+
+describe("change / named CL create (sd change <name>)", () => {
+  it("creates a named pending CL and reports it created", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const out = r.runSd(["change", "fix-auth"]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /Change\s+fix-auth\s+created/);
+      assert.match(r.runSd(["pending"]).stdout, /fix-auth/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("is idempotent: re-creating an existing named CL reports it exists", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      assert.equal(r.runSd(["change", "step-1"]).status, 0);
+      const again = r.runSd(["change", "step-1"]);
+      assert.equal(again.status, 0, again.stderr);
+      assert.match(again.stdout, /already exists/i);
+      const pending = r.runSd(["pending"]).stdout;
+      const count = (pending.match(/step-1/g) ?? []).length;
+      assert.equal(count, 1, `expected step-1 listed once, saw ${count}: ${pending}`);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("rejects an invalid changelist name", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const out = r.runSd(["change", "../evil"]);
+      assert.notEqual(out.status, 0);
+      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses a commit-sha-shaped CL name (lowercase, uppercase, mixed) and mints nothing", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const shas = [
+        "a".repeat(40),
+        "A".repeat(40),
+        "AbCdEf0123456789aBcDeF0123456789AbCdEf01",
+        "f".repeat(64),
+      ];
+      for (const sha of shas) {
+        const out = r.runSd(["change", sha]);
+        assert.notEqual(out.status, 0, `sd change ${sha} must be rejected`);
+        assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+        const pending = r.runSd(["pending"]).stdout;
+        assert.doesNotMatch(pending, new RegExp(sha, "i"), `sha-shaped CL ${sha} must not be created`);
+      }
+      // Positive control: a legitimate name still creates after the rejections.
+      const ok = r.runSd(["change", "fix-auth"]);
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.match(r.runSd(["pending"]).stdout, /fix-auth/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("a named CL accepts files and submits as a git commit", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      assert.equal(r.runSd(["change", "feature-x"]).status, 0);
+      r.runSd(["edit", "-c", "feature-x", "a.txt"]);
+      r.writeFile("a.txt", "a2\n");
+      const submit = r.runSd(["submit", "-c", "feature-x"]);
+      assert.equal(submit.status, 0, submit.stderr);
+      assert.match(submit.stdout, /submitted as\s+[0-9a-f]{7,}/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});

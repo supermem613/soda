@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { catBlob, git, resolveCommit } from "../git/plumbing.js";
@@ -37,7 +37,7 @@ export function registerDiff(globals: SdGlobalOpts) {
           }
           rs.addRecord(
             [
-              { tag: "change", value: submittedSha },
+              { tag: "cl", value: submittedSha },
               { tag: "commit", value: submittedSha },
               { tag: "diff", value: r.stdout },
             ],
@@ -73,7 +73,7 @@ export function registerDiff(globals: SdGlobalOpts) {
           const abs = resolveFileArg(f, ctx);
           const found = findOpenedFile(pending, abs);
           if (!found) {
-            throw fileNotOpened(toDepotPath(abs, ctx));
+            throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
           }
           targets.push({
             abs,
@@ -98,9 +98,9 @@ export function registerDiff(globals: SdGlobalOpts) {
       )) {
         rs.addRecord(
           [
-            { tag: "depotFile", value: rendered.depotPath },
+            { tag: "path", value: depotToRepoRel(rendered.depotPath) },
             { tag: "action", value: rendered.action },
-            ...(rendered.change ? [{ tag: "change", value: rendered.change }] : []),
+            ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
             { tag: "diff", value: rendered.diff },
           ],
           rendered.display,

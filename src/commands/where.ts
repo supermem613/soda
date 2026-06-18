@@ -1,12 +1,12 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { resolveFileArg, runCommand, toDepotPath, depotToRepoRel } from "../runtime.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd where [file...] — show depot/client/local mappings.
+ * sd where [file...] — show repo-relative and absolute path mappings.
  *
- * Output (SD text): one record per file like:
- *   //depot/path/to/file.cpp //wtName/path/to/file.cpp /abs/path/to/file.cpp
+ * Output is git-native: one record per file as `<repo-relative> <absolute>`.
+ * The repo-root containment boundary is still enforced through toDepotPath.
  */
 export function registerWhere(globals: SdGlobalOpts) {
   return async (files: string[]) => {
@@ -15,16 +15,13 @@ export function registerWhere(globals: SdGlobalOpts) {
       const args = files.length === 0 ? [process.cwd()] : files;
       for (const f of args) {
         const abs = resolveFileArg(f, ctx);
-        const depot = toDepotPath(abs, ctx);
-        const rel = repoRelative(abs, ctx);
-        const client = `//${ctx.wtName}/${rel}`;
+        const repoRel = depotToRepoRel(toDepotPath(abs, ctx));
         rs.addRecord(
           [
-            { tag: "depotFile", value: depot },
-            { tag: "clientFile", value: client },
-            { tag: "path", value: abs },
+            { tag: "path", value: repoRel },
+            { tag: "fullPath", value: abs },
           ],
-          `${depot} ${client} ${abs}`,
+          `${repoRel} ${abs}`,
         );
       }
       return rs;

@@ -6,6 +6,8 @@ import type { OutputFormat, SdGlobalOpts } from "../domain/types.js";
  * before handing the rest to commander.
  *
  * Recognized global flags (subset implemented today):
+ *   --text      output format: SD-style text (the human bypass; default is
+ *               JSON, so this opts back into text)
  *   -ztag       output format: tagged
  *   -Mj         output format: JSON
  *   -G          output format: Python marshal (recognized for compatibility,
@@ -42,13 +44,20 @@ const VALUE_FLAGS = new Set(["-u", "-P", "-M"]);
 // (e.g. `sd opened -p` → pretty).
 
 export function preprocessArgv(argv: string[]): ParseResult {
-  const globals: SdGlobalOpts = { outputFormat: "text" };
+  // Agentic-first default: machine-readable JSON. Humans opt back into the
+  // SD-style text rendering with `--text` (or `-ztag` for tagged output).
+  const globals: SdGlobalOpts = { outputFormat: "json" };
   const remaining: string[] = [];
 
   let i = 0;
   while (i < argv.length) {
     const a = argv[i];
 
+    if (a === "--text") {
+      globals.outputFormat = "text";
+      i += 1;
+      continue;
+    }
     if (a === "-ztag") {
       globals.outputFormat = "ztag";
       i += 1;

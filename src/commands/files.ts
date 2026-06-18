@@ -32,7 +32,7 @@ export function registerFiles(globals: SdGlobalOpts) {
           const depot = `//depot/${f}`;
           rs.addRecord(
             [
-              { tag: "depotFile", value: depot },
+              { tag: "path", value: f },
               { tag: "rev", value: "head" },
               { tag: "action", value: "edit" },
             ],

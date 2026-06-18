@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
 import { catBlob, lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
@@ -31,7 +31,7 @@ export function registerPrint(globals: SdGlobalOpts) {
         }
         const content = catBlob(blob, ctx.repoRoot).toString("utf8");
         const header = cmdOpts.q ? "" : `${depot}#head - ${blob.substring(0, 7)}\n`;
-        rs.addRecord([{ tag: "depotFile", value: depot }, { tag: "content", value: content }], header + content);
+        rs.addRecord([{ tag: "path", value: depotToRepoRel(depot) }, { tag: "content", value: content }], header + content);
       }
       return rs;
     });

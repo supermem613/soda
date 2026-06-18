@@ -69,3 +69,37 @@ export interface SdGlobalOpts {
 }
 
 export const DEFAULT_CL = "default";
+
+/**
+ * A changelist name is the user-facing identity of a pending CL. Auto-minted
+ * CLs use the `<clonePrefix>.<seq>` shape, but agents may also choose
+ * meaningful names like `step-1` or `fix-auth`. A valid name is a single
+ * path-safe token: it starts with a letter or digit and contains only
+ * letters, digits, `.`, `-`, or `_`. That keeps a CL name from ever being
+ * confused with a file path, a shell glob, or a leading-dash flag.
+ */
+export function isValidClName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+}
+
+/**
+ * A git commit is identified by bare hex with no separator: 40 chars for
+ * SHA-1, 64 for SHA-256. A pending CL name must never take that shape or it
+ * becomes indistinguishable from a submitted change in the pending-vs-submitted
+ * namespace that `pack` and `apply` assume is disjoint. The match is
+ * case-insensitive because git resolves uppercase hex too, so an uppercase or
+ * mixed-case sha must be rejected just like a lowercase one.
+ */
+export function looksLikeCommitSha(name: string): boolean {
+  return /^[0-9a-fA-F]{40}$/.test(name) || /^[0-9a-fA-F]{64}$/.test(name);
+}
+
+/**
+ * A pending CL name is a valid CL token that is NOT commit-sha shaped. Every
+ * site that mints or selects a pending CL from a raw string (`-c <cl>`,
+ * `sd change <name>`, a `change -i` form) must gate on this so a sha-shaped
+ * name can never collapse the pending and submitted namespaces.
+ */
+export function isValidPendingClName(name: string): boolean {
+  return isValidClName(name) && !looksLikeCommitSha(name);
+}

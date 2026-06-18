@@ -54,7 +54,7 @@ describe("fstat", () => {
       r.runSd(["edit", "a.txt"]);
       const out = r.runSd(["fstat", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\/\/depot\/a\.txt/);
+      assert.match(out.stdout, /^a\.txt\s/m);
     } finally {
       r.destroy();
     }

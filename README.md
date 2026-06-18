@@ -1,34 +1,52 @@
 # soda
 
-> A `sd`-style CLI emulator for git, **inspired by** the classic Source Depot
-> command surface used at Microsoft in the 2000s.
+> An agentic-first git wrapper. Drive your whole day-to-day git loop through
+> one binary, `sd`, with the three best ideas from Microsoft's classic Source
+> Depot grafted on: **changelists**, **`sd resolve`**, and **DPK packs**.
 
-`soda` ships a binary called **`sd`** whose command surface, flags, exit
-codes, and stdout/stderr formats are intended to feel like the Source Depot
-client that many of us spent a decade typing into. Under the hood it
-translates every command into git plumbing against the repo in the current
-working directory. State that has no git equivalent (named pending
-changelists, shelves, etc.) lives in a
-sidecar under `~/.sd/`, so the git repo itself is never modified by sd in
-ways git cannot account for.
+`soda` ships a binary called **`sd`** that wraps git. You use `sd` for the
+normal loop — status, branch, switch, diff, sync, submit — and only drop to
+raw `git` in the rare case soda does not yet cover. Output is **JSON-first and
+schema-driven**, so coding agents (Copilot CLI, Claude Code, …) can drive it
+without scraping human text. Pass `--text` for the human-readable form.
+
+What soda adds on top of git:
+
+- **Changelists (CLs)** — a CL is a *named level of a multi-level git stage*.
+  Where git has one staging area (the index), soda has N named, stackable
+  stages over the working tree. An agent can keep each step of its work in its
+  own CL, then revert, pack, shelve, or submit that step independently.
+- **`sd resolve`** — a divergence reconciler that removes git push/pull
+  friction on shared branches. It fast-forwards when behind and unions
+  append-only / disjoint-path divergence, aborting loudly only on a true
+  same-path conflict.
+- **DPK packs** — pack a CL into a portable `.dpk` archive to back it up,
+  rewind to it, ship it to another machine, or replay it later. Packs live
+  outside the branch, so abandoning or replaying an approach never rewrites
+  git history. The `.dpk` format stays byte-compatible with real Source Depot
+  SDPack archives.
 
 `soda` is an independent project. It is **not** derived from, built on, or
-distributing any Microsoft-owned source. It is a clean-room re-creation of
-the documented public command shape ("`sd edit`, `sd opened`, `sd submit`,
-`sd revert`, …") on top of git, written from scratch in TypeScript and
-released under MIT.
-
-The point: any tool, script, or muscle memory that drove an `sd`-style CLI
-keeps working, even though the working tree is a normal git repo you can
-also drive with `git` (or VS Code, or any other git client).
+distributing any Microsoft-owned source. It is a clean-room implementation
+written from scratch in TypeScript and released under MIT. The working tree is
+a normal git repo you can also drive with `git`, VS Code, or any other git
+client.
 
 ## Why
 
-The Source Depot command surface — short verbs, numbered changelists,
-opened-files model, shelve/unshelve — is a remarkably well-shaped CLI, and a
-lot of useful wrapper tooling was written against it. `soda` lets those
-habits and that tooling style live on top of git, without forking either
-world. If you remember `sd opened` and miss it, this is for you.
+Git is friction-heavy for the way coding agents actually work: a long series
+of small, revisable steps, often across machines, often appending to shared
+files. `soda` removes that friction without forking git:
+
+- **A CL per step** keeps each agent turn isolated and individually
+  revertible, instead of one mutable index or a pile of provisional commits.
+- **Pack-per-step** gives cheap, portable, rewindable checkpoints that never
+  touch git history.
+- **`sd resolve`** turns the false-conflict push/pull dance on shared
+  append-only state into a single reconciling command.
+
+If you also happen to remember `sd opened` from Source Depot, that muscle
+memory still works.
 
 ## Quick start
 
@@ -51,7 +69,31 @@ sd submit -d "fix foo"
 sd changes -m 5
 ```
 
+Output is JSON by default (agentic-first). Add `--text` for the
+human-readable form or `-ztag` for the legacy tagged form.
+
 Requires Node 22+ and git on PATH.
+
+### Agentic quick start
+
+Driving `soda` from a coding agent (Copilot CLI, Claude Code, …)? Snapshot
+every step as a portable pack and submit once at the end:
+
+```bash
+STEPS=~/.sd/steps/myproject   # snapshots live under soda's home, not the repo
+mkdir -p "$STEPS"
+# edit files for a step (soda auto-discovers them into the default CL)
+sd pack default -o "$STEPS/01-first-step.dpk"
+# edit files for the next step
+sd pack default -o "$STEPS/02-next-step.dpk"
+# rewind to an earlier step at any time
+sd revert -a && sd apply -f "$STEPS/01-first-step.dpk"
+# land the finished work as one commit
+sd submit -d "what the change does"
+```
+
+See [`docs/AGENTIC.md`](./docs/AGENTIC.md) for the full pack-per-step
+workflow, including replay across machines and `sd resolve`.
 
 ## Command surface
 
@@ -59,25 +101,34 @@ Opened-files surface:
 
 | Command | What it does |
 | --- | --- |
-| `sd info` | Identifies workspace, current change, depot root, HEAD. |
-| `sd where <path>` | Maps a local path to its depot path (and vice versa). |
+| `sd info` | Reports the git-native workspace context: user, workspace, repo root, soda home, HEAD. |
+| `sd where <path>` | Maps a path to its repo-relative and absolute forms. |
 | `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
 | `sd add <path>` | Opens a new file for add. |
 | `sd delete <path>` | Opens a file for delete. |
 | `sd opened` | Lists files open in the current workspace. |
 | `sd reopen -c <cl> <files...>` | Move opened files between pending CLs. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
-| `sd diff [<path>]` | Diffs opened files against the depot version. |
+| `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
+
+Git daily loop:
+
+| Command | What it does |
+| --- | --- |
+| `sd status` | Unified working-tree view: branch, upstream ahead/behind, and opened files grouped by CL. |
+| `sd branch [<name>] [-d <name>]` | List, create, or delete branches. |
+| `sd switch <name> [-c]` | Switch branches (`-c` creates the branch first). |
 
 Changelist / workspace surface:
 
 | Command | What it does |
 | --- | --- |
 | `sd sync [<rev>]` | `git pull` / `git checkout` equivalent. Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. |
+| `sd resolve [-r <remote>]` | Reconciles the current branch with its upstream. Fast-forwards when behind; unions append-only / disjoint-path divergence; aborts loudly on a true same-path conflict. Removes git push/pull friction on shared branches. |
 | `sd change [-d <cl>] [-o] [-i]` | Create, dump (`-o`), edit-via-form (`-i`), or delete (`-d`) a pending CL. |
 | `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
-| `sd files <pattern>` | Lists depot files matching SD-style glob (`...`, `*`, `?`). |
+| `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
 | `sd have [<path>]` | Reports the synced revision for files. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
@@ -87,7 +138,7 @@ Changelist / workspace surface:
 | `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
 | `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
-| `sd label <name>` / `sd labels` / `sd label -o <name>` | Map SD labels to git tags. |
+| `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd help [<command>]` | Help text. |
 
 DPK pack / apply:
@@ -103,6 +154,27 @@ clean-room spec.
 
 Run `sd schema` for a machine-readable catalog of every command, flag, and
 output shape.
+
+## Agentic workflow: a changelist per step
+
+`soda` is built to remove git friction when a coding agent makes a long
+series of small, revisable changes. The model: **snapshot every step as a
+portable `.dpk` pack, and submit once at the end.** Each pack is a
+rewindable, portable restore point that lives outside the branch, so
+abandoning or replaying an approach never rewrites git history.
+
+```bash
+STEPS=~/.sd/steps/myproject                 # snapshots live under soda's home
+mkdir -p "$STEPS"
+sd pack default -o "$STEPS/01-step.dpk"      # snapshot a step
+sd revert -a && sd apply -f "$STEPS/01-step.dpk"   # rewind to it later
+sd resolve                                   # reconcile a shared branch
+sd submit -d "what the change does"          # land it as one commit
+```
+
+The full workflow — cumulative-snapshot semantics, cross-machine replay,
+`sd resolve` for shared append-only state, and an isolated-steps variant — is
+documented in [`docs/AGENTIC.md`](./docs/AGENTIC.md).
 
 ## Sidecar storage
 
@@ -153,8 +225,9 @@ to review with `sd opened` before submitting.
   docs, help examples, and generated skill prompts.
 - **`schema` ships in v0.1.0** so agents can discover the command surface
   without scraping help text.
-- **`--json` and `-ztag` everywhere** for machine-readable output, matching
-  Source Depot's global flag set.
+- **JSON by default.** Non-interactive commands emit a JSON envelope; `--text`
+  and `-ztag` opt into human / legacy output. Every command, flag, and output
+  shape is described by `sd schema`.
 
 ## Development
 

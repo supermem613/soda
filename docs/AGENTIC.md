@@ -1,0 +1,198 @@
+# Agentic workflow: a changelist per step
+
+This is the recommended way to drive `soda` from a coding agent (Copilot
+CLI, Claude Code, or any harness that edits files turn by turn). It removes
+the git friction that shows up when an agent makes a long series of small,
+revisable changes: branch churn, premature commits, lost intermediate
+states, and merge noise on shared append-only files.
+
+The model has one rule:
+
+> **Snapshot every step as a portable pack. Submit once, at the end.**
+
+A "step" is whatever unit you want to be able to rewind to — usually one
+agent turn or one self-contained approach.
+
+## Why pack-per-step instead of commit-per-step
+
+Committing every turn pushes provisional work onto the branch, rewrites
+history when a step is abandoned, and turns "undo the last approach" into a
+rebase. Packing every turn keeps each step as an immutable, portable `.dpk`
+archive that lives outside the branch:
+
+- **Rewindable** — restore any earlier step without touching git history.
+- **Portable** — a `.dpk` moves the step to another machine or another
+  agent verbatim. Attach it to an eidos POR and the step is reusable
+  anywhere.
+- **Cheap** — no commit, no push, no branch per attempt.
+
+The branch only changes once, when the finished work is submitted.
+
+## The loop
+
+`soda` auto-discovers working-tree edits into the `default` changelist at the
+start of every `sd` command. You never run `sd edit` first; just edit files,
+then snapshot.
+
+```bash
+# Step 1: pick a snapshot directory under soda's home (see "Where packs live").
+STEPS=~/.sd/steps/myproject
+mkdir -p "$STEPS"
+
+# the agent edits files for its first turn / approach, then:
+sd pack default -o "$STEPS/01-add-parser.dpk"
+
+# Step 2: the agent edits more files.
+sd pack default -o "$STEPS/02-wire-cli.dpk"
+
+# Step 3: ...and so on, one pack per step.
+sd pack default -o "$STEPS/03-error-paths.dpk"
+
+# Finish: land the whole thing as one commit.
+sd submit -d "Add parser and wire it into the CLI"
+```
+
+`sd pack default` snapshots the `default` changelist: the original bytes are
+HEAD, the changed bytes are the current working tree. Because `default`
+accumulates across steps until you submit or revert, **each pack is a
+cumulative restore point from HEAD through that step**, not a per-step delta.
+That is exactly what you want for rewind: applying pack `02` restores the
+tree to the end of step 2.
+
+Name packs in sequence (`01-`, `02-`, …) and give each a meaningful slug.
+The slug plus the pack's description is how you track what each step changed.
+
+## Rewind to an earlier step
+
+```bash
+# Drop the current working edits, then restore the step you want.
+sd revert -a
+sd apply -f "$STEPS/02-wire-cli.dpk"
+```
+
+`sd revert -a` restores every opened file to its have-revision (HEAD).
+`sd apply -f` then writes the snapshot from the pack into a fresh pending
+changelist. The `-f` flag is required when the working tree no longer
+matches the pack's base bytes, which is the normal case for a rewind.
+
+`sd apply` only touches the paths contained in the pack. If a later step
+added a brand-new file that the target step did not have, `sd revert -a`
+already restored tracked files to HEAD, but an untracked add may remain on
+disk. Delete it explicitly if a clean rewind needs it gone.
+
+## Replay a step on another machine
+
+A `.dpk` is the transport unit. Copy it (or record its path in an eidos POR)
+and on the other machine:
+
+```bash
+sd apply "$STEPS/02-wire-cli.dpk"      # mints a new pending CL
+sd apply -f "$STEPS/02-wire-cli.dpk"   # if HEAD differs from the pack base
+```
+
+Without `-f`, `sd apply` refuses any `edit` record whose target file does not
+already match the pack's pre-image bytes, so you never silently apply a step
+onto the wrong base. Pass `-f` to override and take the pack's content
+verbatim.
+
+## Undo after submit
+
+Packs cover the pre-submit timeline. Once a change is submitted, reverse it
+with:
+
+```bash
+sd undo <change>      # inverse of a submitted CL, opened as a new pending CL
+```
+
+## Reconcile shared append-only state without merge noise
+
+When several agents (or several machines) push to the same branch, ordinary
+git pull/push produces false conflicts on append-only files — the eidos
+`REPO_NOT_READY` race is the canonical example. Use:
+
+```bash
+sd resolve            # reconcile the current branch with its upstream
+sd resolve -r upstream
+```
+
+`sd resolve` is a divergence reconciler, not the integrate-style three-way
+merge. It fetches the upstream, fast-forwards if you are merely behind, and
+when the branch has diverged it:
+
+- unions append-only files whose base content is a byte-prefix of both sides,
+- combines edits to disjoint paths,
+- **aborts loudly and changes nothing** on a true same-path conflict,
+- publishes the reconciled tree with a fast-forward-only push, retrying
+  against the remote if another writer won the race first.
+
+It never touches your working tree or the git index — it operates on refs
+only — so it is safe to run mid-task.
+
+## Inspect state
+
+```bash
+sd opened        # files open in this workspace
+sd pending       # pending changelists
+sd changes       # submitted changelists (aliased as sd log)
+sd describe <cl> # full description and file list of a changelist
+```
+
+## Where packs live
+
+Write step packs under soda's own storage home, `~/.sd/steps/<project>/` (the
+examples set `STEPS` to this). `~/.sd/` is where soda already keeps the state
+git can't express; `sd info` reports it as `soda home`. A `steps/` directory
+there sits alongside soda's managed `repos/` data without being part of it —
+soda only ever enumerates `~/.sd/repos/`, so your packs are never mistaken for
+sidecar state, and nothing soda does will touch them.
+
+Putting packs there (rather than inside the repo) avoids two real failure
+modes:
+
+- **Auto-discovery recursion.** soda auto-discovers untracked working-tree
+  files into the `default` changelist (via `git status --untracked-files=all`).
+  A `.dpk` written inside the repo would be swept into `default`, and the next
+  `sd pack default` would pack the previous pack into itself — snapshots
+  ballooning on every step.
+- **Cleanup wipes checkpoints.** `git clean -fdx` deletes ignored files too, so
+  an in-tree (even gitignored) snapshot directory gets erased by routine
+  cleanup. Packs under `~/.sd/` survive.
+
+If you have a reason to keep packs inside the repo anyway, you must add the
+directory to `.gitignore` **before** the first `sd pack` (otherwise the first
+pack is already auto-discovered into `default`), and accept that `git clean
+-fdx` will delete them:
+
+```gitignore
+.sd-steps/
+```
+
+Storing under `~/.sd/steps/` is the default recommendation precisely because it
+needs neither precaution.
+
+## Isolated steps (optional variant)
+
+The loop above keeps everything in `default`, so packs are cumulative
+snapshots — perfect for rewind. When you instead want each step to be an
+**independently revertible** changelist (for example, disjoint workstreams an
+agent should be able to drop one at a time), give each step its own numbered
+changelist and pack that:
+
+```bash
+sd reopen -c <cl> <files...>   # move this step's files into their own CL
+sd pack <cl> -o "$STEPS/NN-slug.dpk"
+```
+
+This costs more bookkeeping and works against auto-discovery, so prefer the
+cumulative-snapshot loop unless you specifically need per-step isolation.
+
+## Summary
+
+| Goal | Command |
+| --- | --- |
+| Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
+| Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
+| Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |
+| Reconcile a shared branch | `sd resolve` |
+| Undo a submitted step | `sd undo <change>` |
+| Land the finished work | `sd submit -d "<summary>"` |

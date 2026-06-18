@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { assertNotSymlink, fileExists, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { fileAlreadyOpened, SodaError } from "../errors.js";
+import { assertNotSymlink, depotToRepoRel, fileExists, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { detectFileType } from "./edit.js";
 import { lookupBlobAt } from "../git/plumbing.js";
@@ -25,6 +25,9 @@ export function registerAdd(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("add", globals, async (ctx) => {
       const cl = cmdOpts.c ?? DEFAULT_CL;
+      if (!isValidPendingClName(cl)) {
+        throw invalidPendingClName(cl);
+      }
       const rs = new ResultSet("add");
       const head = readHeadDirect(ctx.repoRoot);
 
@@ -90,15 +93,15 @@ export function registerAdd(globals: SdGlobalOpts) {
               state.changelists[cl].updatedAt = new Date().toISOString();
               rs.addRecord(
                 [
-                  { tag: "depotFile", value: depot },
+                  { tag: "path", value: depotToRepoRel(depot) },
                   { tag: "action", value: "add" },
-                  { tag: "change", value: cl },
+                  { tag: "cl", value: cl },
                 ],
                 `${depot}#1 - opened for add`,
               );
               continue;
             }
-            throw fileAlreadyOpened(depot, existing.file.action, existing.cl);
+            throw fileAlreadyOpened(depotToRepoRel(depot), existing.file.action, existing.cl);
           }
 
           // Reject if already tracked in HEAD. Different from "opened":
@@ -126,9 +129,9 @@ export function registerAdd(globals: SdGlobalOpts) {
 
           rs.addRecord(
             [
-              { tag: "depotFile", value: depot },
+              { tag: "path", value: depotToRepoRel(depot) },
               { tag: "action", value: "add" },
-              { tag: "change", value: cl },
+              { tag: "cl", value: cl },
             ],
             `${depot}#1 - opened for add`,
           );

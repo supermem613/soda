@@ -102,7 +102,7 @@ export function registerSync(globals: SdGlobalOpts) {
               });
             }
             rs.addRecord(
-              [{ tag: "depotPath", value: rel }, { tag: "rev", value: r.rev ?? "" }, { tag: "sha", value: r.sha }],
+              [{ tag: "path", value: rel }, { tag: "rev", value: r.rev ?? "" }, { tag: "sha", value: r.sha }],
               `${rel} synced to ${r.sha} (@${r.rev})`,
             );
           } else {
@@ -141,7 +141,7 @@ export function registerSync(globals: SdGlobalOpts) {
       if (files.length > 0) {
         for (const p of parsed) {
           rs.addRecord(
-            [{ tag: "depotPath", value: p.path ?? "" }, { tag: "result", value: "up-to-date" }],
+            [{ tag: "path", value: p.path ?? "" }, { tag: "result", value: "up-to-date" }],
             `${p.path} - file(s) up-to-date.`,
           );
         }

@@ -25,6 +25,8 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { TestRepo } from "../harness.js";
+import { readArchive } from "../../../src/pack/zip.js";
+import { decodeManifest } from "../../../src/pack/manifest.js";
 
 const skipAll = false;
 
@@ -448,6 +450,22 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
+  it("applies into a named (non-numeric) CL", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      const out = dst.runSd(["apply", "-c", "fix-auth", src.dpk]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /Change\s+fix-auth\s+updated with 1 open file\(s\)/);
+      const opened = dst.runSd(["opened", "-c", "fix-auth"]);
+      assert.equal(opened.status, 0);
+      assert.match(opened.stdout, /payload\.txt/);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
   it("appends into an already-existing pending CL and preserves description", { skip: skipAll }, () => {
     const src = makeSourceDpk();
     const dst = new TestRepo({
@@ -501,7 +519,32 @@ describe("sd apply -c <cl>", () => {
       // and so cannot match the `-c` pending-CL name shape. apply must refuse.
       const out = dst.runSd(["apply", "-c", submittedSha, src.dpk]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /not a valid pending CL name/i);
+      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+    } finally {
+      dst.destroy();
+      src.cleanup();
+    }
+  });
+
+  it("refuses an UPPERCASE / mixed-case commit-sha as a -c apply target and mints nothing", { skip: skipAll }, () => {
+    const src = makeSourceDpk();
+    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      // git emits lowercase shas, but an agent or a re-cased pack manifest can
+      // hand apply an uppercase 40-hex string. Case-insensitive rejection keeps
+      // it out of the pending namespace that pack assumes disjoint.
+      const shas = [
+        "A".repeat(40),
+        "AbCdEf0123456789aBcDeF0123456789AbCdEf01",
+        "F".repeat(64),
+      ];
+      for (const sha of shas) {
+        const out = dst.runSd(["apply", "-c", sha, src.dpk]);
+        assert.notEqual(out.status, 0, `apply -c ${sha} must be rejected`);
+        assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+        const opened = dst.runSd(["opened", "-c", sha]);
+        assert.doesNotMatch(opened.stdout, /payload\.txt/, `sha-shaped CL ${sha} must not be created`);
+      }
     } finally {
       dst.destroy();
       src.cleanup();
@@ -514,7 +557,7 @@ describe("sd apply -c <cl>", () => {
     try {
       const out = dst.runSd(["apply", "-c", "not a cl", src.dpk]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /not a valid pending CL/i);
+      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
     } finally {
       dst.destroy();
       src.cleanup();
@@ -531,6 +574,65 @@ describe("sd apply -c <cl>", () => {
     } finally {
       dst.destroy();
       src.cleanup();
+    }
+  });
+});
+
+// Phase 4 guard. The user-facing surface is git-native (repo-relative paths),
+// but the .dpk manifest is a frozen SDPack interop contract that must keep the
+// //depot/<repo-rel> spec so soda archives stay byte-compatible with real
+// Source Depot. These tests fail if the //depot purge ever leaks past the
+// manifest adapter into the wire format produced by the live `sd pack`.
+describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
+  it("emits //depot/ depot+mapped specs in the _MANIFEST", async () => {
+    const r = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
+    try {
+      r.runSd(["edit", "src/foo.txt"]);
+      r.writeFile("src/foo.txt", "v2\n");
+      const dpk = packToTemp(r, "default", "wire.dpk");
+
+      const entries = await readArchive(dpk);
+      const manifest = entries.get("_MANIFEST");
+      assert.ok(manifest, "archive must contain a _MANIFEST entry");
+      const dec = decodeManifest(manifest.toString("utf8"));
+
+      assert.equal(dec.records.length, 1, "expected exactly one file record");
+      const rec = dec.records[0];
+      assert.equal(rec.depotSpec, "//depot/src/foo.txt");
+      assert.equal(rec.mappedSpec, "//depot/src/foo.txt");
+      assert.equal(rec.action, "edit");
+      assert.equal(rec.ocd, "oc_");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("round-trips the wire-format records through pack -> apply -> repack unchanged", async () => {
+    const src = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
+    src.runSd(["edit", "src/foo.txt"]);
+    src.writeFile("src/foo.txt", "v2\n");
+    const firstDpk = packToTemp(src, "default", "first.dpk");
+    const firstBytes = fs.readFileSync(firstDpk);
+    const firstManifest = (await readArchive(firstDpk)).get("_MANIFEST");
+    assert.ok(firstManifest, "first archive must contain a _MANIFEST");
+    const firstRecords = decodeManifest(firstManifest.toString("utf8")).records;
+    src.destroy();
+
+    const dst = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
+    try {
+      const stash = path.join(dst.cwd, "in.dpk");
+      fs.writeFileSync(stash, firstBytes);
+      const ap = dst.runSd(["apply", "-c", "roundtrip", stash]);
+      assert.equal(ap.status, 0, ap.stderr);
+
+      const secondDpk = packToTemp(dst, "roundtrip", "second.dpk");
+      const secondManifest = (await readArchive(secondDpk)).get("_MANIFEST");
+      assert.ok(secondManifest, "repacked archive must contain a _MANIFEST");
+      const secondRecords = decodeManifest(secondManifest.toString("utf8")).records;
+
+      assert.deepEqual(secondRecords, firstRecords, "wire-format records must survive pack -> apply -> repack unchanged");
+    } finally {
+      dst.destroy();
     }
   });
 });

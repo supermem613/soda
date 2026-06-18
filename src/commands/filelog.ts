@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -19,7 +19,7 @@ export function registerFilelog(globals: SdGlobalOpts) {
         if (r.status !== 0) {
           continue;
         }
-        rs.addRecord([{ tag: "depotFile", value: depot }], `${depot}`);
+        rs.addRecord([{ tag: "path", value: depotToRepoRel(depot) }], `${depot}`);
         for (const line of r.stdout.split(/\r?\n/)) {
           if (!line) {
             continue;
@@ -28,7 +28,7 @@ export function registerFilelog(globals: SdGlobalOpts) {
           const cl = sha;
           rs.addRecord(
             [
-              { tag: "change", value: cl },
+              { tag: "cl", value: cl },
               { tag: "date", value: when },
               { tag: "description", value: subj },
             ],

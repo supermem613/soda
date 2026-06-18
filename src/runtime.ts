@@ -6,7 +6,9 @@ import { formatErrorJson, formatResult } from "./formatters/index.js";
 import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
-import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace } from "./domain/depotPath.js";
+import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
+
+export { depotToRepoRel };
 
 /**
  * Standardized command runner. Builds context, runs the command, formats

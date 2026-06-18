@@ -1,15 +1,17 @@
 # soda roadmap
 
-The full feature matrix for soda's `sd`-style CLI on top of git. Status
-legend:
+The feature matrix for soda, an agentic-first git wrapper that grafts three
+Source Depot ideas — changelists, `sd resolve`, and DPK packs — onto plain
+git. Status legend:
 
 - ✅ — implemented and covered by tests.
 - 🟡 — partially implemented; flag or scope gaps documented inline.
 - ❌ — not yet implemented (planned or under consideration).
+- ⛔ — out of scope by design; delegated to git or the git host.
 
 Run `sd schema` for the machine-readable catalog. This file is the
-human-readable counterpart, including the SD surfaces soda has **not**
-yet implemented.
+human-readable counterpart, including the surfaces soda deliberately leaves
+to git or the git host.
 
 ---
 
@@ -19,8 +21,8 @@ yet implemented.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd info` | ✅ | Workspace, current change, depot root, HEAD. |
-| `sd where <path>` | ✅ | Bidirectional depot ↔ workspace path mapping. |
+| `sd info` | ✅ | Git-native context: user, workspace, repo root, soda home, HEAD. |
+| `sd where <path>` | ✅ | Maps a path to its repo-relative and absolute forms. |
 | `sd edit [-c <cl>] <path>` | ✅ | No chmod games. `-c` targets a pending CL. |
 | `sd add [-c <cl>] <path>` | ✅ | |
 | `sd delete [-c <cl>] <path>` | ✅ | Deferred unlink; submit removes the file. |
@@ -30,14 +32,23 @@ yet implemented.
 | `sd diff [-c <cl>] [<path>]` | 🟡 | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. Diff variants `-du`, `-dn`, `-dc` not implemented. |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | CAS HEAD advance via `git update-ref`. |
 
+### Git daily loop
+
+| Command | Status | Notes |
+| --- | --- | --- |
+| `sd status` | ✅ | Unified view: branch, upstream ahead/behind, opened files grouped by CL. |
+| `sd branch [<name>] [-d <name>]` | ✅ | List, create, or delete git branches. |
+| `sd switch <name> [-c]` | ✅ | Switch branches; `-c` creates the branch at HEAD first. |
+
 ### Changelists, workspace, history
 
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd sync [-f] [-n] [<rev>]` | ✅ | Supports `@<cl>`, `@<date>`, `<path>@<cl>` revspecs. `-n` previews without moving HEAD, overwriting workspace files, or requiring `-f` for opened files. |
+| `sd resolve [-r <remote>]` | ✅ | Divergence reconciler (not integrate's three-way merge). Fetch upstream, fast-forward when behind; on divergence union append-only / disjoint-path changes via a fast-forward-only (CAS) push, abort unchanged on a true same-path conflict. Refs-only; never touches the working tree. Removes git push/pull friction on shared branches. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
 | `sd change [-d <cl>] [-o] [-i]` | 🟡 | Form-on-stdin (`-i`), dump (`-o`), delete (`-d`). Interactive `$EDITOR` launcher not yet wired. |
 | `sd fstat [-Ro] <path>` | ✅ | Text, ztag, and json output. |
-| `sd files <pattern>` | ✅ | SD-style globs `...`, `*`, `?` against `git ls-tree -r HEAD`. |
+| `sd files <pattern>` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r HEAD`. |
 | `sd have [<path>]` | ✅ | |
 | `sd print [-q] <path>` | 🟡 | Always prints HEAD content. `[<rev>]` revspecs not yet wired. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
@@ -86,74 +97,94 @@ edit/add/delete actions round-trip byte-for-byte). See
 
 ## Not yet implemented
 
+These surfaces are not built yet but remain on the table. Sections further
+below marked **out of scope** (⛔) are deliberately delegated to git or the
+git host and are not planned.
+
 ### Integration and branching
 
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd integrate` / `sd integ` | ❌ | Cross-branch merge. The git-side equivalents (`merge`, `cherry-pick`) exist but the SD-shaped surface and integration-record bookkeeping do not. |
-| `sd resolve` | ❌ | Required to finish an `integrate`. |
-| `sd branch` | ❌ | Branch spec editing. soda relies on git refs directly. |
+| `sd resolve` (integrate conflicts) | ❌ | The three-way merge flavor that finishes an `integrate`. Distinct from the shipped `sd resolve` divergence reconciler (see Changelists, workspace, history above). |
 | `sd merge` | ❌ | Three-way merge surface for resolve. |
 | `sd diff2` | ❌ | Two-revision diff (not opened-file diff). |
 | Branch / integrate adjunct records in `sd apply` | ❌ | About 0.5% of real-world DPKs include these; `apply` refuses them with a clear error today. |
 
-### Client / workspace specification
+### Client / workspace views ⛔
+
+**Out of scope by design.** soda is fully git-native: it maps
+`<repoRoot>/<rel>` to the working tree directly and has no configurable
+Source Depot client view. Use git worktrees and sparse-checkout instead.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd client` / `sd workspace` | ❌ | Client view editing. soda hard-codes `//depot/<rel>` ↔ `<repoRoot>/<rel>`. |
-| `sd clients` / `sd workspaces` | ❌ | List clients. |
-| `sd flush` | ❌ | Fake sync (rewrite `have` without touching workspace). |
-| `sd reconcile` | ❌ | Distinct from soda's auto-discovery; explicit reconcile of working tree vs. depot has not been surfaced. |
-| Client view remapping for non-`//depot/` prefixes | ❌ | Apply refuses non-`//depot/` records. |
+| `sd client` / `sd workspace` | ⛔ | Client view editing; no depot client view in soda. |
+| `sd clients` / `sd workspaces` | ⛔ | List clients. |
+| `sd flush` | ⛔ | Fake sync (rewrite `have` without touching the workspace). |
+| `sd reconcile` | 🟡 | soda auto-discovers working-tree edits into `default` at command start; an explicit reconcile verb is not separately surfaced. |
+| Client view remapping | ⛔ | The DPK wire format serializes paths as `//depot/<rel>`; `apply` refuses records that do not match that convention. |
 
 ### Wildcards and revspecs
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Wildcard arguments to `sd edit/add/delete/revert` (`//depot/...`, `dir/...`, `*.cpp`) | ❌ | Only literal paths today. |
+| Wildcard arguments to `sd edit/add/delete/revert` (`dir/...`, `*.cpp`) | ❌ | Only literal paths today. |
 | `sd print <path>@<rev>` revspecs | ❌ | Always prints HEAD. |
-| `sd files //depot/...@<cl>` | ❌ | Listed against HEAD only. |
+| `sd files <pattern>@<cl>` | ❌ | Listed against HEAD only. |
 | `sd interchanges` | ❌ | List integrations between two branches. |
 | `sd cstat` | ❌ | Per-CL sync state. |
 
-### Users, groups, permissions
+### Users, groups, permissions ⛔
+
+**Out of scope by design.** Identity and access control are delegated to the
+git host.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd user` / `sd users` | ❌ | No central user DB; soda uses local git identity. |
-| `sd group` / `sd groups` | ❌ | |
-| `sd protect` / `sd protects` | ❌ | Access controls live in the upstream git host. |
-| `sd login` / `sd logout` / `sd passwd` | ❌ | Use the git host's auth (SSH agent, credential helper). |
+| `sd user` / `sd users` | ⛔ | No central user DB; soda uses local git identity. |
+| `sd group` / `sd groups` | ⛔ | |
+| `sd protect` / `sd protects` | ⛔ | Access controls live in the upstream git host. |
+| `sd login` / `sd logout` / `sd passwd` | ⛔ | Use the git host's auth (SSH agent, credential helper). |
 
-### Jobs and review tracking
+### Jobs and review tracking ⛔
 
-| Command | Status | Notes |
-| --- | --- | --- |
-| `sd job` / `sd jobs` | ❌ | Bug-tracker style work-item DB. Out of scope; use the host issue tracker. |
-| `sd jobspec` | ❌ | |
-| `sd fix` / `sd fixes` | ❌ | Link CLs to jobs. |
-| `sd review` / `sd reviews` | ❌ | Review subscriptions. |
-
-### Locking and admin
+**Out of scope by design.** Use the git host's issue tracker and pull-request
+review.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd lock` / `sd unlock` | ❌ | File-level locks have no clean git equivalent. |
-| `sd counter` / `sd counters` | ❌ | Server-side counters; soda's CL counter is local-only. |
-| `sd triggers` | ❌ | Server-side hooks. |
-| `sd typemap` | ❌ | File-type config; soda infers text vs. binary from `git diff` heuristics. |
-| `sd verify` | ❌ | Content integrity audit. |
-| `sd obliterate` / `sd archive` | ❌ | History rewrites belong in `git filter-repo`, not the CLI emulator. |
-| `sd export` / `sd replicate` | ❌ | Server replication. |
+| `sd job` / `sd jobs` | ⛔ | Bug-tracker style work-item DB; use the host issue tracker. |
+| `sd jobspec` | ⛔ | |
+| `sd fix` / `sd fixes` | ⛔ | Link CLs to jobs. |
+| `sd review` / `sd reviews` | ⛔ | Review subscriptions. |
 
-### Sidecar garbage collection
+### Locking and admin ⛔
+
+**Out of scope by design.** These are Source Depot server-administration
+surfaces with no place in a git wrapper; the git host owns them.
+
+| Command | Status | Notes |
+| --- | --- | --- |
+| `sd lock` / `sd unlock` | ⛔ | File-level locks have no clean git equivalent. |
+| `sd counter` / `sd counters` | ⛔ | Server-side counters; soda's CL counter is local-only. |
+| `sd triggers` | ⛔ | Server-side hooks. |
+| `sd typemap` | ⛔ | File-type config; soda infers text vs. binary from `git diff` heuristics. |
+| `sd verify` | ⛔ | Content integrity audit. |
+| `sd obliterate` / `sd archive` | ⛔ | History rewrites belong in `git filter-repo`. |
+| `sd export` / `sd replicate` | ⛔ | Server replication. |
+
+### Sidecar garbage collection ⛔
+
+**Out of scope by design (explicit-only).** soda never deletes sidecar data
+opportunistically. If a GC verb is ever added it must be explicit and must
+preserve pending CLs, shelves, and workspace metadata.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| `sd gc` | ❌ | Explicit sidecar mark-and-sweep for unreachable repo-local cache data under `~/.sd/`. Must preserve pending CLs, shelves, workspace metadata, and any user-owned state. |
-| `sd gc --dry-run` | ❌ | Preview candidates and byte counts without deleting anything. |
-| `sd doctor --gc` | ❌ | Health-check entry point that may recommend or run explicit GC. There is intentionally no opportunistic GC trigger. |
+| `sd gc` | ⛔ | Explicit sidecar mark-and-sweep for unreachable repo-local cache data under `~/.sd/`. |
+| `sd gc --dry-run` | ⛔ | Preview candidates and byte counts without deleting anything. |
+| `sd doctor --gc` | ⛔ | Health-check entry point that may recommend explicit GC. No opportunistic trigger. |
 
 ### Diff and search variants
 
@@ -187,4 +218,4 @@ edit/add/delete actions round-trip byte-for-byte). See
 | --- | --- | --- |
 | Interactive `$EDITOR` launcher for `sd change` and `sd label` | ❌ | Form-on-stdin / dump-to-stdout only. |
 | Streaming pack writer for very large CLs (50MB+) | ❌ | In-memory buffering today. |
-| Golden test corpus captured from real SD output for byte-exact stdout parity | ❌ | Tests assert structural shape, not byte-for-byte equality with a real `sd.exe`. |
+| Byte-exact stdout parity with a real `sd.exe` | ⛔ | Out of scope. soda is a git wrapper, not an emulator; output is JSON-first and asserted on structural shape. DPK archives stay byte-compatible (see DPK pack / apply); console text does not. |

@@ -3,8 +3,14 @@ import { strict as assert } from "node:assert";
 import { preprocessArgv } from "../../src/grammar/preprocess.js";
 
 describe("preprocessArgv", () => {
-  it("defaults to text format with no globals", () => {
+  it("defaults to JSON format with no globals (agentic-first)", () => {
     const { globals, remaining } = preprocessArgv(["info"]);
+    assert.equal(globals.outputFormat, "json");
+    assert.deepEqual(remaining, ["info"]);
+  });
+
+  it("strips --text and sets text format (the human bypass)", () => {
+    const { globals, remaining } = preprocessArgv(["--text", "info"]);
     assert.equal(globals.outputFormat, "text");
     assert.deepEqual(remaining, ["info"]);
   });

@@ -16,13 +16,13 @@ describe("errors", () => {
   });
 
   it("fileAlreadyOpened message has action + cl", () => {
-    const e = fileAlreadyOpened("//depot/x", "edit", "1234.5");
+    const e = fileAlreadyOpened("src/x.txt", "edit", "1234.5");
     assert.ok(e.sdMessage.includes("edit"));
     assert.ok(e.sdMessage.includes("1234.5"));
   });
 
-  it("fileNotOpened includes depot path", () => {
-    const e = fileNotOpened("//depot/y");
-    assert.ok(e.sdMessage.includes("//depot/y"));
+  it("fileNotOpened includes the file path", () => {
+    const e = fileNotOpened("src/y.txt");
+    assert.ok(e.sdMessage.includes("src/y.txt"));
   });
 });

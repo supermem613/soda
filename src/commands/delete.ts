@@ -1,8 +1,8 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
-import { fileAlreadyOpened } from "../errors.js";
+import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { fileAlreadyOpened, invalidPendingClName } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -15,6 +15,9 @@ export function registerDelete(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("delete", globals, async (ctx) => {
       const cl = cmdOpts.c ?? DEFAULT_CL;
+      if (!isValidPendingClName(cl)) {
+        throw invalidPendingClName(cl);
+      }
       const rs = new ResultSet("delete");
       const head = readHeadDirect(ctx.repoRoot);
 
@@ -25,7 +28,7 @@ export function registerDelete(globals: SdGlobalOpts) {
           const depot = toDepotPath(abs, ctx);
           const existing = findOpenedFile(state, abs);
           if (existing) {
-            throw fileAlreadyOpened(depot, existing.file.action, existing.cl);
+            throw fileAlreadyOpened(depotToRepoRel(depot), existing.file.action, existing.cl);
           }
 
           const rel = repoRelative(abs, ctx);
@@ -50,9 +53,9 @@ export function registerDelete(globals: SdGlobalOpts) {
 
           rs.addRecord(
             [
-              { tag: "depotFile", value: depot },
+              { tag: "path", value: depotToRepoRel(depot) },
               { tag: "action", value: "delete" },
-              { tag: "change", value: cl },
+              { tag: "cl", value: cl },
             ],
             `${depot}#head - opened for delete`,
           );

@@ -40,7 +40,7 @@ export function registerHave(globals: SdGlobalOpts) {
         const depot = `//depot/${file}`;
         rs.addRecord(
           [
-            { tag: "depotFile", value: depot },
+            { tag: "path", value: file },
             { tag: "haveRev", value: blob },
           ],
           `${depot}#${blob.substring(0, 7)} - ${ctx.repoRoot}/${file}`,

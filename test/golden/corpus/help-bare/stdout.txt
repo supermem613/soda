@@ -25,6 +25,15 @@ Commands:
   diff [options] [files...]           Diff opened files against have-revision
   submit [options]                    Submit a pending changelist as a git
                                       commit
+  resolve [options]                   Reconcile the current branch with its
+                                      upstream (union append-only, abort on true
+                                      conflict)
+  status                              Unified working-tree view: branch,
+                                      upstream divergence, and opened files by
+                                      changelist
+  branch [options] [name]             List, create, or delete branches
+  switch [options] <name>             Switch to another branch (use -c to create
+                                      it first)
   sync [options] [files...]           Update workspace from depot (fast-forward
                                       only)
   change [options] [cl]               Create, edit, or delete a pending

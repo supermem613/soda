@@ -1,12 +1,12 @@
 import path from "node:path";
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { assertNotSymlink, fileExists, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
-import { fileAlreadyOpened, SodaError } from "../errors.js";
+import { assertNotSymlink, depotToRepoRel, fileExists, resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -22,6 +22,9 @@ export function registerEdit(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("edit", globals, async (ctx) => {
       const cl = cmdOpts.c ?? DEFAULT_CL;
+      if (!isValidPendingClName(cl)) {
+        throw invalidPendingClName(cl);
+      }
       const rs = new ResultSet("edit");
       const head = readHeadDirect(ctx.repoRoot);
 
@@ -54,9 +57,9 @@ export function registerEdit(globals: SdGlobalOpts) {
               state.changelists[cl].updatedAt = new Date().toISOString();
               rs.addRecord(
                 [
-                  { tag: "depotFile", value: depot },
+                  { tag: "path", value: depotToRepoRel(depot) },
                   { tag: "action", value: "edit" },
-                  { tag: "change", value: cl },
+                  { tag: "cl", value: cl },
                 ],
                 `${depot}#${existing.file.haveRev === "0" ? 1 : "head"} - opened for edit`,
               );
@@ -69,7 +72,7 @@ export function registerEdit(globals: SdGlobalOpts) {
               );
               continue;
             }
-            throw fileAlreadyOpened(depot, existing.file.action, existing.cl);
+            throw fileAlreadyOpened(depotToRepoRel(depot), existing.file.action, existing.cl);
           }
 
           if (!fileExists(abs)) {
@@ -92,9 +95,9 @@ export function registerEdit(globals: SdGlobalOpts) {
 
           rs.addRecord(
             [
-              { tag: "depotFile", value: depot },
+              { tag: "path", value: depotToRepoRel(depot) },
               { tag: "action", value: "edit" },
-              { tag: "change", value: cl },
+              { tag: "cl", value: cl },
             ],
             `${depot}#${haveRev === "0" ? 1 : "head"} - opened for edit`,
           );

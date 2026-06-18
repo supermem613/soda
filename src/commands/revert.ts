@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob } from "../git/plumbing.js";
@@ -73,7 +73,7 @@ export function registerRevert(globals: SdGlobalOpts) {
 
             const opened = findOpenedFile(state, abs);
             if (!opened) {
-              throw fileNotOpened(toDepotPath(abs, ctx));
+              throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
             }
             if (filterCl && opened.cl !== filterCl) {
               throw new SodaError({
@@ -134,9 +134,9 @@ export function registerRevert(globals: SdGlobalOpts) {
         for (const t of successes) {
           rs.addRecord(
             [
-              { tag: "depotFile", value: t.file.depotPath },
+              { tag: "path", value: depotToRepoRel(t.file.depotPath) },
               { tag: "action", value: "reverted" },
-              { tag: "change", value: t.cl },
+              { tag: "cl", value: t.cl },
               { tag: "was", value: t.file.action },
             ],
             `${t.file.depotPath}#${t.file.haveRev === "0" ? "none" : "have"} - was ${t.file.action}, reverted`,

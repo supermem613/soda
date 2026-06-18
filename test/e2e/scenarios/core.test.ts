@@ -16,8 +16,8 @@ describe("info", () => {
     try {
       const info = r.runSd(["info"]);
       assert.equal(info.status, 0, info.stderr);
-      assert.match(info.stdout, /User name:/);
-      assert.match(info.stdout, /Client root:/);
+      assert.match(info.stdout, /User:/);
+      assert.match(info.stdout, /Repo root:/);
       assert.match(info.stdout, /HEAD:\s+[0-9a-f]{40}/);
       assert.match(info.stdout, /HEAD ref:\s+refs\/heads\/main/);
     } finally {
@@ -56,12 +56,12 @@ describe("info", () => {
 });
 
 describe("where", () => {
-  it("maps a local path to depot path and client path", { skip: skipAll }, () => {
+  it("maps a local path to repo-relative and absolute paths", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["src/foo.ts", "x\n", "first"]] });
     try {
       const out = r.runSd(["where", "src/foo.ts"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\/\/depot\/src\/foo\.ts/);
+      assert.match(out.stdout, /^src\/foo\.ts\s/m);
     } finally {
       r.destroy();
     }

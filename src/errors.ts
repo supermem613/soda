@@ -22,20 +22,27 @@ export function notInRepo(cwd: string): SodaError {
   });
 }
 
-export function fileNotOpened(depotPath: string): SodaError {
+export function fileNotOpened(path: string): SodaError {
   return new SodaError({
-    sdMessage: `${depotPath} - file(s) not opened on this client.`,
+    sdMessage: `${path} - file(s) not opened on this client.`,
   });
 }
 
-export function fileAlreadyOpened(depotPath: string, action: string, cl: string): SodaError {
+export function fileAlreadyOpened(path: string, action: string, cl: string): SodaError {
   return new SodaError({
-    sdMessage: `${depotPath} - already opened for ${action} in change ${cl}.`,
+    sdMessage: `${path} - already opened for ${action} in change ${cl}.`,
   });
 }
 
 export function unknownChangelist(cl: string): SodaError {
   return new SodaError({
     sdMessage: `Change ${cl} unknown.`,
+  });
+}
+
+export function invalidPendingClName(cl: string): SodaError {
+  return new SodaError({
+    sdMessage: `soda: "${cl}" is not a valid pending changelist name.`,
+    hint: "Use 'default', an auto CL like a1b2.3, or a name like fix-auth. A bare commit sha can't name a pending CL.",
   });
 }

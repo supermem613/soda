@@ -1,15 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand, toDepotPath } from "../runtime.js";
-import { fileAlreadyOpened, SodaError } from "../errors.js";
+import { depotToRepoRel, runCommand, toDepotPath } from "../runtime.js";
+import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import { nextCl } from "../sidecar/counter.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
-import { DEFAULT_CL, type OpenAction, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
+import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd apply <file.dpk> [-f] — unpack a soda or SDPack archive into a
@@ -133,9 +133,9 @@ export function registerApply(globals: SdGlobalOpts) {
       }
       rs.addRecord(
         [
-          { tag: "change", value: cl },
+          { tag: "cl", value: cl },
           { tag: "fileCount", value: plan.length },
-          ...plan.map((s) => ({ tag: "depotFile" as const, value: s.depot })),
+          ...plan.map((s) => ({ tag: "path" as const, value: depotToRepoRel(s.depot) })),
         ],
         lines.join("\n"),
       );
@@ -153,25 +153,19 @@ interface ApplyStep {
 }
 
 /**
- * `-c <cl>` must name a pending CL — either `default` or a CL of the shape
- * `<clonePrefix>.<seq>`. A submitted change is identified by its commit sha,
- * which has no dot and so cannot match the pending-name shape below; apply
- * therefore never targets a submitted change. If the CL number is absent
- * from pending, mutatePending will create it on the fly.
+ * `-c <cl>` must name a pending CL: `default`, an auto CL of the shape
+ * `<clonePrefix>.<seq>`, or a chosen name like `fix-auth`. A submitted change
+ * is identified by its commit sha, which is bare hex with no separator; apply
+ * rejects that shape (case-insensitively, since git resolves uppercase hex)
+ * so it never targets a submitted change. If the named CL is absent from
+ * pending, mutatePending creates it on the fly.
  */
 function validateTargetCl(cl: string): void {
   if (cl.length === 0) {
     throw new SodaError({ sdMessage: "soda: -c requires a changelist name." });
   }
-  if (cl === DEFAULT_CL) {
-    return;
-  }
-  // CL id shape mirrors counter.ts: `<clonePrefix>.<seq>`.
-  if (!/^[A-Za-z0-9]+\.\d+$/.test(cl)) {
-    throw new SodaError({
-      sdMessage: `soda: -c "${cl}" is not a valid pending CL name.`,
-      hint: "Use 'default' or a CL like a1b2.3 (clonePrefix.seq).",
-    });
+  if (!isValidPendingClName(cl)) {
+    throw invalidPendingClName(cl);
   }
 }
 
@@ -206,7 +200,7 @@ function preflightAll(
     const absPath = depotToWorkspace(r.depotSpec, repoRoot);
     const existing = findOpenedFile(pending, absPath);
     if (existing) {
-      throw fileAlreadyOpened(r.depotSpec, existing.file.action, existing.cl);
+      throw fileAlreadyOpened(depotToRepoRel(r.depotSpec), existing.file.action, existing.cl);
     }
 
     const stagedCheck = git(["diff", "--cached", "--quiet", "HEAD", "--", path.relative(repoRoot, absPath).split(path.sep).join("/")], { cwd: repoRoot });

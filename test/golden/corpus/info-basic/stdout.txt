@@ -1,15 +1,11 @@
-User name: <USER>
-Client name: main
-Client host: <HOST>
-Client root: <CWD>
+User: <USER>
+Workspace: main
+Host: <HOST>
+Repo root: <CWD>
 Current directory: <CWD>
-Client address: 127.0.0.1
-Server address: soda
-Server root: <HOME>/.sd
-Server date: <TS>
-Server version: soda/1
-Server license: internal use
-Case Handling: insensitive
+soda home: <HOME>/.sd
+soda version: soda/1
+Case Handling: <CASE_HANDLING>
 Repo origin: <none>
 HEAD: <SHA40>
 HEAD ref: refs/heads/main

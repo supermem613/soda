@@ -1,0 +1,99 @@
+import { ResultSet } from "../domain/ResultSet.js";
+import { runCommand, repoRelative } from "../runtime.js";
+import { git } from "../git/plumbing.js";
+import { readHeadDirect } from "../git/head.js";
+import { readPending } from "../sidecar/pending.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+
+/**
+ * sd status — the agentic daily-loop centerpiece. One unified view of the
+ * working tree: current branch, divergence from upstream, and every opened
+ * file grouped by the changelist that owns it. The sidecar is kept in sync
+ * with the git working tree by auto-discovery (run in buildContext before
+ * this command), so status reads existing state and never mutates anything.
+ *
+ * The JSON `data` array is self-describing: each record carries a `kind`
+ * discriminator (`branch` for the summary, `file` for an opened file) so an
+ * agent can consume the mixed array without positional assumptions.
+ */
+export function registerStatus(globals: SdGlobalOpts) {
+  return async () => {
+    return runCommand("status", globals, async (ctx) => {
+      const head = readHeadDirect(ctx.repoRoot);
+      const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
+      const upstream = detectUpstream(ctx.repoRoot);
+      const { ahead, behind } = upstream ? aheadBehind(ctx.repoRoot, upstream) : { ahead: 0, behind: 0 };
+
+      const pending = readPending(ctx.repoId, ctx.wtName);
+      const files: Array<{ cl: string; action: string; path: string }> = [];
+      for (const [cl, ch] of Object.entries(pending.changelists)) {
+        for (const f of ch.files) {
+          files.push({ cl, action: f.action, path: repoRelative(f.workspacePath, ctx) });
+        }
+      }
+      const clean = files.length === 0;
+
+      const rs = new ResultSet("status");
+
+      const summaryLines: string[] = [];
+      summaryLines.push(`On branch ${branch}`);
+      summaryLines.push(`HEAD ${head.sha ? head.sha.slice(0, 12) : "<unborn>"}`);
+      if (upstream) {
+        summaryLines.push(`Upstream ${upstream}: ahead ${ahead}, behind ${behind}`);
+      }
+      summaryLines.push(clean ? "Working tree clean." : `${files.length} file(s) opened.`);
+      rs.addRecord(
+        [
+          { tag: "kind", value: "branch" },
+          { tag: "branch", value: branch },
+          { tag: "head", value: head.sha ?? "" },
+          { tag: "upstream", value: upstream ?? "" },
+          { tag: "ahead", value: ahead },
+          { tag: "behind", value: behind },
+          { tag: "clean", value: clean },
+        ],
+        summaryLines.join("\n"),
+      );
+
+      for (const f of files) {
+        rs.addRecord(
+          [
+            { tag: "kind", value: "file" },
+            { tag: "cl", value: f.cl },
+            { tag: "action", value: f.action },
+            { tag: "path", value: f.path },
+          ],
+          `  ${f.action}\t${f.path}\t(${f.cl})`,
+        );
+      }
+
+      return rs;
+    });
+  };
+}
+
+/**
+ * Upstream tracking ref of the current branch in short form (e.g. `origin/main`
+ * or a local tracking branch). Null when no upstream is configured.
+ */
+function detectUpstream(repoRoot: string): string | null {
+  const r = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], { cwd: repoRoot });
+  if (r.status !== 0) {
+    return null;
+  }
+  const v = r.stdout.trim();
+  return v || null;
+}
+
+/**
+ * Commits HEAD is ahead of, and behind, its upstream. `git rev-list
+ * --left-right --count <upstream>...HEAD` emits `<behind>\t<ahead>`.
+ */
+function aheadBehind(repoRoot: string, upstream: string): { ahead: number; behind: number } {
+  const r = git(["rev-list", "--left-right", "--count", `${upstream}...HEAD`], { cwd: repoRoot });
+  if (r.status !== 0) {
+    return { ahead: 0, behind: 0 };
+  }
+  const [behindStr, aheadStr] = r.stdout.trim().split(/\s+/);
+  return { ahead: parseInt(aheadStr, 10) || 0, behind: parseInt(behindStr, 10) || 0 };
+}

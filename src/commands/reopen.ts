@@ -1,8 +1,8 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
-import { fileNotOpened, SodaError } from "../errors.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
+import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -27,6 +27,9 @@ export function registerReopen(globals: SdGlobalOpts) {
       if (files.length === 0) {
         throw new SodaError({ sdMessage: "Usage: reopen -c <changelist#> files..." });
       }
+      if (!isValidPendingClName(target)) {
+        throw invalidPendingClName(target);
+      }
 
       const rs = new ResultSet("reopen");
 
@@ -44,12 +47,12 @@ export function registerReopen(globals: SdGlobalOpts) {
 
           const opened = findOpenedFile(state, abs);
           if (!opened) {
-            throw fileNotOpened(toDepotPath(abs, ctx));
+            throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
           }
 
           if (opened.cl === target) {
             rs.addRecord(
-              [{ tag: "info", value: `${opened.file.depotPath} - already in change ${target}` }],
+              [{ tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` }],
               `${opened.file.depotPath} - already in change ${target}`,
             );
             continue;
@@ -71,9 +74,9 @@ export function registerReopen(globals: SdGlobalOpts) {
 
           rs.addRecord(
             [
-              { tag: "depotFile", value: opened.file.depotPath },
+              { tag: "path", value: depotToRepoRel(opened.file.depotPath) },
               { tag: "action", value: "reopened" },
-              { tag: "change", value: target },
+              { tag: "cl", value: target },
               { tag: "from", value: opened.cl },
             ],
             `${opened.file.depotPath}#have - reopened; change ${target}`,

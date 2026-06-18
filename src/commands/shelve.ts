@@ -19,7 +19,7 @@ export function registerShelve(globals: SdGlobalOpts) {
       const rs = new ResultSet("shelve");
       if (cmdOpts.d) {
         await deleteShelf(ctx.repoId, cl);
-        rs.addRecord([{ tag: "action", value: "deleted" }, { tag: "change", value: cl }], `Shelf for change ${cl} deleted.`);
+        rs.addRecord([{ tag: "action", value: "deleted" }, { tag: "cl", value: cl }], `Shelf for change ${cl} deleted.`);
         return rs;
       }
       const pending = readPending(ctx.repoId, ctx.wtName);
@@ -36,7 +36,7 @@ export function registerShelve(globals: SdGlobalOpts) {
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },
-          { tag: "change", value: cl },
+          { tag: "cl", value: cl },
           { tag: "fileCount", value: ch.files.length },
         ],
         `Change ${cl} files shelved (${ch.files.length}).`,

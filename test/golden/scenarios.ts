@@ -84,7 +84,7 @@ export const scenarios: GoldenScenario[] = [
   },
   {
     name: "where-basic",
-    description: "sd where maps local path to depot + client paths",
+    description: "sd where maps local path to repo-relative + absolute paths",
     run: () => {
       const repo = new TestRepo({ seed: [["src/foo.ts", "x\n", "first"]] });
       return { repo, result: repo.runSd(["where", "src/foo.ts"]) };

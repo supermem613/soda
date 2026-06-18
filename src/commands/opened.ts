@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { depotToRepoRel, runCommand } from "../runtime.js";
 import { readPending } from "../sidecar/pending.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { formatOpenedPretty, type PrettyChangelist } from "../output/prettyOpened.js";
@@ -58,10 +58,10 @@ export function registerOpened(globals: SdGlobalOpts) {
           const clLabel = cl === DEFAULT_CL ? "default change" : `change ${cl}`;
           rs.addRecord(
             [
-              { tag: "depotFile", value: f.depotPath },
+              { tag: "path", value: depotToRepoRel(f.depotPath) },
               { tag: "rev", value: revLabel },
               { tag: "action", value: f.action },
-              { tag: "change", value: cl },
+              { tag: "cl", value: cl },
               { tag: "type", value: f.type },
             ],
             `${f.depotPath}#${revLabel} - ${f.action} ${clLabel} (${f.type})`,

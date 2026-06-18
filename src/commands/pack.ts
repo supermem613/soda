@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
 import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
@@ -83,10 +83,10 @@ export function registerPack(globals: SdGlobalOpts) {
       }
       rs.addRecord(
         [
-          { tag: "change", value: changeId },
+          { tag: "cl", value: changeId },
           { tag: "file", value: outFile },
           { tag: "fileCount", value: records.length },
-          ...records.map((r) => ({ tag: "depotFile" as const, value: r.depotSpec })),
+          ...records.map((r) => ({ tag: "path" as const, value: depotToRepoRel(r.depotSpec) })),
         ],
         lines.join("\n"),
       );

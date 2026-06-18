@@ -19,6 +19,19 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 const DIST_CLI = path.join(REPO_ROOT, "dist", "cli.js");
 
+// soda's default output format is JSON (agentic-first). The e2e behavior
+// scenarios assert the stable human-readable text contract, which is now the
+// explicit `--text` bypass, so `runSd` appends `--text` unless the caller
+// already chose a format. Tests that assert the JSON default call `runSdRaw`.
+const FORMAT_FLAGS = new Set(["--text", "--json", "-Mj", "-ztag", "-G"]);
+
+function withTextBypass(args: string[]): string[] {
+  if (args.length === 0 || args.some((a) => FORMAT_FLAGS.has(a))) {
+    return args;
+  }
+  return [...args, "--text"];
+}
+
 export interface RunResult {
   status: number;
   stdout: string;
@@ -82,6 +95,19 @@ export class TestRepo {
 
   /** Run the built sd binary in the test repo. */
   runSd(args: string[], opts: RunOptions = {}): RunResult {
+    if (!fs.existsSync(DIST_CLI)) {
+      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+    }
+    return spawnToResult("node", [DIST_CLI, ...withTextBypass(args)], this.cwd, this.env(opts.extraEnv), opts.input);
+  }
+
+  /**
+   * Run the built sd binary with NO output-format injection, exercising the
+   * real default format (JSON, agentic-first). Use this in tests that assert
+   * the JSON default. `runSd` instead pins the human-readable `--text` bypass
+   * so the large behavior-scraping suite stays stable.
+   */
+  runSdRaw(args: string[], opts: RunOptions = {}): RunResult {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
@@ -235,7 +261,7 @@ export class TestRepo {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnAsync("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    return spawnAsync("node", [DIST_CLI, ...withTextBypass(args)], this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
   destroy(): void {
@@ -424,12 +450,12 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   const user = ctx.user ?? os.userInfo().username;
   const host = ctx.host ?? os.hostname();
   if (user) {
-    out = replaceAll(out, `"userName":"${user}"`, '"userName":"<USER>"');
-    out = out.replace(/^(User name:)\s+.+$/m, "$1 <USER>");
+    out = replaceAll(out, `"user":"${user}"`, '"user":"<USER>"');
+    out = out.replace(/^(User:)\s+.+$/m, "$1 <USER>");
   }
   if (host) {
-    out = replaceAll(out, `"clientHost":"${host}"`, '"clientHost":"<HOST>"');
-    out = out.replace(/^(Client host:)\s+.+$/m, "$1 <HOST>");
+    out = replaceAll(out, `"host":"${host}"`, '"host":"<HOST>"');
+    out = out.replace(/^(Host:)\s+.+$/m, "$1 <HOST>");
   }
   out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
   out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');

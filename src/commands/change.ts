@@ -3,16 +3,16 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending, readPending } from "../sidecar/pending.js";
 import { shelfExists } from "../sidecar/shelves.js";
-import { SodaError } from "../errors.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { SodaError, invalidPendingClName } from "../errors.js";
+import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd change [cl] — create, edit, or delete a pending changelist.
  *
  * Modes:
- *   sd change                 — create new pending CL, open form in $EDITOR
- *   sd change <cl>            — edit existing CL description in $EDITOR
+ *   sd change <name>          — create the named CL if absent, else report it
+ *   sd change <cl>            — (with -o) dump the CL form
  *   sd change -d <cl>         — DELETE the named changelist
  *   sd change -o [cl]         — output form to stdout
  *   sd change -i              — read form from stdin and apply
@@ -24,10 +24,10 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *
  * Note: `-d` matches canonical Source Depot semantics (delete CL). Callers
  * that want to set a description non-interactively must pipe a form to
- * `sd change -i`.
+ * `sd change -i`. The bare `sd change <name>` create path is the agentic
+ * shortcut for minting a named step bucket without a form.
  *
- * Only -d, -o, and -i are implemented; the interactive `$EDITOR`
- * launcher is not yet wired up.
+ * The interactive `$EDITOR` launcher is not wired up; use -i instead.
  */
 export function registerChange(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: { d?: string; o?: boolean; i?: boolean }) => {
@@ -59,13 +59,46 @@ export function registerChange(globals: SdGlobalOpts) {
         return applyForm(ctx.repoId, ctx.wtName, parsed.cl, parsed.description, "change");
       }
 
-      // No flags: refuse interactive editor mode. Tell the user to use -i.
+      // Bareword `sd change <name>`: create the named CL if absent, else
+      // report it. This is the agentic primitive for "make a step bucket"
+      // without piping an SD form. Idempotent so an agent can call it at the
+      // start of every step regardless of whether the CL already exists.
+      if (cl !== undefined) {
+        return createNamedChange(ctx.repoId, ctx.wtName, cl);
+      }
+
+      // No CL name and no flags: refuse interactive editor mode. Tell the
+      // user to name a CL or use -i.
       throw new SodaError({
-        sdMessage: "soda: 'sd change' requires -i (read form from stdin), -o (dump form), or -d <cl> (delete CL).",
+        sdMessage: "soda: 'sd change' requires a changelist name, -i (read form from stdin), -o (dump form), or -d <cl> (delete CL).",
         hint: "Interactive editor mode is not implemented in this release.",
       });
     });
   };
+}
+
+async function createNamedChange(repoId: string, wtName: string, cl: string): Promise<ResultSet> {
+  if (!isValidPendingClName(cl)) {
+    throw invalidPendingClName(cl);
+  }
+  const pending = readPending(repoId, wtName);
+  const exists = !!pending.changelists[cl];
+  if (!exists) {
+    await mutatePending(repoId, wtName, (state) => {
+      ensureChangelist(state, cl);
+    });
+  }
+  const rs = new ResultSet("change");
+  const action = exists ? "exists" : "created";
+  const label = cl === DEFAULT_CL ? "default change" : `Change ${cl}`;
+  rs.addRecord(
+    [
+      { tag: "cl", value: cl },
+      { tag: "action", value: action },
+    ],
+    exists ? `${label} already exists.` : `${label} created.`,
+  );
+  return rs;
 }
 
 async function deleteChange(repoId: string, wtName: string, cl: string): Promise<ResultSet> {
@@ -96,7 +129,7 @@ async function deleteChange(repoId: string, wtName: string, cl: string): Promise
   const rs = new ResultSet("change");
   rs.addRecord(
     [
-      { tag: "change", value: cl },
+      { tag: "cl", value: cl },
       { tag: "action", value: "deleted" },
     ],
     `Change ${cl} deleted.`,
@@ -163,6 +196,8 @@ async function applyForm(
   const isFresh = cl === "new";
   if (isFresh) {
     assignedCl = await pickFreshClName(repoId, wtName);
+  } else if (!isValidPendingClName(cl)) {
+    throw invalidPendingClName(cl);
   }
   // The default CL is pre-seeded by readPending so "wasCreated" tracks
   // numbered CLs only. SD prints "Change N created." when the CL did not
@@ -180,7 +215,7 @@ async function applyForm(
   const label = assignedCl === DEFAULT_CL ? "default change" : `Change ${assignedCl}`;
   rs.addRecord(
     [
-      { tag: "change", value: assignedCl },
+      { tag: "cl", value: assignedCl },
       { tag: "action", value: action },
     ],
     `${label} ${action}.`,

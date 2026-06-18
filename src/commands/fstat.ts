@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative } from "../runtime.js";
+import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
@@ -9,8 +9,8 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd fstat <files...> — tagged file metadata.
  *
- * Reports: depotFile, clientFile, headRev (have), action (if opened), type,
- * change (if opened).
+ * Reports: path, fullPath, headRev (have), action (if opened), type,
+ * cl (if opened).
  */
 export function registerFstat(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { Ro?: boolean }) => {
@@ -21,7 +21,7 @@ export function registerFstat(globals: SdGlobalOpts) {
 
       for (const f of files) {
         const abs = resolveFileArg(f, ctx);
-        const depot = toDepotPath(abs, ctx);
+        const repoRel = depotToRepoRel(toDepotPath(abs, ctx));
         const rel = repoRelative(abs, ctx);
         const opened = findOpenedFile(pending, abs);
         if (cmdOpts.Ro && !opened) {
@@ -30,9 +30,8 @@ export function registerFstat(globals: SdGlobalOpts) {
         const headBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
         const exists = safeStat(abs);
         const fields = [
-          { tag: "depotFile", value: depot },
-          { tag: "clientFile", value: `//${ctx.wtName}/${rel}` },
-          { tag: "path", value: abs },
+          { tag: "path", value: repoRel },
+          { tag: "fullPath", value: abs },
           { tag: "headRev", value: headBlob ?? "" },
           { tag: "haveRev", value: opened?.file.haveRev ?? headBlob ?? "" },
           { tag: "fileType", value: opened?.file.type ?? "text" },
@@ -41,7 +40,7 @@ export function registerFstat(globals: SdGlobalOpts) {
         if (opened) {
           fields.push(
             { tag: "action", value: opened.file.action },
-            { tag: "change", value: opened.cl },
+            { tag: "cl", value: opened.cl },
           );
         }
         rs.add({ fields });

@@ -15,7 +15,7 @@ export function registerPending(globals: SdGlobalOpts) {
         const desc = ch.description?.split(/\r?\n/)[0] || "(no description)";
         rs.addRecord(
           [
-            { tag: "change", value: cl },
+            { tag: "cl", value: cl },
             { tag: "description", value: desc },
             { tag: "fileCount", value: ch.files.length },
           ],

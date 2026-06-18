@@ -264,7 +264,7 @@ describe("opened -p / interaction with machine formats", () => {
       r.runSd(["edit", "a.txt"]);
       const out = r.runSd(["opened", "-p", "-ztag"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /^\.\.\. depotFile /m);
+      assert.match(out.stdout, /^\.\.\. path /m);
       assert.doesNotMatch(out.stdout, /_{28}/);
     } finally {
       r.destroy();

@@ -35,7 +35,7 @@ export function registerDescribe(globals: SdGlobalOpts) {
         const text = `Change ${sha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`;
         rs.addRecord(
           [
-            { tag: "change", value: sha },
+            { tag: "cl", value: sha },
             { tag: "commit", value: sha },
             { tag: "body", value: r.stdout },
           ],

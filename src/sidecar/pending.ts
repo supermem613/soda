@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, looksLikeCommitSha } from "../domain/types.js";
+import { invalidPendingClName } from "../errors.js";
 import type { OpenedFile, PendingChangelist, PendingState, SidecarState } from "../domain/types.js";
 
 const EMPTY_PENDING: PendingState = {
@@ -158,6 +159,13 @@ export function normalizePath(p: string): string {
 }
 
 export function ensureChangelist(pending: PendingState, cl: string): PendingChangelist {
+  // Structural invariant: a pending CL can never be commit-sha shaped, or it
+  // would collide with a submitted change id in the namespace pack/apply treat
+  // as disjoint. This is the single chokepoint every mint path flows through,
+  // so the guard here holds even if a future caller forgets the boundary check.
+  if (looksLikeCommitSha(cl)) {
+    throw invalidPendingClName(cl);
+  }
   if (!pending.changelists[cl]) {
     const now = new Date().toISOString();
     pending.changelists[cl] = {

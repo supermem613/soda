@@ -45,11 +45,26 @@ function formatZtag(rs: ResultSet): string {
   return out.length === 0 ? "" : out.join("\n");
 }
 
+type JsonScalar = string | number | boolean;
+
 function formatJson(rs: ResultSet): string {
   const data = rs.records.map((rec) => {
-    const obj: Record<string, string | number | boolean> = {};
+    const obj: Record<string, JsonScalar | JsonScalar[]> = {};
     for (const f of rec.fields) {
-      obj[f.tag] = f.value;
+      // Repeated tags within a record (e.g. several depotFile entries) must not
+      // overwrite each other. Last-write-wins silently drops data an agent
+      // would trust, so duplicates accumulate into an array and the payload
+      // stays lossless. Single-valued tags remain scalars.
+      if (Object.prototype.hasOwnProperty.call(obj, f.tag)) {
+        const existing = obj[f.tag];
+        if (Array.isArray(existing)) {
+          existing.push(f.value);
+        } else {
+          obj[f.tag] = [existing, f.value];
+        }
+      } else {
+        obj[f.tag] = f.value;
+      }
     }
     return obj;
   });

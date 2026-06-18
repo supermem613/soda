@@ -45,7 +45,7 @@ export function registerChanges(globals: SdGlobalOpts) {
               const desc = (ch.description ?? "").split(/\r?\n/)[0] || "(no description)";
               rs.addRecord(
                 [
-                  { tag: "change", value: cl },
+                  { tag: "cl", value: cl },
                   { tag: "status", value: "pending" },
                   { tag: "description", value: desc },
                   { tag: "fileCount", value: ch.files.length },
@@ -91,7 +91,7 @@ export function registerChanges(globals: SdGlobalOpts) {
         const cl = sha;
         rs.addRecord(
           [
-            { tag: "change", value: cl },
+            { tag: "cl", value: cl },
             { tag: "date", value: when },
             { tag: "user", value: an },
             { tag: "description", value: subj },

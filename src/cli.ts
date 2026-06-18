@@ -17,6 +17,7 @@ import { registerOpened } from "./commands/opened.js";
 import { registerRevert } from "./commands/revert.js";
 import { registerDiff } from "./commands/diff.js";
 import { registerSubmit } from "./commands/submit.js";
+import { registerResolve } from "./commands/resolve.js";
 import { registerChange } from "./commands/change.js";
 import { registerFstat } from "./commands/fstat.js";
 import { registerFiles } from "./commands/files.js";
@@ -35,6 +36,9 @@ import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
 import { registerPack } from "./commands/pack.js";
 import { registerApply } from "./commands/apply.js";
+import { registerStatus } from "./commands/status.js";
+import { registerBranch } from "./commands/branch.js";
+import { registerSwitch } from "./commands/switch.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -121,6 +125,29 @@ program
   .option("-c <cl>", "changelist to submit (default: 'default')")
   .option("-d <description>", "override changelist description")
   .action(registerSubmit(globals));
+program
+  .command("resolve")
+  .description("Reconcile the current branch with its upstream (union append-only, abort on true conflict)")
+  .option("-r <remote>", "remote to reconcile against (default: 'origin')")
+  .action(registerResolve(globals));
+
+// Git-wrapper daily loop. These let sd be a full git wrapper for routine
+// navigation so you never drop to raw `git`. Raw `git` stays available as the
+// explicit bypass for advanced operations (merge/rebase/cherry-pick/remote).
+program
+  .command("status")
+  .description("Unified working-tree view: branch, upstream divergence, and opened files by changelist")
+  .action(registerStatus(globals));
+program
+  .command("branch [name]")
+  .description("List, create, or delete branches")
+  .option("-d <name>", "delete the named branch")
+  .action(registerBranch(globals));
+program
+  .command("switch <name>")
+  .description("Switch to another branch (use -c to create it first)")
+  .option("-c", "create the branch at HEAD before switching")
+  .action(registerSwitch(globals));
 
 // Workspace / metadata surface.
 program

@@ -6,27 +6,29 @@ import { readHeadDirect } from "../git/head.js";
 import { sodaHome } from "../sidecar/paths.js";
 
 /**
- * sd info — print client / server / user info. We synthesize fields that map
- * cleanly to a git repo. Server-side fields (Server address, Server version,
- * Server license) are reported as "soda/<version>" surrogates.
+ * sd info — report the git-native workspace context: user identity, workspace
+ * and repo root, the soda sidecar home, and current HEAD. Every field maps
+ * directly to the git repo in the current working directory. There is no
+ * Source Depot server behind soda, so no server address/license is reported.
  */
 export function registerInfo(globals: SdGlobalOpts) {
   return async () => {
     return runCommand("info", globals, async (ctx) => {
       const head = readHeadDirect(ctx.repoRoot);
+      const user = os.userInfo().username;
+      const host = os.hostname();
+      const caseHandling = process.platform === "win32" ? "insensitive" : "sensitive";
+      const version = `soda/${ctx.meta.version}`;
+
       const lines: string[] = [];
-      lines.push(`User name: ${os.userInfo().username}`);
-      lines.push(`Client name: ${ctx.wtName}`);
-      lines.push(`Client host: ${os.hostname()}`);
-      lines.push(`Client root: ${ctx.repoRoot}`);
+      lines.push(`User: ${user}`);
+      lines.push(`Workspace: ${ctx.wtName}`);
+      lines.push(`Host: ${host}`);
+      lines.push(`Repo root: ${ctx.repoRoot}`);
       lines.push(`Current directory: ${process.cwd()}`);
-      lines.push(`Client address: 127.0.0.1`);
-      lines.push(`Server address: soda`);
-      lines.push(`Server root: ${sodaHome()}`);
-      lines.push(`Server date: ${new Date().toString()}`);
-      lines.push(`Server version: soda/${ctx.meta.version}`);
-      lines.push(`Server license: internal use`);
-      lines.push(`Case Handling: ${process.platform === "win32" ? "insensitive" : "sensitive"}`);
+      lines.push(`soda home: ${sodaHome()}`);
+      lines.push(`soda version: ${version}`);
+      lines.push(`Case Handling: ${caseHandling}`);
       lines.push(`Repo origin: ${ctx.meta.originUrl ?? "<none>"}`);
       lines.push(`HEAD: ${head.sha ?? "<unborn>"}`);
       lines.push(`HEAD ref: ${head.ref ?? "<detached>"}`);
@@ -34,15 +36,14 @@ export function registerInfo(globals: SdGlobalOpts) {
       const rs = new ResultSet("info");
       rs.addRecord(
         [
-          { tag: "userName", value: os.userInfo().username },
-          { tag: "clientName", value: ctx.wtName },
-          { tag: "clientHost", value: os.hostname() },
-          { tag: "clientRoot", value: ctx.repoRoot },
+          { tag: "user", value: user },
+          { tag: "workspace", value: ctx.wtName },
+          { tag: "host", value: host },
+          { tag: "repoRoot", value: ctx.repoRoot },
           { tag: "currentDirectory", value: process.cwd() },
-          { tag: "serverAddress", value: "soda" },
-          { tag: "serverRoot", value: sodaHome() },
-          { tag: "serverVersion", value: `soda/${ctx.meta.version}` },
-          { tag: "caseHandling", value: process.platform === "win32" ? "insensitive" : "sensitive" },
+          { tag: "sodaHome", value: sodaHome() },
+          { tag: "sodaVersion", value: version },
+          { tag: "caseHandling", value: caseHandling },
           { tag: "repoOrigin", value: ctx.meta.originUrl ?? "" },
           { tag: "head", value: head.sha ?? "" },
           { tag: "headRef", value: head.ref ?? "" },

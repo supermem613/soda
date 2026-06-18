@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, runCommand, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf, lookupBlobAt, resolveCommit } from "../git/plumbing.js";
@@ -290,9 +290,9 @@ export function registerUndo(globals: SdGlobalOpts) {
       }
       rs.addRecord(
         [
-          { tag: "change", value: newCl },
+          { tag: "cl", value: newCl },
           { tag: "undoOf", value: sha },
-          ...inverses.map((inv) => ({ tag: "depotFile" as const, value: inv.depotPath })),
+          ...inverses.map((inv) => ({ tag: "path" as const, value: depotToRepoRel(inv.depotPath) })),
         ],
         lines.join("\n"),
       );

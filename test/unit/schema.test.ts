@@ -17,6 +17,10 @@ const REQUIRED_PATHS: string[] = [
   "reopen",
   "diff",
   "submit",
+  "resolve",
+  "status",
+  "branch",
+  "switch",
   // Workspace / metadata surface.
   "sync",
   "change",
@@ -32,6 +36,9 @@ const REQUIRED_PATHS: string[] = [
   "unshelve",
   "label",
   "labels",
+  "undo",
+  "pack",
+  "apply",
   "help",
 ];
 
@@ -48,5 +55,24 @@ describe("schema", () => {
     const schema = buildSchema("0.1.0", ["doctor"], true) as { commandCount: number; commandPaths: string[][] };
     assert.equal(schema.commandCount, 1);
     assert.deepEqual(schema.commandPaths, [["doctor"]]);
+  });
+
+  it("advertises a truthful JSON-by-default contract", () => {
+    const schema = buildSchema("0.1.0") as {
+      envelope: { stdout: string };
+      globalFlags: Array<{ name: string; summary: string }>;
+    };
+    // After the JSON-default flip the envelope must say JSON is the default and
+    // that --text/-ztag are the opt-out, not claim JSON requires --json.
+    assert.match(schema.envelope.stdout, /JSON by default/i);
+    assert.match(schema.envelope.stdout, /--text/);
+
+    // The format globals an agent needs must be discoverable from the schema.
+    const flagNames = new Set(schema.globalFlags.map((f) => f.name));
+    for (const flag of ["--json", "--text", "-ztag"]) {
+      assert.ok(flagNames.has(flag), `schema globalFlags must advertise ${flag}`);
+    }
+    const json = schema.globalFlags.find((f) => f.name === "--json");
+    assert.match(json!.summary, /default/i, "--json summary must state it is the default");
   });
 });
