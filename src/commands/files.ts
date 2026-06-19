@@ -5,10 +5,12 @@ import { readHeadDirect } from "../git/head.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd files <pattern...> — list files matching depot-style patterns.
+ * sd files <pattern...> — list tracked files matching repo-relative glob(s).
  *
- * Converts //depot/<glob> → repo-relative glob, lists via
- * `git ls-tree -r HEAD --name-only` filtered in-process.
+ * Lists via `git ls-tree -r HEAD --name-only` filtered in-process. A legacy
+ * `//depot/` prefix on a pattern is tolerated and stripped so old specs do not
+ * break, but the output is git-native: repo-relative POSIX paths only, with no
+ * synthetic revision or action stamp.
  */
 export function registerFiles(globals: SdGlobalOpts) {
   return async (patterns: string[]) => {
@@ -29,15 +31,7 @@ export function registerFiles(globals: SdGlobalOpts) {
 
       for (const f of all) {
         if (regexes.some((re) => re.test(f))) {
-          const depot = `//depot/${f}`;
-          rs.addRecord(
-            [
-              { tag: "path", value: f },
-              { tag: "rev", value: "head" },
-              { tag: "action", value: "edit" },
-            ],
-            `${depot}#head - edit`,
-          );
+          rs.addRecord([{ tag: "path", value: f }], f);
         }
       }
       return rs;

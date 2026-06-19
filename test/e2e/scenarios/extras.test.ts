@@ -48,7 +48,7 @@ describe("change", () => {
 });
 
 describe("files", () => {
-  it("lists depot files matching a glob", { skip: skipAll }, () => {
+  it("lists tracked files matching a glob", { skip: skipAll }, () => {
     const r = new TestRepo({
       seed: [
         ["src/foo.ts", "x\n", "first"],
@@ -57,11 +57,12 @@ describe("files", () => {
       ],
     });
     try {
-      const out = r.runSd(["files", "//depot/src/..."]);
+      const out = r.runSd(["files", "src/..."]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /foo\.ts/);
       assert.match(out.stdout, /bar\.ts/);
       assert.doesNotMatch(out.stdout, /README\.md/);
+      assert.doesNotMatch(out.stdout, /\/\/depot/);
     } finally {
       r.destroy();
     }
