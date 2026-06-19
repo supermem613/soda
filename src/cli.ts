@@ -8,7 +8,6 @@ import { doctorCommand } from "./commands/doctor.js";
 import { schemaCommand } from "./commands/schema.js";
 import { updateCommand } from "./commands/update.js";
 import { preprocessArgv } from "./grammar/preprocess.js";
-import { registerInfo } from "./commands/info.js";
 import { registerEdit } from "./commands/edit.js";
 import { registerAdd } from "./commands/add.js";
 import { registerDelete } from "./commands/delete.js";
@@ -77,7 +76,6 @@ program
   .action(updateCommand);
 
 // Opened-files surface.
-program.command("info").description("Display client/server/user info").action(registerInfo(globals));
 program
   .command("edit <files...>")
   .description("Open file(s) for edit in a pending changelist")

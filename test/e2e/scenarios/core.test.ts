@@ -1,4 +1,4 @@
-// E2E scenarios for info, edit, add, delete, opened,
+// E2E scenarios for edit, add, delete, opened,
 // revert, diff, submit. Each test owns a fresh TestRepo and asserts both
 // stdout/stderr shape and observable side effects (git state, sidecar).
 
@@ -10,45 +10,15 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-describe("info", () => {
-  it("reports workspace, HEAD, and origin in a git repo", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const info = r.runSd(["info"]);
-      assert.equal(info.status, 0, info.stderr);
-      assert.match(info.stdout, /User:/);
-      assert.match(info.stdout, /Repo root:/);
-      assert.match(info.stdout, /HEAD:\s+[0-9a-f]{40}/);
-      assert.match(info.stdout, /HEAD ref:\s+refs\/heads\/main/);
-    } finally {
-      r.destroy();
-    }
-  });
-
+describe("fails outside a git repo", () => {
   it("fails outside any git repo with a clear error", { skip: skipAll }, () => {
     const r = new TestRepo();
     try {
       // brand-new repo created in constructor; rip out .git to leave a bare dir
-      r.runGit(["init", "--bare", ".git-removed"]); // no-op safeguard
-      // Forcefully remove .git so info has nothing to find
       fs.rmSync(path.join(r.cwd, ".git"), { recursive: true, force: true });
-      const info = r.runSd(["info"]);
-      assert.notEqual(info.status, 0, "sd info should fail without a git repo");
-      assert.match(info.stderr + info.stdout, /not a git repo|no git|repo|error/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("supports --json output", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const info = r.runSd(["info", "--json"]);
-      assert.equal(info.status, 0, info.stderr);
-      const parsed = JSON.parse(info.stdout);
-      assert.equal(parsed.ok, true);
-      assert.equal(parsed.command, "info");
-      assert.ok(Array.isArray(parsed.data));
+      const out = r.runSd(["status"]);
+      assert.notEqual(out.status, 0, "sd status should fail without a git repo");
+      assert.match(out.stderr + out.stdout, /not a git repo|no git|repo|error/i);
     } finally {
       r.destroy();
     }

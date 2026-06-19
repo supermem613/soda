@@ -22,7 +22,6 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd info` | ✅ | Git-native context: user, workspace, repo root, soda home, HEAD. |
 | `sd edit [-c <cl>] <path>` | ✅ | No chmod games. `-c` targets a pending CL. |
 | `sd add [-c <cl>] <path>` | ✅ | |
 | `sd delete [-c <cl>] <path>` | ✅ | Deferred unlink; submit removes the file. |

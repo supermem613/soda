@@ -151,7 +151,7 @@ sd describe <cl> # full description and file list of a changelist
 
 Write step packs under soda's own storage home, `~/.sd/steps/<project>/` (the
 examples set `STEPS` to this). `~/.sd/` is where soda already keeps the state
-git can't express; `sd info` reports it as `soda home`. A `steps/` directory
+git can't express; soda calls it `soda home`. A `steps/` directory
 there sits alongside soda's managed `repos/` data without being part of it —
 soda only ever enumerates `~/.sd/repos/`, so your packs are never mistaken for
 sidecar state, and nothing soda does will touch them.

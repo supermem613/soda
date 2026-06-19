@@ -12,7 +12,6 @@ Commands:
   schema [options] [path...]          Emit the machine-readable command catalog
   update [options]                    Self-update: git pull, npm install, and
                                       rebuild sd
-  info                                Display client/server/user info
   edit [options] <files...>           Open file(s) for edit in a pending
                                       changelist
   add [options] <files...>            Open file(s) for add

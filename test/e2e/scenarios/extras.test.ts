@@ -193,7 +193,7 @@ describe("help", () => {
     try {
       const out = r.runSd(["help"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout + out.stderr, /edit|submit|info/);
+      assert.match(out.stdout + out.stderr, /status|submit|diff/);
     } finally {
       r.destroy();
     }

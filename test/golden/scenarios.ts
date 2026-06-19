@@ -25,22 +25,6 @@ export interface GoldenScenario {
 
 export const scenarios: GoldenScenario[] = [
   {
-    name: "info-basic",
-    description: "sd info on a fresh repo with one commit",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-      return { repo, result: repo.runSd(["info"]) };
-    },
-  },
-  {
-    name: "info-json",
-    description: "sd info --json envelope shape",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-      return { repo, result: repo.runSd(["info", "--json"]) };
-    },
-  },
-  {
     name: "opened-empty",
     description: "sd opened on a clean workspace",
     run: () => {

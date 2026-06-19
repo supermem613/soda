@@ -85,7 +85,6 @@ export const commandSpecs: CommandSpec[] = [
     },
     examples: ["update --json"],
   },
-  { path: ["info"], summary: "Display client/server/user info.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: true, schema: "ClientInfo" }, examples: ["info", "info -ztag"] },
   { path: ["edit"], summary: "Open file(s) for edit.", effect: "local", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Target changelist." }] }, output: { documented: true, schema: "OpenedFile[]" }, examples: ["edit src/main.ts", "edit -c 1234.5 src/x.ts"] },
   { path: ["add"], summary: "Open file(s) for add.", effect: "local", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Target changelist." }] }, output: { documented: true, schema: "OpenedFile[]" }, examples: ["add new.ts"] },
   { path: ["delete"], summary: "Open file(s) for delete.", effect: "local", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Target changelist." }] }, output: { documented: true, schema: "OpenedFile[]" }, examples: ["delete old.ts"] },

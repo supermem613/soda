@@ -16,8 +16,8 @@ export interface ResultRecord {
   /**
    * Optional preformatted SD-text rendering for this record. When present the
    * default text formatter prints this verbatim instead of synthesizing from
-   * fields. Use when SD's exact format is non-trivial (e.g. `info` blocks,
-   * `describe` multiline output).
+   * fields. Use when SD's exact format is non-trivial (e.g. `describe`
+   * multiline output).
    */
   sdText?: string;
 }

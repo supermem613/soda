@@ -1,1 +1,0 @@
-{"ok":true,"command":"info","data":[{"user":"<USER>","workspace":"main","host":"<HOST>","repoRoot":"<CWD>","currentDirectory":"<CWD>","sodaHome":"<HOME>/.sd","sodaVersion":"soda/1","caseHandling":"<CASE_HANDLING>","repoOrigin":"","head":"<SHA40>","headRef":"refs/heads/main"}]}

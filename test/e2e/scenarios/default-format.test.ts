@@ -18,20 +18,6 @@ interface JsonEnvelope {
 }
 
 describe("default output format / JSON is the default", () => {
-  it("info emits a JSON envelope with no format flag", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = r.runSdRaw(["info"]);
-      assert.equal(out.status, 0, out.stderr);
-      const js = JSON.parse(out.stdout) as JsonEnvelope;
-      assert.equal(js.ok, true);
-      assert.equal(js.command, "info");
-      assert.ok(Array.isArray(js.data));
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("status emits a JSON envelope with a branch summary by default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -75,9 +61,9 @@ describe("default output format / JSON is the default", () => {
   it("--text opts back into SD-style text output", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSdRaw(["--text", "info"]);
+      const out = r.runSdRaw(["--text", "status"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /User:/);
+      assert.match(out.stdout, /On branch/);
       assert.doesNotMatch(out.stdout, /^\{"ok":/);
     } finally {
       r.destroy();

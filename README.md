@@ -67,7 +67,7 @@ Then in any git repo:
 
 ```bash
 cd ~/repos/my-git-project
-sd info
+sd status
 sd edit src/foo.ts
 sd opened
 sd submit -d "fix foo"
@@ -106,7 +106,6 @@ Opened-files surface:
 
 | Command | What it does |
 | --- | --- |
-| `sd info` | Reports the git-native workspace context: user, workspace, repo root, soda home, HEAD. |
 | `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
 | `sd add <path>` | Opens a new file for add. |
 | `sd delete <path>` | Opens a file for delete. |

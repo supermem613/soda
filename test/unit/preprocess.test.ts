@@ -4,15 +4,15 @@ import { preprocessArgv } from "../../src/grammar/preprocess.js";
 
 describe("preprocessArgv", () => {
   it("defaults to JSON format with no globals (agentic-first)", () => {
-    const { globals, remaining } = preprocessArgv(["info"]);
+    const { globals, remaining } = preprocessArgv(["status"]);
     assert.equal(globals.outputFormat, "json");
-    assert.deepEqual(remaining, ["info"]);
+    assert.deepEqual(remaining, ["status"]);
   });
 
   it("strips --text and sets text format (the human bypass)", () => {
-    const { globals, remaining } = preprocessArgv(["--text", "info"]);
+    const { globals, remaining } = preprocessArgv(["--text", "status"]);
     assert.equal(globals.outputFormat, "text");
-    assert.deepEqual(remaining, ["info"]);
+    assert.deepEqual(remaining, ["status"]);
   });
 
   it("strips -ztag and sets ztag format", () => {
@@ -28,14 +28,14 @@ describe("preprocessArgv", () => {
   });
 
   it("strips --json and sets json format", () => {
-    const { globals } = preprocessArgv(["--json", "info"]);
+    const { globals } = preprocessArgv(["--json", "status"]);
     assert.equal(globals.outputFormat, "json");
   });
 
   it("strips -u <user>", () => {
-    const { globals, remaining } = preprocessArgv(["-u", "alice", "info"]);
+    const { globals, remaining } = preprocessArgv(["-u", "alice", "status"]);
     assert.equal(globals.user, "alice");
-    assert.deepEqual(remaining, ["info"]);
+    assert.deepEqual(remaining, ["status"]);
   });
 
   it("does NOT strip -d (collides with per-command -d <description>)", () => {

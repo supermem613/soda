@@ -435,7 +435,7 @@ export interface NormalizeContext {
 export function normalize(s: string, ctx: NormalizeContext): string {
   let out = s;
   // Replace HOME and CWD in raw, forward-slash, and JSON-escaped backslash
-  // forms so JSON-encoded paths in info --json also get caught.
+  // forms so JSON-encoded paths in any --json output also get caught.
   for (const [needle, token] of [
     ...(ctx.home ? [[ctx.home, "<HOME>"] as const] : []),
     [ctx.cwd, "<CWD>"] as const,
@@ -446,7 +446,8 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   }
   out = out.replace(/<CWD>([\\/][^\s"']*)/g, (_m, rest: string) => "<CWD>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
   out = out.replace(/<HOME>([\\/][^\s"']*)/g, (_m, rest: string) => "<HOME>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
-  // Per-user / per-host fields in sd info output, both text and JSON forms.
+  // Per-user / per-host identity fields in command output (e.g. changes, pack),
+  // both text and JSON forms.
   const user = ctx.user ?? os.userInfo().username;
   const host = ctx.host ?? os.hostname();
   if (user) {
@@ -459,8 +460,6 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   }
   out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
   out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');
-  out = out.replace(/^(Case Handling:)\s+(?:sensitive|insensitive)$/m, "$1 <CASE_HANDLING>");
-  out = out.replace(/"caseHandling":"(?:sensitive|insensitive)"/g, '"caseHandling":"<CASE_HANDLING>"');
   // CL prefixes derived from first-commit sha; normalize <hex>.<seq> after
   // Change/change keywords.
   out = out.replace(/\b([Cc]hange\s+)[0-9a-f]{4,12}(\.\d+)/g, "$1<CL>$2");
