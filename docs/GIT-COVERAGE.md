@@ -42,18 +42,18 @@ working tree.
 ## The daily edit loop (working tree to commit)
 
 This is the loop `sd` is built for. The one conceptual shift: in git you `add`
-files to a single index, then `commit`. In `sd` you **open** files into a named
-**changelist**, then **submit** that changelist. `sd` auto-discovers your
-working-tree edits into the `default` changelist at the start of every command,
-so you rarely open files by hand.
+files to a single index, then `commit`. In `sd` there is no mark-for-edit step —
+your working-tree edits are **auto-discovered** into the `default` **changelist**
+at the start of every command, and you **submit** that changelist. Group changes
+into named changelists with `sd reopen` when you want more than one in flight.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git status` | `sd status` | ✅ Branch, upstream divergence, and opened files grouped by changelist. |
-| `git add <f>` (stage an edit) | `sd edit <f>` | ✅ Opens an existing file into a changelist. |
-| `git add <new-file>` | `sd add <f>` | ✅ |
-| `git rm <f>` | `sd delete <f>` | ✅ Deferred unlink; `sd submit` removes the file. |
-| `git mv <a> <b>` | `sd delete <a>` + `sd add <b>` | 🟡 No dedicated rename verb; express it as a delete plus an add. |
+| `git add <f>` (stage an edit) | (just edit the file) | ✅ Auto-discovered into the `default` changelist on the next `sd` command. No mark step. |
+| `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
+| `git rm <f>` | (just delete the file) | ✅ Auto-discovered as a delete; `sd submit` lands the removal. |
+| `git mv <a> <b>` | (rename on disk) | 🟡 Auto-discovered as a delete of `<a>` plus an add of `<b>`; no dedicated rename verb. |
 | `git restore <f>` / `git checkout -- <f>` | `sd revert <f>` | ✅ Byte-exact restore to the have-revision (HEAD). |
 | `git reset <f>` (unstage, keep edits) | `sd reopen -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
 | `git diff` | `sd diff` | ✅ Opened-file diff, grouped by changelist. Each JSON record carries `path`, `action`, `cl`, `oldPath`, `newPath`, `format`, `additions`, `deletions`, and hunk-only `diff` text, so an agent reads the structured answer instead of parsing text. No `-du` / `-dn` / `-dc` format switches by design; the structured record replaces them. |
@@ -73,7 +73,7 @@ on its own.
 
 | Goal | sd |
 | --- | --- |
-| Put this step's files in their own changelist | `sd edit -c step-1 <f>` |
+| Put this step's files in their own changelist | `sd reopen -c step-1 <f>` |
 | List what is open, by changelist | `sd opened -a` (or `sd status`) |
 | Move files between changelists | `sd reopen -c <cl> <files…>` |
 | Drop just one changelist's edits | `sd revert -c <cl> -a` |

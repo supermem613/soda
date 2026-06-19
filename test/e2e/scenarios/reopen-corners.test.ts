@@ -10,7 +10,7 @@ describe("reopen / basic", () => {
   it("moves a file from default CL into a numbered CL", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]); // default CL
+      r.open("edit", ["a.txt"]); // default CL
       const sideCl = r.newCl("side");
       const move = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
@@ -33,7 +33,7 @@ describe("reopen / basic", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const sideCl = r.newCl("side");
-      r.runSd(["edit", "-c", sideCl, "a.txt"]);
+      r.open("edit", ["a.txt"], { cl: sideCl });
       const move = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       assert.equal(move.status, 0, `reopen-to-same-CL must succeed: ${move.stderr}`);
       assert.match(move.stdout, /already in change/i);
@@ -50,7 +50,7 @@ describe("reopen / basic", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const sideCl = r.newCl("side");
-      r.runSd(["edit", "-c", sideCl, "a.txt"]);
+      r.open("edit", ["a.txt"], { cl: sideCl });
       const move = r.runSd(["reopen", "-c", "default", "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
       assert.match(r.runSd(["opened"]).stdout, /a\.txt/);
@@ -67,8 +67,7 @@ describe("reopen / basic", () => {
       ],
     });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.runSd(["edit", "b.txt"]);
+      r.open("edit", ["a.txt", "b.txt"]);
       const sideCl = r.newCl("side");
       const move = r.runSd(["reopen", "-c", sideCl, "a.txt", "b.txt"]);
       assert.equal(move.status, 0, move.stderr);
@@ -85,7 +84,7 @@ describe("reopen / errors", () => {
   it("refuses without -c", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["reopen", "a.txt"]);
       assert.notEqual(out.status, 0, "reopen without -c must fail");
       assert.match(out.stderr + out.stdout, /usage|changelist|reopen/i);

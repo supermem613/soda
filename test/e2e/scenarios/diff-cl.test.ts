@@ -10,8 +10,7 @@ describe("sd diff changelist scope", () => {
     try {
       const cl = r.newCl("review a only");
 
-      r.writeFile("a.txt", "a2\n");
-      const edit = r.runSd(["edit", "-c", cl, "a.txt"]);
+      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
       r.writeFile("b.txt", "b2\n");
@@ -30,8 +29,7 @@ describe("sd diff changelist scope", () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       const cl = r.newCl("submitted a");
-      r.writeFile("a.txt", "a2\n");
-      const edit = r.runSd(["edit", "-c", cl, "a.txt"]);
+      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
       const submit = r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
       assert.equal(submit.status, 0, submit.stderr);
@@ -55,8 +53,7 @@ describe("sd diff changelist scope", () => {
     try {
       const cl = r.newCl("review a only");
 
-      r.writeFile("a.txt", "a2\n");
-      const edit = r.runSd(["edit", "-c", cl, "a.txt"]);
+      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
       r.writeFile("b.txt", "b2\n");
@@ -77,10 +74,9 @@ describe("sd diff changelist scope", () => {
     const r = new TestRepo({ seed: [["gone.txt", "old\n", "gone seed"]] });
     try {
       const cl = r.newCl("add delete");
-      r.writeFile("new.txt", "fresh\n");
-      const add = r.runSd(["add", "-c", cl, "new.txt"]);
+      const add = r.open("add", ["new.txt"], { cl, content: "fresh\n" });
       assert.equal(add.status, 0, add.stderr);
-      const del = r.runSd(["delete", "-c", cl, "gone.txt"]);
+      const del = r.open("delete", ["gone.txt"], { cl });
       assert.equal(del.status, 0, del.stderr);
 
       const out = r.runSd(["diff", "-c", cl]);
@@ -99,8 +95,7 @@ describe("sd diff changelist scope", () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
       const cl = r.newCl("review a only");
-      r.writeFile("a.txt", "a2\n");
-      const edit = r.runSd(["edit", "-c", cl, "a.txt"]);
+      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
       r.writeFile("b.txt", "b2\n");
 
@@ -118,7 +113,7 @@ describe("sd diff changelist scope", () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       r.writeFile("a.txt", "a2\n");
-      const edit = r.runSd(["edit", "a.txt"]);
+      const edit = r.open("edit", ["a.txt"], { content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
       const out = r.runSdRaw(["diff"]);

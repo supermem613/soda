@@ -79,8 +79,8 @@ describe("drift / branch switch with missing path", () => {
       r.writeFile("extra.txt", "extra\n");
       r.runGit(["add", "extra.txt"]);
       r.runGit(["commit", "-qm", "add extra"]);
-      r.runSd(["edit", "extra.txt"]);
-      r.runGit(["checkout", "-q", "main"]);
+      r.open("edit", ["extra.txt"]);
+      r.runGit(["checkout", "-q", "-f", "main"]);
       // Now extra.txt is missing from HEAD AND from disk. sd opened MUST NOT
       // crash; should classify drift (branch-switch / rewrite) and still
       // surface the opened entry (or quietly drop with a warning).
@@ -90,7 +90,7 @@ describe("drift / branch switch with missing path", () => {
       // Status 0 or 1 acceptable. Stderr should mention drift OR opened should
       // still list extra.txt with a hint.
       const combined = next.stderr + next.stdout;
-      assert.match(combined, /extra\.txt|drift|diverged|rewrite|branch/i);
+      assert.match(combined, /extra\.txt|drift|diverged|rewrite|rewound|branch/i);
     } finally {
       r.destroy();
     }

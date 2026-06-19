@@ -47,10 +47,10 @@ describe("cli / help garbage", () => {
 });
 
 describe("cli / unknown flag", () => {
-  it("`sd edit --florp` produces an unknown-flag error", { skip: skipAll }, () => {
+  it("`sd opened --florp` produces an unknown-flag error", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["edit", "--florp", "a.txt"]);
+      const out = r.runSd(["opened", "--florp"]);
       assert.notEqual(out.status, 0, `unknown flag accepted silently: ${out.stdout}`);
       assert.match(out.stderr + out.stdout, /unknown|unrecognized|invalid|florp/i,
         `unknown flag error not specific: ${out.stderr}`);
@@ -74,18 +74,21 @@ describe("cli / unknown command", () => {
 });
 
 describe("cli / double-dash passthrough", () => {
-  it("`sd edit -- --weird-name.txt` treats --weird-name.txt as a positional", { skip: skipAll }, () => {
+  it("`sd reopen -c side -- --weird-name.txt` treats --weird-name.txt as a positional", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["--weird-name.txt", "weird\n", "first"]] });
     try {
-      const out = r.runSd(["edit", "--", "--weird-name.txt"]);
+      // Make the flag-named file a real working-tree change so auto-discovery
+      // opens it, then route it into a CL addressing it after `--`.
+      r.writeFile("--weird-name.txt", "weird2\n");
+      const out = r.runSd(["reopen", "-c", "side", "--", "--weird-name.txt"]);
       // Acceptable outcomes:
-      //   (a) success with the file opened
-      //   (b) failure with a clear "no such file" if path resolution treats
-      //       --weird as flag-like even after --. Must NOT crash.
+      //   (a) success with the file opened in the target CL
+      //   (b) failure with a clear error if path resolution treats --weird as
+      //       flag-like even after --. Must NOT crash.
       assert.notEqual(out.status, 2,
         `internal error on -- passthrough: ${out.stderr}`);
       if (out.status === 0) {
-        const opened = r.runSd(["opened"]).stdout;
+        const opened = r.runSd(["opened", "-a"]).stdout;
         assert.match(opened, /--weird-name\.txt/);
       }
     } finally {

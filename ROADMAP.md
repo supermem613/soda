@@ -22,9 +22,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd edit [-c <cl>] <path>` | ✅ | No chmod games. `-c` targets a pending CL. |
-| `sd add [-c <cl>] <path>` | ✅ | |
-| `sd delete [-c <cl>] <path>` | ✅ | Deferred unlink; submit removes the file. |
+| (no mark-for-edit verb) | ✅ | soda has no `sd edit` / `sd add` / `sd delete`. Edit, add, or delete files normally; auto-discovery tracks the working-tree change into the `default` changelist on the next command. Use `sd reopen -c <cl>` to group files into a named CL. |
 | `sd opened [-a] [-c <cl>] [-p]` | ✅ | Groups opened files by pending CL (each CL header then its files); absorbs the old `sd pending`. `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs. |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`. |
@@ -126,7 +124,7 @@ Source Depot client view. Use git worktrees and sparse-checkout instead.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Wildcard arguments to `sd edit/add/delete/revert` (`dir/...`, `*.cpp`) | ❌ | Only literal paths today. |
+| Wildcard arguments to `sd reopen` / `sd revert` (`dir/...`, `*.cpp`) | ❌ | Only literal paths today. |
 | `sd print <path>@<rev>` revspecs | ❌ | Always prints HEAD. |
 | `sd files <pattern>@<cl>` | ❌ | Listed against HEAD only. |
 | `sd interchanges` | ❌ | List integrations between two branches. |

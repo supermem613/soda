@@ -13,8 +13,8 @@ describe("portability / autocrlf", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("core.autocrlf", "true");
-      r.runSd(["edit", "a.txt"]);
       // Write CRLF bytes to the worktree (what a Windows editor would do).
+      // Auto-discovery opens the changed file; submit promotes it.
       r.writeBytes("a.txt", Buffer.from("hello\r\nworld\r\n", "utf8"));
       const sub = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(sub.status, 0, `submit failed under autocrlf=true: ${sub.stderr}`);
@@ -47,7 +47,6 @@ describe("portability / clean filter", () => {
       fs.writeFileSync(path.join(r.cwd, ".gitattributes"), "a.txt filter=upper\n");
       r.runGit(["add", ".gitattributes"]);
       r.runGit(["commit", "-qm", "gitattrs"]);
-      r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "lowercase\n");
       const sub = r.runSd(["submit", "-d", "filter-test"]);
       // Either the filter was applied (blob is "LOWERCASE\n") or soda
@@ -70,7 +69,6 @@ describe("portability / gpgsign", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("commit.gpgsign", "true");
-      r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "edited\n");
       const sub = r.runSd(["submit", "-d", "gpg-noop"]);
       // soda should be using `git commit-tree` (which ignores commit.gpgsign).

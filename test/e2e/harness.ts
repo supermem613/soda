@@ -139,6 +139,44 @@ export class TestRepo {
     return fs.existsSync(path.join(this.cwd, rel));
   }
 
+  /**
+   * Open file(s) the new way. soda has no mark-for-edit verbs: a path is
+   * "opened" only when it actually differs from HEAD, and auto-discovery
+   * sinks that drift into the default changelist on the next command. This
+   * helper makes a real working-tree change so auto-discovery has something
+   * to find, then moves the file(s) to a named CL with `reopen` when a
+   * non-default `cl` is requested.
+   *
+   * `action` mirrors the removed sd verbs for test readability:
+   *   - "edit"   rewrites an existing tracked file (default body `${rel} edited\n`)
+   *   - "add"    creates a new file (default body `${rel}\n`)
+   *   - "delete" removes the file from the working tree
+   *
+   * Pass `content` to pin the exact body for edit/add; content-asserting
+   * tests must use it. Returns the forcing command's result so callers can
+   * still assert status/stderr.
+   */
+  open(
+    action: "edit" | "add" | "delete",
+    rels: string[],
+    opts: { cl?: string; content?: string } = {},
+  ): RunResult {
+    for (const rel of rels) {
+      if (action === "delete") {
+        fs.rmSync(path.join(this.cwd, rel), { force: true });
+      } else {
+        const body = opts.content ?? (action === "add" ? `${rel}\n` : `${rel} edited\n`);
+        this.writeFile(rel, body);
+      }
+    }
+    if (opts.cl && opts.cl !== "default") {
+      return this.runSd(["reopen", "-c", opts.cl, ...rels]);
+    }
+    // Force auto-discovery to persist the open now, matching the eager
+    // behavior the removed sd edit/add/delete verbs had.
+    return this.runSd(["opened"]);
+  }
+
   /** Helper: stage + commit a file via git directly (simulates external git). */
   externalCommit(rel: string, content: string, msg: string): string {
     this.writeFile(rel, content);

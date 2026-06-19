@@ -330,8 +330,12 @@ describe("integration sd sync reconcile", () => {
       // working tree. An opened file must NOT block it: only the paths that
       // actually fast-forward the workspace are gated.
       appendCommit(a, "lA\n");
-      const open = sd(["edit", "log.jsonl"], a.dir, a.home);
-      assert.equal(open.status, 0, `edit failed: ${open.stderr}`);
+      // Make a real uncommitted change so log.jsonl is auto-discovered as
+      // opened; soda has no mark-for-edit verb.
+      fs.appendFileSync(path.join(a.dir, "log.jsonl"), "uncommitted\n");
+      const open = sd(["opened"], a.dir, a.home);
+      assert.equal(open.status, 0, `opened failed: ${open.stderr}`);
+      assert.match(open.stdout, /log\.jsonl/, `log.jsonl should be opened: ${open.stdout}`);
 
       const pull = sd(["pull"], a.dir, a.home);
       assert.equal(pull.status, 0, `pull must not block on opened files when ahead: ${pull.stderr}`);

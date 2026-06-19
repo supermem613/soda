@@ -19,7 +19,7 @@ human form, `-ztag` for tagged.
 | You'd reach for | Use instead |
 | --- | --- |
 | `git status` | `sd status` |
-| `git add <f>` (stage) | `sd edit <f>` (existing), `sd add <f>` (new), `sd delete <f>` (removal) |
+| `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd reopen -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
 | `git diff` | `sd diff` |
 | `git switch` / `checkout <b>` | `sd switch <b>` (`-c` to create) |
@@ -48,12 +48,15 @@ history.
 
 ## Stacked changes — one changelist per step
 
-Keep each agent turn isolated in its own named changelist so it can be
-reverted, packed, or submitted on its own:
+soda has no mark-for-edit step. Edit, add, or delete files normally and they
+auto-track into the `default` changelist. Keep each agent turn isolated in its
+own named changelist by moving its files there with `sd reopen -c <cl>`, so the
+step can be reverted, packed, or submitted on its own:
 
 ```bash
-sd edit -c step-1 src/a.ts     # step 1's files
-sd edit -c step-2 src/b.ts     # step 2's files
+# Edit files normally; auto-discovery opens them in the default changelist.
+sd reopen -c step-1 src/a.ts   # group step 1's files
+sd reopen -c step-2 src/b.ts   # group step 2's files
 sd revert -c step-2 -a         # drop just step 2
 sd pack step-1 -o step-1.dpk   # snapshot just step 1
 sd submit -c step-1 -d "…"     # land just step 1

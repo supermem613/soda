@@ -63,7 +63,7 @@ describe("drift / preserved opened files", () => {
   it("keeps opened-file tracking across external git movement", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       assert.match(r.runSd(["opened"]).stdout, /a\.txt/);
       r.externalCommit("b.txt", "b\n", "external commit");
       const opened = r.runSd(["opened"]);
@@ -140,8 +140,7 @@ describe("drift / sd submit does not self-trigger drift", () => {
   it("the invocation after submit must not warn about the submit's own commit", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "modified\n");
+      r.open("edit", ["a.txt"], { content: "modified\n" });
       assert.equal(r.runSd(["submit", "-d", "x"]).status, 0);
       const after = r.runSd(["status"]);
       assert.equal(after.status, 0);

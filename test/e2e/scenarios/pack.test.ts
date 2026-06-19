@@ -42,8 +42,7 @@ describe("sd pack / basic", () => {
   it("packs a single-file pending edit", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "v2\n");
+      r.open("edit", ["a.txt"], { content: "v2\n" });
       const dpk = packToTemp(r, "default");
       const buf = fs.readFileSync(dpk);
       assert.equal(buf.slice(0, 4).toString("hex"), "504b0304", "expected PKZIP magic");
@@ -73,11 +72,9 @@ describe("sd pack / basic", () => {
     });
     try {
       const cl = r.newCl("mixed CL");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.writeFile("a.txt", "a2\n");
-      r.writeFile("c.txt", "c-new\n");
-      r.runSd(["add", "-c", cl, "c.txt"]);
-      r.runSd(["delete", "-c", cl, "b.txt"]);
+      r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      r.open("add", ["c.txt"], { cl, content: "c-new\n" });
+      r.open("delete", ["b.txt"], { cl });
 
       const dpk = packToTemp(r, cl);
       const stat = fs.statSync(dpk);
@@ -90,8 +87,7 @@ describe("sd pack / basic", () => {
   it("packs a submitted CL", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "init"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "a2\n");
+      r.open("edit", ["a.txt"], { content: "a2\n" });
       const sub = r.runSd(["submit", "-d", "second"]);
       const m = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/);
       assert.ok(m, sub.stdout);
@@ -108,9 +104,11 @@ describe("sd pack / basic", () => {
   it("packs binary files without mangling", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
     try {
-      r.runSd(["edit", "doc.bin"]);
       const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
       r.writeBytes("doc.bin", bytes);
+      // Binary content cannot go through open()'s string content path. Write
+      // the bytes, then force auto-discovery to open the file before packing.
+      r.runSd(["opened"]);
       packToTemp(r, "default");
     } finally {
       r.destroy();
@@ -123,8 +121,7 @@ describe("sd pack / apply round-trip", () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.runSd(["edit", "a.txt"]);
-      a.writeFile("a.txt", "v2-from-a\n");
+      a.open("edit", ["a.txt"], { content: "v2-from-a\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -146,8 +143,7 @@ describe("sd pack / apply round-trip", () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.writeFile("brand-new.txt", "hello world\n");
-      a.runSd(["add", "brand-new.txt"]);
+      a.open("add", ["brand-new.txt"], { content: "hello world\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -165,7 +161,7 @@ describe("sd pack / apply round-trip", () => {
     const a = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     const b = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     try {
-      a.runSd(["delete", "doomed.txt"]);
+      a.open("delete", ["doomed.txt"]);
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -183,12 +179,14 @@ describe("sd pack / apply round-trip", () => {
     const a = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     try {
-      a.runSd(["edit", "img.bin"]);
       const payload = Buffer.alloc(512);
       for (let i = 0; i < payload.length; i++) {
         payload[i] = i & 0xff;
       }
       a.writeBytes("img.bin", payload);
+      // Binary content cannot go through open()'s string content path. Write
+      // the bytes, then force auto-discovery to open the file before packing.
+      a.runSd(["opened"]);
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -217,11 +215,9 @@ describe("sd pack / apply round-trip", () => {
       ],
     });
     try {
-      a.runSd(["edit", "a.txt"]);
-      a.writeFile("a.txt", "a2\n");
-      a.runSd(["delete", "doomed.txt"]);
-      a.writeFile("brand-new.txt", "hi\n");
-      a.runSd(["add", "brand-new.txt"]);
+      a.open("edit", ["a.txt"], { content: "a2\n" });
+      a.open("delete", ["doomed.txt"]);
+      a.open("add", ["brand-new.txt"], { content: "hi\n" });
 
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
@@ -243,18 +239,18 @@ describe("sd apply / refusals", () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.runSd(["edit", "a.txt"]);
-      a.writeFile("a.txt", "v2\n");
+      a.open("edit", ["a.txt"], { content: "v2\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      b.runSd(["edit", "a.txt"]);
+      b.open("edit", ["a.txt"], { content: "b-local\n" });
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
       assert.match(ap.stderr + ap.stdout, /already opened/i);
-      // Working tree untouched by preflight failure.
-      assert.equal(b.readFile("a.txt"), "v1\n");
+      // Working tree untouched by preflight failure: b's own opened content
+      // survives, the pack's v2 bytes were not written.
+      assert.equal(b.readFile("a.txt"), "b-local\n");
     } finally {
       a.destroy();
       b.destroy();
@@ -265,8 +261,7 @@ describe("sd apply / refusals", () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.writeFile("new.txt", "hello\n");
-      a.runSd(["add", "new.txt"]);
+      a.open("add", ["new.txt"], { content: "hello\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -288,8 +283,7 @@ describe("sd apply / refusals", () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.runSd(["edit", "a.txt"]);
-      a.writeFile("a.txt", "v2\n");
+      a.open("edit", ["a.txt"], { content: "v2\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -314,8 +308,7 @@ describe("sd apply / refusals", () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.runSd(["edit", "a.txt"]);
-      a.writeFile("a.txt", "v2\n");
+      a.open("edit", ["a.txt"], { content: "v2\n" });
       const dpk = packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
@@ -372,12 +365,9 @@ describe("sd pack / output stability", () => {
       ],
     });
     try {
-      r.runSd(["edit", "zeta.txt"]);
-      r.runSd(["edit", "alpha.txt"]);
-      r.runSd(["edit", "middle.txt"]);
-      r.writeFile("zeta.txt", "z2\n");
-      r.writeFile("alpha.txt", "a2\n");
-      r.writeFile("middle.txt", "m2\n");
+      r.open("edit", ["zeta.txt"], { content: "z2\n" });
+      r.open("edit", ["alpha.txt"], { content: "a2\n" });
+      r.open("edit", ["middle.txt"], { content: "m2\n" });
 
       const out = r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
       assert.equal(out.status, 0, out.stderr);
@@ -402,8 +392,7 @@ describe("sd apply -c <cl>", () => {
   // chosen target. Use the source-repo file content as a verified payload.
   function makeSourceDpk(): { dpk: string; cleanup: () => void } {
     const src = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
-    src.runSd(["edit", "payload.txt"]);
-    src.writeFile("payload.txt", "v2\n");
+    src.open("edit", ["payload.txt"], { content: "v2\n" });
     const dpk = path.join(src.cwd, "src.dpk");
     const out = src.runSd(["pack", "default", "-o", dpk]);
     assert.equal(out.status, 0, out.stderr);
@@ -477,8 +466,7 @@ describe("sd apply -c <cl>", () => {
     try {
       const cl = dst.newCl("handcrafted CL");
 
-      dst.runSd(["edit", "other.txt"]);
-      dst.runSd(["reopen", "-c", cl, "other.txt"]);
+      dst.open("edit", ["other.txt"], { cl });
 
       const out = dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
@@ -507,8 +495,7 @@ describe("sd apply -c <cl>", () => {
       ],
     });
     try {
-      dst.runSd(["edit", "other.txt"]);
-      dst.writeFile("other.txt", "x2\n");
+      dst.open("edit", ["other.txt"], { content: "x2\n" });
       const submit = dst.runSd(["submit", "-d", "submitted CL"]);
       assert.equal(submit.status, 0, submit.stderr);
       const clMatch = submit.stdout.match(/submitted as\s+([0-9a-f]{7,40})/i);
@@ -587,8 +574,7 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
   it("emits //depot/ depot+mapped specs in the _MANIFEST", async () => {
     const r = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
     try {
-      r.runSd(["edit", "src/foo.txt"]);
-      r.writeFile("src/foo.txt", "v2\n");
+      r.open("edit", ["src/foo.txt"], { content: "v2\n" });
       const dpk = packToTemp(r, "default", "wire.dpk");
 
       const entries = await readArchive(dpk);
@@ -609,8 +595,7 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
 
   it("round-trips the wire-format records through pack -> apply -> repack unchanged", async () => {
     const src = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
-    src.runSd(["edit", "src/foo.txt"]);
-    src.writeFile("src/foo.txt", "v2\n");
+    src.open("edit", ["src/foo.txt"], { content: "v2\n" });
     const firstDpk = packToTemp(src, "default", "first.dpk");
     const firstBytes = fs.readFileSync(firstDpk);
     const firstManifest = (await readArchive(firstDpk)).get("_MANIFEST");

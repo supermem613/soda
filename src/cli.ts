@@ -8,9 +8,6 @@ import { doctorCommand } from "./commands/doctor.js";
 import { schemaCommand } from "./commands/schema.js";
 import { updateCommand } from "./commands/update.js";
 import { preprocessArgv } from "./grammar/preprocess.js";
-import { registerEdit } from "./commands/edit.js";
-import { registerAdd } from "./commands/add.js";
-import { registerDelete } from "./commands/delete.js";
 import { registerOpened } from "./commands/opened.js";
 import { registerRevert } from "./commands/revert.js";
 import { registerDiff } from "./commands/diff.js";
@@ -74,22 +71,10 @@ program
   .option("--json", "Emit machine-readable JSON instead of human output")
   .action(updateCommand);
 
-// Opened-files surface.
-program
-  .command("edit <files...>")
-  .description("Open file(s) for edit in a pending changelist")
-  .option("-c <cl>", "target changelist name (default: 'default')")
-  .action(registerEdit(globals));
-program
-  .command("add <files...>")
-  .description("Open file(s) for add")
-  .option("-c <cl>", "target changelist name (default: 'default')")
-  .action(registerAdd(globals));
-program
-  .command("delete <files...>")
-  .description("Open file(s) for delete")
-  .option("-c <cl>", "target changelist name (default: 'default')")
-  .action(registerDelete(globals));
+// Opened-files surface. Files are opened automatically by auto-discovery
+// (any working-tree change is sunk into the default changelist); there are no
+// mark-for-edit verbs. Use `reopen -c <cl>` to move opened files into a named
+// changelist.
 program
   .command("opened")
   .description("List opened files grouped by pending changelist (absorbs sd pending)")

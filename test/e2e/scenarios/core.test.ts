@@ -1,6 +1,8 @@
-// E2E scenarios for edit, add, delete, opened,
-// revert, diff, submit. Each test owns a fresh TestRepo and asserts both
-// stdout/stderr shape and observable side effects (git state, sidecar).
+// E2E scenarios for opened, revert, diff, submit. Each test owns a fresh
+// TestRepo and asserts both stdout/stderr shape and observable side effects
+// (git state, sidecar). Files are opened via auto-discovery (the `r.open`
+// harness helper makes a real working-tree change); there are no
+// mark-for-edit verbs.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -25,74 +27,6 @@ describe("fails outside a git repo", () => {
   });
 });
 
-describe("edit", () => {
-  it("opens a file for edit and shows it in opened", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-    try {
-      const edit = r.runSd(["edit", "a.txt"]);
-      assert.equal(edit.status, 0, edit.stderr);
-      assert.match(edit.stdout, /\/\/depot\/a\.txt.*opened for edit/);
-
-      const opened = r.runSd(["opened"]);
-      assert.equal(opened.status, 0, opened.stderr);
-      assert.match(opened.stdout, /\/\/depot\/a\.txt.*edit default change/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("re-opening the same file is idempotent", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-    try {
-      assert.equal(r.runSd(["edit", "a.txt"]).status, 0);
-      const second = r.runSd(["edit", "a.txt"]);
-      // SD prints "already opened" but does not fail.
-      assert.equal(second.status, 0, second.stderr);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("refuses to open a nonexistent file", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = r.runSd(["edit", "nope.txt"]);
-      assert.notEqual(out.status, 0);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("add", () => {
-  it("marks a new untracked file as opened for add", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      r.writeFile("new.txt", "fresh\n");
-      const add = r.runSd(["add", "new.txt"]);
-      assert.equal(add.status, 0, add.stderr);
-      assert.match(add.stdout, /\/\/depot\/new\.txt.*opened for add/);
-      assert.match(r.runSd(["opened"]).stdout, /\/\/depot\/new\.txt.*add/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("delete", () => {
-  it("marks an existing file as opened for delete", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const del = r.runSd(["delete", "a.txt"]);
-      assert.equal(del.status, 0, del.stderr);
-      assert.match(del.stdout, /\/\/depot\/a\.txt.*opened for delete/);
-      assert.match(r.runSd(["opened"]).stdout, /\/\/depot\/a\.txt.*delete/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("opened", () => {
   it("returns the canonical empty message when nothing is open", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -110,8 +44,7 @@ describe("revert", () => {
   it("removes a file from the pending CL and restores the workspace", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "DIRTY\n");
+      r.open("edit", ["a.txt"], { content: "DIRTY\n" });
       const rev = r.runSd(["revert", "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       const opened = r.runSd(["opened"]);
@@ -126,23 +59,10 @@ describe("diff", () => {
   it("shows unified diff between have and workspace for edited file", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "hello\nworld\n");
+      r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
       const diff = r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
       assert.match(diff.stdout, /\+world/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("produces no body when file is unchanged", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-    try {
-      r.runSd(["edit", "a.txt"]);
-      const diff = r.runSd(["diff"]);
-      assert.equal(diff.status, 0);
-      assert.doesNotMatch(diff.stdout, /^\+[^+]/m);
     } finally {
       r.destroy();
     }
@@ -154,8 +74,7 @@ describe("submit", () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "hello\nworld\n");
+      r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
       const submit = r.runSd(["submit", "-d", "add world"]);
       assert.equal(submit.status, 0, submit.stderr);
       const headAfter = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -171,8 +90,7 @@ describe("submit", () => {
   it("submitting an add creates the new file in the next commit", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.writeFile("new.txt", "fresh\n");
-      r.runSd(["add", "new.txt"]);
+      r.open("add", ["new.txt"], { content: "fresh\n" });
       const submit = r.runSd(["submit", "-d", "add new"]);
       assert.equal(submit.status, 0, submit.stderr);
       const lsTree = r.runGit(["ls-tree", "-r", "HEAD", "--name-only"]).stdout;
@@ -185,7 +103,7 @@ describe("submit", () => {
   it("submitting a delete removes the file in the next commit", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"], ["b.txt", "b\n", "second"]] });
     try {
-      r.runSd(["delete", "a.txt"]);
+      r.open("delete", ["a.txt"]);
       const submit = r.runSd(["submit", "-d", "remove a"]);
       assert.equal(submit.status, 0, submit.stderr);
       const lsTree = r.runGit(["ls-tree", "-r", "HEAD", "--name-only"]).stdout;
@@ -209,8 +127,7 @@ describe("submit", () => {
   it("submit renumbers the default CL to a real CL", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "modified\n");
+      r.open("edit", ["a.txt"], { content: "modified\n" });
       const out = r.runSd(["submit", "-d", "x"]);
       assert.equal(out.status, 0, out.stderr);
       // Output: "Change <cl> submitted as <new-cl>" matches P4's renumber form.
@@ -234,12 +151,10 @@ describe("submit", () => {
     });
     try {
       // Open a.txt in default CL with WIP.
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "a-default-wip\n");
-      // Create CL 42-style numbered CL, open b.txt into it with WIP.
+      r.open("edit", ["a.txt"], { content: "a-default-wip\n" });
+      // Create a numbered CL, open b.txt into it with WIP.
       const sideCl = r.newCl("side work");
-      r.runSd(["edit", "-c", sideCl, "b.txt"]);
-      r.writeFile("b.txt", "b-side-wip\n");
+      r.open("edit", ["b.txt"], { cl: sideCl, content: "b-side-wip\n" });
 
       // Submit default CL only.
       const submit = r.runSd(["submit", "-d", "default only"]);

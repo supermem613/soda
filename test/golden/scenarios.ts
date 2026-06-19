@@ -34,36 +34,11 @@ export const scenarios: GoldenScenario[] = [
   },
   {
     name: "opened-one-edit",
-    description: "sd opened after sd edit",
+    description: "sd opened after editing a tracked file",
     run: () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      repo.runSd(["edit", "a.txt"]);
+      repo.writeFile("a.txt", "a edited\n");
       return { repo, result: repo.runSd(["opened"]) };
-    },
-  },
-  {
-    name: "edit-text-file",
-    description: "sd edit reports depot path and edit action",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      return { repo, result: repo.runSd(["edit", "a.txt"]) };
-    },
-  },
-  {
-    name: "add-new-file",
-    description: "sd add reports depot path and add action",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      repo.writeFile("new.txt", "fresh\n");
-      return { repo, result: repo.runSd(["add", "new.txt"]) };
-    },
-  },
-  {
-    name: "delete-existing-file",
-    description: "sd delete reports depot path and delete action",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"], ["b.txt", "b\n", "second"]] });
-      return { repo, result: repo.runSd(["delete", "a.txt"]) };
     },
   },
   {

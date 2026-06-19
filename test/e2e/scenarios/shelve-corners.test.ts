@@ -16,8 +16,7 @@ describe("shelve / exec mode", () => {
       r.runGit(["update-index", "--chmod=+x", "script.sh"]);
       r.runGit(["commit", "-qm", "chmod +x"]);
       const src = r.newCl("shelf-src");
-      r.runSd(["edit", "-c", src, "script.sh"]);
-      r.writeFile("script.sh", "#!/bin/sh\necho changed\n");
+      r.open("edit", ["script.sh"], { cl: src, content: "#!/bin/sh\necho changed\n" });
       const sh = r.runSd(["shelve", "-c", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Wipe local edit, then unshelve into a fresh CL.
@@ -42,8 +41,7 @@ describe("shelve / action round-trips", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("add-src");
-      r.writeFile("new.txt", "fresh\n");
-      r.runSd(["add", "-c", src, "new.txt"]);
+      r.open("add", ["new.txt"], { cl: src, content: "fresh\n" });
       const sh = r.runSd(["shelve", "-c", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Remove from workspace and pending, then unshelve.
@@ -64,7 +62,7 @@ describe("shelve / action round-trips", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("del-src");
-      r.runSd(["delete", "-c", src, "a.txt"]);
+      r.open("delete", ["a.txt"], { cl: src });
       const sh = r.runSd(["shelve", "-c", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Undo local delete-state and unshelve into fresh CL.
@@ -86,9 +84,9 @@ describe("shelve / binary", () => {
     const r = new TestRepo({ seed: [["bin.dat", "init\n", "first"]] });
     try {
       const src = r.newCl("bin-src");
-      r.runSd(["edit", "-c", src, "bin.dat"]);
       const payload = Buffer.from([0x00, 0xff, 0x7f, 0x80, 0xfe, 0x01, 0x00, 0xc3, 0x28]);
       r.writeBytes("bin.dat", payload);
+      r.runSd(["reopen", "-c", src, "bin.dat"]);
       const sh = r.runSd(["shelve", "-c", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Wipe local copy.
@@ -114,10 +112,8 @@ describe("shelve / atomicity", () => {
     });
     try {
       const src = r.newCl("multi-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.runSd(["edit", "-c", src, "b.txt"]);
-      r.writeFile("a.txt", "edited-a\n");
-      r.writeFile("b.txt", "edited-b\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "edited-a\n" });
+      r.open("edit", ["b.txt"], { cl: src, content: "edited-b\n" });
       const sh = r.runSd(["shelve", "-c", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Revert + reset, then make b.txt dirty so unshelve guard fires.
@@ -160,15 +156,13 @@ describe("unshelve / overwrite refusal", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("wip-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.writeFile("a.txt", "from-shelf\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "from-shelf\n" });
       r.runSd(["shelve", "-c", src]);
       r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
       // Now make a fresh edit (real WIP) in a separate CL and try to unshelve.
       const dst = r.newCl("wip-dst");
-      r.runSd(["edit", "-c", dst, "a.txt"]);
-      r.writeFile("a.txt", "real-local-wip\n");
+      r.open("edit", ["a.txt"], { cl: dst, content: "real-local-wip\n" });
       const u = r.runSd(["unshelve", "-s", src, "-c", dst]);
       assert.notEqual(u.status, 0, "unshelve overwrote real WIP");
       assert.equal(r.readFile("a.txt"), "real-local-wip\n", "WIP file was modified");
@@ -183,8 +177,7 @@ describe("unshelve / three-way guard", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("pristine-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.writeFile("a.txt", "shelf-content\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "shelf-content\n" });
       r.runSd(["shelve", "-c", src]);
       r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
@@ -202,8 +195,7 @@ describe("unshelve / three-way guard", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("match-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.writeFile("a.txt", "twin\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "twin\n" });
       r.runSd(["shelve", "-c", src]);
       // Don't revert — leave workspace == shelf.
       const dst = r.newCl("match-dst");
@@ -219,8 +211,7 @@ describe("unshelve / three-way guard", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("dirty-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.writeFile("a.txt", "from-shelf\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "from-shelf\n" });
       r.runSd(["shelve", "-c", src]);
       r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
@@ -241,8 +232,7 @@ describe("shelve / HEAD advanced past basis", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = r.newCl("head-src");
-      r.runSd(["edit", "-c", src, "a.txt"]);
-      r.writeFile("a.txt", "shelved\n");
+      r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
       r.runSd(["shelve", "-c", src]);
       r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
@@ -266,8 +256,7 @@ describe("shelve / file added since shelf", () => {
     const r = new TestRepo({ seed: [["seed.txt", "seed\n", "first"]] });
     try {
       const src = r.newCl("addshelf-src");
-      r.writeFile("newshelf.txt", "fresh-add\n");
-      r.runSd(["add", "-c", src, "newshelf.txt"]);
+      r.open("add", ["newshelf.txt"], { cl: src, content: "fresh-add\n" });
       r.runSd(["shelve", "-c", src]);
       r.runSd(["revert", "newshelf.txt"]);
       fs.rmSync(path.join(r.cwd, "newshelf.txt"), { force: true });
@@ -293,7 +282,10 @@ describe("shelve / symlink", () => {
       r.runGit(["add", "link"]);
       r.runGit(["commit", "-qm", "add symlink"]);
       const src = r.newCl("sym-src");
-      const ed = r.runSd(["edit", "-c", src, "link"]);
+      // Re-point the symlink so its blob differs from HEAD; auto-discovery opens it.
+      fs.rmSync(path.join(r.cwd, "link"));
+      r.mkSymlink("link", "./target.txt");
+      const ed = r.runSd(["reopen", "-c", src, "link"]);
       if (ed.status !== 0) {
         // Decision: refuse symlinks entirely. That's acceptable.
         assert.match(ed.stderr + ed.stdout, /symlink|not a regular file|not supported/i);

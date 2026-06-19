@@ -6,7 +6,7 @@ import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf, lookupBlobAt, resolveCommit } from "../git/plumbing.js";
 import { nextCl } from "../sidecar/counter.js";
-import { detectFileType } from "./edit.js";
+import { detectFileType } from "../domain/fileType.js";
 import type { OpenAction, SdGlobalOpts } from "../domain/types.js";
 
 /**

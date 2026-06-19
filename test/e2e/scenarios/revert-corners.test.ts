@@ -11,8 +11,7 @@ describe("revert / content restore", () => {
   it("reverts an edit and restores HEAD content byte-exact", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "DIRTY\n");
+      r.open("edit", ["a.txt"], { content: "DIRTY\n" });
       const rev = r.runSd(["revert", "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       assert.equal(r.readFile("a.txt"), "hello\n", "revert must restore HEAD content");
@@ -26,8 +25,7 @@ describe("revert / content restore", () => {
   it("reverts an add by removing the file from disk", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.writeFile("new.txt", "fresh\n");
-      r.runSd(["add", "new.txt"]);
+      r.open("add", ["new.txt"], { content: "fresh\n" });
       const rev = r.runSd(["revert", "new.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       assert.equal(r.exists("new.txt"), false, "revert of add must remove the file");
@@ -39,7 +37,7 @@ describe("revert / content restore", () => {
   it("reverts a delete by restoring file content from HEAD", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      const del = r.runSd(["delete", "a.txt"]);
+      const del = r.open("delete", ["a.txt"]);
       assert.equal(del.status, 0, del.stderr);
       const rev = r.runSd(["revert", "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
@@ -58,8 +56,8 @@ describe("revert / content restore", () => {
       r.runGit(["add", "bin.dat"]);
       r.runGit(["commit", "-qm", "bin"]);
 
-      r.runSd(["edit", "bin.dat"]);
       r.writeBytes("bin.dat", Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+      r.runSd(["opened"]);
       r.runSd(["revert", "bin.dat"]);
       const restored = r.readBytes("bin.dat");
       assert.equal(restored.equals(original), true,
@@ -79,10 +77,8 @@ describe("revert / flags", () => {
       ],
     });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.runSd(["edit", "b.txt"]);
-      r.writeFile("a.txt", "A\n");
-      r.writeFile("b.txt", "B\n");
+      r.open("edit", ["a.txt"], { content: "A\n" });
+      r.open("edit", ["b.txt"], { content: "B\n" });
       const rev = r.runSd(["revert", "-a"]);
       assert.equal(rev.status, 0, rev.stderr);
       // SD semantics: revert -a touches all opened files.
@@ -104,9 +100,9 @@ describe("revert / flags", () => {
       ],
     });
     try {
-      r.runSd(["edit", "a.txt"]); // default CL
+      r.open("edit", ["a.txt"]); // default CL
       const sideCl = r.newCl("side");
-      r.runSd(["edit", "-c", sideCl, "b.txt"]);
+      r.open("edit", ["b.txt"], { cl: sideCl });
 
       r.runSd(["revert", "-c", sideCl, "b.txt"]);
       const opened = r.runSd(["opened", "-a"]);
@@ -135,7 +131,7 @@ describe("revert / external mod", () => {
   it("revert handles file modified externally between sd edit and sd revert", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       // External commit advances HEAD and changes a.txt at HEAD.
       r.externalCommit("a.txt", "external-mod\n", "ext");
       r.writeFile("a.txt", "LOCAL_DIRTY\n");

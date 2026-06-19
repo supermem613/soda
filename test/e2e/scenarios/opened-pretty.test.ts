@@ -32,7 +32,7 @@ describe("opened -p / flag forms", () => {
   it("accepts -p short form", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /default \(1 file\)/);
@@ -44,7 +44,7 @@ describe("opened -p / flag forms", () => {
   it("accepts --pretty long form", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "--pretty"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /default \(1 file\)/);
@@ -56,7 +56,7 @@ describe("opened -p / flag forms", () => {
   it("non-pretty `sd opened` still emits the depot-line format (-p does not change default)", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /\/\/depot\/a\.txt#head - edit (default change|change default)/);
@@ -71,7 +71,7 @@ describe("opened -p / changelist headers", () => {
   it("singular file produces '1 file' wording", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p"]);
       assert.match(out.stdout, /default \(1 file\)/);
     } finally {
@@ -84,7 +84,7 @@ describe("opened -p / changelist headers", () => {
       seed: [["a.txt", "a\n", "c1"], ["b.txt", "b\n", "c2"], ["c.txt", "c\n", "c3"]],
     });
     try {
-      r.runSd(["edit", "a.txt", "b.txt", "c.txt"]);
+      r.open("edit", ["a.txt", "b.txt", "c.txt"]);
       const out = r.runSd(["opened", "-p"]);
       assert.match(out.stdout, /default \(3 files\)/);
     } finally {
@@ -96,7 +96,7 @@ describe("opened -p / changelist headers", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const cl = r.newCl("bug fix for issue 42");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
+      r.open("edit", ["a.txt"], { cl });
       const out = r.runSd(["opened", "-p"]);
       assert.match(out.stdout, new RegExp(`${cl.replace(/\./g, "\\.")} \\(1 file\\) - bug fix for issue 42`));
     } finally {
@@ -107,7 +107,7 @@ describe("opened -p / changelist headers", () => {
   it("each changelist header is followed by the 28-underscore separator", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p"]);
       assert.match(out.stdout, /default \(1 file\)\n_{28}\n/);
     } finally {
@@ -123,8 +123,8 @@ describe("opened -p / multiple changelists", () => {
     });
     try {
       const cl = r.newCl("side work");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.runSd(["edit", "b.txt"]); // default
+      r.open("edit", ["a.txt"], { cl });
+      r.open("edit", ["b.txt"]); // default
       const out = r.runSd(["opened", "-p"]);
       assert.equal(out.status, 0, out.stderr);
       const idxNumbered = out.stdout.indexOf(cl);
@@ -143,8 +143,8 @@ describe("opened -p / multiple changelists", () => {
     });
     try {
       const cl = r.newCl("side");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.runSd(["edit", "b.txt"]); // default
+      r.open("edit", ["a.txt"], { cl });
+      r.open("edit", ["b.txt"]); // default
       const out = r.runSd(["opened", "-p", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, new RegExp(cl.replace(/\./g, "\\.")));
@@ -161,8 +161,8 @@ describe("opened -p / multiple changelists", () => {
     });
     try {
       const cl = r.newCl("side");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.runSd(["edit", "b.txt"]); // default
+      r.open("edit", ["a.txt"], { cl });
+      r.open("edit", ["b.txt"]); // default
       const out = r.runSd(["opened", "-p", "-c", "default"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /default \(1 file\)/);
@@ -177,7 +177,7 @@ describe("opened -p / file lines", () => {
   it("paths render with backslash separators and a leading tab", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["src/deep/nested.ts", "x\n", "c1"]] });
     try {
-      r.runSd(["edit", "src/deep/nested.ts"]);
+      r.open("edit", ["src/deep/nested.ts"]);
       const out = r.runSd(["opened", "-p"]);
       assert.match(out.stdout, /\tsrc\\deep\\nested\.ts\n/);
     } finally {
@@ -194,7 +194,7 @@ describe("opened -p / file lines", () => {
       ],
     });
     try {
-      r.runSd(["edit", "Zzz.ts", "aaa.ts", "Mmm.ts"]);
+      r.open("edit", ["Zzz.ts", "aaa.ts", "Mmm.ts"]);
       const out = r.runSd(["opened", "-p"]);
       const idxA = out.stdout.indexOf("aaa.ts");
       const idxM = out.stdout.indexOf("Mmm.ts");
@@ -213,8 +213,8 @@ describe("opened -p / no ANSI when piped", () => {
       seed: [["a.txt", "a\n", "c1"], ["b.txt", "b\n", "c2"]],
     });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.runSd(["add", "b.txt"]);
+      r.open("edit", ["a.txt"]);
+      r.open("edit", ["b.txt"]);
       const out = r.runSd(["opened", "-p"]);
       assert.equal(out.status, 0, out.stderr);
       assert.ok(!out.stdout.includes("\u001b["),
@@ -229,7 +229,7 @@ describe("opened -p / interaction with machine formats", () => {
   it("--json wins over -p: emits JSON, ignores pretty", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p", "--json"]);
       assert.equal(out.status, 0, out.stderr);
       const parsed = JSON.parse(out.stdout);
@@ -247,7 +247,7 @@ describe("opened -p / interaction with machine formats", () => {
   it("-Mj wins over -p: emits JSON, ignores pretty", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p", "-Mj"]);
       assert.equal(out.status, 0, out.stderr);
       const parsed = JSON.parse(out.stdout);
@@ -261,7 +261,7 @@ describe("opened -p / interaction with machine formats", () => {
   it("-ztag wins over -p: emits tagged output, ignores pretty", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened", "-p", "-ztag"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /^\.\.\. path /m);
@@ -310,10 +310,9 @@ describe("opened -p / action coverage", () => {
       ],
     });
     try {
-      r.runSd(["edit", "edited.txt"]);
-      r.runSd(["delete", "doomed.txt"]);
-      r.writeFile("added.txt", "new\n");
-      r.runSd(["add", "added.txt"]);
+      r.open("edit", ["edited.txt"]);
+      r.open("delete", ["doomed.txt"]);
+      r.open("add", ["added.txt"], { content: "new\n" });
       const out = r.runSd(["opened", "-p"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /default \(3 files\)/);
@@ -333,8 +332,8 @@ describe("opened -p / preprocessor regression", () => {
     });
     try {
       const cl = r.newCl("side");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.runSd(["edit", "b.txt"]); // default
+      r.open("edit", ["a.txt"], { cl });
+      r.open("edit", ["b.txt"]); // default
       // -p followed by -c <cl>: pre-fix this would swallow "-c" as the port value.
       const out = r.runSd(["opened", "-p", "-c", cl]);
       assert.equal(out.status, 0, `expected -p not to consume -c; got status ${out.status}, stderr=${out.stderr}`);

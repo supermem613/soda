@@ -35,7 +35,7 @@ describe("default output format / JSON is the default", () => {
   it("opened emits a kind-discriminated changelist+file JSON stream by default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const js = JSON.parse(r.runSdRaw(["opened"]).stdout) as JsonEnvelope;
       assert.equal(js.ok, true);
       assert.equal(js.command, "opened");
@@ -52,11 +52,11 @@ describe("default output format / JSON is the default", () => {
   it("a SodaError surfaces as a JSON error envelope by default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSdRaw(["edit", "nope.txt"]);
+      const out = r.runSdRaw(["submit", "-d", "nothing"]);
       assert.notEqual(out.status, 0);
       const js = JSON.parse(out.stdout) as { ok: boolean; command: string; error: string };
       assert.equal(js.ok, false);
-      assert.equal(js.command, "edit");
+      assert.equal(js.command, "submit");
       assert.ok(typeof js.error === "string" && js.error.length > 0);
     } finally {
       r.destroy();

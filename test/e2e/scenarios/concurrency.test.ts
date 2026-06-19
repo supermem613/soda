@@ -8,8 +8,8 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-describe("concurrency / parallel sd edit", () => {
-  it("two parallel sd edit on different files both succeed and persist", { skip: skipAll }, async () => {
+describe("concurrency / parallel sidecar writers, different files", () => {
+  it("two parallel reopen on different files both succeed and persist", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -17,13 +17,15 @@ describe("concurrency / parallel sd edit", () => {
       ],
     });
     try {
+      r.writeFile("a.txt", "a-edited\n");
+      r.writeFile("b.txt", "b-edited\n");
       const [resA, resB] = await Promise.all([
-        r.runSdAsync(["edit", "a.txt"]),
-        r.runSdAsync(["edit", "b.txt"]),
+        r.runSdAsync(["reopen", "-c", "cl-a", "a.txt"]),
+        r.runSdAsync(["reopen", "-c", "cl-b", "b.txt"]),
       ]);
-      assert.equal(resA.status, 0, `edit a failed: ${resA.stderr}`);
-      assert.equal(resB.status, 0, `edit b failed: ${resB.stderr}`);
-      const opened = r.runSd(["opened"]).stdout;
+      assert.equal(resA.status, 0, `reopen a failed: ${resA.stderr}`);
+      assert.equal(resB.status, 0, `reopen b failed: ${resB.stderr}`);
+      const opened = r.runSd(["opened", "-a"]).stdout;
       assert.match(opened, /a\.txt/);
       assert.match(opened, /b\.txt/);
     } finally {
@@ -32,22 +34,23 @@ describe("concurrency / parallel sd edit", () => {
   });
 });
 
-describe("concurrency / parallel sd edit same file", () => {
-  it("two parallel sd edit on the same file leave exactly one opened entry", { skip: skipAll }, async () => {
+describe("concurrency / parallel sidecar writers, same file", () => {
+  it("two parallel auto-discovery runs leave exactly one opened entry", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
+      r.writeFile("a.txt", "a-edited\n");
       const [resA, resB] = await Promise.all([
-        r.runSdAsync(["edit", "a.txt"]),
-        r.runSdAsync(["edit", "a.txt"]),
+        r.runSdAsync(["opened"]),
+        r.runSdAsync(["opened"]),
       ]);
-      // One must succeed; the other may succeed (idempotent) or refuse
-      // (already opened). Neither outcome should produce duplicate entries.
+      // One must succeed; both may (idempotent discovery). Neither outcome
+      // should produce duplicate entries.
       const oks = [resA, resB].filter((x) => x.status === 0).length;
-      assert.ok(oks >= 1, `both edits failed: ${resA.stderr} | ${resB.stderr}`);
+      assert.ok(oks >= 1, `both runs failed: ${resA.stderr} | ${resB.stderr}`);
       const opened = r.runSd(["opened"]).stdout;
       const matches = (opened.match(/a\.txt/g) ?? []).length;
       assert.equal(matches, 1,
-        `parallel edits produced ${matches} entries for a.txt: ${opened}`);
+        `parallel discovery produced ${matches} entries for a.txt: ${opened}`);
     } finally {
       r.destroy();
     }
@@ -58,14 +61,8 @@ describe("concurrency / parallel submit same CL", () => {
   it("parallel submit of the same CL: one succeeds, one fails cleanly", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "edited\n");
       const cl = r.newCl("submit-race");
-      // Discard the default-CL open and re-open directly into the numbered CL
-      // so submit -c has files to push.
-      r.runSd(["revert", "a.txt"]);
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.writeFile("a.txt", "edited\n");
+      r.open("edit", ["a.txt"], { cl, content: "edited\n" });
       const [r1, r2] = await Promise.all([
         r.runSdAsync(["submit", "-c", cl]),
         r.runSdAsync(["submit", "-c", cl]),
@@ -114,7 +111,7 @@ describe("concurrency / stale lock", () => {
       fs.utimesSync(lockDir, old, old);
       // Next sd call should succeed even with the stale lock present
       // (proper-lockfile honors `stale: 30000`).
-      const next = r.runSd(["edit", "a.txt"]);
+      const next = r.open("edit", ["a.txt"]);
       assert.notEqual(next.status, 2, `internal error with stale lock: ${next.stderr}`);
       // Should not hang either — sync call returned. If it returned status
       // !=0 that's still acceptable (idempotent edit may succeed or refuse).
@@ -131,9 +128,14 @@ describe("concurrency / atomic write", () => {
     });
     try {
       // Prime pending.
-      r.runSd(["edit", "f0.txt"]);
+      r.open("edit", ["f0.txt"]);
       const pendingPath = r.sidecarPendingPath();
-      // Run many parallel sd edits while continuously reading pending.json.
+      // Run many parallel sidecar writers (each reopen triggers an
+      // auto-discovery write plus a CL-move write) while continuously
+      // reading pending.json.
+      for (let i = 1; i < 5; i++) {
+        r.writeFile(`f${i}.txt`, `${i}-edited\n`);
+      }
       let corrupt = 0;
       let reads = 0;
       const readerStop = { stop: false };
@@ -158,7 +160,7 @@ describe("concurrency / atomic write", () => {
       })();
       const edits: Promise<unknown>[] = [];
       for (let i = 1; i < 5; i++) {
-        edits.push(r.runSdAsync(["edit", `f${i}.txt`]));
+        edits.push(r.runSdAsync(["reopen", "-c", `c${i}`, `f${i}.txt`]));
       }
       await Promise.all(edits);
       readerStop.stop = true;

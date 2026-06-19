@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 /**
  * End-to-end submit test. Initializes a real git repo in a temp dir, runs
  * the built sd binary against it, and verifies that:
- *   1. sd edit + sd submit produces a new git commit
+ *   1. A modified file auto-discovered + sd submit produces a new git commit
  *   2. The new commit is on refs/heads/<branch> (CAS update-ref worked)
  *   3. The opened-files list is cleared post-submit
  *   4. No drift warning fires on the next sd invocation
@@ -42,10 +42,9 @@ describe("e2e submit", () => {
 
       const headBefore = git(["rev-parse", "HEAD"], tmp).stdout.trim();
 
-      // Modify and submit
+      // Modify and submit. soda has no mark-for-edit verb: the working-tree
+      // change is auto-discovered into the default changelist at submit time.
       fs.appendFileSync(path.join(tmp, "README.md"), "line2\n");
-      const edit = sd(["edit", "README.md"], tmp);
-      assert.equal(edit.status, 0, `sd edit failed: ${edit.stderr}`);
       const submit = sd(["submit", "-d", "add line2"], tmp);
       assert.equal(submit.status, 0, `sd submit failed: ${submit.stderr}`);
 

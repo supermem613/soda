@@ -2,10 +2,9 @@
 //
 // The contract under test: sd opened / sd submit / sd diff / sd revert all
 // see the git working-tree state automatically. The user does NOT have to
-// run `sd edit foo.txt` before modifying foo.txt. Explicit `sd edit -c <cl>
-// foo.txt` and `sd reopen -c <cl> foo.txt` still work for placing files
-// into numbered changelists; once promoted, an entry is no longer subject
-// to auto-cleanup (it survives git restore).
+// mark a file before modifying it. Explicit `sd reopen -c <cl> foo.txt`
+// still works for placing files into numbered changelists; once promoted,
+// an entry is no longer subject to auto-cleanup (it survives git restore).
 //
 // These tests describe the desired post-change behavior. They are RED
 // before auto-discovery is wired into buildContext.
@@ -95,9 +94,9 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
   it("sd opened (no flags) lists files in numbered CLs alongside default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
-      // Promote b.txt to a numbered CL via explicit edit -c.
+      // Promote b.txt to a numbered CL via explicit reopen -c.
       r.writeFile("b.txt", "v2\n");
-      const reopened = r.runSd(["edit", "-c", "1234.0", "b.txt"]);
+      const reopened = r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
       assert.equal(reopened.status, 0, reopened.stderr);
 
       // Modify a.txt so it ends up as auto-edit in default.
@@ -116,7 +115,7 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["edit", "-c", "1234.0", "b.txt"]);
+      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
       r.writeFile("a.txt", "v2\n");
 
       const out = r.runSd(["opened", "-c", "1234.0"]);
@@ -206,43 +205,12 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
     }
   });
 
-  it("sd edit -c <cl> on an auto entry promotes it without error", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
-    try {
-      r.writeFile("a.txt", "v2\n");
-      // Auto-discovery puts a.txt in default. Now place it explicitly in a numbered CL.
-      const e = r.runSd(["edit", "-c", "1234.0", "a.txt"]);
-      assert.equal(e.status, 0, `sd edit -c on auto entry should succeed, got: ${e.stderr}`);
-
-      const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt.*change 1234\.0/);
-      assert.doesNotMatch(out.stdout, /a\.txt.*default change/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd edit (no -c) on an auto entry clears auto flag; git restore no longer drops it", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
-    try {
-      r.writeFile("a.txt", "v2\n");
-      const e = r.runSd(["edit", "a.txt"]);
-      assert.equal(e.status, 0, e.stderr);
-
-      r.runGit(["restore", "a.txt"]);
-      const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt/, "explicit-edit entry must survive git restore");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd add -c <cl> on an auto-discovered untracked file promotes it to that CL", { skip: skipAll }, () => {
+  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      const a = r.runSd(["add", "-c", "1234.0", "new.txt"]);
-      assert.equal(a.status, 0, `sd add -c on auto entry should succeed, got: ${a.stderr}`);
+      const a = r.runSd(["reopen", "-c", "1234.0", "new.txt"]);
+      assert.equal(a.status, 0, `sd reopen -c on auto entry should succeed, got: ${a.stderr}`);
 
       const out = r.runSd(["opened"]);
       assert.match(out.stdout, /new\.txt.*change 1234\.0/);
@@ -258,7 +226,7 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      r.runSd(["edit", "-c", "1234.0", "a.txt"]);
+      r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
 
       // Make a further modification — it must NOT cause a second default entry.
       r.writeFile("a.txt", "v3\n");
@@ -294,7 +262,7 @@ describe("auto-discovery / submit picks up auto entries", () => {
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["edit", "-c", "1234.0", "b.txt"]);
+      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
 
       const sub = r.runSd(["submit", "-c", "1234.0", "-d", "b-only"]);
       assert.equal(sub.status, 0, sub.stderr);
@@ -360,7 +328,7 @@ describe("auto-discovery / revert plays nicely", () => {
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["edit", "-c", "1234.0", "b.txt"]);
+      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
 
       const rv = r.runSd(["revert", "-a"]);
       assert.equal(rv.status, 0, rv.stderr);
@@ -449,7 +417,7 @@ describe("auto-discovery / edge cases", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      r.runSd(["edit", "-c", "1234.0", "a.txt"]);
+      r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
       r.writeFile("b.txt", "v2\n");
 
       const out = r.runSd(["opened"]);

@@ -46,8 +46,7 @@ describe("submit / index safety", () => {
 
       // Open a.txt into a numbered CL and submit only that CL.
       const cl = r.newCl("edit a only");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.writeFile("a.txt", "a-new\n");
+      r.open("edit", ["a.txt"], { cl, content: "a-new\n" });
       const submit = r.runSd(["submit", "-c", cl, "-d", "edit a"]);
       assert.equal(submit.status, 0, submit.stderr);
 
@@ -74,7 +73,6 @@ describe("submit / filters", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.setGitConfig("core.autocrlf", "input");
-      r.runSd(["edit", "a.txt"]);
       r.writeBytes("a.txt", Buffer.from("line1\r\nline2\r\n", "utf8"));
       const submit = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(submit.status, 0, submit.stderr);
@@ -92,7 +90,6 @@ describe("submit / file shapes", () => {
     try {
       const payload = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x7f, 0x00, 0x80]);
       r.writeBytes("bin.dat", payload);
-      r.runSd(["add", "bin.dat"]);
       const submit = r.runSd(["submit", "-d", "bin"]);
       assert.equal(submit.status, 0, submit.stderr);
       // Avoid stdout text-decoding by comparing blob size + sha against
@@ -112,7 +109,6 @@ describe("submit / file shapes", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeBytes("empty.txt", Buffer.alloc(0));
-      r.runSd(["add", "empty.txt"]);
       const submit = r.runSd(["submit", "-d", "empty"]);
       assert.equal(submit.status, 0, submit.stderr);
       const sz = Buffer.from(r.runGit(["cat-file", "-p", "HEAD:empty.txt"]).stdout, "utf8");
@@ -126,7 +122,6 @@ describe("submit / file shapes", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeBytes("no-nl.txt", Buffer.from("no-newline-here", "utf8"));
-      r.runSd(["add", "no-nl.txt"]);
       const submit = r.runSd(["submit", "-d", "no-nl"]);
       assert.equal(submit.status, 0, submit.stderr);
       const body = r.runGit(["cat-file", "-p", "HEAD:no-nl.txt"]).stdout;
@@ -141,7 +136,6 @@ describe("submit / file shapes", () => {
     try {
       r.setGitConfig("core.autocrlf", "false");
       r.writeBytes("crlf.txt", Buffer.from("one\r\ntwo\r\n", "utf8"));
-      r.runSd(["add", "crlf.txt"]);
       const submit = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(submit.status, 0, submit.stderr);
       const body = r.runGit(["cat-file", "-p", "HEAD:crlf.txt"]).stdout;
@@ -156,7 +150,6 @@ describe("submit / file shapes", () => {
     try {
       const big = Buffer.alloc(5 * 1024 * 1024, 0x41); // 5 MB of 'A'
       r.writeBytes("big.dat", big);
-      r.runSd(["add", "big.dat"]);
       const submit = r.runSd(["submit", "-d", "big"]);
       assert.equal(submit.status, 0, submit.stderr);
       const headSize = parseInt(
@@ -177,7 +170,6 @@ describe("submit / file shapes", () => {
       try {
         r.writeFile("run.sh", "#!/bin/sh\necho hi\n");
         fs.chmodSync(path.join(r.cwd, "run.sh"), 0o755);
-        r.runSd(["add", "run.sh"]);
         const submit = r.runSd(["submit", "-d", "exec"]);
         assert.equal(submit.status, 0, submit.stderr);
         const mode = r.runGit(["ls-tree", "HEAD", "run.sh"]).stdout.trim().split(/\s+/)[0];
@@ -196,7 +188,6 @@ describe("submit / file shapes", () => {
       }
       r.writeFile("target.txt", "target-content\n");
       r.mkSymlink("link.txt", "target.txt");
-      r.runSd(["add", "link.txt"]);
       const submit = r.runSd(["submit", "-d", "link"]);
       // Either: refused (preferred) OR submitted as 120000 symlink.
       // What MUST NOT happen: submit succeeds AND HEAD:link.txt has the
@@ -224,17 +215,19 @@ describe("submit / cross-CL", () => {
       ],
     });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "a-modified\n");
+      r.open("edit", ["a.txt"], { content: "a-modified\n" });
       const sideCl = r.newCl("side delete");
-      r.runSd(["delete", "-c", sideCl, "b.txt"]);
+      r.open("delete", ["b.txt"], { cl: sideCl });
 
       const submit = r.runSd(["submit", "-d", "edit a"]);
       assert.equal(submit.status, 0, submit.stderr);
 
-      // After submit of default, b.txt MUST still exist on disk because
-      // soda only removes-from-disk at submit time of the delete itself.
-      assert.equal(r.exists("b.txt"), true, "side-CL delete should not have removed b.txt during default submit");
+      // The side-CL delete on b.txt must NOT be committed by the default
+      // submit. b.txt is gone from the working tree (that IS the deletion),
+      // but it must still be present in HEAD because the delete lives in a
+      // different CL that was not submitted.
+      const headFiles = r.runGit(["ls-tree", "-r", "HEAD", "--name-only"]).stdout;
+      assert.match(headFiles, /b\.txt/, "side-CL delete should not have been committed by the default submit");
       // And b.txt's delete entry must still be in pending under sideCl.
       const opened = r.runSd(["opened", "-a"]);
       assert.match(opened.stdout, new RegExp(`b\\.txt.*delete change ${sideCl}`));
@@ -243,17 +236,17 @@ describe("submit / cross-CL", () => {
     }
   });
 
-  it("prevents opening the same file in two CLs", { skip: skipAll }, () => {
+  it("reopen never duplicates a file across two CLs", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"], { content: "a-mod\n" });
       const sideCl = r.newCl("side");
-      // Attempting to open same file in side CL should be refused or moved
-      // — must NEVER produce duplicate entries (one per CL) in pending.
-      const second = r.runSd(["edit", "-c", sideCl, "a.txt"]);
+      // Moving an opened file to another CL must MOVE it, never leave a
+      // duplicate entry behind (one per CL) in pending.
+      const second = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       const opened = r.runSd(["opened", "-a"]);
       const matches = opened.stdout.match(/a\.txt/g) ?? [];
-      assert.equal(matches.length, 1, `a.txt appears ${matches.length} times in opened: ${opened.stdout}\nsecond edit said: status=${second.status} stdout=${second.stdout} stderr=${second.stderr}`);
+      assert.equal(matches.length, 1, `a.txt appears ${matches.length} times in opened: ${opened.stdout}\nreopen said: status=${second.status} stdout=${second.stdout} stderr=${second.stderr}`);
     } finally {
       r.destroy();
     }
@@ -265,7 +258,6 @@ describe("submit / paths", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeFile("café résumé.txt", "café\n");
-      r.runSd(["add", "café résumé.txt"]);
       const submit = r.runSd(["submit", "-d", "unicode"]);
       assert.equal(submit.status, 0, submit.stderr);
       // git escapes non-ASCII names by default; disable to compare raw.
@@ -281,8 +273,7 @@ describe("submit / description", () => {
   it("preserves a description with newlines, quotes, and shell metacharacters", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "new\n");
+      r.open("edit", ["a.txt"], { content: "new\n" });
       const desc = "line1\n  \"quoted\" with `backticks` and $dollar and 'apos'\nline3";
       const submit = r.runSd(["submit", "-d", desc]);
       assert.equal(submit.status, 0, submit.stderr);
@@ -295,35 +286,11 @@ describe("submit / description", () => {
   });
 });
 
-describe("submit / idempotency", () => {
-  it("submit of an edit with no content change still produces a commit (current contract)", { skip: skipAll }, () => {
-    // Decision: soda currently produces an empty commit when content is
-    // unchanged. Lock that in so we notice if we ever change to skipping.
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      const before = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      r.runSd(["edit", "a.txt"]);
-      // No writeFile — content is unchanged.
-      const submit = r.runSd(["submit", "-d", "noop edit"]);
-      assert.equal(submit.status, 0, submit.stderr);
-      const after = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      assert.notEqual(before, after, "expected a commit even for no-content-change edit");
-      const tree1 = r.runGit(["rev-parse", `${before}^{tree}`]).stdout.trim();
-      const tree2 = r.runGit(["rev-parse", `${after}^{tree}`]).stdout.trim();
-      assert.equal(tree1, tree2, "tree should be identical when content is unchanged");
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("submit / first commit", () => {
   it("submit on unborn HEAD creates a parentless first commit", { skip: skipAll }, () => {
     const r = new TestRepo(); // no seed; HEAD is unborn
     try {
       r.writeFile("first.txt", "first\n");
-      const add = r.runSd(["add", "first.txt"]);
-      assert.equal(add.status, 0, add.stderr);
       const submit = r.runSd(["submit", "-d", "first commit"]);
       assert.equal(submit.status, 0, submit.stderr);
       const head = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -348,7 +315,6 @@ describe("submit / refused states", () => {
     try {
       // Detach HEAD.
       r.runGit(["checkout", "-q", "--detach", "HEAD~1"]);
-      r.runSd(["edit", "a.txt"]);
       r.writeFile("a.txt", "modified\n");
       const submit = r.runSd(["submit", "-d", "x"]);
       assert.notEqual(submit.status, 0);
@@ -373,10 +339,8 @@ describe("submit / cleanup", () => {
     });
     try {
       const cl = r.newCl("two files");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.writeFile("a.txt", "a-mod\n");
-      r.runSd(["edit", "-c", cl, "b.txt"]);
-      r.writeFile("b.txt", "b-mod\n");
+      r.open("edit", ["a.txt"], { cl, content: "a-mod\n" });
+      r.open("edit", ["b.txt"], { cl, content: "b-mod\n" });
 
       // Submit only a.txt via a separate CL? Submit doesn't support
       // per-file selection today — submit submits the whole CL. So
@@ -410,8 +374,7 @@ describe("submit / recovery", () => {
     // soda has already reconciled lastKnownHEAD by the time submit runs.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "soda-mod\n");
+      r.open("edit", ["a.txt"], { content: "soda-mod\n" });
       // Externally advance HEAD past where soda thinks it is.
       r.externalCommit("b.txt", "b\n", "external advance");
       const submit = r.runSd(["submit", "-d", "x"]);

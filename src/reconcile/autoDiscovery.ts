@@ -4,7 +4,7 @@ import { git, lookupBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath } from "../sidecar/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
-import { detectFileType } from "../commands/edit.js";
+import { detectFileType } from "../domain/fileType.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 

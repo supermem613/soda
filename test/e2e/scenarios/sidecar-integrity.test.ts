@@ -12,7 +12,7 @@ describe("sidecar / pending corruption", () => {
   it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]); // create pending.json with real data
+      r.open("edit", ["a.txt"]); // create pending.json with real data
       const p = r.sidecarPendingPath();
       // Verify it exists and has the opened file.
       const before = JSON.parse(fs.readFileSync(p, "utf8"));
@@ -40,7 +40,7 @@ describe("sidecar / pending corruption", () => {
     });
     try {
       for (let i = 0; i < 5; i++) {
-        r.runSd(["edit", `f${i}.txt`]);
+        r.open("edit", [`f${i}.txt`]);
       }
       const wt = r.sidecarWorktreeDir();
       const tmps = fs.readdirSync(wt).filter((e) => /\.tmp\./.test(e));
@@ -57,7 +57,7 @@ describe("sidecar / pending corruption", () => {
       // fresh default CL each time (no cross-call mutation via shared object).
       const o1 = r.runSd(["opened"]);
       assert.equal(o1.status, 0, o1.stderr);
-      const o2 = r.runSd(["edit", "a.txt"]);
+      const o2 = r.open("edit", ["a.txt"]);
       assert.equal(o2.status, 0, o2.stderr);
       // After the edit, the next opened call should see a.txt — proving the
       // mutation persisted via disk, not via a shared in-memory object.
@@ -71,7 +71,7 @@ describe("sidecar / pending corruption", () => {
   it("ensures the .lock target is a stable path across calls", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const wt = r.sidecarWorktreeDir();
       const lockTarget = path.join(wt, ".lock");
       assert.ok(fs.existsSync(lockTarget), `.lock target missing under ${wt}`);
@@ -88,12 +88,10 @@ describe("sidecar / pending corruption", () => {
       ],
     });
     try {
-      r.runSd(["edit", "a.txt"]);
-      r.writeFile("a.txt", "edit-a\n");
+      r.open("edit", ["a.txt"], { content: "edit-a\n" });
       const sub1 = r.runSd(["submit", "-d", "first submit"]);
       assert.equal(sub1.status, 0, sub1.stderr);
-      r.runSd(["edit", "b.txt"]);
-      r.writeFile("b.txt", "edit-b\n");
+      r.open("edit", ["b.txt"], { content: "edit-b\n" });
       const sub2 = r.runSd(["submit", "-d", "second submit"]);
       assert.equal(sub2.status, 0, sub2.stderr);
       // Both must produce distinct numbered CLs. Default CL must not
@@ -117,7 +115,7 @@ describe("sidecar / pending corruption", () => {
       const first = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       // Subsequent calls must NOT overwrite clonePrefix (it's an identity).
       for (let i = 0; i < 5; i++) {
-        r.runSd(["edit", "a.txt"]);
+        r.open("edit", ["a.txt"]);
         r.runSd(["revert", "a.txt"]);
       }
       const after = JSON.parse(fs.readFileSync(metaPath, "utf8"));

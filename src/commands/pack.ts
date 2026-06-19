@@ -6,7 +6,7 @@ import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
 import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import { detectFileType } from "./edit.js";
+import { detectFileType } from "../domain/fileType.js";
 import {
   encodeManifest,
   facetNames,

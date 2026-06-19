@@ -68,7 +68,7 @@ Then in any git repo:
 ```bash
 cd ~/repos/my-git-project
 sd status
-sd edit src/foo.ts
+# edit src/foo.ts in your editor — soda auto-discovers the change
 sd opened
 sd submit -d "fix foo"
 sd changes -m 5
@@ -102,15 +102,13 @@ workflow, including replay across machines and `sd sync`.
 
 ## Command surface
 
-Opened-files surface:
+Opened-files surface. soda has no mark-for-edit step: edit, add, or delete
+files normally and the change auto-tracks into the `default` changelist.
 
 | Command | What it does |
 | --- | --- |
-| `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
-| `sd add <path>` | Opens a new file for add. |
-| `sd delete <path>` | Opens a file for delete. |
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). Absorbs the old `sd pending`. |
-| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs. |
+| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |

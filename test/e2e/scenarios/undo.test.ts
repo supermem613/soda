@@ -33,19 +33,17 @@ function seedAndSubmit(
 ): string {
   for (const e of edits) {
     if (e.content === null) {
-      const rmd = r.runSd(["delete", e.rel]);
+      const rmd = r.open("delete", [e.rel]);
       if (rmd.status !== 0) {
         throw new Error(`pre-submit delete failed: ${rmd.stderr}`);
       }
     } else if (r.exists(e.rel)) {
-      const ed = r.runSd(["edit", e.rel]);
+      const ed = r.open("edit", [e.rel], { content: e.content });
       if (ed.status !== 0) {
         throw new Error(`pre-submit edit failed: ${ed.stderr}`);
       }
-      r.writeFile(e.rel, e.content);
     } else {
-      r.writeFile(e.rel, e.content);
-      const ad = r.runSd(["add", e.rel]);
+      const ad = r.open("add", [e.rel], { content: e.content });
       if (ad.status !== 0) {
         throw new Error(`pre-submit add failed: ${ad.stderr}`);
       }
@@ -160,7 +158,7 @@ describe("sd undo / errors", () => {
   it("pending (not-yet-submitted) CL → distinct 'pending' error pointing at sd revert", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const ed = r.runSd(["edit", "a.txt"]);
+      const ed = r.open("edit", ["a.txt"]);
       assert.equal(ed.status, 0, ed.stderr);
       // Find the pending CL id by calling opened -a (default CL has files now).
       // Use sd change -i to mint a numbered pending CL and put a file in it.
@@ -244,7 +242,7 @@ describe("sd undo / safety guards", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
-      const ed = r.runSd(["edit", "a.txt"]);
+      const ed = r.open("edit", ["a.txt"]);
       assert.equal(ed.status, 0, ed.stderr);
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
@@ -386,8 +384,6 @@ describe("sd undo / round trip and integration", () => {
       r.runGit(["add", "data.bin"]);
       r.runGit(["commit", "-qm", "seed binary"]);
       const after = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x01]);
-      const ed = r.runSd(["edit", "data.bin"]);
-      assert.equal(ed.status, 0, ed.stderr);
       r.writeBytes("data.bin", after);
       const sub = r.runSd(["submit", "-d", "replace binary"]);
       assert.equal(sub.status, 0, sub.stderr);

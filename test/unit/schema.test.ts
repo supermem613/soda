@@ -7,9 +7,6 @@ const REQUIRED_PATHS: string[] = [
   "schema",
   "update",
   // Opened-files surface.
-  "edit",
-  "add",
-  "delete",
   "opened",
   "revert",
   "reopen",

@@ -31,7 +31,7 @@ describe("change / -d delete", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = r.newCl("has-files");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
+      r.open("edit", ["a.txt"], { cl });
 
       const del = r.runSd(["change", "-d", cl]);
       assert.notEqual(del.status, 0, "delete with opened files must fail");
@@ -48,8 +48,7 @@ describe("change / -d delete", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = r.newCl("shelved");
-      r.runSd(["edit", "-c", cl, "a.txt"]);
-      r.writeFile("a.txt", "shelved-content\n");
+      r.open("edit", ["a.txt"], { cl, content: "shelved-content\n" });
       const sh = r.runSd(["shelve", "-c", cl]);
       assert.equal(sh.status, 0, sh.stderr);
       // Revert opened files so the only thing keeping the CL alive is the shelf.
@@ -196,8 +195,7 @@ describe("change / named CL create (sd change <name>)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal(r.runSd(["change", "feature-x"]).status, 0);
-      r.runSd(["edit", "-c", "feature-x", "a.txt"]);
-      r.writeFile("a.txt", "a2\n");
+      r.open("edit", ["a.txt"], { cl: "feature-x", content: "a2\n" });
       const submit = r.runSd(["submit", "-c", "feature-x"]);
       assert.equal(submit.status, 0, submit.stderr);
       assert.match(submit.stdout, /submitted as\s+[0-9a-f]{7,}/i);

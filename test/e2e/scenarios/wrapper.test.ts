@@ -61,8 +61,7 @@ describe("status / unified working-tree + CL view", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal(r.runSd(["change", "feat"]).status, 0);
-      r.runSd(["edit", "-c", "feat", "a.txt"]);
-      r.writeFile("a.txt", "a2\n");
+      r.open("edit", ["a.txt"], { cl: "feat", content: "a2\n" });
       const out = r.runSd(["status"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /feat/);

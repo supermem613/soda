@@ -24,7 +24,7 @@ describe("change", () => {
   it("change -o prints a CL form for the default CL", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["change", "-o"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /^Change:/m);
@@ -122,7 +122,7 @@ describe("opened / pending CL view", () => {
   it("lists current pending CLs", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["edit", "a.txt"]);
+      r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /Change\s+default/);
@@ -157,9 +157,8 @@ describe("shelve + unshelve", () => {
     try {
       const cl = r.newCl("to shelve");
 
-      const ed = r.runSd(["edit", "-c", cl, "a.txt"]);
+      const ed = r.open("edit", ["a.txt"], { cl, content: "shelved version\n" });
       assert.equal(ed.status, 0, ed.stderr);
-      r.writeFile("a.txt", "shelved version\n");
 
       const shelve = r.runSd(["shelve", "-c", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
