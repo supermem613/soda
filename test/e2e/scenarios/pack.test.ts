@@ -455,7 +455,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("appends into an already-existing pending CL and preserves description", { skip: skipAll }, () => {
+  it("appends into an already-existing pending CL alongside its prior files", { skip: skipAll }, () => {
     const src = makeSourceDpk();
     const dst = new TestRepo({
       seed: [
@@ -471,10 +471,6 @@ describe("sd apply -c <cl>", () => {
       const out = dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated with 1 open file\\(s\\)`));
-
-      const form = dst.runSd(["change", "-o", cl]);
-      assert.equal(form.status, 0);
-      assert.match(form.stdout, /handcrafted CL/);
 
       const opened = dst.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0);

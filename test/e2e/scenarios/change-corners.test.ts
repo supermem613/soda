@@ -1,6 +1,7 @@
-// E2E scenarios for `sd change -d <cl>` (delete) and related form flows.
+// E2E scenarios for `sd change` — create a named pending CL and `-d` delete.
 // `-d` matches canonical Source Depot semantics: it deletes the named CL.
-// To set a description non-interactively, callers pipe a form to `sd change -i`.
+// Pending CLs carry no description; the name is the CL's identity, and a
+// commit message is set at submit time (`sd submit -d`).
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -79,48 +80,6 @@ describe("change / -d delete", () => {
       const del = r.runSd(["change", "-d", "ffff.99"]);
       assert.notEqual(del.status, 0);
       assert.match(del.stderr + del.stdout, /Change\s+ffff\.99\s+unknown/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("change / -i form input (description set)", () => {
-  it("creates a numbered CL when form has 'Change: new'", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const form = "Change: new\nDescription:\n\tfeature work\n";
-      const out = r.runSd(["change", "-i"], { input: form });
-      assert.equal(out.status, 0, out.stderr);
-      const m = out.stdout.match(/Change\s+(\S+)\s+created/);
-      assert.ok(m, `expected CL-created line: ${out.stdout}`);
-      assert.match(r.runSd(["opened"]).stdout, /feature work/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("updates an existing CL's description when form names it", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const cl = r.newCl("orig desc");
-      const form = `Change: ${cl}\nDescription:\n\tupdated desc\n`;
-      const out = r.runSd(["change", "-i"], { input: form });
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated`));
-      assert.match(r.runSd(["opened"]).stdout, /updated desc/);
-      assert.doesNotMatch(r.runSd(["opened"]).stdout, /orig desc/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("rejects an invalid form on stdin", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = r.runSd(["change", "-i"], { input: "no Change: header here\n" });
-      assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /invalid changelist form/i);
     } finally {
       r.destroy();
     }

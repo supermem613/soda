@@ -1,51 +1,11 @@
-// E2E scenarios for change, files, print,
-// describe, changes, pending, filelog, shelve, unshelve, sync, help.
+// E2E scenarios for files, print,
+// describe, changes, filelog, shelve, unshelve, sync, help.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
-
-describe("change", () => {
-  it("change -i creates a numbered pending CL from a stdin form", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const form = "Change: new\nDescription:\n\tmy work\n";
-      const out = r.runSd(["change", "-i"], { input: form });
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+\S+\s+created/);
-      assert.match(r.runSd(["opened"]).stdout, /my work/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("change -o prints a CL form for the default CL", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      r.open("edit", ["a.txt"]);
-      const out = r.runSd(["change", "-o"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /^Change:/m);
-      assert.match(out.stdout, /^Description:/m);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("change -i reads a CL form from stdin", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const form = "Change: new\nDescription:\n\tFrom stdin\n";
-      const out = r.runSd(["change", "-i"], { input: form });
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+\S+\s+(created|updated)/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
 
 describe("files", () => {
   it("lists tracked files matching a glob", { skip: skipAll }, () => {

@@ -56,6 +56,7 @@ export interface TestRepoOptions {
 export class TestRepo {
   readonly cwd: string;
   readonly home: string;
+  private clSeq = 0;
 
   constructor(opts: TestRepoOptions = {}) {
     const branch = opts.branch ?? "main";
@@ -209,22 +210,20 @@ export class TestRepo {
   }
 
   /**
-   * Create a fresh numbered pending changelist via the canonical SD form-
-   * on-stdin pathway (`sd change -i`). Returns the assigned CL identifier
-   * (e.g. "a361.1"). Replaces the old `sd change -d "<desc>"` shortcut now
-   * that `-d` means "delete CL" (canonical SD semantics).
+   * Create a fresh named pending changelist via `sd change <name>` and return
+   * its name. The `desc` label is slugified into a valid CL token and a
+   * per-repo sequence suffix guarantees a unique name across calls. Replaces
+   * the old `sd change -i` form pathway now that pending CLs carry no
+   * description until submit; the name is the CL's identity.
    */
   newCl(desc = "test"): string {
-    const form = `Change: new\nDescription:\n\t${desc}\n`;
-    const out = this.runSd(["change", "-i"], { input: form });
+    const slug = desc.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "cl";
+    const name = `${slug}-${++this.clSeq}`;
+    const out = this.runSd(["change", name]);
     if (out.status !== 0) {
-      throw new Error(`sd change -i failed: ${out.stderr || out.stdout}`);
+      throw new Error(`sd change ${name} failed: ${out.stderr || out.stdout}`);
     }
-    const m = out.stdout.match(/Change\s+(\S+)\s+(?:created|updated)/);
-    if (!m) {
-      throw new Error(`could not parse CL from: ${out.stdout}`);
-    }
-    return m[1];
+    return name;
   }
 
   /** Absolute path inside the test repo. */

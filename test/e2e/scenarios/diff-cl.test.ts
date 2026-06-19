@@ -60,7 +60,7 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSd(["diff"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(cl)}: review a only`));
+      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(cl)}`));
       assert.match(out.stdout, /Change default/);
       assert.match(out.stdout, /a\.txt/);
       assert.match(out.stdout, /b\.txt/);

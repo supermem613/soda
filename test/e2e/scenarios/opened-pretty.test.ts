@@ -92,13 +92,13 @@ describe("opened -p / changelist headers", () => {
     }
   });
 
-  it("numbered changelist header includes the description", { skip: skipAll }, () => {
+  it("changelist header shows the CL name and file count", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const cl = r.newCl("bug fix for issue 42");
       r.open("edit", ["a.txt"], { cl });
       const out = r.runSd(["opened", "-p"]);
-      assert.match(out.stdout, new RegExp(`${cl.replace(/\./g, "\\.")} \\(1 file\\) - bug fix for issue 42`));
+      assert.match(out.stdout, new RegExp(`${cl.replace(/\./g, "\\.")} \\(1 file\\)`));
     } finally {
       r.destroy();
     }

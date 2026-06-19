@@ -160,13 +160,10 @@ describe("sd undo / errors", () => {
     try {
       const ed = r.open("edit", ["a.txt"]);
       assert.equal(ed.status, 0, ed.stderr);
-      // Find the pending CL id by calling opened -a (default CL has files now).
-      // Use sd change -i to mint a numbered pending CL and put a file in it.
-      const mk = r.runSd(["change", "-i"], { input: "Change: new\nDescription:\n\tpending work\n" });
+      // Mint a named pending CL and route the opened file into it.
+      const pendingCl = "pending-work";
+      const mk = r.runSd(["change", pendingCl]);
       assert.equal(mk.status, 0, mk.stderr);
-      const m = mk.stdout.match(/Change\s+(\S+)\s+created/);
-      assert.ok(m, `could not parse new CL: ${mk.stdout}`);
-      const pendingCl = m![1];
       const reopen = r.runSd(["reopen", "-c", pendingCl, "a.txt"]);
       assert.equal(reopen.status, 0, reopen.stderr);
       const undo = r.runSd(["undo", pendingCl]);

@@ -33,7 +33,7 @@ Commands:
                                       it first)
   sync [options] [files...]           Reconcile inbound and publish (pull +
                                       push), or sync the workspace to a revision
-  change [options] [cl]               Create, edit, or delete a pending
+  change [options] [cl]               Create or delete a named pending
                                       changelist
   files <pattern...>                  List files in the depot matching
                                       pattern(s)

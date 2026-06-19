@@ -128,7 +128,7 @@ Changelist / workspace surface:
 | `sd sync [<rev>]` | Reconcile inbound and publish (pull + push) in one step. Bare-form unions append-only / disjoint-path divergence, fast-forwards the workspace, and publishes via a fast-forward CAS. Also supports `@<cl>`, `@<date>`, `<path>@<cl>` revspec checkouts. |
 | `sd pull [-r <remote>] [-n] [-f]` | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits for `sd push` to land. |
 | `sd push [-r <remote>] [-n]` | The publish half: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
-| `sd change [-d <cl>] [-o] [-i]` | Create, dump (`-o`), edit-via-form (`-i`), or delete (`-d`) a pending CL. |
+| `sd change [<name>] [-d <cl>]` | Create a named pending CL (`sd change <name>`) or delete one (`-d`). The name is the CL's identity; its description is the commit message, set at submit. |
 | `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |

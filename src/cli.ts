@@ -146,10 +146,8 @@ program
   .action(registerSync(globals));
 program
   .command("change [cl]")
-  .description("Create, edit, or delete a pending changelist")
+  .description("Create or delete a named pending changelist")
   .option("-d <cl>", "delete the specified pending changelist")
-  .option("-o", "output the form to stdout (non-interactive)")
-  .option("-i", "read form from stdin")
   .action(registerChange(globals));
 program
   .command("files <pattern...>")
