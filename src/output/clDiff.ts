@@ -19,6 +19,11 @@ export interface RenderedClDiff {
   action: string;
   change?: string;
   diff: string;
+  oldPath: string;
+  newPath: string;
+  format: "unified";
+  additions: number;
+  deletions: number;
   display: string;
 }
 
@@ -28,14 +33,21 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
     const emptyPath = path.join(tmpDir, "empty");
     fs.writeFileSync(emptyPath, "");
     return targets.map((target, index) => {
-      const diff = renderDiffBody(target, index, emptyPath, tmpDir, repoRoot);
+      const rawDiff = renderDiffBody(target, index, emptyPath, tmpDir, repoRoot);
+      const diff = hunkOnly(rawDiff);
+      const counts = countLineChanges(diff);
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
       return {
         depotPath: target.depotPath,
         action: target.action,
         change: target.change,
         diff,
-        display: (target.header ?? "") + fileHeader + diff,
+        oldPath: target.depotPath,
+        newPath: target.depotPath,
+        format: "unified",
+        additions: counts.additions,
+        deletions: counts.deletions,
+        display: (target.header ?? "") + fileHeader + rawDiff,
       };
     });
   } finally {
@@ -88,4 +100,22 @@ function materializeBlob(blob: Buffer | undefined, index: number, label: string,
 
 function diffNoIndex(left: string, right: string, repoRoot: string): string {
   return git(["diff", "--no-index", "--no-color", "--", left, right], { cwd: repoRoot }).stdout;
+}
+
+function hunkOnly(diff: string): string {
+  const firstHunk = diff.search(/^@@ /m);
+  return firstHunk === -1 ? diff : diff.slice(firstHunk);
+}
+
+function countLineChanges(diff: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions += 1;
+    }
+  }
+  return { additions, deletions };
 }

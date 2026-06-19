@@ -114,6 +114,32 @@ describe("sd diff changelist scope", () => {
     }
   });
 
+  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
+    try {
+      r.writeFile("a.txt", "a2\n");
+      const edit = r.runSd(["edit", "a.txt"]);
+      assert.equal(edit.status, 0, edit.stderr);
+
+      const out = r.runSdRaw(["diff"]);
+      assert.equal(out.status, 0, out.stderr);
+      const payload = JSON.parse(out.stdout) as { data: Array<{ path: string; action: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff: string }> };
+      assert.equal(payload.data[0].path, "a.txt");
+      assert.equal(payload.data[0].oldPath, "a.txt");
+      assert.equal(payload.data[0].newPath, "a.txt");
+      assert.equal(payload.data[0].format, "unified");
+      assert.equal(payload.data[0].cl, "default");
+      assert.equal(payload.data[0].additions, 1);
+      assert.equal(payload.data[0].deletions, 1);
+      assert.match(payload.data[0].diff, /^@@ /);
+      assert.match(payload.data[0].diff, /\+a2/);
+      assert.doesNotMatch(payload.data[0].diff, /soda-diff-/);
+      assert.doesNotMatch(payload.data[0].diff, /diff --git/);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("sd diff -c <unknown> fails loudly", { skip: skipAll }, () => {
     const r = new TestRepo();
     try {

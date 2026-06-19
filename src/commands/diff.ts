@@ -84,23 +84,27 @@ export function registerDiff(globals: SdGlobalOpts) {
         }
       }
 
-      for (const rendered of renderClDiffTargets(
-        targets.map((t): ClDiffTarget => ({
-          depotPath: t.depot,
-          workspacePath: t.abs,
-          action: t.action,
-          change: t.change,
-          header: t.header,
-          baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
-          targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
-        })),
-        ctx.repoRoot,
-      )) {
+      const diffTargets = targets.map((t): ClDiffTarget => ({
+        depotPath: t.depot,
+        workspacePath: t.abs,
+        action: t.action,
+        change: t.change,
+        header: t.header,
+        baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
+        targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
+      }));
+
+      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
         rs.addRecord(
           [
             { tag: "path", value: depotToRepoRel(rendered.depotPath) },
             { tag: "action", value: rendered.action },
             ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+            { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+            { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+            { tag: "format", value: rendered.format },
+            { tag: "additions", value: rendered.additions },
+            { tag: "deletions", value: rendered.deletions },
             { tag: "diff", value: rendered.diff },
           ],
           rendered.display,

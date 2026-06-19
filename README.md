@@ -159,6 +159,10 @@ clean-room spec.
 Run `sd schema` for a machine-readable catalog of every command, flag, and
 output shape.
 
+Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
+workflow to its `sd` form, marks how complete the coverage is, and lists the few
+commands you still run with raw `git`.
+
 ## Agentic workflow: a changelist per step
 
 `soda` is built to remove git friction when a coding agent makes a long
@@ -272,7 +276,9 @@ test/
 ## Roadmap
 
 See [`ROADMAP.md`](./ROADMAP.md) for the full feature matrix (what is
-implemented today, what is not yet, and why).
+implemented today, what is not yet, and why). For the inverse view — each git
+workflow mapped to its `sd` form with a coverage status — see
+[`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md).
 
 ## License
 
