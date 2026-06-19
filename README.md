@@ -1,15 +1,17 @@
 # soda
 
-> An agentic-first git wrapper. Drive your whole day-to-day git loop through
-> one binary, `sd`, with the three best ideas from Microsoft's classic Source
-> Depot grafted on: **changelists**, a **divergence-unioning `sd pull`/`sd
-> push`/`sd sync`**, and **DPK packs**.
+> Agent-first version control for ordinary git repos. Drive the day-to-day loop
+> through one binary, `sd`, with Source Depot-style **changelists**,
+> **agent-ready JSON output**, a **divergence-unioning `sd pull`/`sd push`/`sd
+> sync`**, and portable **DPK packs**.
 
-`soda` ships a binary called **`sd`** that wraps git. You use `sd` for the
-normal loop — status, branch, switch, diff, sync, submit — and only drop to
-raw `git` in the rare case soda does not yet cover. Output is **JSON-first and
-schema-driven**, so coding agents (Copilot CLI, Claude Code, …) can drive it
-without scraping human text. Pass `--text` for the human-readable form.
+`soda` ships a binary called **`sd`** that wraps git while keeping the target
+workspace a normal git repo. Use `sd` for the normal loop — status, branch,
+switch, diff, sync, submit — and drop to raw `git` only for the few workflows
+outside soda's daily authoring surface. Output is **JSON-first and
+schema-driven**, including visualizer-ready `sd diff` records with repo-relative
+paths, change counts, format metadata, and hunk text. Pass `--text` for the
+human-readable form.
 
 What soda adds on top of git:
 
@@ -105,7 +107,6 @@ Opened-files surface:
 | Command | What it does |
 | --- | --- |
 | `sd info` | Reports the git-native workspace context: user, workspace, repo root, soda home, HEAD. |
-| `sd where <path>` | Maps a path to its repo-relative and absolute forms. |
 | `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
 | `sd add <path>` | Opens a new file for add. |
 | `sd delete <path>` | Opens a file for delete. |
@@ -131,9 +132,7 @@ Changelist / workspace surface:
 | `sd pull [-r <remote>] [-n] [-f]` | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits for `sd push` to land. |
 | `sd push [-r <remote>] [-n]` | The publish half: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [-d <cl>] [-o] [-i]` | Create, dump (`-o`), edit-via-form (`-i`), or delete (`-d`) a pending CL. |
-| `sd fstat [-Ro] <path>` | File metadata in SD's `fstat` shape (text/ztag/json). |
 | `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
-| `sd have [<path>]` | Reports the synced revision for files. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | Lists submitted CLs (identified by full commit sha) or pending CLs. Aliased as `sd log`. |

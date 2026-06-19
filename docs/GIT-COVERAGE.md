@@ -139,7 +139,7 @@ rough edge under review.
 | `git show <commit>` | `sd describe <cl>` | ✅ Full description and file list of a changelist. |
 | `git show <rev>:<path>` | `sd print <path>` | 🟡 Prints HEAD content only; the `@<rev>` form is not wired. Use `git show <rev>:<path>` for older revisions. |
 | `git log -- <path>` | `sd filelog <path>` | ✅ Per-file revision history. |
-| `git ls-files` / `ls-tree` | `sd files <pattern>` / `sd have` | ✅ `files` globs HEAD; `have` lists synced revisions. |
+| `git ls-files` / `ls-tree` | `sd files <pattern>` | ✅ Globs HEAD by pattern (`...`, `*`, `?`). |
 | `git blame` | `git blame` | 🔁 raw git. |
 | `git grep` | `git grep` | 🔁 raw git. |
 | `git bisect` | `git bisect` | 🔁 raw git. |

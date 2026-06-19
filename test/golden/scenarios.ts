@@ -83,22 +83,6 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "where-basic",
-    description: "sd where maps local path to repo-relative + absolute paths",
-    run: () => {
-      const repo = new TestRepo({ seed: [["src/foo.ts", "x\n", "first"]] });
-      return { repo, result: repo.runSd(["where", "src/foo.ts"]) };
-    },
-  },
-  {
-    name: "have-basic",
-    description: "sd have on a repo with one tracked file",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-      return { repo, result: repo.runSd(["have"]) };
-    },
-  },
-  {
     name: "print-head",
     description: "sd print outputs file contents at HEAD",
     run: () => {

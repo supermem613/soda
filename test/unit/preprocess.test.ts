@@ -22,9 +22,9 @@ describe("preprocessArgv", () => {
   });
 
   it("strips -Mj and sets json format", () => {
-    const { globals, remaining } = preprocessArgv(["-Mj", "fstat", "x"]);
+    const { globals, remaining } = preprocessArgv(["-Mj", "files", "x"]);
     assert.equal(globals.outputFormat, "json");
-    assert.deepEqual(remaining, ["fstat", "x"]);
+    assert.deepEqual(remaining, ["files", "x"]);
   });
 
   it("strips --json and sets json format", () => {
@@ -45,8 +45,8 @@ describe("preprocessArgv", () => {
   });
 
   it("translates SD-style multi-char short flags to long flags", () => {
-    const { remaining } = preprocessArgv(["fstat", "-Ro", "x"]);
-    assert.deepEqual(remaining, ["fstat", "--Ro", "x"]);
+    const { remaining } = preprocessArgv(["opened", "-Xy", "x"]);
+    assert.deepEqual(remaining, ["opened", "--Xy", "x"]);
   });
 
   it("leaves single-char short flags alone", () => {

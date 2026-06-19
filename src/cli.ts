@@ -9,7 +9,6 @@ import { schemaCommand } from "./commands/schema.js";
 import { updateCommand } from "./commands/update.js";
 import { preprocessArgv } from "./grammar/preprocess.js";
 import { registerInfo } from "./commands/info.js";
-import { registerWhere } from "./commands/where.js";
 import { registerEdit } from "./commands/edit.js";
 import { registerAdd } from "./commands/add.js";
 import { registerDelete } from "./commands/delete.js";
@@ -20,9 +19,7 @@ import { registerSubmit } from "./commands/submit.js";
 import { registerPull } from "./commands/pull.js";
 import { registerPush } from "./commands/push.js";
 import { registerChange } from "./commands/change.js";
-import { registerFstat } from "./commands/fstat.js";
 import { registerFiles } from "./commands/files.js";
-import { registerHave } from "./commands/have.js";
 import { registerPrint } from "./commands/print.js";
 import { registerDescribe } from "./commands/describe.js";
 import { registerChanges } from "./commands/changes.js";
@@ -81,7 +78,6 @@ program
 
 // Opened-files surface.
 program.command("info").description("Display client/server/user info").action(registerInfo(globals));
-program.command("where [files...]").description("Show depot/client/local path mappings").action(registerWhere(globals));
 program
   .command("edit <files...>")
   .description("Open file(s) for edit in a pending changelist")
@@ -174,18 +170,9 @@ program
   .option("-i", "read form from stdin")
   .action(registerChange(globals));
 program
-  .command("fstat <files...>")
-  .description("Tagged file metadata")
-  .option("--Ro", "limit to opened files")
-  .action(registerFstat(globals));
-program
   .command("files <pattern...>")
   .description("List files in the depot matching pattern(s)")
   .action(registerFiles(globals));
-program
-  .command("have [pattern...]")
-  .description("List files synced to workspace (have-revisions)")
-  .action(registerHave(globals));
 program
   .command("print <files...>")
   .description("Print contents of file(s) at a given revision (#have by default)")

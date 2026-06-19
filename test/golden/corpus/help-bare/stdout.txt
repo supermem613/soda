@@ -13,7 +13,6 @@ Commands:
   update [options]                    Self-update: git pull, npm install, and
                                       rebuild sd
   info                                Display client/server/user info
-  where [files...]                    Show depot/client/local path mappings
   edit [options] <files...>           Open file(s) for edit in a pending
                                       changelist
   add [options] <files...>            Open file(s) for add
@@ -40,11 +39,8 @@ Commands:
                                       push), or sync the workspace to a revision
   change [options] [cl]               Create, edit, or delete a pending
                                       changelist
-  fstat [options] <files...>          Tagged file metadata
   files <pattern...>                  List files in the depot matching
                                       pattern(s)
-  have [pattern...]                   List files synced to workspace
-                                      (have-revisions)
   print [options] <files...>          Print contents of file(s) at a given
                                       revision (#have by default)
   describe [options] <cls...>         Describe one or more changelists

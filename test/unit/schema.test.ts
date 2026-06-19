@@ -8,7 +8,6 @@ const REQUIRED_PATHS: string[] = [
   "update",
   // Opened-files surface.
   "info",
-  "where",
   "edit",
   "add",
   "delete",
@@ -25,9 +24,7 @@ const REQUIRED_PATHS: string[] = [
   // Workspace / metadata surface.
   "sync",
   "change",
-  "fstat",
   "files",
-  "have",
   "print",
   "describe",
   "changes",

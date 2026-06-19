@@ -1,4 +1,4 @@
-// E2E scenarios for change, fstat, files, have, print,
+// E2E scenarios for change, files, print,
 // describe, changes, pending, filelog, shelve, unshelve, sync, help.
 
 import { describe, it } from "node:test";
@@ -47,45 +47,6 @@ describe("change", () => {
   });
 });
 
-describe("fstat", () => {
-  it("returns metadata for an opened file", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      r.runSd(["edit", "a.txt"]);
-      const out = r.runSd(["fstat", "a.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /^a\.txt\s/m);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("--Ro restricts to opened files only", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"], ["b.txt", "b\n", "second"]] });
-    try {
-      r.runSd(["edit", "a.txt"]);
-      const out = r.runSd(["fstat", "--Ro", "a.txt", "b.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt/);
-      assert.doesNotMatch(out.stdout, /^.*b\.txt.*$/m);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("emits ztag tagged output under -ztag", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      r.runSd(["edit", "a.txt"]);
-      const out = r.runSd(["-ztag", "fstat", "a.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /^\.\.\.\s+\w+/m);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("files", () => {
   it("lists depot files matching a glob", { skip: skipAll }, () => {
     const r = new TestRepo({
@@ -101,19 +62,6 @@ describe("files", () => {
       assert.match(out.stdout, /foo\.ts/);
       assert.match(out.stdout, /bar\.ts/);
       assert.doesNotMatch(out.stdout, /README\.md/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("have", () => {
-  it("reports a synced revision for tracked files", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
-    try {
-      const out = r.runSd(["have"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\/\/depot\/a\.txt/);
     } finally {
       r.destroy();
     }

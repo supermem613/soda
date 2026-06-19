@@ -1,1 +1,0 @@
-//depot/a.txt#<SHA> - <CWD>/a.txt

@@ -1,4 +1,4 @@
-// E2E scenarios for info, where, edit, add, delete, opened,
+// E2E scenarios for info, edit, add, delete, opened,
 // revert, diff, submit. Each test owns a fresh TestRepo and asserts both
 // stdout/stderr shape and observable side effects (git state, sidecar).
 
@@ -49,19 +49,6 @@ describe("info", () => {
       assert.equal(parsed.ok, true);
       assert.equal(parsed.command, "info");
       assert.ok(Array.isArray(parsed.data));
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("where", () => {
-  it("maps a local path to repo-relative and absolute paths", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["src/foo.ts", "x\n", "first"]] });
-    try {
-      const out = r.runSd(["where", "src/foo.ts"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /^src\/foo\.ts\s/m);
     } finally {
       r.destroy();
     }

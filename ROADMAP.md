@@ -23,7 +23,6 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd info` | ✅ | Git-native context: user, workspace, repo root, soda home, HEAD. |
-| `sd where <path>` | ✅ | Maps a path to its repo-relative and absolute forms. |
 | `sd edit [-c <cl>] <path>` | ✅ | No chmod games. `-c` targets a pending CL. |
 | `sd add [-c <cl>] <path>` | ✅ | |
 | `sd delete [-c <cl>] <path>` | ✅ | Deferred unlink; submit removes the file. |
@@ -49,9 +48,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | `sd pull [-r <remote>] [-n] [-f]` | ✅ | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits ahead of the upstream for `sd push` to land. |
 | `sd push [-r <remote>] [-n]` | ✅ | The publish half of sync: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [-d <cl>] [-o] [-i]` | 🟡 | Form-on-stdin (`-i`), dump (`-o`), delete (`-d`). Interactive `$EDITOR` launcher not yet wired. |
-| `sd fstat [-Ro] <path>` | ✅ | Text, ztag, and json output. |
 | `sd files <pattern>` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r HEAD`. |
-| `sd have [<path>]` | ✅ | |
 | `sd print [-q] <path>` | 🟡 | Always prints HEAD content. `[<rev>]` revspecs not yet wired. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
 | `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | ✅ | Submitted CLs are identified by their full git commit sha, read straight from `git log`. Aliased as `sd log`. |
