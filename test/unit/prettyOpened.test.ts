@@ -53,12 +53,21 @@ describe("formatOpenedPretty / empty input", () => {
     assert.equal(out, "");
   });
 
-  it("returns empty string when changelists exist but contain no files", () => {
+  it("returns empty string when only an empty default CL remains", () => {
     const out = formatOpenedPretty(
-      [cl("default", "", []), cl("1234.1", "wip", [])],
+      [cl("default", "", [])],
       { color: false, repoRoot: REPO },
     );
     assert.equal(out, "");
+  });
+
+  it("renders a non-default CL header even with zero files", () => {
+    const out = formatOpenedPretty(
+      [cl("1234.1", "wip", [])],
+      { color: false, repoRoot: REPO },
+    );
+    assert.match(out, /1234\.1 \(0 files\)/);
+    assert.match(out, /wip/);
   });
 });
 
@@ -170,7 +179,7 @@ describe("formatOpenedPretty / changelist ordering", () => {
     assert.ok(idxE < idxZ, "e123.1 must precede z999.1 (lexical among numbered)");
   });
 
-  it("skips changelists with zero files even when others have files", () => {
+  it("renders empty non-default CLs alongside CLs that have files", () => {
     const out = formatOpenedPretty(
       [
         cl("0001.1", "wip", []),
@@ -178,8 +187,20 @@ describe("formatOpenedPretty / changelist ordering", () => {
       ],
       { color: false, repoRoot: REPO },
     );
-    assert.doesNotMatch(out, /0001\.1/);
+    assert.match(out, /0001\.1 \(0 files\)/);
     assert.match(out, /default \(1 file\)/);
+  });
+
+  it("drops an empty default CL when a non-default CL has files", () => {
+    const out = formatOpenedPretty(
+      [
+        cl("default", "", []),
+        cl("0001.1", "wip", [file("a.txt")]),
+      ],
+      { color: false, repoRoot: REPO },
+    );
+    assert.doesNotMatch(out, /default/);
+    assert.match(out, /0001\.1 \(1 file\)/);
   });
 });
 

@@ -27,7 +27,6 @@ const REQUIRED_PATHS: string[] = [
   "print",
   "describe",
   "changes",
-  "pending",
   "filelog",
   "shelve",
   "unshelve",
@@ -71,5 +70,17 @@ describe("schema", () => {
     }
     const json = schema.globalFlags.find((f) => f.name === "--json");
     assert.match(json!.summary, /default/i, "--json summary must state it is the default");
+  });
+
+  it("advertises the opened per-CL discriminated-union contract", () => {
+    const schema = buildSchema("0.1.0") as {
+      commands: Array<{ path: string[]; output?: { schema?: string } }>;
+    };
+    const opened = schema.commands.find((c) => c.path.join(" ") === "opened");
+    assert.ok(opened, "opened command missing from schema");
+    // opened emits a kind-discriminated stream (changelist + file records),
+    // so its schema must NOT claim the flat OpenedFile[] shape that
+    // edit/add/delete/reopen produce.
+    assert.equal(opened!.output?.schema, "OpenedRecord[]");
   });
 });

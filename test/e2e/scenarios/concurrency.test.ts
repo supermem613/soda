@@ -79,7 +79,7 @@ describe("concurrency / parallel submit same CL", () => {
         `losing submit crashed internally: ${failing.stderr}`);
       // After the race, the CL still exists in pending but with 0 files
       // (submit clears the file list but doesn't auto-delete the CL).
-      const pending = r.runSd(["pending"]).stdout;
+      const pending = r.runSd(["opened"]).stdout;
       const clLine = pending.split("\n").find((l) => l.includes(cl));
       assert.ok(clLine !== undefined, `CL ${cl} missing from pending: ${pending}`);
       assert.match(clLine!, /0 file\(s\)/,

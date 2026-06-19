@@ -109,7 +109,7 @@ Opened-files surface:
 | `sd edit <path>` | Opens a file for edit (records intent; no chmod games). |
 | `sd add <path>` | Opens a new file for add. |
 | `sd delete <path>` | Opens a file for delete. |
-| `sd opened` | Lists files open in the current workspace. |
+| `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). Absorbs the old `sd pending`. |
 | `sd reopen -c <cl> <files...>` | Move opened files between pending CLs. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
@@ -134,8 +134,7 @@ Changelist / workspace surface:
 | `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
 | `sd print [<rev>] <path>` | Prints file contents at a revision. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | Lists submitted CLs (identified by full commit sha) or pending CLs. Aliased as `sd log`. |
-| `sd pending` | Lists pending CLs in this workspace. |
+| `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |

@@ -141,8 +141,7 @@ append-only branch converged.
 ## Inspect state
 
 ```bash
-sd opened        # files open in this workspace
-sd pending       # pending changelists
+sd opened        # files open in this workspace, grouped by pending CL
 sd changes       # submitted changelists (aliased as sd log)
 sd describe <cl> # full description and file list of a changelist
 ```

@@ -16,7 +16,8 @@ Commands:
                                       changelist
   add [options] <files...>            Open file(s) for add
   delete [options] <files...>         Open file(s) for delete
-  opened [options]                    List opened files
+  opened [options]                    List opened files grouped by pending
+                                      changelist (absorbs sd pending)
   revert [options] [files...]         Discard pending changes for file(s)
   reopen [options] <files...>         Move opened files between pending
                                       changelists
@@ -44,9 +45,8 @@ Commands:
                                       revision (#have by default)
   describe [options] <cls...>         Describe one or more changelists
                                       (submitted = commit)
-  changes|log [options] [pattern...]  List submitted or pending changelists
-                                      matching pattern(s)
-  pending                             List pending changelists in this workspace
+  changes|log [options] [pattern...]  List submitted changelists matching
+                                      pattern(s)
   filelog [options] <files...>        Show revision history for file(s)
   shelve [options]                    Shelve files in a pending changelist
                                       (P4-style)

@@ -97,11 +97,11 @@ describe("sidecar / pending corruption", () => {
       const sub2 = r.runSd(["submit", "-d", "second submit"]);
       assert.equal(sub2.status, 0, sub2.stderr);
       // Both must produce distinct numbered CLs. Default CL must not
-      // have stale files from prior submits.
-      const pending = r.runSd(["pending"]).stdout;
-      const defaultLine = pending.split("\n").find((l) => l.includes("Change default"))!;
-      assert.match(defaultLine, /0 file\(s\)/,
-        `default CL not cleared after submit: ${defaultLine}`);
+      // have stale files from prior submits: with both submitted, nothing
+      // remains opened, so `sd opened` reports an empty workspace.
+      const out = r.runSd(["opened"]);
+      assert.match(out.stderr + out.stdout, /not opened/i,
+        `default CL not cleared after submit: ${out.stdout}${out.stderr}`);
     } finally {
       r.destroy();
     }

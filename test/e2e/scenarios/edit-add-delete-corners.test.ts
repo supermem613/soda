@@ -27,10 +27,10 @@ describe("edit / -c flag", () => {
     try {
       const ed = r.runSd(["edit", "-c", "9999.42", "a.txt"]);
       // Either refuse OR auto-create. We pin: if it succeeds, the CL must
-      // be observable in `sd pending`. If it fails, error must be specific.
+      // be observable in `sd opened`. If it fails, error must be specific.
       if (ed.status === 0) {
-        const pending = r.runSd(["pending"]).stdout;
-        assert.match(pending, /9999\.42/, "auto-created CL must be visible in pending");
+        const opened = r.runSd(["opened"]).stdout;
+        assert.match(opened, /9999\.42/, "auto-created CL must be visible in opened");
       } else {
         assert.match(ed.stderr + ed.stdout, /9999\.42|change|no such|unknown/i);
       }

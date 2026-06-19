@@ -50,16 +50,22 @@ export interface PrettyOptions {
 
 /**
  * Build the full pretty text block for the given changelists. Returns the
- * empty string when nothing has any opened files; the caller is responsible
- * for printing the empty-state notice in that case (so it can route to
- * stderr consistently with the non-pretty path).
+ * empty string when nothing is left to show; the caller is responsible for
+ * printing the empty-state notice in that case (so it can route to stderr
+ * consistently with the non-pretty path).
+ *
+ * Visibility matches the non-pretty `sd opened`: a non-default changelist is
+ * always rendered, even with zero files, so explicitly created or
+ * submit-cleared CLs stay visible (this is what lets `opened` absorb the old
+ * `sd pending`). Only an empty default CL is dropped, since an empty default
+ * is the "nothing opened" state.
  */
 export function formatOpenedPretty(
   changelists: PrettyChangelist[],
   opts: PrettyOptions,
 ): string {
-  const nonEmpty = changelists.filter((c) => c.files.length > 0);
-  if (nonEmpty.length === 0) {
+  const visible = changelists.filter((c) => c.files.length > 0 || c.cl !== DEFAULT_CL);
+  if (visible.length === 0) {
     return "";
   }
 
@@ -67,7 +73,7 @@ export function formatOpenedPretty(
   // sort lexically among themselves. The CL slug character set includes
   // hex digits, so a slug like "e123.1" would otherwise sort AFTER the
   // string "default", which surprises tools and users alike.
-  const ordered = [...nonEmpty].sort((a, b) => {
+  const ordered = [...visible].sort((a, b) => {
     if (a.cl === DEFAULT_CL && b.cl !== DEFAULT_CL) {
       return 1;
     }

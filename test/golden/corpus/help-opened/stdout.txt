@@ -1,6 +1,6 @@
 Usage: sd opened [options]
 
-List opened files
+List opened files grouped by pending changelist (absorbs sd pending)
 
 Options:
   -c <cl>       filter by changelist

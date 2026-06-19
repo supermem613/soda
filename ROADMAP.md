@@ -25,7 +25,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | `sd edit [-c <cl>] <path>` | ✅ | No chmod games. `-c` targets a pending CL. |
 | `sd add [-c <cl>] <path>` | ✅ | |
 | `sd delete [-c <cl>] <path>` | ✅ | Deferred unlink; submit removes the file. |
-| `sd opened [-a] [-c <cl>] [-p]` | ✅ | `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
+| `sd opened [-a] [-c <cl>] [-p]` | ✅ | Groups opened files by pending CL (each CL header then its files); absorbs the old `sd pending`. `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs. |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`. |
 | `sd diff [-c <cl>] [<path>]` | ✅ | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. JSON records include repo-relative paths, unified hunk text, format, additions, and deletions for agent and visualizer use. |
@@ -50,8 +50,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | `sd files <pattern>` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r HEAD`. |
 | `sd print [-q] <path>` | 🟡 | Always prints HEAD content. `[<rev>]` revspecs not yet wired. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
-| `sd changes [-m <n>] [-u <user>] [-s pending\|submitted]` | ✅ | Submitted CLs are identified by their full git commit sha, read straight from `git log`. Aliased as `sd log`. |
-| `sd pending` | ✅ | Lists pending CLs in this workspace. |
+| `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs are identified by their full git commit sha, read straight from `git log`. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog [-m <n>] <path>` | ✅ | |
 | `sd shelve [-c <cl>] [-d]` | ✅ | Plain file copies under `~/.sd/repos/<id>/shelves/`. |
 | `sd unshelve -s <cl> [-c <cl>]` | ✅ | |

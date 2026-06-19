@@ -85,15 +85,6 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "pending-one-edit",
-    description: "sd pending after sd edit",
-    run: () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      repo.runSd(["edit", "a.txt"]);
-      return { repo, result: repo.runSd(["pending"]) };
-    },
-  },
-  {
     name: "help-bare",
     description: "sd help with no command",
     run: () => {

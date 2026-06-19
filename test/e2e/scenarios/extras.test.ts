@@ -15,7 +15,7 @@ describe("change", () => {
       const out = r.runSd(["change", "-i"], { input: form });
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /Change\s+\S+\s+created/);
-      assert.match(r.runSd(["pending"]).stdout, /my work/);
+      assert.match(r.runSd(["opened"]).stdout, /my work/);
     } finally {
       r.destroy();
     }
@@ -117,12 +117,12 @@ describe("changes", () => {
   });
 });
 
-describe("pending", () => {
+describe("opened / pending CL view", () => {
   it("lists current pending CLs", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["edit", "a.txt"]);
-      const out = r.runSd(["pending"]);
+      const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout, /Change\s+default/);
     } finally {

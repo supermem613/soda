@@ -32,13 +32,18 @@ describe("default output format / JSON is the default", () => {
     }
   });
 
-  it("opened emits a JSON envelope by default", { skip: skipAll }, () => {
+  it("opened emits a kind-discriminated changelist+file JSON stream by default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.writeFile("a.txt", "a2\n");
+      r.runSd(["edit", "a.txt"]);
       const js = JSON.parse(r.runSdRaw(["opened"]).stdout) as JsonEnvelope;
       assert.equal(js.ok, true);
       assert.equal(js.command, "opened");
+      // opened groups files under their CL: a changelist header record then
+      // its file records, discriminated by `kind`.
+      const kinds = js.data.map((d) => d.kind);
+      assert.ok(kinds.includes("changelist"), `expected a changelist record: ${JSON.stringify(js.data)}`);
+      assert.ok(kinds.includes("file"), `expected a file record: ${JSON.stringify(js.data)}`);
     } finally {
       r.destroy();
     }

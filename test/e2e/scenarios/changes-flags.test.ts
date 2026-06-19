@@ -1,4 +1,4 @@
-// E2E scenarios for sd changes flag matrix: -m, -u, -s.
+// E2E scenarios for sd changes flag matrix: -m, -u.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -47,41 +47,6 @@ describe("changes / -m and -u", () => {
       assert.equal(onlyAlice.status, 0, onlyAlice.stderr);
       assert.match(onlyAlice.stdout, /alice change/);
       assert.doesNotMatch(onlyAlice.stdout, /bob change/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("changes / -s pending", () => {
-  it("lists pending CLs from the sidecar when -s pending is set", { skip: skipAll }, () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "a\n", "c1"],
-        ["b.txt", "b\n", "c2"],
-      ],
-    });
-    try {
-      const sideCl = r.newCl("my side work");
-      r.runSd(["edit", "-c", sideCl, "a.txt"]);
-
-      const out = r.runSd(["changes", "-s", "pending"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\*pending\*/, `expected pending marker: ${out.stdout}`);
-      assert.match(out.stdout, /my side work/);
-      assert.match(out.stdout, new RegExp(sideCl.replace(/\./g, "\\.")));
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("submitted is the default for -s", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = r.runSd(["changes"]);
-      assert.equal(out.status, 0, out.stderr);
-      // No pending marker, since we never opened anything.
-      assert.doesNotMatch(out.stdout, /\*pending\*/);
     } finally {
       r.destroy();
     }

@@ -22,7 +22,6 @@ import { registerFiles } from "./commands/files.js";
 import { registerPrint } from "./commands/print.js";
 import { registerDescribe } from "./commands/describe.js";
 import { registerChanges } from "./commands/changes.js";
-import { registerPending } from "./commands/pending.js";
 import { registerFilelog } from "./commands/filelog.js";
 import { registerShelve } from "./commands/shelve.js";
 import { registerUnshelve } from "./commands/unshelve.js";
@@ -93,7 +92,7 @@ program
   .action(registerDelete(globals));
 program
   .command("opened")
-  .description("List opened files")
+  .description("List opened files grouped by pending changelist (absorbs sd pending)")
   .option("-c <cl>", "filter by changelist")
   .option("-a", "list all changelists")
   .option("-p, --pretty", "grouped-by-CL pretty output with action colors (sdop-style)")
@@ -184,15 +183,10 @@ program
 program
   .command("changes [pattern...]")
   .alias("log")
-  .description("List submitted or pending changelists matching pattern(s)")
+  .description("List submitted changelists matching pattern(s)")
   .option("-m <count>", "max number of changes to list")
   .option("-u <user>", "filter by author (substring match against name or email)")
-  .option("-s <status>", "'submitted' (default) walks git log; 'pending' scans sidecar")
   .action(registerChanges(globals));
-program
-  .command("pending")
-  .description("List pending changelists in this workspace")
-  .action(registerPending(globals));
 program
   .command("filelog <files...>")
   .description("Show revision history for file(s)")
