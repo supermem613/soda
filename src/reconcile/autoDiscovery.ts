@@ -297,6 +297,12 @@ function isRegularFile(abs: string): boolean {
 
 function safeDetectType(abs: string): string {
   try {
+    // Never dereference a symlink to sniff its target's bytes. soda treats a
+    // symlink as its own type and refuses to round-trip it (use git directly);
+    // classifying it here keeps it from being reported and packed as text.
+    if (fs.lstatSync(abs).isSymbolicLink()) {
+      return "symlink";
+    }
     return detectFileType(abs);
   } catch {
     return "text";

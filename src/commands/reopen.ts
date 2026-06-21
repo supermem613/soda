@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { assertNotSymlink, depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
@@ -54,6 +54,10 @@ export function registerReopen(globals: SdGlobalOpts) {
         const seen = new Set<string>();
         for (const arg of expanded) {
           const abs = resolveFileArg(arg, ctx);
+          // soda does not manage symlinks (round-trip is unsupported; use git
+          // directly). Refuse to move one into a changelist with a clear error
+          // rather than dereferencing it later.
+          assertNotSymlink(abs, depotToRepoRel(toDepotPath(abs, ctx)));
           const key = normalizePath(abs);
           if (seen.has(key)) {
             continue;
