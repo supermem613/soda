@@ -130,8 +130,10 @@ sd log                     # smartlog: my streams + unpushed stack, branches hid
 sd stream                  # list my lines of work
 ```
 
-**Status.** North star. soda already has the hardest piece — the changelist is a
-first-class nameless unit. Streams + smartlog are the remaining build. **A
+**Status.** Partial. `sd stream` (list / create / switch), `refs/sd/streams/*`
+anchoring, stream-aware `sd submit`, and the opened-files switch guard are
+shipped; the `sd log` smartlog and `sd status` stream-awareness are the
+remaining build. The detailed model is in [`STREAMS.md`](./STREAMS.md). **A
 normal day must require zero branch nouns.**
 
 ---

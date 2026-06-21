@@ -47,7 +47,7 @@ Measured against the four north-star scenarios:
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
 | 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard | Snapshot→rebase→rematerialize of pending CLs; **first-class conflicted chunks** so pull never hard-aborts | **partial** |
-| 3 | **Branchless daily loop** | Changelists are nameless first-class units (the hard part); `sd branch` / `sd switch` exist (the thing to hide) | **Streams** (hidden lines of work), **smartlog `sd log`**, branch-hiding daily loop | **north star** |
+| 3 | **Branchless daily loop** | `sd stream` (list/create/switch), `refs/sd/streams/*` anchoring, stream-aware `sd submit`, opened-files switch guard ([`STREAMS.md`](./docs/STREAMS.md)) | smartlog `sd log`, `sd status` stream-awareness, `sd stream -d` | **partial** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
 **The honest read.** soda's foundation is real and tested: scenario 1 works
@@ -66,18 +66,24 @@ value and dependencies.
 
 ### Phase A — Streams + smartlog (Scenario 3) · highest daily relief
 
-- **`sd stream`** — hidden, auto-named lines of work, sidecar-tracked; a
-  `default` stream is auto-created so a normal day names no branch. List / create
-  / switch lines without touching git branches.
-- **`sd log` = smartlog** — your streams, your unpushed stack, and where you are;
-  the thousands of upstream commits and all branch ceremony elided (the Sapling
-  model).
+Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
+
+- **`sd stream`** ✅ — hidden lines of work. List / create / switch without
+  touching git branches. A named stream is `refs/sd/streams/<name>` with a
+  detached HEAD; the `default` stream is the real git branch. **Shipped**, plus
+  stream-aware `sd submit` (advances the stream ref, base branch untouched) and
+  an opened-files guard on worktree-moving switches.
+- **`sd log` = smartlog** ❌ — your streams, your unpushed stack, and where you
+  are; the thousands of upstream commits and all branch ceremony elided (the
+  Sapling model). Repurpose `sd log` from its current `sd changes` alias; keep
+  `sd changes` as the linear list. Not yet built.
+- `sd status` stream-awareness and `sd stream -d <name>` (delete) ❌ — remaining.
 - Branch nouns leave the daily loop; `sd branch` / `sd switch` remain as the
   explicit opt-in for real branches.
-- **Foundational change, called out honestly:** stream tips need internal refs
-  (`refs/sd/streams/*`) to survive git GC. This **revisits the "no new git refs"
-  rule** — a deliberate relaxation, scoped to soda-owned refs that never appear
-  as branches.
+- **Foundational change, done:** stream tips are soda-owned refs
+  (`refs/sd/streams/*`) under `.git`, a deliberate, scoped relaxation of the
+  "no new git refs" rule — they never appear as branches, which is the
+  branch-hiding mechanism itself.
 - Cheapest visible win; unblocks Phase C.
 
 ### Phase B — Reconcile as rebase, conflicts first-class (Scenario 2)
@@ -134,6 +140,7 @@ value and dependencies.
 | `sd status` | ✅ | Branch, upstream ahead/behind, opened files by CL. (Smartlog reframe is Phase A.) |
 | `sd branch [<name>] [-d <name>]` | ✅ | List / create / delete branches. (To be hidden behind streams in normal use.) |
 | `sd switch <name> [-c]` | ✅ | Switch branches; `-c` creates first. |
+| `sd stream [<name>]` | ✅ | List streams, or create/switch a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev to its full commit sha. |

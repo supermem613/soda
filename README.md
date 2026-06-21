@@ -127,6 +127,7 @@ Git daily loop:
 | `sd status` | Unified working-tree view: branch, upstream ahead/behind, and opened files grouped by CL. |
 | `sd branch [<name>] [-d <name>]` | List, create, or delete branches. |
 | `sd switch <name> [-c]` | Switch branches (`-c` creates the branch first). |
+| `sd stream [<name>]` | List streams, or create/switch a hidden line of work (branchless; see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 
 Changelist / workspace surface:
 
