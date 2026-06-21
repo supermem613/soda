@@ -118,18 +118,19 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSdRaw(["diff"]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<{ path: string; action: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff: string }> };
-      assert.equal(payload.data[0].path, "a.txt");
-      assert.equal(payload.data[0].oldPath, "a.txt");
-      assert.equal(payload.data[0].newPath, "a.txt");
-      assert.equal(payload.data[0].format, "unified");
-      assert.equal(payload.data[0].cl, "default");
-      assert.equal(payload.data[0].additions, 1);
-      assert.equal(payload.data[0].deletions, 1);
-      assert.match(payload.data[0].diff, /^@@ /);
-      assert.match(payload.data[0].diff, /\+a2/);
-      assert.doesNotMatch(payload.data[0].diff, /soda-diff-/);
-      assert.doesNotMatch(payload.data[0].diff, /diff --git/);
+      const payload = JSON.parse(out.stdout) as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> };
+      const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
+      assert.ok(rec, "a.txt file record present");
+      assert.equal(rec.oldPath, "a.txt");
+      assert.equal(rec.newPath, "a.txt");
+      assert.equal(rec.format, "unified");
+      assert.equal(rec.cl, "default");
+      assert.equal(rec.additions, 1);
+      assert.equal(rec.deletions, 1);
+      assert.match(rec.diff!, /^@@ /);
+      assert.match(rec.diff!, /\+a2/);
+      assert.doesNotMatch(rec.diff!, /soda-diff-/);
+      assert.doesNotMatch(rec.diff!, /diff --git/);
     } finally {
       r.destroy();
     }

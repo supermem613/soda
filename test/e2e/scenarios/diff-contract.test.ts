@@ -1,8 +1,11 @@
-// Contract test that LOCKS the `sd diff --json` record shape. The visual diff
-// layer's entire input is this contract, so this test fails loudly if any of
-// the nine fields is renamed, dropped, retyped, or if an action stops emitting
-// the agreed shape. Keep it in sync with docs/GIT-COVERAGE.md and the
-// RenderedClDiff interface only by deliberate, reviewed change.
+// Contract test that LOCKS the default `sd diff` structured stream. The visual
+// diff layer's entire input is this contract, so this test fails loudly if any
+// field is renamed, dropped, retyped, or if an action stops emitting the agreed
+// shape. soda is JSON-first: the structured default carries the full machine
+// bundle (a base-anchor `meta` record, per-file `file` tiles, and per-chunk
+// `chunk` ownership). The human `--text` view stays the lean patch and is
+// covered in diff-bundle.test.ts. Keep this in sync with the RenderedClDiff /
+// ChunkView interfaces and docs/DIFF.md only by deliberate, reviewed change.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -11,6 +14,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 interface DiffRecord {
+  kind?: string;
   path: string;
   action: string;
   cl?: string;
@@ -22,7 +26,8 @@ interface DiffRecord {
   diff: string;
 }
 
-const GROUPED_KEYS = ["path", "action", "cl", "oldPath", "newPath", "format", "additions", "deletions", "diff"];
+// A grouped file tile carries kind + the nine diff fields.
+const FILE_KEYS = ["kind", "path", "action", "cl", "oldPath", "newPath", "format", "additions", "deletions", "diff"];
 
 function diffData(r: TestRepo, args: string[] = []): DiffRecord[] {
   const out = r.runSdRaw(["diff", ...args]);
@@ -31,6 +36,12 @@ function diffData(r: TestRepo, args: string[] = []): DiffRecord[] {
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
+}
+
+function fileRecord(data: DiffRecord[], path: string): DiffRecord {
+  const rec = data.find((d) => d.kind === "file" && d.path === path)!;
+  assert.ok(rec, `file record for ${path} present`);
+  return rec;
 }
 
 function assertFieldTypes(rec: DiffRecord): void {
@@ -44,16 +55,14 @@ function assertFieldTypes(rec: DiffRecord): void {
   assert.equal(typeof rec.diff, "string", "diff is a string");
 }
 
-describe("diff contract / grouped (default) shape", () => {
-  it("an edit record carries exactly the nine grouped fields with correct types", { skip: skipAll }, () => {
+describe("diff contract / grouped file tiles", () => {
+  it("an edit tile carries kind plus the nine grouped fields with correct types", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "one\ntwo\n", "c1"]] });
     try {
       r.open("edit", ["a.txt"], { content: "one\nTWO\n" });
-      const data = diffData(r);
-      const rec = data.find((d) => d.path === "a.txt")!;
-      assert.ok(rec, "a.txt diff record present");
+      const rec = fileRecord(diffData(r), "a.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...GROUPED_KEYS].sort(), "exactly the nine grouped fields");
+      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort(), "exactly kind + nine fields");
       assertFieldTypes(rec);
       assert.equal(rec.action, "edit");
       assert.equal(typeof rec.cl, "string", "grouped diff tags each file with its CL");
@@ -64,14 +73,13 @@ describe("diff contract / grouped (default) shape", () => {
     }
   });
 
-  it("an add record reports additions only", { skip: skipAll }, () => {
+  it("an add tile reports additions only", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["seed.txt", "x\n", "c1"]] });
     try {
       r.open("add", ["new.txt"], { content: "alpha\nbeta\n" });
-      const rec = diffData(r).find((d) => d.path === "new.txt")!;
-      assert.ok(rec, "new.txt diff record present");
+      const rec = fileRecord(diffData(r), "new.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...GROUPED_KEYS].sort());
+      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
       assertFieldTypes(rec);
       assert.equal(rec.action, "add");
       assert.ok(rec.additions >= 2, "add counts new lines");
@@ -81,14 +89,13 @@ describe("diff contract / grouped (default) shape", () => {
     }
   });
 
-  it("a delete record reports deletions only", { skip: skipAll }, () => {
+  it("a delete tile reports deletions only", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["gone.txt", "p\nq\nr\n", "c1"]] });
     try {
       r.open("delete", ["gone.txt"]);
-      const rec = diffData(r).find((d) => d.path === "gone.txt")!;
-      assert.ok(rec, "gone.txt diff record present");
+      const rec = fileRecord(diffData(r), "gone.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...GROUPED_KEYS].sort());
+      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
       assertFieldTypes(rec);
       assert.equal(rec.action, "delete");
       assert.equal(rec.additions, 0, "delete adds nothing");
@@ -106,10 +113,8 @@ describe("diff contract / grouped (default) shape", () => {
       r.runGit(["commit", "-qm", "seed binary"]);
       r.writeBytes("b.bin", Buffer.from([0, 9, 9, 0, 254, 10, 7]));
 
-      const rec = diffData(r).find((d) => d.path === "b.bin")!;
-      assert.ok(rec, "b.bin diff record present");
-
-      assert.deepEqual(Object.keys(rec).sort(), [...GROUPED_KEYS].sort());
+      const rec = fileRecord(diffData(r), "b.bin");
+      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
       assertFieldTypes(rec);
       assert.equal(rec.action, "edit");
       assert.equal(rec.additions, 0, "binary has no line additions");
@@ -120,7 +125,7 @@ describe("diff contract / grouped (default) shape", () => {
     }
   });
 
-  it("multi-CL diff tags every record with its owning CL", { skip: skipAll }, () => {
+  it("multi-CL diff tags every tile with its owning CL", { skip: skipAll }, () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -128,31 +133,28 @@ describe("diff contract / grouped (default) shape", () => {
       ],
     });
     try {
-      r.open("edit", ["a.txt"], { content: "A\n" }); // default
+      r.open("edit", ["a.txt"], { content: "A\n" });
       const cl = r.newCl("side");
-      r.open("edit", ["b.txt"], { cl, content: "B\n" }); // named CL
+      r.open("edit", ["b.txt"], { cl, content: "B\n" });
 
       const data = diffData(r);
-      const a = data.find((d) => d.path === "a.txt")!;
-      const b = data.find((d) => d.path === "b.txt")!;
-      assert.equal(a.cl, "default", "a.txt tagged default");
-      assert.equal(b.cl, cl, "b.txt tagged its named CL");
+      assert.equal(fileRecord(data, "a.txt").cl, "default", "a.txt tagged default");
+      assert.equal(fileRecord(data, "b.txt").cl, cl, "b.txt tagged its named CL");
     } finally {
       r.destroy();
     }
   });
 });
 
-describe("diff contract / explicit-file shape", () => {
-  it("an explicit-file diff omits the cl field but keeps the other eight", { skip: skipAll }, () => {
+describe("diff contract / explicit-file tiles", () => {
+  it("an explicit-file tile omits the cl field but keeps kind and the other eight", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "c1"]] });
     try {
       r.open("edit", ["a.txt"], { content: "ONE\n" });
-      const rec = diffData(r, ["a.txt"]).find((d) => d.path === "a.txt")!;
-      assert.ok(rec, "a.txt diff record present");
+      const rec = fileRecord(diffData(r, ["a.txt"]), "a.txt");
 
-      const expected = GROUPED_KEYS.filter((k) => k !== "cl").sort();
-      assert.deepEqual(Object.keys(rec).sort(), expected, "explicit diff has eight fields, no cl");
+      const expected = FILE_KEYS.filter((k) => k !== "cl").sort();
+      assert.deepEqual(Object.keys(rec).sort(), expected, "explicit tile has kind + eight fields, no cl");
       assertFieldTypes(rec);
     } finally {
       r.destroy();

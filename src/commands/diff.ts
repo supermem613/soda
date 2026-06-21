@@ -6,7 +6,8 @@ import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { catBlob, git, resolveCommit } from "../git/plumbing.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { materializeWithOwnership } from "../chunks/ownership.js";
+import { readHeadDirect } from "../git/head.js";
+import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 
@@ -22,8 +23,12 @@ export function registerDiff(globals: SdGlobalOpts) {
     return runCommand("diff", globals, async (ctx) => {
       const pending = readPending(ctx.repoId, ctx.wtName);
       const rs = new ResultSet("diff");
+      // Structured output carries the full machine bundle (a base-anchor meta
+      // record, per-file tiles, and per-chunk ownership) so an agent gets
+      // everything from one read. Human `--text` stays the lean patch view.
+      const bundle = globals.outputFormat !== "text";
 
-      const targets: { abs: string; depot: string; haveRev: string; action: string; change?: string; header?: string }[] = [];
+      const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
 
       if (cmdOpts.c) {
         const ch = pending.changelists[cmdOpts.c];
@@ -55,6 +60,7 @@ export function registerDiff(globals: SdGlobalOpts) {
             depot: f.depotPath,
             haveRev: f.haveRev,
             action: f.action,
+            type: f.type,
             change: cmdOpts.c,
             header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
           });
@@ -67,6 +73,7 @@ export function registerDiff(globals: SdGlobalOpts) {
               depot: f.depotPath,
               haveRev: f.haveRev,
               action: f.action,
+              type: f.type,
               change: cl,
               header: index === 0 ? changeHeader(cl, ch) : undefined,
             });
@@ -84,6 +91,7 @@ export function registerDiff(globals: SdGlobalOpts) {
             depot: found.file.depotPath,
             haveRev: found.file.haveRev,
             action: found.file.action,
+            type: found.file.type,
           });
         }
       }
@@ -116,9 +124,20 @@ export function registerDiff(globals: SdGlobalOpts) {
         return dt;
       });
 
+      // Offline bundle: prepend a base anchor so a viewer with no checkout or
+      // sidecar still knows the HEAD the diff is against.
+      if (bundle) {
+        const head = readHeadDirect(ctx.repoRoot);
+        rs.addRecord(
+          [{ tag: "kind", value: "meta" }, { tag: "head", value: head.sha ?? "" }],
+          `head ${head.sha ?? ""}`,
+        );
+      }
+
       for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
         rs.addRecord(
           [
+            ...(bundle ? [{ tag: "kind", value: "file" }] : []),
             { tag: "path", value: depotToRepoRel(rendered.depotPath) },
             { tag: "action", value: rendered.action },
             ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
@@ -131,6 +150,43 @@ export function registerDiff(globals: SdGlobalOpts) {
           ],
           rendered.display,
         );
+      }
+
+      // Offline bundle: per-chunk ownership, once per unique edited text file.
+      // Same engine `sd chunks` uses, so the bundle and the live read agree.
+      if (bundle) {
+        const seen = new Set<string>();
+        for (const t of targets) {
+          if (seen.has(t.depot) || t.action !== "edit" || t.type !== "text") {
+            continue;
+          }
+          seen.add(t.depot);
+          const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
+          const headBytes = readHeadBlob(ctx.repoRoot, rel);
+          if (headBytes === null || !fs.existsSync(t.abs)) {
+            continue;
+          }
+          const workBytes = fs.readFileSync(t.abs);
+          const assignments = pending.chunkOwnership?.[t.depot] ?? [];
+          const repoRel = depotToRepoRel(t.depot);
+          for (const c of chunkViews(headBytes, workBytes, assignments)) {
+            rs.addRecord(
+              [
+                { tag: "kind", value: "chunk" },
+                { tag: "path", value: repoRel },
+                { tag: "index", value: c.index },
+                { tag: "worktreeStart", value: c.worktreeStart },
+                { tag: "worktreeLines", value: c.worktreeLines },
+                { tag: "headStart", value: c.headStart },
+                { tag: "headLines", value: c.headLines },
+                { tag: "cl", value: c.cl },
+              ],
+              `${repoRel}:${c.worktreeStart}` +
+                (c.worktreeLines > 1 ? `-${c.worktreeStart + c.worktreeLines - 1}` : "") +
+                ` - change ${c.cl}`,
+            );
+          }
+        }
       }
       return rs;
     });
@@ -166,3 +222,4 @@ function orderedChangelists(changelists: Record<string, PendingChangelist>): Arr
       return left < right ? -1 : left > right ? 1 : 0;
     });
 }
+

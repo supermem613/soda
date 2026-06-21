@@ -27,7 +27,7 @@ together and lets the user reassign chunks.
 
 ---
 
-## Read 1 — `sd diff` (the textual change)
+## Read 1 — `sd diff` (the change, and the bundle)
 
 ```bash
 sd diff            # all opened files, grouped by CL
@@ -35,9 +35,16 @@ sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
 sd diff <file>...  # explicit files (ungrouped)
 ```
 
-### Grouped record shape (default and `-c <pending-cl>`)
+soda is JSON-first, so **structured `sd diff` carries the complete machine
+bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per
+file, and one `kind:"chunk"` record per chunk (the same ownership `sd chunks`
+returns). The human `--text` view shows only the patch — no `meta` or `chunk`
+records. See "The bundle" below for the full stream; this section documents the
+`file` tile fields.
 
-`{ ok: true, command: "diff", data: DiffRecord[] }`, one record per file:
+### File tile fields (`kind:"file"`)
+
+One `file` record per file (per CL in grouped output), carrying `kind` plus:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -51,9 +58,9 @@ sd diff <file>...  # explicit files (ungrouped)
 | `deletions` | number | Removed line count (0 for binary / pure add). |
 | `diff` | string | **Chunk-only** unified text: starts at the first `@@`. Empty or `Binary files ... differ` for binary. |
 
-The nine fields are **locked** by `test/e2e/scenarios/diff-contract.test.ts`
-across edit / add / delete / binary / multi-CL. They will not silently change
-shape. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
+The `kind` discriminator plus these nine fields are **locked** by
+`test/e2e/scenarios/diff-contract.test.ts` across edit / add / delete / binary /
+multi-CL. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
 fields are identical.
 
 ### Notes per action
@@ -134,20 +141,72 @@ inherently per-file. The visualizer always issues one `sd chunk` per file.
 
 ---
 
+## The bundle (and offline use)
+
+Structured `sd diff` is **always** the complete bundle — there is no flag. The
+two reads plus the write cover the **live, local** visualizer; the bundle also
+makes `sd diff` self-contained for the **offline** case: capture once, render
+elsewhere. For example `ssh host 'cd repo && sd diff --json' > bundle.json`,
+then open `bundle.json` on a machine with **no checkout and no sidecar**.
+
+Offline rendering is **read-only**: reassignment still requires the live
+`sd chunk` write against the source.
+
+The human `--text` view is the lean patch (file tiles only, no `meta`/`chunk`
+records), so a person running `sd diff` sees an ordinary diff. The richness is
+in the structured (`--json` / default) output, where agents and tools live.
+
+### Stream shape
+
+`{ ok: true, command: "diff", data: Record[] }`, a flat array of `kind`-tagged
+records:
+
+| `kind` | Fields | Meaning |
+| --- | --- | --- |
+| `meta` | `head` | The full HEAD sha the diff is against. The offline base anchor. |
+| `file` | the nine fields above | One per (file, CL). add / delete / binary are whole-file tiles. |
+| `chunk` | the seven `ChunkView` fields above | One per chunk of each edited text file. Absent for add / delete / binary. |
+
+Everything the offline viewer needs is in the stream or derivable from it:
+
+- **Per-file diffs / add-delete-binary tiles** — the `file` records (`action`,
+  `format`, `diff`).
+- **Chunk boundaries, worktree spans, HEAD anchors, ownership, pure-deletion
+  targets** — the `chunk` records (`worktreeStart`/`worktreeLines` =
+  span; `headStart`/`headLines` = anchor; `worktreeLines = 0` = pure deletion;
+  `cl` = ownership).
+- **Changelists and file/chunk membership, working-set overlay** — group `file`
+  records by `cl` for CL membership; group `chunk` records by `path` then `cl`
+  for per-chunk membership.
+- **Copy-selected-range** — a `chunk`'s worktree span identifies the selection;
+  the matching `file` record's `diff` holds the `+` (post-image) lines to copy.
+
+`file` and `chunk` records both carry `cl` from the same engine, so the bundle
+is internally consistent: a chunk's `cl` always matches a `file` record's `cl`
+for that path. The `chunk` records are deduped to one set per file even though a
+split file appears as several per-CL `file` tiles.
+
+`sd chunks` remains available as a focused, filterable standalone read of the
+same chunk model (e.g. `sd chunks <file>`); the bundle simply folds it into
+`sd diff` so the common case is one call.
+
+---
+
 ## The visualizer loop
 
 ```
-1. GET  sd diff   --json   → textual hunks per file (+ counts, action)
-   GET  sd chunks --json   → chunk ownership per file (worktree ranges + cl)
+1. GET  sd diff --json    → ONE call: meta + file tiles + chunk ownership
 2. JOIN by path; align each diff @@ hunk to the chunk covering its + span
 3. RENDER each chunk colored by its owning cl; show CL lanes
 4. User drags chunk (path, worktreeStart..end) onto a CL lane
 5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -d to unassign)
-6. Re-GET sd chunks (cheap) to repaint ownership; diff text is unchanged
+6. Re-GET sd diff (or sd chunks for just ownership) to repaint; diff text is unchanged
 ```
 
 Only step 5 mutates state, and it mutates only the sidecar (no git, no
-workspace bytes). Steps 1, 2, 6 are pure reads.
+workspace bytes). Steps 1, 2, 6 are pure reads. The structured `sd diff` bundle
+returns the diff and the chunk ownership together, so the live loop needs a
+single read; `sd chunks` is there when only ownership needs repainting.
 
 ### Joining diff to ownership
 
@@ -221,8 +280,8 @@ two worktrees never edit the same region.
 
 | Command | Role | Output |
 | --- | --- | --- |
-| `sd diff [-c <cl>] [<file>...]` | textual change | `DiffRecord[]` (9 fields; 8 for explicit files) |
-| `sd chunks [<file>]` | chunk ownership | `ChunkView[]` (7 fields) |
+| `sd diff [-c <cl>] [<file>...]` | textual change + bundle | structured: flat `kind`-tagged stream (`meta`/`file`/`chunk`); `--text`: lean patch |
+| `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
 | `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
 | `sd opened [-a] [-c <cl>] [-p]` | files by CL (+ chunk label, stale warnings) | `OpenedFile[]` |
