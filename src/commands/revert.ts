@@ -3,6 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob } from "../git/plumbing.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
@@ -63,9 +64,24 @@ export function registerRevert(globals: SdGlobalOpts) {
             }
           }
         } else {
-          // Explicit file args. Resolve, dedupe, then look up in pending.
+          // Explicit file args. Expand wildcards against the opened set (scoped
+          // to -c when present), resolve, dedupe, then look up in pending.
+          const opened: OpenedRef[] = [];
+          for (const [cl, ch] of Object.entries(state.changelists)) {
+            if (filterCl && cl !== filterCl) {
+              continue;
+            }
+            for (const f of ch.files) {
+              opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
+            }
+          }
+          const { expanded, unmatched } = expandWildcardArgs(files, opened);
+          if (unmatched.length > 0) {
+            throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
+          }
+
           const seen = new Set<string>();
-          for (const arg of files) {
+          for (const arg of expanded) {
             const abs = resolveFileArg(arg, ctx);
             const key = normalizePath(abs);
             if (seen.has(key)) {

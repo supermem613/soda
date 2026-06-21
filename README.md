@@ -108,7 +108,7 @@ files normally and the change auto-tracks into the `default` changelist.
 | Command | What it does |
 | --- | --- |
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). Absorbs the old `sd pending`. |
-| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). |
+| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
@@ -130,8 +130,8 @@ Changelist / workspace surface:
 | `sd pull [-r <remote>] [-n] [-f]` | The inbound half of sync: reconcile and fast-forward the workspace without publishing. Reports local commits for `sd push` to land. |
 | `sd push [-r <remote>] [-n]` | The publish half: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [<name>] [-d <cl>]` | Create a named pending CL (`sd change <name>`) or delete one (`-d`). The name is the CL's identity; its description is the commit message, set at submit. |
-| `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
-| `sd print <path>` | Prints file contents at HEAD. `@<rev>` revspecs are on the roadmap. |
+| `sd files <pattern>[@<rev>]` | Lists tracked files matching a glob (`...`, `*`, `?`). `@<rev>` lists the tree at any revision instead of HEAD. |
+| `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog <path>` | Per-file revision history. |

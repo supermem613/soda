@@ -27,6 +27,7 @@ Status legend:
 - ✅ — implemented and covered by tests.
 - 🟡 — partially implemented; the gap is noted inline.
 - ❌ — in-scope backlog; advances one of the four pillars but is not built yet.
+- 🔮 — deferred for later; real work parked until a concrete need appears.
 - ⛔ — out of scope by design; use git directly, or a Source Depot surface
   deliberately cut.
 
@@ -45,9 +46,9 @@ know, mapped to its `sd` form — see [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERA
 | (no mark-for-edit verb) | ✅ | soda has no `sd edit` / `sd add` / `sd delete`. Edit, add, or delete files normally; auto-discovery tracks the working-tree change into the `default` changelist on the next command. A path is "opened" exactly when it differs from HEAD. |
 | `sd change [<name>] [-d <cl>]` | ✅ | Create a named pending CL (`sd change <name>`) or delete one (`-d`). The CL name is its identity; its description is the commit message, set at submit. |
 | `sd opened [-a] [-c <cl>] [-p]` | ✅ | Opened files grouped by pending CL (each CL header then its files), with per-file chunk ownership. `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
-| `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs; auto-creates the target CL. |
+| `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs; auto-creates the target CL. Path args accept globs (`*.ts`, `dir/...`, `?`) matched against the opened-file set. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ | Assign a file's changed lines (a chunk) to a CL, so one dirty file can submit, pack, and shelve across several CLs. `-d` unassigns back to default. Chunk ownership is anchored by content and survives line shifts across HEADs. |
-| `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`; chunk-aware (`-c` reverts only that CL's chunks). |
+| `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`; chunk-aware (`-c` reverts only that CL's chunks). Path args accept globs matched against the opened-file set (scoped to `-c` when present). |
 | `sd diff [-c <cl>] [<path>]` | ✅ | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs (chunk-scoped) or shows a submitted CL patch. JSON records carry repo-relative path, unified chunk text, additions, and deletions. |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | Promotes a CL to a commit via a CAS HEAD advance (`git update-ref`); chunk-aware partial-file staging. |
 
@@ -58,8 +59,8 @@ know, mapped to its `sd` form — see [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERA
 | `sd status` | ✅ | Unified view: branch, upstream ahead/behind, opened files grouped by CL. |
 | `sd branch [<name>] [-d <name>]` | ✅ | List, create, or delete git branches. |
 | `sd switch <name> [-c]` | ✅ | Switch branches; `-c` creates the branch at HEAD first. |
-| `sd files <pattern>` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r HEAD`. |
-| `sd print [-q] <path>` | 🟡 | Prints HEAD content. `<path>@<rev>` revspecs not yet wired (see backlog). |
+| `sd files <pattern>[@<rev>]` | ✅ | Glob patterns `...`, `*`, `?` against `git ls-tree -r`. A `@<rev>` revspec (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date) lists the tree at that revision instead of HEAD. |
+| `sd print [-q] <path>[@<rev>]` | ✅ | Prints a path's content. `@<rev>` reads it at any git revision (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date); bare form reads HEAD. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
 | `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs are git commits, read straight from `git log`. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog [-m <n>] <path>` | ✅ | Per-path history from `git log`. |
@@ -118,18 +119,24 @@ well lives under **Out of scope** below, not here.
 
 ### Changelist and workspace ergonomics
 
-| Capability | Status | Notes |
-| --- | --- | --- |
-| Wildcard arguments to `sd reopen` / `sd revert` / `sd chunk` (`dir/...`, `*.cpp`) | ❌ | Only literal paths today. Lets an agent group many files into a CL in one call. |
-| `sd print <path>@<rev>` revspecs | ❌ | Prints HEAD only. Reading a path at a submitted CL is useful for agent inspection. |
-| `sd files <pattern>@<cl>` | ❌ | Listed against HEAD only. |
-
-### DPK packs
+Wildcard path args (`sd reopen` / `sd revert`) and revspec reads (`sd print
+<path>@<rev>`, `sd files <pattern>@<rev>`) shipped; see Implemented above.
+`sd chunk` stays single-file by design: its line range is inherently per-file,
+so a glob across many files with one shared range would be a footgun.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Streaming pack writer for very large CLs (50MB+) | ❌ | In-memory buffering today. |
-| DPK read of legacy SD pack variants | ❌ | Record-format versions 4 and 5; `apple` / `symlink` / `unicode` file types; Apple resource-fork side files (legacy v3 layout); RCS keyword expansion (`ktext`, `kxtext`, `text+r`); type-change records; normal-diff (`o_d`, `_cd`) facet reconstruction. Interop edges for consuming *real* Source Depot archives; soda's own packs are version 6 and round-trip byte-exact without them (~0.5% of real-world DPKs hit these). `apply` refuses each with a clear error today. |
+| Streaming pack writer for very large CLs (50MB+) | ❌ | In-memory buffering today. The only open pillar-4 item; matters once an agent packs a CL larger than comfortable memory. |
+
+---
+
+## Deferred for later (🔮)
+
+Real work, but parked until a concrete need appears. Not active backlog.
+
+| Capability | Notes |
+| --- | --- |
+| DPK read of legacy SD pack variants | Record-format versions 4 and 5; `apple` / `symlink` / `unicode` file types; Apple resource-fork side files (legacy v3 layout); RCS keyword expansion (`ktext`, `kxtext`, `text+r`); type-change records; normal-diff (`o_d`, `_cd`) facet reconstruction. These are interop edges for *consuming* real Source Depot archives; soda's own packs are version 6 and round-trip byte-exact without them (~0.5% of real-world DPKs hit these). `apply` refuses each with a clear error today. Revisit only if importing legacy SDPack archives becomes a real workflow. |
 
 ---
 

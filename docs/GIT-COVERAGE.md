@@ -138,9 +138,9 @@ rough edge under review.
 | --- | --- | --- |
 | `git log` | `sd changes` (alias `sd log`) | ✅ Submitted changelists are identified by commit sha. |
 | `git show <commit>` | `sd describe <cl>` | ✅ Full description and file list of a changelist. |
-| `git show <rev>:<path>` | `sd print <path>` | 🟡 Prints HEAD content only; the `@<rev>` form is not wired. Use `git show <rev>:<path>` for older revisions. |
+| `git show <rev>:<path>` | `sd print <path>@<rev>` | ✅ Prints a path at any git revision (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date). Bare `sd print <path>` reads HEAD. |
 | `git log -- <path>` | `sd filelog <path>` | ✅ Per-file revision history. |
-| `git ls-files` / `ls-tree` | `sd files <pattern>` | ✅ Globs HEAD by pattern (`...`, `*`, `?`). |
+| `git ls-files` / `ls-tree` | `sd files <pattern>[@<rev>]` | ✅ Globs a tree by pattern (`...`, `*`, `?`); `@<rev>` lists at any revision instead of HEAD. |
 | `git blame` | `git blame` | 🔁 raw git. |
 | `git grep` | `git grep` | 🔁 raw git. |
 | `git bisect` | `git bisect` | 🔁 raw git. |

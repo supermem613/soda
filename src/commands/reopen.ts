@@ -1,6 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -36,8 +37,22 @@ export function registerReopen(globals: SdGlobalOpts) {
       await mutatePending(ctx.repoId, ctx.wtName, (state) => {
         ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
 
+        // Expand wildcard args (*.ts, dir/...) against the opened-file set so
+        // an agent can group many files into a CL in one call. Literal paths
+        // pass through and keep their not-opened error.
+        const opened: OpenedRef[] = [];
+        for (const ch of Object.values(state.changelists)) {
+          for (const f of ch.files) {
+            opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
+          }
+        }
+        const { expanded, unmatched } = expandWildcardArgs(files, opened);
+        if (unmatched.length > 0) {
+          throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
+        }
+
         const seen = new Set<string>();
-        for (const arg of files) {
+        for (const arg of expanded) {
           const abs = resolveFileArg(arg, ctx);
           const key = normalizePath(abs);
           if (seen.has(key)) {
