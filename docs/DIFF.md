@@ -13,6 +13,9 @@ for the human form. The visualizer never parses human text and never reads
 numbers** by these commands, so the visualizer never reimplements soda's
 alignment engine.
 
+This document is the contract for core scenario 1 (multi-changelist editing) in
+[`SCENARIOS.md`](./SCENARIOS.md), soda's north-star scenario set.
+
 ---
 
 ## The model in one paragraph

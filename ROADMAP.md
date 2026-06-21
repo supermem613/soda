@@ -22,6 +22,11 @@ blame, grep, or merge, and it carries none of the Source Depot client/server
 ceremony it was originally cloned from. Where git already does a job well, soda
 delegates rather than wrapping.
 
+The **core scenarios** these pillars exist to serve — multi-changelist editing,
+reconcile under pending work, the branchless daily loop, and stream → PR
+iteration — are enshrined in [`docs/SCENARIOS.md`](./docs/SCENARIOS.md). That
+document is the north star: every command and change is measured against it.
+
 Status legend:
 
 - ✅ — implemented and covered by tests.

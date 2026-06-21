@@ -36,6 +36,11 @@ written from scratch in TypeScript and released under MIT. The working tree is
 a normal git repo you can also drive with `git`, VS Code, or any other git
 client.
 
+The **core scenarios** soda must always serve — multi-changelist editing,
+reconcile under pending work, the branchless daily loop, and stream → PR
+iteration — are enshrined as the project's north star in
+[`docs/SCENARIOS.md`](./docs/SCENARIOS.md).
+
 ## Why
 
 Git is friction-heavy for the way coding agents actually work: a long series
