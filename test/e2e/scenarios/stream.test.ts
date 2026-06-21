@@ -99,6 +99,43 @@ describe("stream / git anchoring (slice 2)", () => {
       r.destroy();
     }
   });
+
+  it("refuses to switch to a different-tip stream while files are opened", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      // Advance feature-x to a tip ahead of main.
+      r.runSd(["stream", "feature-x"]);
+      r.open("edit", ["a.txt"], { content: "a on stream\n" });
+      r.runSd(["submit", "-d", "stream commit"]);
+      r.runSd(["stream", "default"]); // back to main (older tip)
+
+      // Open a pending file on default, then try to switch to the ahead stream.
+      r.open("add", ["b.txt"], { content: "b\n" });
+      const sw = r.runSd(["stream", "feature-x"]);
+      assert.notEqual(sw.status, 0, "switching streams with opened files must refuse");
+      assert.match(sw.stderr + sw.stdout, /opened|pending|revert|submit/i);
+      assert.equal(
+        r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim(),
+        "main",
+        "HEAD did not move",
+      );
+      assert.ok(r.exists("b.txt"), "pending work preserved");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("allows starting a new stream while files are opened (no worktree move)", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.open("edit", ["a.txt"], { content: "wip\n" });
+      const sw = r.runSd(["stream", "wip-stream"]);
+      assert.equal(sw.status, 0, sw.stderr);
+      assert.equal(r.readFile("a.txt"), "wip\n", "pending edit preserved across new-stream start");
+    } finally {
+      r.destroy();
+    }
+  });
 });
 
 describe("stream / create + switch", () => {

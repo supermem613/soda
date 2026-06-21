@@ -1,8 +1,9 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
+import { readPending } from "../sidecar/pending.js";
 import { readHeadDirect } from "../git/head.js";
-import { git } from "../git/plumbing.js";
+import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -56,6 +57,27 @@ async function switchStream(
   // Capture the real branch the default stream maps to, the first time this
   // worktree leaves it while still attached.
   const baseBranch = state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : undefined);
+
+  // The commit the worktree would move to. A new named stream forks at the
+  // current commit, so it never moves the tree.
+  const targetCommit =
+    name === DEFAULT_STREAM
+      ? (baseBranch ? revParse(`refs/heads/${baseBranch}`, ctx.repoRoot) : null)
+      : (state.streams[name]?.tip ?? head.sha);
+
+  // Guard: a worktree-moving switch with opened files would strand pending
+  // work and desync the sidecar's have-revisions. Refuse loudly. Starting a
+  // new stream (targetCommit === head.sha) is always allowed.
+  if (targetCommit && head.sha && targetCommit !== head.sha) {
+    const pending = readPending(ctx.sidecarDir, ctx.wtName);
+    const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
+    if (openedTotal > 0) {
+      throw new SodaError({
+        sdMessage: `soda: ${openedTotal} opened file(s) would be left behind switching to ${name}.`,
+        hint: "Submit or revert your opened files first.",
+      });
+    }
+  }
 
   if (name === DEFAULT_STREAM) {
     if (!baseBranch) {
