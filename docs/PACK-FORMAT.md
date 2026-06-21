@@ -142,7 +142,7 @@ Facet contents:
   line-ending normalization. For text files written on Windows this
   preserves CRLF; on Linux it preserves LF.
 - `changed` — exact bytes of the file in the changelist's working state.
-- `diff` — SDPack-style normal diff (e.g. `396c396,398` hunks) from
+- `diff` — SDPack-style normal diff (e.g. `396c396,398` chunks) from
   `orig` to `changed`. soda does not generate diff facets and does
   not apply records that depend on them.
 

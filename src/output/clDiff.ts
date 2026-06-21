@@ -34,7 +34,7 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
     fs.writeFileSync(emptyPath, "");
     return targets.map((target, index) => {
       const rawDiff = renderDiffBody(target, index, emptyPath, tmpDir, repoRoot);
-      const diff = hunkOnly(rawDiff);
+      const diff = chunkOnly(rawDiff);
       const counts = countLineChanges(diff);
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
       return {
@@ -102,9 +102,9 @@ function diffNoIndex(left: string, right: string, repoRoot: string): string {
   return git(["diff", "--no-index", "--no-color", "--", left, right], { cwd: repoRoot }).stdout;
 }
 
-function hunkOnly(diff: string): string {
-  const firstHunk = diff.search(/^@@ /m);
-  return firstHunk === -1 ? diff : diff.slice(firstHunk);
+function chunkOnly(diff: string): string {
+  const firstChunk = diff.search(/^@@ /m);
+  return firstChunk === -1 ? diff : diff.slice(firstChunk);
 }
 
 function countLineChanges(diff: string): { additions: number; deletions: number } {

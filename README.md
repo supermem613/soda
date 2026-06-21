@@ -10,7 +10,7 @@ workspace a normal git repo. Use `sd` for the normal loop — status, branch,
 switch, diff, sync, submit — and drop to raw `git` only for the few workflows
 outside soda's daily authoring surface. Output is **JSON-first and
 schema-driven**, including visualizer-ready `sd diff` records with repo-relative
-paths, change counts, format metadata, and hunk text. Pass `--text` for the
+paths, change counts, format metadata, and chunk text. Pass `--text` for the
 human-readable form.
 
 What soda adds on top of git:

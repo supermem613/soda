@@ -26,7 +26,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | `sd opened [-a] [-c <cl>] [-p]` | ✅ | Groups opened files by pending CL (each CL header then its files); absorbs the old `sd pending`. `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs. |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`. |
-| `sd diff [-c <cl>] [<path>]` | ✅ | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. JSON records include repo-relative paths, unified hunk text, format, additions, and deletions for agent and visualizer use. |
+| `sd diff [-c <cl>] [<path>]` | ✅ | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. JSON records include repo-relative paths, unified chunk text, format, additions, and deletions for agent and visualizer use. |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | CAS HEAD advance via `git update-ref`. |
 
 ### Git daily loop
