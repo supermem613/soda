@@ -27,10 +27,6 @@ export type UpdateResult = {
   built: boolean;
 };
 
-type UpdateOptions = {
-  json?: boolean;
-};
-
 function defaultIsGitRepo(dir: string): boolean {
   return existsSync(join(dir, ".git"));
 }
@@ -97,34 +93,17 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
   };
 }
 
-function writeHuman(result: UpdateResult): void {
-  process.stdout.write("sd repo: " + result.repoRoot + "\n");
-  if (result.alreadyUpToDate) {
-    process.stdout.write("Already up to date. Skipping install and build.\n");
-    return;
-  }
-  process.stdout.write("Pulled new changes. Dependencies installed. Build complete.\n");
-}
-
 function writeJson(value: unknown): void {
   process.stdout.write(JSON.stringify(value) + "\n");
 }
 
-export async function updateCommand(opts: UpdateOptions = {}): Promise<void> {
+export async function updateCommand(deps: UpdateDeps = {}): Promise<void> {
   try {
-    const result = await runSelfUpdate();
-    if (opts.json) {
-      writeJson({ ok: true, command: "update", data: result });
-    } else {
-      writeHuman(result);
-    }
+    const result = await runSelfUpdate(deps);
+    writeJson({ ok: true, command: "update", data: result });
   } catch (err: unknown) {
     const hint = err instanceof Error ? err.message : String(err);
-    if (opts.json) {
-      writeJson({ ok: false, command: "update", error: "UPDATE_FAILED", hint });
-    } else {
-      process.stderr.write("sd update failed: " + hint + "\n");
-    }
+    writeJson({ ok: false, command: "update", error: "UPDATE_FAILED", hint });
     process.exitCode = 1;
   }
 }

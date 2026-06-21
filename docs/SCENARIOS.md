@@ -33,8 +33,8 @@ These never bend. A change that violates one is a bug.
 5. **The working tree stays a valid git repo on disk.** Even when soda hides
    branches behind streams, the bytes git sees remain consistent so the remote
    (commits, branches, PRs) is plain git.
-6. **JSON-first.** Every command emits structured output by default; `--text` is
-   a lossy human view.
+6. **JSON-only.** Every command emits a structured JSON envelope. There is no
+   human or tagged output format; only `sd help` / `--help` is plain text.
 
 ---
 

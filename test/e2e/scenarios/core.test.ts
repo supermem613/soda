@@ -12,6 +12,32 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonRecord = Record<string, unknown>;
+
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
+  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+}
+
+function successData(stdout: string, command: string): JsonRecord[] {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, command);
+  assert.ok(Array.isArray(json.data));
+  return json.data;
+}
+
+function errorMessage(stdout: string, command: string): string {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, false);
+  assert.equal(json.command, command);
+  assert.equal(typeof json.error, "string");
+  return json.error as string;
+}
+
+function hasOpenedFile(stdout: string, pathName: string): boolean {
+  return successData(stdout, "opened").some((record) => record.kind === "file" && record.path === pathName);
+}
+
 describe("fails outside a git repo", () => {
   it("fails outside any git repo with a clear error", { skip: skipAll }, () => {
     const r = new TestRepo();
@@ -20,7 +46,7 @@ describe("fails outside a git repo", () => {
       fs.rmSync(path.join(r.cwd, ".git"), { recursive: true, force: true });
       const out = r.runSd(["status"]);
       assert.notEqual(out.status, 0, "sd status should fail without a git repo");
-      assert.match(out.stderr + out.stdout, /not a git repo|no git|repo|error/i);
+      assert.match(errorMessage(out.stdout, "status"), /not a git repo|no git|repo|error/i);
     } finally {
       r.destroy();
     }
@@ -33,7 +59,7 @@ describe("opened", () => {
     try {
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0);
-      assert.match(out.stdout + out.stderr, /not opened/i);
+      assert.equal(successData(out.stdout, "opened").length, 0, "nothing should be opened");
     } finally {
       r.destroy();
     }
@@ -48,7 +74,7 @@ describe("revert", () => {
       const rev = r.runSd(["revert", "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /\/\/depot\/a\.txt/, "file should not be opened after revert");
+      assert.equal(hasOpenedFile(opened.stdout, "a.txt"), false, "file should not be opened after revert");
     } finally {
       r.destroy();
     }
@@ -62,7 +88,9 @@ describe("diff", () => {
       r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
       const diff = r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
-      assert.match(diff.stdout, /\+world/);
+      const fileDiff = successData(diff.stdout, "diff").find((record) => record.kind === "file" && record.path === "a.txt");
+      assert.ok(typeof fileDiff?.diff === "string");
+      assert.match(fileDiff.diff, /\+world/);
     } finally {
       r.destroy();
     }
@@ -81,7 +109,7 @@ describe("submit", () => {
       assert.notEqual(headBefore, headAfter, "HEAD should advance");
       assert.match(r.runGit(["log", "--oneline"]).stdout, /add world/);
       // Opened should be empty after submit
-      assert.match(r.runSd(["opened"]).stdout + r.runSd(["opened"]).stderr, /not opened/i);
+      assert.equal(successData(r.runSd(["opened"]).stdout, "opened").length, 0, "opened should be empty after submit");
     } finally {
       r.destroy();
     }
@@ -118,7 +146,7 @@ describe("submit", () => {
     try {
       const submit = r.runSd(["submit", "-d", "nothing"]);
       assert.notEqual(submit.status, 0, "empty submit should fail");
-      assert.match(submit.stderr + submit.stdout, /nothing to submit|no files|empty/i);
+      assert.match(errorMessage(submit.stdout, "submit"), /nothing to submit|no files|empty/i);
     } finally {
       r.destroy();
     }
@@ -130,9 +158,12 @@ describe("submit", () => {
       r.open("edit", ["a.txt"], { content: "modified\n" });
       const out = r.runSd(["submit", "-d", "x"]);
       assert.equal(out.status, 0, out.stderr);
-      // Output: "Change <cl> submitted as <new-cl>" matches P4's renumber form.
-      assert.match(out.stdout, /Change\s+\S+\s+submitted(?:\s+as\s+\S+)?/);
-      assert.doesNotMatch(out.stdout, /Change default submitted\b(?! as)/);
+      const submitted = successData(out.stdout, "submit")[0];
+      assert.ok(typeof submitted.submittedChange === "string");
+      assert.ok(typeof submitted.commit === "string");
+      assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
+      assert.equal(submitted.submittedChange, submitted.commit);
+      assert.notEqual(submitted.submittedChange, "default");
     } finally {
       r.destroy();
     }
@@ -170,8 +201,8 @@ describe("submit", () => {
       );
       // b.txt should still appear opened in the side CL (-a = all CLs).
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, /b\.txt/);
-      assert.match(opened.stdout, new RegExp(`change\\s+${sideCl}`));
+      const sideFile = successData(opened.stdout, "opened").find((record) => record.kind === "file" && record.path === "b.txt");
+      assert.equal(sideFile?.cl, sideCl);
     } finally {
       r.destroy();
     }

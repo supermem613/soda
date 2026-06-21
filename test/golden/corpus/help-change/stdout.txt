@@ -5,4 +5,3 @@ Create or delete a named pending changelist
 Options:
   -d <cl>     delete the specified pending changelist
   -h, --help  display help for command
-

@@ -41,7 +41,7 @@ import { registerVdiff } from "./commands/vdiff.js";
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
 
-// Strip SD-specific globals (-ztag, -Mj, -G, --json, -u, -p, -P, -d, -i, -M, -Z)
+// Strip SD-specific globals (-u, -p, -P, -d, -i, -M, -Z)
 // before commander sees them. commander would otherwise mis-parse these.
 const argv = process.argv.slice(2);
 const { globals, remaining } = preprocessArgv(argv);
@@ -55,14 +55,13 @@ program.configureHelp({ helpWidth: 80 });
 
 program
   .name("sd")
-  .description("Source Depot-style (sd) CLI for git repos")
+  .description("Agent-first version control for ordinary git repos")
   .version(VERSION);
 
 program
   .command("doctor")
   .description("Health check: verify environment and configuration")
-  .option("--json", "Emit machine-readable JSON instead of human output")
-  .action(doctorCommand);
+  .action(() => doctorCommand());
 
 program
   .command("schema [path...]")
@@ -73,8 +72,7 @@ program
 program
   .command("update")
   .description("Self-update: git pull, npm install, and rebuild sd")
-  .option("--json", "Emit machine-readable JSON instead of human output")
-  .action(updateCommand);
+  .action(() => updateCommand());
 
 // Opened-files surface. Files are opened automatically by auto-discovery
 // (any working-tree change is sunk into the default changelist); there are no
@@ -82,10 +80,9 @@ program
 // changelist.
 program
   .command("opened")
-  .description("List opened files grouped by pending changelist (absorbs sd pending)")
+  .description("List opened files grouped by pending changelist")
   .option("-c <cl>", "filter by changelist")
   .option("-a", "list all changelists")
-  .option("-p, --pretty", "grouped-by-CL pretty output with action colors (sdop-style)")
   .action(registerOpened(globals));
 program
   .command("revert [files...]")
@@ -208,7 +205,7 @@ program
   .action(registerFilelog(globals));
 program
   .command("shelve")
-  .description("Shelve files in a pending changelist (P4-style)")
+  .description("Shelve files in a pending changelist")
   .option("-c <cl>", "shelve a specific changelist (default: 'default')")
   .option("-d", "delete shelf instead of creating")
   .action(registerShelve(globals));
@@ -250,15 +247,57 @@ program
   .action(registerApply(globals));
 
 if (remaining.length === 0) {
+  // Bare `sd` with no command prints the usage screen, which is the documented
+  // text exemption (same class as `--help`). It exits non-zero because SD treats
+  // a command-less invocation as an error, with the usage as the "what next".
   process.stdout.write(`sd v${VERSION} (soda)\n\n`);
   program.outputHelp();
-  // SD canonical: invoking the bare client with no command is an error; the
-  // help printed above is the "what to do" hint.
   process.exit(1);
+}
+
+// soda is JSON-only. Help and version are the text-exempt usage screens, so
+// commander writes those to stdout. Every other parser failure (unknown option
+// such as a removed `--text` / `-ztag`, missing argument, unknown command) must
+// surface as the standard JSON error envelope, not commander's human text.
+const TEXT_EXEMPT_CODES = new Set([
+  "commander.help",
+  "commander.helpDisplayed",
+  "commander.version",
+]);
+const jsonOutput = {
+  writeOut: (str: string) => process.stdout.write(str),
+  // Suppress commander's human error text; the catch below emits JSON instead.
+  writeErr: () => {},
+};
+// exitOverride / configureOutput are per-command and are NOT inherited by
+// subcommands, so apply them to the root and every subcommand. Otherwise a
+// subcommand parse error (e.g. `sd doctor --text`) would exit silently instead
+// of surfacing the JSON error envelope.
+program.exitOverride();
+program.configureOutput(jsonOutput);
+for (const sub of program.commands) {
+  sub.exitOverride();
+  sub.configureOutput(jsonOutput);
 }
 
 // Splice the cleaned argv back together (node + script + remaining).
 program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
-  process.stderr.write((err instanceof Error ? err.message : String(err)) + "\n");
-  process.exit(1);
+  const e = err as { code?: string; exitCode?: number; message?: string };
+  const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
+  if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
+    // Help / version text was already written to stdout by commander.
+    process.exit(e.exitCode ?? 0);
+  }
+  if (isCommanderError) {
+    const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
+    process.stdout.write(
+      JSON.stringify({ ok: false, command: "sd", error: `soda: ${message}`, hint: "Run 'sd help' for usage." }) + "\n",
+    );
+    process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+  }
+  // A non-commander rejection is a genuine internal failure, not a usage error.
+  // Mirror runtime.ts: report it as an internal error on stderr, exit 2.
+  const msg = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`soda: internal error: ${msg}\n`);
+  process.exit(2);
 });

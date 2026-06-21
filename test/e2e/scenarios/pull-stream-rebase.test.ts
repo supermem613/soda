@@ -191,7 +191,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       const sync = r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
-      assert.match(sync.stderr, /Phase C|publish/i, "explains stream publishing is unsupported");
+      assert.match(JSON.parse(sync.stdout).error, /Phase C|publish/i, "explains stream publishing is unsupported");
       assert.equal(
         r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
         before,
@@ -314,7 +314,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       r.open("add", ["dirty.txt"], { content: "uncommitted\n" });
       const pull = r.runSd(["pull"]);
       assert.notEqual(pull.status, 0, "pull is refused while files are opened");
-      assert.match(pull.stderr, /opened files/i);
+      assert.match(JSON.parse(pull.stdout).error, /opened files/i);
 
       assert.equal(
         r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim(),

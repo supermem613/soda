@@ -1,11 +1,10 @@
-// Contract test that LOCKS the default `sd diff` structured stream. The visual
+// Contract test that LOCKS the `sd diff` structured stream. The visual
 // diff layer's entire input is this contract, so this test fails loudly if any
 // field is renamed, dropped, retyped, or if an action stops emitting the agreed
-// shape. soda is JSON-first: the structured default carries the full machine
-// bundle (a base-anchor `meta` record, per-file `file` tiles, and per-chunk
-// `chunk` ownership). The human `--text` view stays the lean patch and is
-// covered in diff-bundle.test.ts. Keep this in sync with the RenderedClDiff /
-// ChunkView interfaces and docs/DIFF.md only by deliberate, reviewed change.
+// shape. soda is JSON-only: `sd diff` always carries the full machine bundle (a
+// base-anchor `meta` record, per-file `file` tiles, and per-chunk `chunk`
+// ownership). Keep this in sync with the RenderedClDiff / ChunkView interfaces
+// and docs/DIFF.md only by deliberate, reviewed change.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

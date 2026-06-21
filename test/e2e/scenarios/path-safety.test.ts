@@ -18,13 +18,60 @@ import { canSymlink, TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdScalar = string | number | boolean | undefined;
+type SdRecord = Record<string, SdScalar>;
+
+interface Envelope {
+  ok: boolean;
+  command: string;
+  data: SdRecord[];
+  error?: string;
+  hint?: string;
+}
+
+interface ErrorEnvelope extends Envelope {
+  ok: false;
+  error: string;
+}
+
+interface OpenedFile extends SdRecord {
+  kind: "file";
+  path: string;
+  type?: string;
+}
+
+function parseSd(res: SdResult): Envelope {
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  return JSON.parse(res.stdout) as Envelope;
+}
+
+function parseError(res: SdResult): ErrorEnvelope {
+  assert.notEqual(res.status, 0, "command must fail");
+  assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
+  const j = JSON.parse(res.stdout) as Envelope;
+  assert.equal(j.ok, false, res.stdout);
+  assert.equal(typeof j.error, "string", res.stdout);
+  return j as ErrorEnvelope;
+}
+
+function isOpenedFile(record: SdRecord): record is OpenedFile {
+  return record.kind === "file" && typeof record.path === "string";
+}
+
+function openedFiles(res: SdResult): OpenedFile[] {
+  const j = parseSd(res);
+  assert.equal(j.ok, true, res.stdout);
+  return j.data.filter(isOpenedFile);
+}
+
 describe("paths / boundary", () => {
   it("refuses opening a path that traverses out of repo (../../etc/passwd)", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = r.runSd(["reopen", "-c", "esc", "../../etc/passwd"]);
       assert.notEqual(out.status, 0, "traversal reopen must be refused");
-      assert.match(out.stderr + out.stdout, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
+      assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
     } finally {
       r.destroy();
     }
@@ -52,6 +99,7 @@ describe("paths / boundary", () => {
         const out = r.runSd(["reopen", "-c", "esc", victim]);
         assert.notEqual(out.status, 0,
           `boundary slip: reopen of sibling-with-prefix succeeded; depot path would escape repo. stdout=${out.stdout}`);
+        assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
         fs.rmSync(sibling, { recursive: true, force: true });
       } finally {
         r.destroy();
@@ -68,7 +116,7 @@ describe("paths / .git refusal", () => {
     try {
       const out = r.runSd(["reopen", "-c", "g", ".git/config"]);
       assert.notEqual(out.status, 0, "must refuse .git/config");
-      assert.match(out.stderr + out.stdout, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
+      assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
       r.destroy();
     }
@@ -79,6 +127,7 @@ describe("paths / .git refusal", () => {
     try {
       const out = r.runSd(["reopen", "-c", "g", ".git/objects/info/packs"]);
       assert.notEqual(out.status, 0);
+      assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
       r.destroy();
     }
@@ -90,6 +139,7 @@ describe("paths / .git refusal", () => {
       r.writeFile(".git/sneak.txt", "evil\n");
       const out = r.runSd(["reopen", "-c", "g", ".git/sneak.txt"]);
       assert.notEqual(out.status, 0);
+      assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
       r.destroy();
     }
@@ -103,11 +153,11 @@ describe("paths / normalization", () => {
       r.writeFile("a/c.txt", "y\n");
       const re = r.runSd(["reopen", "-c", "norm", "a/b/../c.txt"]);
       assert.equal(re.status, 0, re.stderr);
-      const opened = r.runSd(["opened"]);
-      assert.match(opened.stdout, /\/\/depot\/a\/c\.txt/);
+      const files = openedFiles(r.runSd(["opened"]));
+      assert.ok(files.some((f) => f.path === "a/c.txt"), `//depot/a/c.txt missing from opened data: ${JSON.stringify(files)}`);
       // Second open via canonical path must be a no-op, not duplicate.
       r.runSd(["reopen", "-c", "norm", "a/c.txt"]);
-      const matches = (r.runSd(["opened", "-a"]).stdout.match(/a\/c\.txt/g) ?? []).length;
+      const matches = openedFiles(r.runSd(["opened", "-a"])).filter((f) => f.path === "a/c.txt").length;
       assert.equal(matches, 1, "duplicate entry created from non-canonical path");
     } finally {
       r.destroy();
@@ -120,8 +170,8 @@ describe("paths / normalization", () => {
       r.writeFile("a/b/c.txt", "y\n");
       const re = r.runSd(["reopen", "-c", "norm", "a/b//c.txt"]);
       assert.equal(re.status, 0, re.stderr);
-      const opened = r.runSd(["opened"]);
-      assert.match(opened.stdout, /\/\/depot\/a\/b\/c\.txt/);
+      const files = openedFiles(r.runSd(["opened"]));
+      assert.ok(files.some((f) => f.path === "a/b/c.txt"), `//depot/a/b/c.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
@@ -132,6 +182,7 @@ describe("paths / normalization", () => {
     try {
       const out = r.runSd(["reopen", "-c", "d", "a/"]);
       assert.notEqual(out.status, 0, "directory reopen must be refused");
+      assert.match(parseError(out).error, /directory|not a file|invalid|not opened|not a tracked/i);
     } finally {
       r.destroy();
     }
@@ -148,6 +199,7 @@ describe("paths / windows-specific", () => {
         for (const reserved of ["CON", "PRN", "NUL"]) {
           const out = r.runSd(["reopen", "-c", "w", reserved]);
           assert.notEqual(out.status, 0, `${reserved} must be refused`);
+          assert.match(parseError(out).error, /reserved|invalid|not a file|no such|not opened/i);
         }
       } finally {
         r.destroy();
@@ -172,6 +224,9 @@ describe("paths / windows-specific", () => {
         const out = r.runSd(["reopen", "-c", "w", rel]);
         // Either success or clear failure — must not crash with internal error.
         assert.notEqual(out.status, 2, `internal error on long path: ${out.stderr}`);
+        if (out.status !== 0) {
+          assert.doesNotMatch(parseError(out).error, /internal/i);
+        }
       } finally {
         r.destroy();
       }
@@ -189,7 +244,7 @@ describe("paths / windows-specific", () => {
         assert.equal(first.status, 0, first.stderr);
         const second = r.runSd(["reopen", "-c", "case", "FOO.TXT"]);
         assert.equal(second.status, 0, second.stderr);
-        const matches = (r.runSd(["opened", "-a"]).stdout.match(/foo\.txt/i) ?? []).length;
+        const matches = openedFiles(r.runSd(["opened", "-a"])).filter((f) => f.path.toLowerCase() === "foo.txt").length;
         assert.equal(matches, 1, "case-only re-open created duplicate entry");
       } finally {
         r.destroy();
@@ -242,9 +297,10 @@ describe("paths / symlinks", () => {
       // The new untracked symlink is auto-discovered. We forbid soda
       // silently following the link and treating it as a regular text file
       // (the bytes of target.txt).
-      const opened = r.runSd(["opened"]).stdout;
-      assert.match(opened, /link\.txt/, "symlink should be discovered");
-      assert.doesNotMatch(opened, /link\.txt.*\(text\)/, "symlink reported as text — soda dereferenced it");
+      const files = openedFiles(r.runSd(["opened"]));
+      const link = files.find((f) => f.path === "link.txt");
+      assert.ok(link, `symlink should be discovered: ${JSON.stringify(files)}`);
+      assert.notEqual(link.type, "text", `symlink reported as text: ${JSON.stringify(link)}`);
     } finally {
       r.destroy();
     }

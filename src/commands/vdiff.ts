@@ -27,7 +27,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         const rs = cmdOpts.html
           ? writeHtmlResult(cmdOpts.html, bundle)
           : await serveResult(() => bundle, bundle.length);
-        process.stdout.write(formatResult(rs, globals.outputFormat));
+        process.stdout.write(formatResult(rs));
       } catch (err) {
         handleStandaloneError(err, globals);
       }
@@ -343,16 +343,9 @@ function isDiffEnvelope(value: unknown): value is { ok: true; command: "diff"; d
   return envelope.ok === true && envelope.command === "diff" && Array.isArray(envelope.data);
 }
 
-function handleStandaloneError(err: unknown, globals: SdGlobalOpts): never {
+function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
   if (err instanceof SodaError) {
-    if (globals.outputFormat === "json") {
-      process.stdout.write(formatErrorJson("vdiff", err));
-    } else {
-      process.stderr.write(`${err.sdMessage}\n`);
-      if (err.hint) {
-        process.stderr.write(`hint: ${err.hint}\n`);
-      }
-    }
+    process.stdout.write(formatErrorJson("vdiff", err));
     process.exit(err.exitCode);
   }
   const msg = err instanceof Error ? err.message : String(err);

@@ -1,7 +1,8 @@
-import chalk from "chalk";
+import { ResultSet } from "../domain/ResultSet.js";
+import { formatResult } from "../formatters/index.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
-// Keep it stable: tooling and `--json` consumers depend on it.
+// Keep it stable: JSON consumers depend on it.
 export interface CheckResult {
   name: string;
   ok: boolean;
@@ -30,24 +31,24 @@ export async function runChecks(): Promise<CheckResult[]> {
   ];
 }
 
-export async function doctorCommand(opts: { json?: boolean }): Promise<void> {
+export async function doctorCommand(): Promise<void> {
   const results = await runChecks();
   const allOk = results.every((r) => r.ok);
 
-  if (opts.json) {
-    process.stdout.write(JSON.stringify({ ok: allOk, checks: results }, null, 2) + "\n");
-    process.exit(allOk ? 0 : 1);
-  }
-
-  console.log(chalk.bold(`sd doctor\n`));
+  // JSON-only, on the shared { ok, command, data } envelope. One record per
+  // check so a generic agent consumer parses doctor like any other command.
+  const rs = new ResultSet("doctor");
   for (const r of results) {
-    const icon = r.ok ? chalk.green("✓") : chalk.red("✗");
-    console.log(`  ${icon} ${r.name.padEnd(20, ".")} ${r.detail}`);
-    if (!r.ok && r.hint) {
-      console.log(`      ${chalk.dim(r.hint)}`);
+    const fields = [
+      { tag: "name", value: r.name },
+      { tag: "ok", value: r.ok },
+      { tag: "detail", value: r.detail },
+    ];
+    if (r.hint) {
+      fields.push({ tag: "hint", value: r.hint });
     }
+    rs.addRecord(fields);
   }
-  console.log();
-  console.log(allOk ? chalk.green("All checks passed.") : chalk.red("One or more checks failed."));
-  process.exit(allOk ? 0 : 1);
+  process.stdout.write(formatResult(rs));
+  process.exitCode = allOk ? 0 : 1;
 }

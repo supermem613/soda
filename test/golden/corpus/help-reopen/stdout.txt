@@ -5,4 +5,3 @@ Move opened files between pending changelists
 Options:
   -c <cl>     target changelist
   -h, --help  display help for command
-

@@ -8,6 +8,48 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdScalar = string | number | boolean | undefined;
+type SdRecord = Record<string, SdScalar>;
+
+interface Envelope {
+  ok: boolean;
+  command: string;
+  data: SdRecord[];
+  error?: string;
+  hint?: string;
+}
+
+interface OpenedFile extends SdRecord {
+  kind: "file";
+  path: string;
+}
+
+interface ChangelistRecord extends SdRecord {
+  kind: "changelist";
+  cl: string;
+  fileCount: number;
+}
+
+function parseSd(res: SdResult): Envelope {
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  return JSON.parse(res.stdout) as Envelope;
+}
+
+function isOpenedFile(record: SdRecord): record is OpenedFile {
+  return record.kind === "file" && typeof record.path === "string";
+}
+
+function isChangelistRecord(record: SdRecord): record is ChangelistRecord {
+  return record.kind === "changelist" && typeof record.cl === "string" && typeof record.fileCount === "number";
+}
+
+function openedFiles(res: SdResult): OpenedFile[] {
+  const j = parseSd(res);
+  assert.equal(j.ok, true, res.stdout);
+  return j.data.filter(isOpenedFile);
+}
+
 describe("concurrency / parallel sidecar writers, different files", () => {
   it("two parallel reopen on different files both succeed and persist", { skip: skipAll }, async () => {
     const r = new TestRepo({
@@ -25,9 +67,9 @@ describe("concurrency / parallel sidecar writers, different files", () => {
       ]);
       assert.equal(resA.status, 0, `reopen a failed: ${resA.stderr}`);
       assert.equal(resB.status, 0, `reopen b failed: ${resB.stderr}`);
-      const opened = r.runSd(["opened", "-a"]).stdout;
-      assert.match(opened, /a\.txt/);
-      assert.match(opened, /b\.txt/);
+      const files = openedFiles(r.runSd(["opened", "-a"]));
+      assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
+      assert.ok(files.some((f) => f.path === "b.txt"), `b.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
@@ -47,10 +89,10 @@ describe("concurrency / parallel sidecar writers, same file", () => {
       // should produce duplicate entries.
       const oks = [resA, resB].filter((x) => x.status === 0).length;
       assert.ok(oks >= 1, `both runs failed: ${resA.stderr} | ${resB.stderr}`);
-      const opened = r.runSd(["opened"]).stdout;
-      const matches = (opened.match(/a\.txt/g) ?? []).length;
+      const files = openedFiles(r.runSd(["opened"]));
+      const matches = files.filter((f) => f.path === "a.txt").length;
       assert.equal(matches, 1,
-        `parallel discovery produced ${matches} entries for a.txt: ${opened}`);
+        `parallel discovery produced ${matches} entries for a.txt: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
@@ -76,11 +118,12 @@ describe("concurrency / parallel submit same CL", () => {
         `losing submit crashed internally: ${failing.stderr}`);
       // After the race, the CL still exists in pending but with 0 files
       // (submit clears the file list but doesn't auto-delete the CL).
-      const pending = r.runSd(["opened"]).stdout;
-      const clLine = pending.split("\n").find((l) => l.includes(cl));
-      assert.ok(clLine !== undefined, `CL ${cl} missing from pending: ${pending}`);
-      assert.match(clLine!, /0 file\(s\)/,
-        `submitted CL still has files: ${clLine}`);
+      const pending = parseSd(r.runSd(["opened"]));
+      assert.equal(pending.ok, true, JSON.stringify(pending));
+      const clRecord = pending.data.find((x) => isChangelistRecord(x) && x.cl === cl);
+      assert.ok(clRecord !== undefined, `CL ${cl} missing from pending: ${JSON.stringify(pending.data)}`);
+      assert.equal(clRecord.fileCount, 0,
+        `submitted CL still has files: ${JSON.stringify(clRecord)}`);
     } finally {
       r.destroy();
     }

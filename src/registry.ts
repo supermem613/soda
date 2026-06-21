@@ -31,19 +31,13 @@ export const commandSpecs: CommandSpec[] = [
     effect: "read",
     input: {
       positionals: [],
-      flags: [
-        {
-          name: "--json",
-          type: "boolean",
-          summary: "Emit machine-readable JSON instead of human output.",
-        },
-      ],
+      flags: [],
     },
     output: {
       documented: true,
       schema: "HealthCheckResult[]",
     },
-    examples: ["doctor --json"],
+    examples: ["doctor"],
   },
   {
     path: ["schema"],
@@ -71,19 +65,13 @@ export const commandSpecs: CommandSpec[] = [
     effect: "write",
     input: {
       positionals: [],
-      flags: [
-        {
-          name: "--json",
-          type: "boolean",
-          summary: "Emit machine-readable JSON instead of human output.",
-        },
-      ],
+      flags: [],
     },
     output: {
       documented: true,
       schema: "UpdateResult",
     },
-    examples: ["update --json"],
+    examples: ["update"],
   },
   { path: ["opened"], summary: "List opened files grouped by pending changelist.", effect: "read", input: { positionals: [], flags: [{ name: "-c", type: "string", summary: "Filter CL." }, { name: "-a", type: "boolean", summary: "All CLs." }] }, output: { documented: true, schema: "OpenedRecord[]" }, examples: ["opened", "opened -c fix-auth"] },
   { path: ["revert"], summary: "Discard pending changes for file(s).", effect: "local", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Filter CL." }, { name: "-a", type: "boolean", summary: "Revert all opened files." }] }, output: { documented: true, schema: "RevertedFile[]" }, examples: ["revert src/main.ts", "revert *.ts", "revert -a"] },
@@ -96,7 +84,7 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["submit"], summary: "Submit a pending changelist as a git commit.", effect: "write", input: { positionals: [], flags: [{ name: "-c", type: "string", summary: "CL to submit." }, { name: "-d", type: "string", summary: "Description override." }] }, output: { documented: true, schema: "SubmitResult" }, examples: ["submit -d 'fix'"] },
   { path: ["pull"], summary: "Reconcile the current branch inbound (no push).", effect: "network", input: { positionals: [], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }, { name: "-f", type: "boolean", summary: "Force overwrite of local changes." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["pull", "pull -r upstream", "pull -n"] },
   { path: ["push"], summary: "Publish the current branch with a plain fast-forward push.", effect: "network", input: { positionals: [], flags: [{ name: "-r", type: "string", summary: "Remote to publish to (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }] }, output: { documented: true, schema: "PushResult" }, examples: ["push", "push -r upstream"] },
-  { path: ["status"], summary: "Unified working-tree view: branch, upstream divergence, and opened files by changelist.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: true, schema: "StatusView" }, examples: ["status", "status --json"] },
+  { path: ["status"], summary: "Unified working-tree view: branch, upstream divergence, and opened files by changelist.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: true, schema: "StatusView" }, examples: ["status"] },
   { path: ["branch"], summary: "List, create, or delete branches.", effect: "local", input: { positionals: ["name"], flags: [{ name: "-d", type: "string", summary: "Delete the named branch." }] }, output: { documented: true, schema: "BranchRef[]" }, examples: ["branch", "branch feature-x", "branch -d feature-x"] },
   { path: ["switch"], summary: "Switch to another branch (use -c to create it first).", effect: "local", input: { positionals: ["name"], flags: [{ name: "-c", type: "boolean", summary: "Create the branch at HEAD before switching." }] }, output: { documented: true, schema: "SwitchResult" }, examples: ["switch main", "switch -c feature-x"] },
   { path: ["sync"], summary: "Reconcile inbound and publish (pull + push), or sync the workspace to a revision.", effect: "network", input: { positionals: ["files"], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-f", type: "boolean", summary: "Force." }, { name: "-n", type: "boolean", summary: "Preview." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["sync", "sync @1a2b3c4", "sync -n"] },
@@ -136,31 +124,16 @@ export function buildSchema(cliVersion: string, pathPrefix: string[] = [], summa
     schemaVersion: 1,
     cliVersion,
     envelope: {
-      stdout: "Machine-readable JSON by default for non-interactive commands. Pass --text (or -ztag) to opt into human/tagged rendering.",
-      stderr: "progress, diagnostics, and human narration",
+      stdout: "Every command emits a JSON envelope. soda is JSON-only; there is no human/text output format. Only `--help` and usage screens are plain text.",
+      stderr: "progress, diagnostics, and reconcile narration",
       successEnvelope: ["ok", "command", "data", "warnings"],
       errorEnvelope: ["ok", "command", "error", "hint"],
     },
     globalFlags: [
       {
-        name: "--json",
-        type: "boolean",
-        summary: "Force JSON output. This is already the default for non-interactive commands.",
-      },
-      {
-        name: "--text",
-        type: "boolean",
-        summary: "Render SD-style human text instead of JSON. The documented bypass for humans.",
-      },
-      {
-        name: "-ztag",
-        type: "boolean",
-        summary: "Render tagged (ztag) output instead of JSON.",
-      },
-      {
         name: "--help",
         type: "boolean",
-        summary: "Show command help.",
+        summary: "Show command help (plain text).",
       },
       {
         name: "--version",

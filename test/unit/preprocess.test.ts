@@ -3,33 +3,31 @@ import { strict as assert } from "node:assert";
 import { preprocessArgv } from "../../src/grammar/preprocess.js";
 
 describe("preprocessArgv", () => {
-  it("defaults to JSON format with no globals (agentic-first)", () => {
+  it("passes the command through with no format globals (soda is JSON-only)", () => {
     const { globals, remaining } = preprocessArgv(["status"]);
-    assert.equal(globals.outputFormat, "json");
     assert.deepEqual(remaining, ["status"]);
+    assert.equal("outputFormat" in globals, false, "there is no output format to select");
   });
 
-  it("strips --text and sets text format (the human bypass)", () => {
-    const { globals, remaining } = preprocessArgv(["--text", "status"]);
-    assert.equal(globals.outputFormat, "text");
-    assert.deepEqual(remaining, ["status"]);
+  it("no longer consumes --text as a global; it passes through so commander rejects it", () => {
+    const { remaining } = preprocessArgv(["--text", "status"]);
+    assert.ok(remaining.includes("--text"), "--text is not stripped");
   });
 
-  it("strips -ztag and sets ztag format", () => {
-    const { globals, remaining } = preprocessArgv(["-ztag", "opened"]);
-    assert.equal(globals.outputFormat, "ztag");
-    assert.deepEqual(remaining, ["opened"]);
+  it("no longer consumes -ztag as a global; it passes through", () => {
+    const { remaining } = preprocessArgv(["-ztag", "opened"]);
+    // -ztag is translated to a commander long flag, not consumed as a format.
+    assert.ok(remaining.includes("--ztag"), "-ztag is not consumed as a format global");
   });
 
-  it("strips -Mj and sets json format", () => {
-    const { globals, remaining } = preprocessArgv(["-Mj", "files", "x"]);
-    assert.equal(globals.outputFormat, "json");
-    assert.deepEqual(remaining, ["files", "x"]);
+  it("no longer consumes -Mj as a global; it passes through", () => {
+    const { remaining } = preprocessArgv(["-Mj", "files", "x"]);
+    assert.ok(remaining.includes("--Mj"), "-Mj is not consumed as a format global");
   });
 
-  it("strips --json and sets json format", () => {
-    const { globals } = preprocessArgv(["--json", "status"]);
-    assert.equal(globals.outputFormat, "json");
+  it("no longer consumes --json as a global; it passes through", () => {
+    const { remaining } = preprocessArgv(["--json", "status"]);
+    assert.ok(remaining.includes("--json"), "--json is not stripped as a format global");
   });
 
   it("strips -u <user>", () => {

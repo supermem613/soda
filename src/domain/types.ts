@@ -1,7 +1,5 @@
 export type OpenAction = "edit" | "add" | "delete" | "branch" | "integrate";
 
-export type OutputFormat = "text" | "ztag" | "json" | "marshal";
-
 export interface OpenedFile {
   workspacePath: string;
   depotPath: string;
@@ -94,7 +92,6 @@ export interface RepoMeta {
 }
 
 export interface SdGlobalOpts {
-  outputFormat: OutputFormat;
   client?: string;
   user?: string;
   port?: string;

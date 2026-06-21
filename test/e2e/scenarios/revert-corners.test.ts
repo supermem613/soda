@@ -7,6 +7,17 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonScalar = string | number | boolean;
+type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
+
+function json(res: { stdout: string }): { ok: boolean; command: string; data: JsonRecord[]; error?: string; hint?: string } {
+  return JSON.parse(res.stdout);
+}
+
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  return json(res).data.filter((r) => r.kind === "file");
+}
+
 describe("revert / content restore", () => {
   it("reverts an edit and restores HEAD content byte-exact", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
@@ -16,7 +27,7 @@ describe("revert / content restore", () => {
       assert.equal(rev.status, 0, rev.stderr);
       assert.equal(r.readFile("a.txt"), "hello\n", "revert must restore HEAD content");
       // Opened list should no longer include it.
-      assert.match(r.runSd(["opened", "-a"]).stdout + r.runSd(["opened", "-a"]).stderr, /not opened/i);
+      assert.equal(openedFiles(r.runSd(["opened", "-a"])).length, 0);
     } finally {
       r.destroy();
     }
@@ -83,7 +94,7 @@ describe("revert / flags", () => {
       assert.equal(rev.status, 0, rev.stderr);
       // SD semantics: revert -a touches all opened files.
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout + opened.stderr, /not opened/i);
+      assert.equal(openedFiles(opened).length, 0);
       // And it should have restored both files (post-fix).
       assert.equal(r.readFile("a.txt"), "a\n");
       assert.equal(r.readFile("b.txt"), "b\n");
@@ -106,8 +117,9 @@ describe("revert / flags", () => {
 
       r.runSd(["revert", "-c", sideCl, "b.txt"]);
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, /a\.txt.*default change/, "a.txt should still be in default");
-      assert.doesNotMatch(opened.stdout, /b\.txt/, "b.txt should be reverted");
+      const files = openedFiles(opened);
+      assert.ok(files.some((f) => f.path === "a.txt" && f.cl === "default"), "a.txt should still be in default");
+      assert.equal(files.some((f) => f.path === "b.txt"), false, "b.txt should be reverted");
     } finally {
       r.destroy();
     }
@@ -120,7 +132,7 @@ describe("revert / errors", () => {
     try {
       const rev = r.runSd(["revert", "a.txt"]);
       assert.notEqual(rev.status, 0, "revert of non-opened file should fail");
-      assert.match(rev.stderr + rev.stdout, /not opened|file\(s\) not opened/i);
+      assert.match(json(rev).error ?? "", /not opened|file\(s\) not opened/i);
     } finally {
       r.destroy();
     }

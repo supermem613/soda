@@ -1,10 +1,8 @@
 Usage: sd opened [options]
 
-List opened files grouped by pending changelist (absorbs sd pending)
+List opened files grouped by pending changelist
 
 Options:
-  -c <cl>       filter by changelist
-  -a            list all changelists
-  -p, --pretty  grouped-by-CL pretty output with action colors (sdop-style)
-  -h, --help    display help for command
-
+  -c <cl>     filter by changelist
+  -a          list all changelists
+  -h, --help  display help for command

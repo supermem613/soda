@@ -4,6 +4,27 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+interface DiffRecord {
+  kind?: string;
+  path?: string;
+  action?: string;
+  cl?: string;
+  commit?: string;
+  diff?: string;
+  oldPath?: string;
+  newPath?: string;
+  format?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+function diffData(stdout: string): DiffRecord[] {
+  const payload = JSON.parse(stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  assert.equal(payload.ok, true);
+  assert.equal(payload.command, "diff");
+  return payload.data;
+}
+
 describe("sd diff changelist scope", () => {
   it("sd diff -c <cl> diffs only files opened in that changelist", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
@@ -17,9 +38,10 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(cl)}`));
-      assert.match(out.stdout, /a\.txt/);
-      assert.doesNotMatch(out.stdout, /b\.txt/);
+      const files = diffData(out.stdout).filter((d) => d.kind === "file");
+      assert.equal(files.length, 1);
+      assert.equal(files[0].cl, cl);
+      assert.equal(files[0].path, "a.txt");
     } finally {
       r.destroy();
     }
@@ -35,14 +57,17 @@ describe("sd diff changelist scope", () => {
       assert.equal(submit.status, 0, submit.stderr);
       // A submitted change is referenced by its commit sha, not the old
       // pending CL name.
-      const sha = submit.stdout.match(/submitted as\s+([0-9a-f]{7,40})/)![1];
+      const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
       const out = r.runSd(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(sha)}`));
-      assert.match(out.stdout, /diff --git/);
-      assert.match(out.stdout, /a\.txt/);
-      assert.match(out.stdout, /a2/);
+      const data = diffData(out.stdout);
+      const submitted = data[0];
+      assert.equal(submitted.cl, sha);
+      assert.equal(submitted.commit, sha);
+      assert.match(submitted.diff!, /diff --git/);
+      assert.match(submitted.diff!, /a\.txt/);
+      assert.match(submitted.diff!, /a2/);
     } finally {
       r.destroy();
     }
@@ -60,11 +85,10 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSd(["diff"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change ${escapeRegExp(cl)}`));
-      assert.match(out.stdout, /Change default/);
-      assert.match(out.stdout, /a\.txt/);
-      assert.match(out.stdout, /b\.txt/);
-      assert.ok(out.stdout.indexOf(`Change ${cl}`) < out.stdout.indexOf("Change default"));
+      const files = diffData(out.stdout).filter((d) => d.kind === "file");
+      assert.ok(files.some((f) => f.path === "a.txt" && f.cl === cl));
+      assert.ok(files.some((f) => f.path === "b.txt" && f.cl === "default"));
+      assert.ok(files.findIndex((f) => f.cl === cl) < files.findIndex((f) => f.cl === "default"));
     } finally {
       r.destroy();
     }
@@ -81,11 +105,11 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /diff --git/);
-      assert.match(out.stdout, /\+fresh/);
-      assert.match(out.stdout, /-old/);
-      assert.doesNotMatch(out.stdout, /^> fresh/m);
-      assert.doesNotMatch(out.stdout, /^< old/m);
+      const patch = diffData(out.stdout).filter((d) => d.kind === "file").map((d) => d.diff).join("\n");
+      assert.match(patch, /\+fresh/);
+      assert.match(patch, /-old/);
+      assert.doesNotMatch(patch, /^> fresh/m);
+      assert.doesNotMatch(patch, /^< old/m);
     } finally {
       r.destroy();
     }
@@ -101,9 +125,10 @@ describe("sd diff changelist scope", () => {
 
       const out = r.runSd(["diff", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt/);
-      assert.doesNotMatch(out.stdout, /Change /);
-      assert.doesNotMatch(out.stdout, /b\.txt/);
+      const files = diffData(out.stdout).filter((d) => d.kind === "file");
+      assert.equal(files.length, 1);
+      assert.equal(files[0].path, "a.txt");
+      assert.equal(files[0].cl, undefined);
     } finally {
       r.destroy();
     }
@@ -141,13 +166,11 @@ describe("sd diff changelist scope", () => {
     try {
       const out = r.runSd(["diff", "-c", "12345"]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr, /Change 12345 unknown\./);
+      assert.equal(out.stderr, "");
+      const payload = JSON.parse(out.stdout) as { error: string };
+      assert.match(payload.error, /Change 12345 unknown\./);
     } finally {
       r.destroy();
     }
   });
 });
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}

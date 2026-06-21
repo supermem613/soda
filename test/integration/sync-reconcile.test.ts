@@ -24,18 +24,10 @@ import { spawnSync, spawn } from "node:child_process";
 
 const DIST_CLI = path.resolve(process.cwd(), "dist", "cli.js");
 
-// These tests assert the reconciler's human-facing text contract (stdout
-// narration and stderr conflict messages). Output format is orthogonal to the
-// divergence behavior under test, so pin the text bypass the same way the e2e
-// harness does. JSON default is proven separately in default-format.test.ts.
-const FORMAT_FLAGS = new Set(["--text", "--json", "-Mj", "-ztag", "-G"]);
+// soda is JSON-only: every sd command emits a JSON envelope on stdout, and
+// SodaError failures are JSON on stdout too (not human text on stderr). These
+// tests parse that JSON.
 
-function withTextBypass(args: string[]): string[] {
-  if (args.length === 0 || args.some((a) => FORMAT_FLAGS.has(a))) {
-    return args;
-  }
-  return [...args, "--text"];
-}
 
 interface RunResult {
   status: number;
@@ -64,13 +56,13 @@ function git(args: string[], cwd: string, home?: string): RunResult {
 }
 
 function sd(args: string[], cwd: string, home: string): RunResult {
-  const r = spawnSync("node", [DIST_CLI, ...withTextBypass(args)], { cwd, env: cloneEnv(home), encoding: "utf8" });
+  const r = spawnSync("node", [DIST_CLI, ...args], { cwd, env: cloneEnv(home), encoding: "utf8" });
   return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
 function sdAsync(args: string[], cwd: string, home: string): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn("node", [DIST_CLI, ...withTextBypass(args)], { cwd, env: cloneEnv(home) });
+    const child = spawn("node", [DIST_CLI, ...args], { cwd, env: cloneEnv(home) });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -189,7 +181,10 @@ describe("integration sd sync reconcile", () => {
       appendCommit(b, "lB\n");
       const rb = sd(["sync"], b.dir, b.home);
       assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
-      assert.match(rb.stdout, /Reconciled main with origin\/main/);
+      const rbRec = JSON.parse(rb.stdout).data[0];
+      assert.equal(rbRec.status, "reconciled");
+      assert.equal(rbRec.branch, "main");
+      assert.equal(rbRec.upstream, "origin/main");
 
       // Every line from both sides survives, in upstream-then-ours order.
       assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
@@ -217,8 +212,9 @@ describe("integration sd sync reconcile", () => {
 
       const rb = sd(["sync"], b.dir, b.home);
       assert.notEqual(rb.status, 0, "B sync must abort on conflict");
-      assert.match(rb.stderr, /conflict/i);
-      assert.match(rb.stderr, /log\.jsonl/);
+      const rbErr = JSON.parse(rb.stdout).error;
+      assert.match(rbErr, /conflict/i);
+      assert.match(rbErr, /log\.jsonl/);
 
       // Abort changes nothing: remote tip and B's local tip are untouched.
       assert.equal(remoteTip(w.remote), remoteAfterA, "remote moved on abort");
@@ -306,11 +302,12 @@ describe("integration sd sync reconcile", () => {
 
       assert.notEqual(ra.status, 0, "sync must fail on a permanent push reject");
       // The real remote reason is surfaced, not swallowed by a retry loop.
-      assert.match(ra.stderr, /pre-receive hook declined|protected branch/i);
+      const raErr = JSON.parse(ra.stdout).error;
+      assert.match(raErr, /pre-receive hook declined|protected branch/i);
       // It is reported as a rejected push, not as a misleading retry exhaustion.
-      assert.match(ra.stderr, /rejected/i);
+      assert.match(raErr, /rejected/i);
       assert.doesNotMatch(
-        ra.stderr,
+        raErr,
         /could not converge|exhausted/i,
         "a permanent reject must not be reported as retry exhaustion",
       );
@@ -335,11 +332,15 @@ describe("integration sd sync reconcile", () => {
       fs.appendFileSync(path.join(a.dir, "log.jsonl"), "uncommitted\n");
       const open = sd(["opened"], a.dir, a.home);
       assert.equal(open.status, 0, `opened failed: ${open.stderr}`);
-      assert.match(open.stdout, /log\.jsonl/, `log.jsonl should be opened: ${open.stdout}`);
+      const openFiles = JSON.parse(open.stdout).data.filter((d: { kind?: string }) => d.kind === "file");
+      assert.ok(
+        openFiles.some((f: { path?: string }) => /log\.jsonl/.test(f.path ?? "")),
+        `log.jsonl should be opened: ${open.stdout}`,
+      );
 
       const pull = sd(["pull"], a.dir, a.home);
       assert.equal(pull.status, 0, `pull must not block on opened files when ahead: ${pull.stderr}`);
-      assert.match(pull.stdout, /ahead/i);
+      assert.match(JSON.parse(pull.stdout).data[0].status, /ahead/i);
       // pull never publishes, so the remote stays at the base.
       assert.equal(remoteLog(w.remote), "l0\n");
     } finally {
@@ -385,8 +386,12 @@ describe("integration sd sync reconcile", () => {
 
       const preview = sd(["sync", "-n"], a.dir, a.home);
       assert.equal(preview.status, 0, `sync -n failed: ${preview.stderr}`);
-      assert.match(preview.stdout, /would publish/i);
-      assert.doesNotMatch(preview.stdout, /up.to.date/i, "a missing upstream must not report up-to-date");
+      const previewRec = JSON.parse(preview.stdout).data[0];
+      // A missing upstream is a pending publish: status "preview", every local
+      // commit ahead, and not up-to-date.
+      assert.equal(previewRec.status, "preview");
+      assert.ok(previewRec.ahead >= 1, `expected ahead>=1, got ${JSON.stringify(previewRec)}`);
+      assert.notEqual(previewRec.status, "up-to-date", "a missing upstream must not report up-to-date");
       // Preview changes nothing: the branch is still absent on the remote.
       assert.equal(
         git(["--git-dir", w.remote, "rev-parse", "--verify", "-q", "feature"], w.remote).status,
@@ -417,13 +422,14 @@ describe("integration sd sync reconcile", () => {
 
       const real = sd(["pull"], f.dir, f.home);
       assert.notEqual(real.status, 0, "real pull on an unborn branch must error");
-      assert.match(real.stderr, /no commits/i);
+      assert.match(JSON.parse(real.stdout).error, /no commits/i);
 
       for (const verb of [["pull", "-n"], ["sync", "-n"]]) {
         const out = sd(verb, f.dir, f.home);
         assert.notEqual(out.status, 0, `${verb.join(" ")} on an unborn branch must error`);
-        assert.match(out.stderr, /no commits/i);
-        assert.doesNotMatch(out.stdout, /would publish|up.to.date|ahead/i, "unborn preview must not report progress");
+        const err = JSON.parse(out.stdout);
+        assert.match(err.error, /no commits/i);
+        assert.equal(err.ok, false, "unborn preview is an error envelope, not a progress report");
       }
     } finally {
       cleanup(w);
@@ -439,11 +445,11 @@ describe("integration sd sync reconcile", () => {
       // publishing path, so pull must omit it and sync must keep it.
       appendCommit(a, "lA\n");
 
-      const pull = JSON.parse(sd(["pull", "--json"], a.dir, a.home).stdout);
+      const pull = JSON.parse(sd(["pull"], a.dir, a.home).stdout);
       assert.equal(pull.ok, true);
       assert.ok(!Object.prototype.hasOwnProperty.call(pull.data[0], "pushed"), "sd pull must omit pushed");
 
-      const sync = JSON.parse(sd(["sync", "--json"], a.dir, a.home).stdout);
+      const sync = JSON.parse(sd(["sync"], a.dir, a.home).stdout);
       assert.equal(sync.ok, true);
       assert.ok(Object.prototype.hasOwnProperty.call(sync.data[0], "pushed"), "sd sync must keep pushed");
       assert.equal(sync.data[0].pushed, true, "sync published the ahead commit");

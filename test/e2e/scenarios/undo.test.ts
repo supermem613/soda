@@ -24,6 +24,24 @@ import { TestRepo } from "../harness.js";
 
 const skipAll = false;
 
+type JsonScalar = string | number | boolean;
+type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
+
+function json(res: { stdout: string }): { ok: boolean; command: string; data: JsonRecord[]; error?: string; hint?: string } {
+  return JSON.parse(res.stdout);
+}
+
+function values(v: JsonScalar | JsonScalar[] | undefined): string[] {
+  if (Array.isArray(v)) {
+    return v.map(String);
+  }
+  return v === undefined ? [] : [String(v)];
+}
+
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  return json(res).data.filter((r) => r.kind === "file");
+}
+
 // Helpers: many tests need to submit a CL and capture the resulting commit
 // sha, since a submitted change is identified by its sha.
 function seedAndSubmit(
@@ -53,11 +71,11 @@ function seedAndSubmit(
   if (sub.status !== 0) {
     throw new Error(`submit failed: ${sub.stderr}`);
   }
-  const m = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/);
-  if (!m) {
+  const sha = String(json(sub).data[0].submittedChange);
+  if (!/^[0-9a-f]{7,40}$/.test(sha)) {
     throw new Error(`could not parse submitted sha from: ${sub.stdout}`);
   }
-  return m[1];
+  return sha;
 }
 
 describe("sd undo / contract", () => {
@@ -67,11 +85,11 @@ describe("sd undo / contract", () => {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "second");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.match(undo.stdout, /Change\s+\S+\s+created with 1 open file\(s\)/);
-      assert.match(undo.stdout, /\/\/depot\/a\.txt#\S+ - opened for edit/);
+      assert.equal(values(json(undo).data[0].path).length, 1);
+      assert.deepEqual(values(json(undo).data[0].path), ["a.txt"]);
       assert.equal(r.readFile("a.txt"), "v1\n", "working tree must hold parent content");
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, /\/\/depot\/a\.txt#\S+ - edit/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "a.txt")?.action, "edit");
     } finally {
       r.destroy();
     }
@@ -84,10 +102,10 @@ describe("sd undo / contract", () => {
       assert.ok(r.exists("new.txt"), "precondition: file present after add submit");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.match(undo.stdout, /\/\/depot\/new\.txt#\S+ - opened for delete/);
+      assert.deepEqual(values(json(undo).data[0].path), ["new.txt"]);
       assert.ok(!r.exists("new.txt"), "file must be removed from working tree");
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, /\/\/depot\/new\.txt#\S+ - delete/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "new.txt")?.action, "delete");
     } finally {
       r.destroy();
     }
@@ -100,11 +118,11 @@ describe("sd undo / contract", () => {
       assert.ok(!r.exists("a.txt"), "precondition: deleted after submit");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.match(undo.stdout, /\/\/depot\/a\.txt#\S+ - opened for add/);
+      assert.deepEqual(values(json(undo).data[0].path), ["a.txt"]);
       assert.ok(r.exists("a.txt"));
       assert.equal(r.readFile("a.txt"), "orig\n");
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, /\/\/depot\/a\.txt#\S+ - add/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "a.txt")?.action, "add");
     } finally {
       r.destroy();
     }
@@ -130,10 +148,14 @@ describe("sd undo / contract", () => {
       );
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.match(undo.stdout, /Change\s+\S+\s+created with 3 open file\(s\)/);
-      assert.match(undo.stdout, /\/\/depot\/modme\.txt\S* - opened for edit/);
-      assert.match(undo.stdout, /\/\/depot\/killme\.txt\S* - opened for add/);
-      assert.match(undo.stdout, /\/\/depot\/newfile\.txt\S* - opened for delete/);
+      const paths = values(json(undo).data[0].path);
+      assert.ok(paths.includes("modme.txt"));
+      assert.ok(paths.includes("killme.txt"));
+      assert.ok(paths.includes("newfile.txt"));
+      const files = openedFiles(r.runSd(["opened", "-a"]));
+      assert.equal(files.find((f) => f.path === "modme.txt")?.action, "edit");
+      assert.equal(files.find((f) => f.path === "killme.txt")?.action, "add");
+      assert.equal(files.find((f) => f.path === "newfile.txt")?.action, "delete");
       assert.equal(r.readFile("modme.txt"), "m1\n");
       assert.equal(r.readFile("killme.txt"), "to-die\n");
       assert.ok(!r.exists("newfile.txt"));
@@ -149,7 +171,7 @@ describe("sd undo / errors", () => {
     try {
       const undo = r.runSd(["undo", "9999.9"]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /[Cc]hange\s+9999\.9\s+unknown/);
+      assert.match(json(undo).error ?? "", /[Cc]hange\s+9999\.9\s+unknown/);
     } finally {
       r.destroy();
     }
@@ -168,7 +190,8 @@ describe("sd undo / errors", () => {
       assert.equal(reopen.status, 0, reopen.stderr);
       const undo = r.runSd(["undo", pendingCl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /pending|sd revert/i, `expected pending hint, got: ${undo.stderr}`);
+      const out = json(undo);
+      assert.match(`${out.error ?? ""} ${out.hint ?? ""}`, /pending|sd revert/i, `expected pending hint, got: ${undo.stdout}`);
     } finally {
       r.destroy();
     }
@@ -182,7 +205,7 @@ describe("sd undo / errors", () => {
       const sha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       const undo = r.runSd(["undo", sha]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /initial commit|no parent|root/i);
+      assert.match(json(undo).error ?? "", /initial commit|no parent|root/i);
     } finally {
       r.destroy();
     }
@@ -200,7 +223,7 @@ describe("sd undo / errors", () => {
       const mergeSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       const undo = r.runSd(["undo", mergeSha]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /merge|multiple parents/i);
+      assert.match(json(undo).error ?? "", /merge|multiple parents/i);
     } finally {
       r.destroy();
     }
@@ -217,7 +240,7 @@ describe("sd undo / errors", () => {
       r.runGit(["gc", "--prune=now", "--quiet"]);
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /not found|missing|unknown|object/i, `expected stale-sha error, got: ${undo.stderr}`);
+      assert.match(json(undo).error ?? "", /not found|missing|unknown|object/i, `expected stale-sha error, got: ${undo.stdout}`);
     } finally {
       r.destroy();
     }
@@ -243,7 +266,7 @@ describe("sd undo / safety guards", () => {
       assert.equal(ed.status, 0, ed.stderr);
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /already opened|opened for/i);
+      assert.match(json(undo).error ?? "", /already opened|opened for/i);
     } finally {
       r.destroy();
     }
@@ -256,7 +279,8 @@ describe("sd undo / safety guards", () => {
       r.writeFile("a.txt", "dirty\n");
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /already opened|modified|revert/i);
+      const out = json(undo);
+      assert.match(`${out.error ?? ""} ${out.hint ?? ""}`, /already opened|modified|revert/i);
     } finally {
       r.destroy();
     }
@@ -276,7 +300,8 @@ describe("sd undo / safety guards", () => {
       r.writeFile("a.txt", "v2\n");
       const undo = r.runSd(["undo", cl, "-f"]);
       assert.notEqual(undo.status, 0, `expected staged conflict, got stdout: ${undo.stdout}`);
-      assert.match(undo.stderr, /already opened|staged|index|revert/i);
+      const out = json(undo);
+      assert.match(`${out.error ?? ""} ${out.hint ?? ""}`, /already opened|staged|index|revert/i);
     } finally {
       r.destroy();
     }
@@ -289,7 +314,8 @@ describe("sd undo / safety guards", () => {
       seedAndSubmit(r, [{ rel: "a.txt", content: "v3\n" }], "edit again");
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /modified since|later changes|use.*-f/i);
+      const out = json(undo);
+      assert.match(`${out.error ?? ""} ${out.hint ?? ""}`, /modified since|later changes|use.*-f/i);
     } finally {
       r.destroy();
     }
@@ -315,7 +341,7 @@ describe("sd undo / safety guards", () => {
       r.writeFile("a.txt", "squatter\n");
       const undo = r.runSd(["undo", cl]);
       assert.notEqual(undo.status, 0);
-      assert.match(undo.stderr, /already exists|untracked|would overwrite|already opened/i);
+      assert.match(json(undo).error ?? "", /already exists|untracked|would overwrite|already opened/i);
     } finally {
       r.destroy();
     }
@@ -329,10 +355,10 @@ describe("sd undo / round trip and integration", () => {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      const newCl = (undo.stdout.match(/Change\s+(\S+)\s+created/) ?? [])[1];
+      const newCl = String(json(undo).data[0].cl);
       assert.ok(newCl, `could not parse new CL: ${undo.stdout}`);
       const opened = r.runSd(["opened", "-c", newCl!]);
-      assert.match(opened.stdout, /\/\/depot\/a\.txt/);
+      assert.ok(openedFiles(opened).some((f) => f.path === "a.txt"));
     } finally {
       r.destroy();
     }
@@ -344,7 +370,7 @@ describe("sd undo / round trip and integration", () => {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      const newCl = (undo.stdout.match(/Change\s+(\S+)\s+created/) ?? [])[1]!;
+      const newCl = String(json(undo).data[0].cl);
       const sub = r.runSd(["submit", "-c", newCl]);
       assert.equal(sub.status, 0, sub.stderr);
       assert.equal(r.readFile("a.txt"), "v1\n");
@@ -361,7 +387,7 @@ describe("sd undo / round trip and integration", () => {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
       const undo1 = r.runSd(["undo", cl]);
       assert.equal(undo1.status, 0, undo1.stderr);
-      const newCl = (undo1.stdout.match(/Change\s+(\S+)\s+created/) ?? [])[1]!;
+      const newCl = String(json(undo1).data[0].cl);
       const sub = r.runSd(["submit", "-c", newCl]);
       assert.equal(sub.status, 0, sub.stderr);
       const undo2 = r.runSd(["undo", cl]);
@@ -384,7 +410,7 @@ describe("sd undo / round trip and integration", () => {
       r.writeBytes("data.bin", after);
       const sub = r.runSd(["submit", "-d", "replace binary"]);
       assert.equal(sub.status, 0, sub.stderr);
-      const cl = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/)![1];
+      const cl = String(json(sub).data[0].submittedChange);
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
       assert.deepEqual(r.readBytes("data.bin"), before, "binary content must restore byte-for-byte");
@@ -421,17 +447,17 @@ describe("sd undo / round trip and integration", () => {
 });
 
 describe("sd undo / pretty integration", () => {
-  it("the undo CL renders correctly in `sd opened -p`", { skip: skipAll }, () => {
+  it("the undo CL renders correctly in `sd opened` JSON", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      const newCl = (undo.stdout.match(/Change\s+(\S+)\s+created/) ?? [])[1]!;
-      const opened = r.runSd(["opened", "-p"]);
+      const newCl = String(json(undo).data[0].cl);
+      const opened = r.runSd(["opened", "-a"]);
       assert.equal(opened.status, 0, opened.stderr);
-      assert.match(opened.stdout, new RegExp(newCl.replace(/\./g, "\\.") + "\\s+\\(1 file\\)"));
-      assert.match(opened.stdout, /a\.txt/);
+      assert.ok(json(opened).data.some((r) => r.kind === "changelist" && r.cl === newCl && r.fileCount === 1));
+      assert.ok(openedFiles(opened).some((f) => f.path === "a.txt" && f.cl === newCl));
     } finally {
       r.destroy();
     }

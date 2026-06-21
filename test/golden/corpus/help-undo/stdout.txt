@@ -6,4 +6,3 @@ Options:
   -f          overwrite later submitted changes to the affected files with
               parent content
   -h, --help  display help for command
-

@@ -6,6 +6,20 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonRecord = Record<string, unknown>;
+
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
+  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+}
+
+function data(stdout: string): JsonRecord[] {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, "changes");
+  assert.ok(Array.isArray(json.data));
+  return json.data;
+}
+
 describe("changes / -m and -u", () => {
   it("respects -m count limit", { skip: skipAll }, () => {
     const r = new TestRepo({
@@ -18,8 +32,7 @@ describe("changes / -m and -u", () => {
     try {
       const out = r.runSd(["changes", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
-      const lines = out.stdout.trim().split(/\r?\n/).filter((l) => /^Change /.test(l));
-      assert.equal(lines.length, 2, `expected 2 lines, got ${lines.length}: ${out.stdout}`);
+      assert.equal(data(out.stdout).length, 2, `expected 2 changes: ${out.stdout}`);
     } finally {
       r.destroy();
     }
@@ -40,13 +53,15 @@ describe("changes / -m and -u", () => {
       r.runGit(["commit", "-aqm", "bob change"]);
 
       const all = r.runSd(["changes"]);
-      assert.match(all.stdout, /alice change/);
-      assert.match(all.stdout, /bob change/);
+      const allDescriptions = data(all.stdout).map((record) => record.description);
+      assert.ok(allDescriptions.includes("alice change"));
+      assert.ok(allDescriptions.includes("bob change"));
 
       const onlyAlice = r.runSd(["changes", "-u", "alice"]);
       assert.equal(onlyAlice.status, 0, onlyAlice.stderr);
-      assert.match(onlyAlice.stdout, /alice change/);
-      assert.doesNotMatch(onlyAlice.stdout, /bob change/);
+      const onlyAliceDescriptions = data(onlyAlice.stdout).map((record) => record.description);
+      assert.ok(onlyAliceDescriptions.includes("alice change"));
+      assert.ok(!onlyAliceDescriptions.includes("bob change"));
     } finally {
       r.destroy();
     }

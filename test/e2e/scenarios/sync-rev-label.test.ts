@@ -6,6 +6,67 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdScalar = string | number | boolean | undefined;
+type SdRecord = Record<string, SdScalar>;
+
+interface Envelope {
+  ok: boolean;
+  command: string;
+  data: SdRecord[];
+  error?: string;
+  hint?: string;
+}
+
+interface ErrorEnvelope extends Envelope {
+  ok: false;
+  error: string;
+}
+
+interface OpenedFile extends SdRecord {
+  kind: "file";
+  path: string;
+}
+
+function parseSd(res: SdResult): Envelope {
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  return JSON.parse(res.stdout) as Envelope;
+}
+
+function submittedChange(res: SdResult): string {
+  const j = parseSd(res);
+  assert.equal(j.ok, true, res.stdout);
+  const change = j.data[0]?.submittedChange;
+  assert.equal(typeof change, "string", res.stdout);
+  assert.match(String(change), /^[0-9a-f]{7,40}$/);
+  return change as string;
+}
+
+function parseError(res: SdResult): ErrorEnvelope {
+  assert.notEqual(res.status, 0, "command must fail");
+  assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
+  const j = JSON.parse(res.stdout) as Envelope;
+  assert.equal(j.ok, false, res.stdout);
+  assert.equal(typeof j.error, "string", res.stdout);
+  return j as ErrorEnvelope;
+}
+
+function isOpenedFile(record: SdRecord): record is OpenedFile {
+  return record.kind === "file" && typeof record.path === "string";
+}
+
+function labelsFrom(res: SdResult): string[] {
+  return parseSd(res).data
+    .map((record) => record.label)
+    .filter((label): label is string => typeof label === "string");
+}
+
+function openedFiles(res: SdResult): OpenedFile[] {
+  const j = parseSd(res);
+  assert.equal(j.ok, true, res.stdout);
+  return j.data.filter(isOpenedFile);
+}
+
 describe("sync / @cl", () => {
   it("syncs workspace to a submitted change by commit sha", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
@@ -14,8 +75,7 @@ describe("sync / @cl", () => {
       r.open("edit", ["a.txt"], { content: "target\n" });
       const sub1 = r.runSd(["submit", "-d", "target"]);
       assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
-      assert.ok(cl1, `could not capture cl1 from: ${sub1.stdout}`);
+      const cl1 = submittedChange(sub1);
 
       r.open("edit", ["a.txt"], { content: "tip\n" });
       const sub2 = r.runSd(["submit", "-d", "tip"]);
@@ -35,8 +95,8 @@ describe("sync / @cl", () => {
     try {
       r.open("edit", ["a.txt"], { content: "target\n" });
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
-      assert.ok(cl1);
+      assert.equal(sub1.status, 0, sub1.stderr);
+      const cl1 = submittedChange(sub1);
 
       r.open("edit", ["a.txt"], { content: "tip\n" });
       r.runSd(["submit", "-d", "tip"]);
@@ -58,13 +118,13 @@ describe("sync / @cl", () => {
     try {
       r.open("edit", ["a.txt"], { content: "target\n" });
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
-      assert.ok(cl1);
+      assert.equal(sub1.status, 0, sub1.stderr);
+      const cl1 = submittedChange(sub1);
 
       r.open("edit", ["a.txt"]);
       const out = r.runSd(["sync", `@${cl1}`]);
       assert.notEqual(out.status, 0, "sync with opened files must refuse without -f");
-      assert.match(out.stderr + out.stdout, /opened|revert|-f/i);
+      assert.match(parseError(out).error, /opened|revert|-f/i);
     } finally {
       r.destroy();
     }
@@ -75,8 +135,8 @@ describe("sync / @cl", () => {
     try {
       r.open("edit", ["a.txt"], { content: "target\n" });
       const sub1 = r.runSd(["submit", "-d", "target"]);
-      const cl1 = (sub1.stdout.match(/submitted as ([0-9a-f]{7,40})/) ?? [])[1];
-      assert.ok(cl1);
+      assert.equal(sub1.status, 0, sub1.stderr);
+      const cl1 = submittedChange(sub1);
 
       r.open("edit", ["a.txt"], { content: "tip\n" });
       assert.equal(r.runSd(["submit", "-d", "tip"]).status, 0);
@@ -86,10 +146,13 @@ describe("sync / @cl", () => {
       const out = r.runSd(["sync", "-n", `@${cl1}`]);
 
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /would checkout/i);
+      const preview = parseSd(out);
+      assert.equal(preview.ok, true, out.stdout);
+      assert.ok(preview.data.some((x) => x.preview === `@${cl1}`),
+        `preview missing @rev checkout target: ${out.stdout}`);
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "preview must not move HEAD");
       assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt/, "preview must leave opened file tracking intact");
+      assert.ok(openedFiles(r.runSd(["opened"])).some((f) => f.path === "a.txt"), "preview must leave opened file tracking intact");
     } finally {
       r.destroy();
     }
@@ -100,7 +163,7 @@ describe("sync / @cl", () => {
     try {
       const out = r.runSd(["sync", "@nope.99"]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /resolve|@nope|unknown|invalid/i);
+      assert.match(parseError(out).error, /resolve|@nope|unknown|invalid/i);
     } finally {
       r.destroy();
     }
@@ -116,9 +179,12 @@ describe("sync / preview", () => {
       const out = r.runSd(["sync", "-n"]);
 
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /up.to.date/i);
+      const preview = parseSd(out);
+      assert.equal(preview.ok, true, out.stdout);
+      assert.ok(preview.data.some((x) => x.status === "up-to-date" || x.result === "up-to-date"),
+        `preview missing up-to-date record: ${out.stdout}`);
       assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt/, "preview must leave opened file tracking intact");
+      assert.ok(openedFiles(r.runSd(["opened"])).some((f) => f.path === "a.txt"), "preview must leave opened file tracking intact");
     } finally {
       r.destroy();
     }
@@ -170,8 +236,9 @@ describe("label / create + delete", () => {
       r.runSd(["label", "beta"]);
       const out = r.runSd(["labels"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /alpha/);
-      assert.match(out.stdout, /beta/);
+      const labels = labelsFrom(out);
+      assert.ok(labels.includes("alpha"), `alpha missing from labels: ${JSON.stringify(labels)}`);
+      assert.ok(labels.includes("beta"), `beta missing from labels: ${JSON.stringify(labels)}`);
     } finally {
       r.destroy();
     }
@@ -184,8 +251,9 @@ describe("label / create + delete", () => {
       r.runSd(["label", "beta"]);
       const out = r.runSd(["labels", "alpha*"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /alpha/);
-      assert.doesNotMatch(out.stdout, /beta/);
+      const labels = labelsFrom(out);
+      assert.ok(labels.includes("alpha"), `alpha missing from labels: ${JSON.stringify(labels)}`);
+      assert.ok(!labels.includes("beta"), `beta unexpectedly present in labels: ${JSON.stringify(labels)}`);
     } finally {
       r.destroy();
     }

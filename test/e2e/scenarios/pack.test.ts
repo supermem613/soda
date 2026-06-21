@@ -30,6 +30,24 @@ import { decodeManifest } from "../../../src/pack/manifest.js";
 
 const skipAll = false;
 
+type JsonScalar = string | number | boolean;
+type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
+
+function json(res: { stdout: string }): { ok: boolean; command: string; data: JsonRecord[]; error?: string; hint?: string } {
+  return JSON.parse(res.stdout);
+}
+
+function values(v: JsonScalar | JsonScalar[] | undefined): string[] {
+  if (Array.isArray(v)) {
+    return v.map(String);
+  }
+  return v === undefined ? [] : [String(v)];
+}
+
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  return json(res).data.filter((r) => r.kind === "file");
+}
+
 function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): string {
   const outPath = path.join(r.cwd, name);
   const result = r.runSd(["pack", cl, "-o", outPath]);
@@ -57,7 +75,7 @@ describe("sd pack / basic", () => {
     try {
       const result = r.runSd(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr + result.stdout, /no files/i);
+      assert.match(json(result).error ?? "", /no files/i);
     } finally {
       r.destroy();
     }
@@ -89,9 +107,9 @@ describe("sd pack / basic", () => {
     try {
       r.open("edit", ["a.txt"], { content: "a2\n" });
       const sub = r.runSd(["submit", "-d", "second"]);
-      const m = sub.stdout.match(/submitted as\s+([0-9a-f]{7,40})/);
-      assert.ok(m, sub.stdout);
-      const cl = m![1];
+      assert.equal(sub.status, 0, sub.stderr);
+      const cl = String(json(sub).data[0].submittedChange);
+      assert.match(cl, /^[0-9a-f]{7,40}$/);
 
       const dpk = packToTemp(r, cl);
       const out = fs.readFileSync(dpk);
@@ -127,12 +145,13 @@ describe("sd pack / apply round-trip", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.match(ap.stdout, /Change\s+\S+\s+created with 1 open file\(s\)/);
-      assert.match(ap.stdout, /\/\/depot\/a\.txt\S* - opened for edit/);
+      assert.equal(json(ap).data[0].fileCount, 1);
+      assert.deepEqual(values(json(ap).data[0].path), ["a.txt"]);
       assert.equal(b.readFile("a.txt"), "v2-from-a\n");
 
       const op = b.runSd(["opened", "-a"]);
-      assert.match(op.stdout, /\/\/depot\/a\.txt#\S+ - edit/);
+      const files = openedFiles(op);
+      assert.ok(files.some((f) => f.path === "a.txt" && f.action === "edit"));
     } finally {
       a.destroy();
       b.destroy();
@@ -149,7 +168,8 @@ describe("sd pack / apply round-trip", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.match(ap.stdout, /\/\/depot\/brand-new\.txt\S* - opened for add/);
+      assert.deepEqual(values(json(ap).data[0].path), ["brand-new.txt"]);
+      assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "brand-new.txt")?.action, "add");
       assert.equal(b.readFile("brand-new.txt"), "hello world\n");
     } finally {
       a.destroy();
@@ -167,7 +187,8 @@ describe("sd pack / apply round-trip", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.match(ap.stdout, /\/\/depot\/doomed\.txt\S* - opened for delete/);
+      assert.deepEqual(values(json(ap).data[0].path), ["doomed.txt"]);
+      assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "doomed.txt")?.action, "delete");
       assert.ok(!b.exists("doomed.txt"), "delete must remove from working tree");
     } finally {
       a.destroy();
@@ -223,7 +244,11 @@ describe("sd pack / apply round-trip", () => {
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.match(ap.stdout, /3 open file\(s\)/);
+      assert.equal(json(ap).data[0].fileCount, 3);
+      const paths = values(json(ap).data[0].path);
+      assert.ok(paths.includes("a.txt"));
+      assert.ok(paths.includes("doomed.txt"));
+      assert.ok(paths.includes("brand-new.txt"));
       assert.equal(b.readFile("a.txt"), "a2\n");
       assert.equal(b.readFile("brand-new.txt"), "hi\n");
       assert.ok(!b.exists("doomed.txt"));
@@ -247,7 +272,7 @@ describe("sd apply / refusals", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
-      assert.match(ap.stderr + ap.stdout, /already opened/i);
+      assert.match(json(ap).error ?? "", /already opened/i);
       // Working tree untouched by preflight failure: b's own opened content
       // survives, the pack's v2 bytes were not written.
       assert.equal(b.readFile("a.txt"), "b-local\n");
@@ -271,7 +296,7 @@ describe("sd apply / refusals", () => {
       // Either the auto-discovery marks the squatter as opened for add
       // (already opened error) or the add-target-exists guard fires.
       // Both messages contain the offending path.
-      assert.match(ap.stderr + ap.stdout, /new\.txt.*(already exists|already opened)/i);
+      assert.match(json(ap).error ?? "", /new\.txt.*(already exists|already opened)/i);
       assert.equal(b.readFile("new.txt"), "squat\n");
     } finally {
       a.destroy();
@@ -292,7 +317,7 @@ describe("sd apply / refusals", () => {
 
       const fail = b.runSd(["apply", "in.dpk"]);
       assert.notEqual(fail.status, 0);
-      assert.match(fail.stderr + fail.stdout, /base revision mismatch/i);
+      assert.match(json(fail).error ?? "", /base revision mismatch/i);
       assert.equal(b.readFile("a.txt"), "v1-different\n", "tree untouched on refusal");
 
       const force = b.runSd(["apply", "-f", "in.dpk"]);
@@ -314,7 +339,7 @@ describe("sd apply / refusals", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
-      assert.match(ap.stderr + ap.stdout, /does not exist/i);
+      assert.match(json(ap).error ?? "", /does not exist/i);
     } finally {
       a.destroy();
       b.destroy();
@@ -337,7 +362,7 @@ describe("sd apply / refusals", () => {
       fs.writeFileSync(bogus, eocd);
       const ap = r.runSd(["apply", bogus]);
       assert.notEqual(ap.status, 0);
-      assert.match(ap.stderr + ap.stdout, /_MANIFEST|valid \.dpk|invalid/i);
+      assert.match(json(ap).error ?? "", /_MANIFEST|valid \.dpk|invalid/i);
     } finally {
       r.destroy();
     }
@@ -348,7 +373,7 @@ describe("sd apply / refusals", () => {
     try {
       const ap = r.runSd(["apply", path.join(r.cwd, "nope.dpk")]);
       assert.notEqual(ap.status, 0);
-      assert.match(ap.stderr + ap.stdout, /does not exist/i);
+      assert.match(json(ap).error ?? "", /does not exist/i);
     } finally {
       r.destroy();
     }
@@ -371,16 +396,8 @@ describe("sd pack / output stability", () => {
 
       const out = r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
       assert.equal(out.status, 0, out.stderr);
-      // The body after the "Packed change ..." header lists files in
-      // lexicographic depot order. Filter to file lines only.
-      const lines = out.stdout
-        .trim()
-        .split("\n")
-        .filter((l) => /\/\/depot\/[^ ]+#\d+ - (edit|add|delete)/.test(l));
-      assert.equal(lines.length, 3, `expected 3 file lines, got:\n${out.stdout}`);
-      assert.match(lines[0], /\/\/depot\/alpha\.txt/);
-      assert.match(lines[1], /\/\/depot\/middle\.txt/);
-      assert.match(lines[2], /\/\/depot\/zeta\.txt/);
+      const paths = values(json(out).data[0].path);
+      assert.deepEqual(paths, ["alpha.txt", "middle.txt", "zeta.txt"]);
     } finally {
       r.destroy();
     }
@@ -408,10 +425,11 @@ describe("sd apply -c <cl>", () => {
     try {
       const out = dst.runSd(["apply", "-c", "default", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+default\s+updated with 1 open file\(s\)/);
+      assert.equal(json(out).data[0].cl, "default");
+      assert.equal(json(out).data[0].fileCount, 1);
       const opened = dst.runSd(["opened", "-c", "default"]);
       assert.equal(opened.status, 0);
-      assert.match(opened.stdout, /payload\.txt/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
       dst.destroy();
       src.cleanup();
@@ -429,10 +447,11 @@ describe("sd apply -c <cl>", () => {
       const cl = `${prefix}.999`;
       const out = dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated with 1 open file\\(s\\)`));
+      assert.equal(json(out).data[0].cl, cl);
+      assert.equal(json(out).data[0].fileCount, 1);
       const opened = dst.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0);
-      assert.match(opened.stdout, /payload\.txt/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
       dst.destroy();
       src.cleanup();
@@ -445,10 +464,11 @@ describe("sd apply -c <cl>", () => {
     try {
       const out = dst.runSd(["apply", "-c", "fix-auth", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+fix-auth\s+updated with 1 open file\(s\)/);
+      assert.equal(json(out).data[0].cl, "fix-auth");
+      assert.equal(json(out).data[0].fileCount, 1);
       const opened = dst.runSd(["opened", "-c", "fix-auth"]);
       assert.equal(opened.status, 0);
-      assert.match(opened.stdout, /payload\.txt/);
+      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
       dst.destroy();
       src.cleanup();
@@ -470,12 +490,14 @@ describe("sd apply -c <cl>", () => {
 
       const out = dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, new RegExp(`Change\\s+${cl}\\s+updated with 1 open file\\(s\\)`));
+      assert.equal(json(out).data[0].cl, cl);
+      assert.equal(json(out).data[0].fileCount, 1);
 
       const opened = dst.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0);
-      assert.match(opened.stdout, /payload\.txt/);
-      assert.match(opened.stdout, /other\.txt/);
+      const paths = openedFiles(opened).map((f) => f.path);
+      assert.ok(paths.includes("payload.txt"));
+      assert.ok(paths.includes("other.txt"));
     } finally {
       dst.destroy();
       src.cleanup();
@@ -494,15 +516,14 @@ describe("sd apply -c <cl>", () => {
       dst.open("edit", ["other.txt"], { content: "x2\n" });
       const submit = dst.runSd(["submit", "-d", "submitted CL"]);
       assert.equal(submit.status, 0, submit.stderr);
-      const clMatch = submit.stdout.match(/submitted as\s+([0-9a-f]{7,40})/i);
-      assert.ok(clMatch, `no submitted sha: ${submit.stdout}`);
-      const submittedSha = clMatch[1];
+      const submittedSha = String(json(submit).data[0].submittedChange);
+      assert.match(submittedSha, /^[0-9a-f]{7,40}$/);
 
       // A submitted change is identified by its commit sha, which has no dot
       // and so cannot match the `-c` pending-CL name shape. apply must refuse.
       const out = dst.runSd(["apply", "-c", submittedSha, src.dpk]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+      assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
     } finally {
       dst.destroy();
       src.cleanup();
@@ -524,9 +545,9 @@ describe("sd apply -c <cl>", () => {
       for (const sha of shas) {
         const out = dst.runSd(["apply", "-c", sha, src.dpk]);
         assert.notEqual(out.status, 0, `apply -c ${sha} must be rejected`);
-        assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+        assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
         const opened = dst.runSd(["opened", "-c", sha]);
-        assert.doesNotMatch(opened.stdout, /payload\.txt/, `sha-shaped CL ${sha} must not be created`);
+        assert.equal(openedFiles(opened).some((f) => f.path === "payload.txt"), false, `sha-shaped CL ${sha} must not be created`);
       }
     } finally {
       dst.destroy();
@@ -540,7 +561,7 @@ describe("sd apply -c <cl>", () => {
     try {
       const out = dst.runSd(["apply", "-c", "not a cl", src.dpk]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+      assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
     } finally {
       dst.destroy();
       src.cleanup();
@@ -553,7 +574,8 @@ describe("sd apply -c <cl>", () => {
     try {
       const out = dst.runSd(["apply", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+\S+\s+created with 1 open file\(s\)/);
+      assert.equal(json(out).data[0].fileCount, 1);
+      assert.ok(json(out).data[0].cl);
     } finally {
       dst.destroy();
       src.cleanup();

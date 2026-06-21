@@ -35,8 +35,8 @@ start of every `sd` command. You never run `sd edit` first; just edit files,
 then snapshot.
 
 ```bash
-# Step 1: pick a snapshot directory under soda's home (see "Where packs live").
-STEPS=~/.sd/steps/myproject
+# Step 1: pick a snapshot directory outside any repo (see "Where packs live").
+STEPS=~/soda-steps/myproject
 mkdir -p "$STEPS"
 
 # the agent edits files for its first turn / approach, then:
@@ -142,17 +142,19 @@ append-only branch converged.
 
 ```bash
 sd opened        # files open in this workspace, grouped by pending CL
-sd changes       # submitted changelists (aliased as sd log)
+sd changes       # submitted changelists (linear commit history)
+sd log           # smartlog: streams and their unpushed commit stacks
 sd describe <cl> # full description and file list of a changelist
 ```
 
 ## Where packs live
 
-Write step packs **outside any repo working tree** — e.g. `~/.sd/steps/<project>/`
-(the examples set `STEPS` to this). Any location under your home that is not
-inside a git repo works; `~/.sd/steps/` is a convenient default. soda's own
-per-repo state lives in `<repo>/.sd/` (a git-excluded sibling of `.git`); your
-step packs are entirely separate from it, so nothing soda does will touch them.
+Write step packs **outside any repo working tree** — e.g. `~/soda-steps/<project>/`
+(the examples set `STEPS` to this). Any location outside a git repo works.
+soda's own per-repo state lives in `<repo>/.sd/` (a git-excluded sibling of
+`.git`); your step packs are entirely separate from it, so nothing soda does
+will touch them. Keep step packs out of `<repo>/.sd/` too — that directory is
+soda's, not a scratch area.
 
 Putting packs there (rather than inside the repo) avoids two real failure
 modes:
@@ -164,7 +166,7 @@ modes:
   ballooning on every step.
 - **Cleanup wipes checkpoints.** `git clean -fdx` deletes ignored files too, so
   an in-tree (even gitignored) snapshot directory gets erased by routine
-  cleanup. Packs under `~/.sd/` survive.
+  cleanup. Packs under `~/soda-steps/` survive.
 
 If you have a reason to keep packs inside the repo anyway, you must add the
 directory to `.gitignore` **before** the first `sd pack` (otherwise the first
@@ -175,7 +177,7 @@ pack is already auto-discovered into `default`), and accept that `git clean
 .sd-steps/
 ```
 
-Storing under `~/.sd/steps/` is the default recommendation precisely because it
+Storing under `~/soda-steps/` is the default recommendation precisely because it
 needs neither precaution.
 
 ## Isolated steps (optional variant)

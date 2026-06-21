@@ -17,6 +17,43 @@ import { TestRepo, distAvailable, canSymlink } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonRecord = Record<string, unknown>;
+
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
+  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+}
+
+function successData(stdout: string, command: string): JsonRecord[] {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, command);
+  assert.ok(Array.isArray(json.data));
+  return json.data;
+}
+
+function openedRecords(stdout: string): JsonRecord[] {
+  return successData(stdout, "opened");
+}
+
+function openedFile(stdout: string, pathName: string): JsonRecord | undefined {
+  return openedRecords(stdout).find((record) => record.kind === "file" && record.path === pathName);
+}
+
+function assertOpenedFile(stdout: string, pathName: string, action?: string, cl?: string): void {
+  const record = openedFile(stdout, pathName);
+  assert.ok(record, `${pathName} should be opened`);
+  if (action) {
+    assert.equal(record.action, action);
+  }
+  if (cl) {
+    assert.equal(record.cl, cl);
+  }
+}
+
+function assertNotOpenedFile(stdout: string, pathName: string, message?: string): void {
+  assert.equal(openedFile(stdout, pathName), undefined, message ?? `${pathName} should not be opened`);
+}
+
 describe("auto-discovery / basic detection", () => {
   it("an untracked file shows in sd opened as 'add' in default change", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -24,9 +61,7 @@ describe("auto-discovery / basic detection", () => {
       r.writeFile("new.txt", "new content\n");
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /new\.txt/);
-      assert.match(out.stdout, /add/);
-      assert.match(out.stdout, /default change/);
+      assertOpenedFile(out.stdout, "new.txt", "add", "default");
     } finally {
       r.destroy();
     }
@@ -38,9 +73,7 @@ describe("auto-discovery / basic detection", () => {
       r.writeFile("a.txt", "v2\n");
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt/);
-      assert.match(out.stdout, /edit/);
-      assert.match(out.stdout, /default change/);
+      assertOpenedFile(out.stdout, "a.txt", "edit", "default");
     } finally {
       r.destroy();
     }
@@ -52,8 +85,7 @@ describe("auto-discovery / basic detection", () => {
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt/);
-      assert.match(out.stdout, /delete/);
+      assertOpenedFile(out.stdout, "a.txt", "delete");
     } finally {
       r.destroy();
     }
@@ -67,9 +99,9 @@ describe("auto-discovery / basic detection", () => {
       fs.unlinkSync(path.join(r.cwd, "c.txt"));
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt.*edit/);
-      assert.match(out.stdout, /new\.txt.*add/);
-      assert.match(out.stdout, /c\.txt.*delete/);
+      assertOpenedFile(out.stdout, "a.txt", "edit");
+      assertOpenedFile(out.stdout, "new.txt", "add");
+      assertOpenedFile(out.stdout, "c.txt", "delete");
     } finally {
       r.destroy();
     }
@@ -104,8 +136,8 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
 
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /a\.txt.*default change/);
-      assert.match(out.stdout, /b\.txt.*change 1234\.0/);
+      assertOpenedFile(out.stdout, "a.txt", "edit", "default");
+      assertOpenedFile(out.stdout, "b.txt", "edit", "1234.0");
     } finally {
       r.destroy();
     }
@@ -120,8 +152,8 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
 
       const out = r.runSd(["opened", "-c", "1234.0"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /b\.txt/);
-      assert.doesNotMatch(out.stdout, /a\.txt/, "scoped -c output must not include other CLs");
+      assertOpenedFile(out.stdout, "b.txt");
+      assertNotOpenedFile(out.stdout, "a.txt", "scoped -c output must not include other CLs");
     } finally {
       r.destroy();
     }
@@ -133,12 +165,12 @@ describe("auto-discovery / cleanup", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt/);
+      assertOpenedFile(r.runSd(["opened"]).stdout, "a.txt");
 
       r.runGit(["restore", "a.txt"]);
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.doesNotMatch(out.stdout, /a\.txt/, "restored file should be cleaned up");
+      assertNotOpenedFile(out.stdout, "a.txt", "restored file should be cleaned up");
     } finally {
       r.destroy();
     }
@@ -148,11 +180,11 @@ describe("auto-discovery / cleanup", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      assert.match(r.runSd(["opened"]).stdout, /new\.txt/);
+      assertOpenedFile(r.runSd(["opened"]).stdout, "new.txt");
 
       fs.unlinkSync(path.join(r.cwd, "new.txt"));
       const out = r.runSd(["opened"]);
-      assert.doesNotMatch(out.stdout, /new\.txt/);
+      assertNotOpenedFile(out.stdout, "new.txt");
     } finally {
       r.destroy();
     }
@@ -165,7 +197,7 @@ describe("auto-discovery / cleanup", () => {
       r.runGit(["restore", "a.txt"]);
       r.writeFile("a.txt", "v3\n");
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt.*edit/);
+      assertOpenedFile(out.stdout, "a.txt", "edit");
     } finally {
       r.destroy();
     }
@@ -175,12 +207,11 @@ describe("auto-discovery / cleanup", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt.*edit/);
+      assertOpenedFile(r.runSd(["opened"]).stdout, "a.txt", "edit");
 
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt.*delete/, "action should flip from edit to delete");
-      assert.doesNotMatch(out.stdout, /a\.txt.*edit/);
+      assertOpenedFile(out.stdout, "a.txt", "delete");
     } finally {
       r.destroy();
     }
@@ -199,7 +230,7 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
       // Now restore the file in git. Numbered-CL entry should persist.
       r.runGit(["restore", "a.txt"]);
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt.*change 1234\.0/, "promoted entry should survive git restore");
+      assertOpenedFile(out.stdout, "a.txt", "edit", "1234.0");
     } finally {
       r.destroy();
     }
@@ -213,8 +244,7 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
       assert.equal(a.status, 0, `sd reopen -c on auto entry should succeed, got: ${a.stderr}`);
 
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /new\.txt.*change 1234\.0/);
-      assert.doesNotMatch(out.stdout, /new\.txt.*default change/);
+      assertOpenedFile(out.stdout, "new.txt", "add", "1234.0");
     } finally {
       r.destroy();
     }
@@ -232,9 +262,9 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
       r.writeFile("a.txt", "v3\n");
       const out = r.runSd(["opened"]);
 
-      const matches = out.stdout.match(/a\.txt/g) ?? [];
+      const matches = openedRecords(out.stdout).filter((record) => record.kind === "file" && record.path === "a.txt");
       assert.equal(matches.length, 1, `a.txt should appear exactly once, got ${matches.length}: ${out.stdout}`);
-      assert.match(out.stdout, /change 1234\.0/);
+      assert.equal(matches[0]?.cl, "1234.0");
     } finally {
       r.destroy();
     }
@@ -251,7 +281,7 @@ describe("auto-discovery / submit picks up auto entries", () => {
 
       // After submit, file matches HEAD; auto-discovery should not re-add it.
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /a\.txt/, "submitted file should be cleaned up");
+      assertNotOpenedFile(opened.stdout, "a.txt", "submitted file should be cleaned up");
     } finally {
       r.destroy();
     }
@@ -269,8 +299,8 @@ describe("auto-discovery / submit picks up auto entries", () => {
 
       // a.txt was auto in default and should remain modified + opened.
       const opened = r.runSd(["opened"]);
-      assert.match(opened.stdout, /a\.txt/);
-      assert.doesNotMatch(opened.stdout, /b\.txt/);
+      assertOpenedFile(opened.stdout, "a.txt");
+      assertNotOpenedFile(opened.stdout, "b.txt");
     } finally {
       r.destroy();
     }
@@ -287,7 +317,7 @@ describe("auto-discovery / revert plays nicely", () => {
       assert.equal(r.readFile("a.txt"), "v1\n", "workspace should be restored");
 
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /a\.txt/);
+      assertNotOpenedFile(opened.stdout, "a.txt");
     } finally {
       r.destroy();
     }
@@ -302,7 +332,7 @@ describe("auto-discovery / revert plays nicely", () => {
 
       assert.equal(fs.existsSync(path.join(r.cwd, "new.txt")), false, "untracked file should be deleted");
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /new\.txt/);
+      assertNotOpenedFile(opened.stdout, "new.txt");
     } finally {
       r.destroy();
     }
@@ -317,7 +347,7 @@ describe("auto-discovery / revert plays nicely", () => {
 
       assert.equal(r.readFile("a.txt"), "v1\n", "deleted file should be restored");
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /a\.txt/);
+      assertNotOpenedFile(opened.stdout, "a.txt");
     } finally {
       r.destroy();
     }
@@ -336,8 +366,8 @@ describe("auto-discovery / revert plays nicely", () => {
       assert.equal(r.readFile("a.txt"), "v1\n");
       assert.equal(r.readFile("b.txt"), "v1\n");
       const opened = r.runSd(["opened"]);
-      assert.doesNotMatch(opened.stdout, /a\.txt/);
-      assert.doesNotMatch(opened.stdout, /b\.txt/);
+      assertNotOpenedFile(opened.stdout, "a.txt");
+      assertNotOpenedFile(opened.stdout, "b.txt");
     } finally {
       r.destroy();
     }
@@ -350,8 +380,8 @@ describe("auto-discovery / path safety", () => {
     try {
       fs.writeFileSync(path.join(r.cwd, ".git", "junk.txt"), "should-not-appear\n");
       const out = r.runSd(["opened"]);
-      assert.doesNotMatch(out.stdout, /\.git\/junk/);
-      assert.doesNotMatch(out.stdout, /junk\.txt/);
+      assertNotOpenedFile(out.stdout, ".git/junk.txt");
+      assert.equal(openedRecords(out.stdout).some((record) => record.kind === "file" && record.path === "junk.txt"), false);
     } finally {
       r.destroy();
     }
@@ -366,7 +396,7 @@ describe("auto-discovery / path safety", () => {
 
       r.writeFile("ignored.txt", "secret\n");
       const out = r.runSd(["opened"]);
-      assert.doesNotMatch(out.stdout, /ignored\.txt/);
+      assertNotOpenedFile(out.stdout, "ignored.txt");
     } finally {
       r.destroy();
     }
@@ -379,9 +409,8 @@ describe("auto-discovery / path safety", () => {
       r.writeFile("newdir/inner.txt", "x\n");
       const out = r.runSd(["opened"]);
       // We want the file, not the directory itself.
-      assert.match(out.stdout, /newdir\/inner\.txt/);
-      assert.doesNotMatch(out.stdout, /^newdir\/ /m, "directory entry should not appear");
-      assert.doesNotMatch(out.stdout, /newdir#/, "directory should not be treated as a depot file");
+      assertOpenedFile(out.stdout, "newdir/inner.txt", "add");
+      assertNotOpenedFile(out.stdout, "newdir", "directory entry should not appear");
     } finally {
       r.destroy();
     }
@@ -406,7 +435,7 @@ describe("auto-discovery / edge cases", () => {
 
       const out = r.runSd(["opened"]);
       // a.txt is unmerged; should NOT appear in opened.
-      assert.doesNotMatch(out.stdout, /a\.txt/, "unmerged file must not be auto-discovered");
+      assertNotOpenedFile(out.stdout, "a.txt", "unmerged file must not be auto-discovered");
       assert.match(out.stderr, /unmerged|conflict/i, "should warn about the unmerged path");
     } finally {
       r.destroy();
@@ -421,8 +450,8 @@ describe("auto-discovery / edge cases", () => {
       r.writeFile("b.txt", "v2\n");
 
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /a\.txt.*change 1234\.0/);
-      assert.match(out.stdout, /b\.txt.*default change/);
+      assertOpenedFile(out.stdout, "a.txt", "edit", "1234.0");
+      assertOpenedFile(out.stdout, "b.txt", "edit", "default");
     } finally {
       r.destroy();
     }
@@ -436,7 +465,7 @@ describe("auto-discovery / edge cases", () => {
       }
       r.mkSymlink("link.txt", "a.txt");
       const out = r.runSd(["opened"]);
-      assert.match(out.stdout, /link\.txt.*add/);
+      assertOpenedFile(out.stdout, "link.txt", "add");
     } finally {
       r.destroy();
     }

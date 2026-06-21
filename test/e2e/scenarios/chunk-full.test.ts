@@ -8,6 +8,12 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+interface DiffRecord {
+  kind?: string;
+  path?: string;
+  diff?: string;
+}
+
 // A 7-line file edited in three SEPARATED spots (lines 2, 4, 6 -> B, D, F) so
 // each is its own chunk. Contiguous changed lines would form a single chunk.
 function makeRepo(): TestRepo {
@@ -87,10 +93,13 @@ describe("chunk-full / diff is chunk-scoped", () => {
     try {
       const a = r.newCl("cl-a");
       assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0); // B -> cl-a
-      const out = r.runSd(["diff", "-c", a, "--text"]);
+      const out = r.runSd(["diff", "-c", a]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\+B/, "cl-a's chunk (B) must appear");
-      assert.doesNotMatch(out.stdout, /\+D/, "sibling chunk (D, default) must NOT appear in cl-a's diff");
+      const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
+      const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
+      assert.ok(file, "f.txt file diff is present");
+      assert.match(file.diff!, /\+B/, "cl-a's chunk (B) must appear");
+      assert.doesNotMatch(file.diff!, /\+D/, "sibling chunk (D, default) must NOT appear in cl-a's diff");
     } finally {
       r.destroy();
     }

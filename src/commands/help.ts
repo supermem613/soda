@@ -1,27 +1,23 @@
 import type { Command } from "commander";
-import { ResultSet } from "../domain/ResultSet.js";
-import { formatResult } from "../formatters/index.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd help [topic] — show help for a command or topic.
- * Defers to commander for per-command help. With no topic, shows top-level.
+ * sd help [topic] — show help for a command or topic. Help and usage screens
+ * are the one text surface soda keeps (everything else is JSON); commander
+ * renders them, so this writes them through verbatim.
  */
-export function registerHelp(globals: SdGlobalOpts, program: Command) {
+export function registerHelp(_globals: SdGlobalOpts, program: Command) {
   return async (topic: string | undefined) => {
-    const rs = new ResultSet("help");
     if (!topic) {
-      const out = program.helpInformation();
-      rs.addRecord([{ tag: "help", value: out }], out);
-    } else {
-      const sub = program.commands.find((c) => c.name() === topic);
-      if (!sub) {
-        rs.addRecord([{ tag: "error", value: `unknown topic: ${topic}` }], `unknown topic: ${topic}`);
-      } else {
-        const out = sub.helpInformation();
-        rs.addRecord([{ tag: "help", value: out }], out);
-      }
+      process.stdout.write(program.helpInformation());
+      return;
     }
-    process.stdout.write(formatResult(rs, globals.outputFormat));
+    const sub = program.commands.find((c) => c.name() === topic);
+    if (!sub) {
+      process.stderr.write(`unknown topic: ${topic}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(sub.helpInformation());
   };
 }

@@ -1,7 +1,7 @@
 {
   "name": "soda",
   "version": "0.3.0",
-  "description": "Source Depot-style (sd) CLI for git repos",
+  "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-first output.",
   "type": "module",
   "bin": {
     "sd": "./dist/cli.js"

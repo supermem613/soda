@@ -22,7 +22,9 @@ import type { SdContext } from "../context.js";
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
-      return buildDiffResultSet(ctx, files, cmdOpts, globals.outputFormat !== "text");
+      // JSON-only: the structured bundle (meta + file + chunk records) is the
+      // sole diff output. The old lean --text patch path is gone.
+      return buildDiffResultSet(ctx, files, cmdOpts, true);
     });
   };
 }

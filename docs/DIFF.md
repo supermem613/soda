@@ -7,8 +7,8 @@ join them, and the invariants it may rely on. A visual layer should treat this
 file as its API spec: `sd` is the engine, the visualizer is a renderer plus a
 thin control surface over these commands.
 
-soda is **agent-first**: every command here is JSON by default. Pass `--text`
-for the human form. The visualizer never parses human text and never reads
+soda is **agent-first** and **JSON-only**: every command here emits a JSON
+envelope. The visualizer never parses human text and never reads
 `pending.json` directly. Everything it needs is projected onto **worktree line
 numbers** by these commands, so the visualizer never reimplements soda's
 alignment engine.
@@ -55,11 +55,10 @@ sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
 sd diff <file>...  # explicit files (ungrouped)
 ```
 
-soda is JSON-first, so **structured `sd diff` carries the complete machine
+soda is JSON-only, so **structured `sd diff` carries the complete machine
 bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per
 file, and one `kind:"chunk"` record per chunk (the same ownership `sd chunks`
-returns). The human `--text` view shows only the patch — no `meta` or `chunk`
-records. See "The bundle" below for the full stream; this section documents the
+returns). See "The bundle" below for the full stream; this section documents the
 `file` tile fields.
 
 ### File tile fields (`kind:"file"`)
@@ -166,15 +165,11 @@ inherently per-file. The visualizer always issues one `sd chunk` per file.
 Structured `sd diff` is **always** the complete bundle — there is no flag. The
 two reads plus the write cover the **live, local** visualizer; the bundle also
 makes `sd diff` self-contained for the **offline** case: capture once, render
-elsewhere. For example `ssh host 'cd repo && sd diff --json' > bundle.json`,
+elsewhere. For example `ssh host 'cd repo && sd diff' > bundle.json`,
 then open `bundle.json` on a machine with **no checkout and no sidecar**.
 
 Offline rendering is **read-only**: reassignment still requires the live
 `sd chunk` write against the source.
-
-The human `--text` view is the lean patch (file tiles only, no `meta`/`chunk`
-records), so a person running `sd diff` sees an ordinary diff. The richness is
-in the structured (`--json` / default) output, where agents and tools live.
 
 ### Stream shape
 
@@ -215,7 +210,7 @@ same chunk model (e.g. `sd chunks <file>`); the bundle simply folds it into
 ## The visualizer loop
 
 ```
-1. GET  sd diff --json    → ONE call: meta + file tiles + chunk ownership
+1. GET  sd diff          → ONE call: meta + file tiles + chunk ownership
 2. JOIN by path; align each diff @@ hunk to the chunk covering its + span
 3. RENDER each chunk colored by its owning cl; show CL lanes
 4. User drags chunk (path, worktreeStart..end) onto a CL lane
@@ -300,7 +295,7 @@ two worktrees never edit the same region.
 
 | Command | Role | Output |
 | --- | --- | --- |
-| `sd diff [-c <cl>] [<file>...]` | textual change + offline visualizer data | structured: flat `kind`-tagged stream (`meta`/`file`/`chunk`); `--text`: lean patch |
+| `sd diff [-c <cl>] [<file>...]` | change + offline visualizer data | structured JSON: flat `kind`-tagged stream (`meta`/`file`/`chunk`) |
 | `sd vdiff [--from-diff <file>\|--stdin] [--html <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `--html`; captured `sd diff` JSON accepted offline |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
@@ -308,5 +303,5 @@ two worktrees never edit the same region.
 | `sd opened [-a] [-c <cl>] [-p]` | files by CL (+ chunk label, stale warnings) | `OpenedFile[]` |
 | `sd submit -c <cl> -d <msg>` | commit one CL's blobs | submit result |
 
-Run `sd schema --json` for the authoritative machine-readable catalog of every
+Run `sd schema` for the authoritative machine-readable catalog of every
 command, flag, and output schema name.

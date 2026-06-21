@@ -2,12 +2,11 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { readPending } from "../sidecar/pending.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import { formatOpenedPretty, type PrettyChangelist } from "../output/prettyOpened.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd opened [-c <cl>] [-a] [-p|--pretty] — the pending-changelist view.
+ * sd opened [-c <cl>] [-a] — the pending-changelist view.
  *
  * Default: list every opened file across every changelist (matches real SD
  * behavior — `sd opened` is client-wide). With -c <cl>, scope to that CL.
@@ -21,15 +20,9 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * agent reconstructs the per-CL grouping by reading the changelist record
  * then the files that follow under the same `cl`. This is the same flat
  * discriminator pattern `sd status` uses for its branch/file mix.
- *
- * -p / --pretty switches the text rendering to a grouped-by-CL block with
- * a 28-underscore header separator and per-action color on basenames,
- * inspired by Microsoft's `sdop.cmd`. Pretty is text-only — machine
- * formats (-Mj/--json/-ztag/-G) ignore the flag and emit their normal
- * structured output.
  */
 export function registerOpened(globals: SdGlobalOpts) {
-  return async (cmdOpts: { c?: string; a?: boolean; pretty?: boolean }) => {
+  return async (cmdOpts: { c?: string; a?: boolean }) => {
     return runCommand("opened", globals, async (ctx) => {
       const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const rs = new ResultSet("opened");
@@ -38,27 +31,9 @@ export function registerOpened(globals: SdGlobalOpts) {
         ? [cmdOpts.c]
         : Object.keys(pending.changelists);
 
-      const pretty = !!cmdOpts.pretty && globals.outputFormat === "text";
-
-      let emitted = 0;
-      const prettyChangelists: PrettyChangelist[] = [];
-
       for (const cl of cls) {
         const ch = pending.changelists[cl];
         if (!ch) {
-          continue;
-        }
-
-        if (pretty) {
-          const prettyFiles: PrettyChangelist["files"] = ch.files.map((f) => ({
-            workspacePath: f.workspacePath,
-            depotPath: f.depotPath,
-            action: f.action,
-            type: f.type,
-            haveRev: f.haveRev,
-            chunks: ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl) ?? undefined,
-          }));
-          prettyChangelists.push({ cl, description: ch.description, files: prettyFiles });
           continue;
         }
 
@@ -83,11 +58,9 @@ export function registerOpened(globals: SdGlobalOpts) {
             ],
             header,
           );
-          emitted += 1;
         }
 
         for (const f of ch.files) {
-          emitted += 1;
           const revLabel = f.haveRev === "0" ? "1" : "head";
           const clLabel = cl === DEFAULT_CL ? "default change" : `change ${cl}`;
           const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl);
@@ -111,27 +84,6 @@ export function registerOpened(globals: SdGlobalOpts) {
 
       for (const w of unresolvedChunkWarnings(pending.chunkOwnership, ctx.repoRoot)) {
         process.stderr.write(`${w}\n`);
-      }
-
-      if (pretty) {
-        // The visibility rule is shared with the non-pretty path: an empty
-        // non-default CL still renders a header, so formatOpenedPretty drives
-        // the empty-state notice. An empty result means only an empty default
-        // remained.
-        const color = !!process.stdout.isTTY;
-        const text = formatOpenedPretty(prettyChangelists, { color, repoRoot: ctx.repoRoot });
-        if (text) {
-          process.stdout.write(text);
-        } else if (globals.outputFormat === "text") {
-          process.stderr.write("File(s) not opened on this client.\n");
-        }
-        return rs;
-      }
-
-      if (emitted === 0) {
-        if (globals.outputFormat === "text") {
-          process.stderr.write("File(s) not opened on this client.\n");
-        }
       }
 
       return rs;

@@ -24,7 +24,7 @@ export async function runCommand(
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
   } catch (err) {
-    return handleError(name, err, globals);
+    return handleError(name, err);
   }
 
   if (ctx.reconcileReport.message) {
@@ -33,22 +33,15 @@ export async function runCommand(
 
   try {
     const rs = await fn(ctx);
-    process.stdout.write(formatResult(rs, globals.outputFormat));
+    process.stdout.write(formatResult(rs));
   } catch (err) {
-    return handleError(name, err, globals);
+    return handleError(name, err);
   }
 }
 
-function handleError(name: string, err: unknown, globals: SdGlobalOpts): void {
+function handleError(name: string, err: unknown): void {
   if (err instanceof SodaError) {
-    if (globals.outputFormat === "json") {
-      process.stdout.write(formatErrorJson(name, err));
-    } else {
-      process.stderr.write(`${err.sdMessage}\n`);
-      if (err.hint) {
-        process.stderr.write(`hint: ${err.hint}\n`);
-      }
-    }
+    process.stdout.write(formatErrorJson(name, err));
     process.exit(err.exitCode);
   }
   const msg = err instanceof Error ? err.message : String(err);

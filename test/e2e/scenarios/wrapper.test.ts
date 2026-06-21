@@ -4,8 +4,8 @@
 //   sd switch  — switch (and optionally create) branches
 //
 // These let soda be a full git wrapper for the daily loop so you never drop to
-// raw `git` for routine navigation. `log` is already provided as an alias of
-// `changes`, so it is not re-tested here.
+// raw `git` for routine navigation. soda is JSON-only, so output assertions
+// parse the JSON envelope.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -27,10 +27,12 @@ describe("status / unified working-tree + CL view", () => {
   it("reports the branch and a clean working tree", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["status"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /On branch main/);
-      assert.match(out.stdout, /clean/i);
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
+      assert.equal(js.ok, true);
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "expected a branch summary record");
+      assert.equal(summary.branch, "main");
+      assert.equal(summary.clean, true);
     } finally {
       r.destroy();
     }
@@ -40,7 +42,7 @@ describe("status / unified working-tree + CL view", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("a.txt", "a2\n");
-      const js = parseJson(r.runSd(["status", "--json"]).stdout);
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
       const summary = js.data.find((d) => d.kind === "branch");
@@ -62,11 +64,7 @@ describe("status / unified working-tree + CL view", () => {
     try {
       assert.equal(r.runSd(["change", "feat"]).status, 0);
       r.open("edit", ["a.txt"], { cl: "feat", content: "a2\n" });
-      const out = r.runSd(["status"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /feat/);
-      assert.match(out.stdout, /a\.txt/);
-      const js = parseJson(r.runSd(["status", "--json"]).stdout);
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
       const file = js.data.find((d) => d.kind === "file" && d.path === "a.txt");
       assert.ok(file, "expected a.txt file record");
       assert.equal(file.cl, "feat");
@@ -83,7 +81,7 @@ describe("status / unified working-tree + CL view", () => {
       r.runGit(["branch", "up"]);
       r.runGit(["branch", "--set-upstream-to=up", "main"]);
       r.externalCommit("b.txt", "b\n", "second");
-      const js = parseJson(r.runSd(["status", "--json"]).stdout);
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
       const summary = js.data.find((d) => d.kind === "branch");
       assert.ok(summary, "expected a branch summary record");
       assert.equal(summary.upstream, "up");
@@ -99,10 +97,7 @@ describe("branch / list, create, delete", () => {
   it("lists the current branch with a marker", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["branch"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /\*\s*main/);
-      const js = parseJson(r.runSd(["branch", "--json"]).stdout);
+      const js = parseJson(r.runSdRaw(["branch"]).stdout);
       const main = js.data.find((d) => d.name === "main");
       assert.ok(main, "expected a record for main");
       assert.equal(main.current, true);
@@ -116,7 +111,7 @@ describe("branch / list, create, delete", () => {
     try {
       const out = r.runSd(["branch", "feature"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /feature/);
+      assert.equal(parseJson(out.stdout).ok, true);
       assert.match(r.runGit(["branch", "--list", "feature"]).stdout, /feature/);
     } finally {
       r.destroy();

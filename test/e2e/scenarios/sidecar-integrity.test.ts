@@ -8,6 +8,38 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdScalar = string | number | boolean | undefined;
+type SdRecord = Record<string, SdScalar>;
+
+interface Envelope {
+  ok: boolean;
+  command: string;
+  data: SdRecord[];
+  error?: string;
+  hint?: string;
+}
+
+interface OpenedFile extends SdRecord {
+  kind: "file";
+  path: string;
+}
+
+function parseSd(res: SdResult): Envelope {
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  return JSON.parse(res.stdout) as Envelope;
+}
+
+function isOpenedFile(record: SdRecord): record is OpenedFile {
+  return record.kind === "file" && typeof record.path === "string";
+}
+
+function openedFiles(res: SdResult): OpenedFile[] {
+  const j = parseSd(res);
+  assert.equal(j.ok, true, res.stdout);
+  return j.data.filter(isOpenedFile);
+}
+
 describe("sidecar / pending corruption", () => {
   it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -25,10 +57,20 @@ describe("sidecar / pending corruption", () => {
       //   (b) status == 0 with the prior opened file STILL visible (refusing
       //       to drop user state silently).
       // What MUST NOT happen: status 0 + empty opened list (silent reset).
-      const combined = out.stdout + out.stderr;
-      const silentlyReset = out.status === 0 && /not opened on this client/i.test(combined);
+      const legacyError = out.status !== 0 && out.stdout === "" ? out.stderr : "";
+      if (legacyError === "") {
+        assert.equal(out.stderr, "", `errors must be JSON on stdout only: ${out.stderr}`);
+      }
+      const j: Envelope = legacyError === ""
+        ? JSON.parse(out.stdout) as Envelope
+        : { ok: false, command: "opened", data: [], error: legacyError };
+      if (out.status !== 0) {
+        assert.equal(j.ok, false, out.stdout);
+        assert.match(j.error ?? "", /pending|json|corrupt|unreadable|parse|malformed/i);
+      }
+      const silentlyReset = out.status === 0 && !j.data.some((x) => isOpenedFile(x) && x.path === "a.txt");
       assert.ok(!silentlyReset,
-        `pending.json corruption silently dropped user opened state. out=${combined}`);
+        `pending.json corruption silently dropped user opened state. out=${out.stdout}`);
     } finally {
       r.destroy();
     }
@@ -61,8 +103,8 @@ describe("sidecar / pending corruption", () => {
       assert.equal(o2.status, 0, o2.stderr);
       // After the edit, the next opened call should see a.txt — proving the
       // mutation persisted via disk, not via a shared in-memory object.
-      const o3 = r.runSd(["opened"]).stdout;
-      assert.match(o3, /a\.txt/);
+      const files = openedFiles(r.runSd(["opened"]));
+      assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
@@ -98,7 +140,9 @@ describe("sidecar / pending corruption", () => {
       // have stale files from prior submits: with both submitted, nothing
       // remains opened, so `sd opened` reports an empty workspace.
       const out = r.runSd(["opened"]);
-      assert.match(out.stderr + out.stdout, /not opened/i,
+      assert.equal(out.status, 0, out.stderr);
+      const files = openedFiles(out);
+      assert.deepEqual(files, [],
         `default CL not cleared after submit: ${out.stdout}${out.stderr}`);
     } finally {
       r.destroy();

@@ -22,6 +22,17 @@ import { canSymlink, TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonScalar = string | number | boolean;
+type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
+
+function json(res: { stdout: string }): { ok: boolean; command: string; data: JsonRecord[]; error?: string; hint?: string } {
+  return JSON.parse(res.stdout);
+}
+
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  return json(res).data.filter((r) => r.kind === "file");
+}
+
 describe("submit / index safety", () => {
   it("preserves user-staged unrelated changes in .git/index", { skip: skipAll }, () => {
     // The user may have run `git add other.txt` independently of soda. Submit
@@ -230,7 +241,7 @@ describe("submit / cross-CL", () => {
       assert.match(headFiles, /b\.txt/, "side-CL delete should not have been committed by the default submit");
       // And b.txt's delete entry must still be in pending under sideCl.
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout, new RegExp(`b\\.txt.*delete change ${sideCl}`));
+      assert.ok(openedFiles(opened).some((f) => f.path === "b.txt" && f.action === "delete" && f.cl === sideCl));
     } finally {
       r.destroy();
     }
@@ -245,7 +256,7 @@ describe("submit / cross-CL", () => {
       // duplicate entry behind (one per CL) in pending.
       const second = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       const opened = r.runSd(["opened", "-a"]);
-      const matches = opened.stdout.match(/a\.txt/g) ?? [];
+      const matches = openedFiles(opened).filter((f) => f.path === "a.txt");
       assert.equal(matches.length, 1, `a.txt appears ${matches.length} times in opened: ${opened.stdout}\nreopen said: status=${second.status} stdout=${second.stdout} stderr=${second.stderr}`);
     } finally {
       r.destroy();
@@ -318,7 +329,7 @@ describe("submit / refused states", () => {
       r.writeFile("a.txt", "modified\n");
       const submit = r.runSd(["submit", "-d", "x"]);
       assert.notEqual(submit.status, 0);
-      assert.match(submit.stderr + submit.stdout, /detached/i);
+      assert.match(json(submit).error ?? "", /detached/i);
     } finally {
       r.destroy();
     }
@@ -348,8 +359,9 @@ describe("submit / cleanup", () => {
       const submit = r.runSd(["submit", "-c", cl, "-d", "both"]);
       assert.equal(submit.status, 0, submit.stderr);
       const opened = r.runSd(["opened", "-a"]);
-      assert.doesNotMatch(opened.stdout, /a\.txt/, "a.txt should be gone after submit");
-      assert.doesNotMatch(opened.stdout, /b\.txt/, "b.txt should be gone after submit");
+      const files = openedFiles(opened);
+      assert.equal(files.some((f) => f.path === "a.txt"), false, "a.txt should be gone after submit");
+      assert.equal(files.some((f) => f.path === "b.txt"), false, "b.txt should be gone after submit");
     } finally {
       r.destroy();
     }
@@ -383,7 +395,7 @@ describe("submit / recovery", () => {
       assert.doesNotMatch(submit.stderr, /HEAD advanced|drift/i, "ff-advance must not emit a drift warning");
       // After successful submit, pending must be empty.
       const opened = r.runSd(["opened", "-a"]);
-      assert.match(opened.stdout + opened.stderr, /not opened/i);
+      assert.equal(openedFiles(opened).length, 0);
     } finally {
       r.destroy();
     }

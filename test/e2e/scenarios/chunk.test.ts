@@ -7,6 +7,10 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+function parseEnvelope(stdout: string): { data: Array<Record<string, unknown>>; error?: string; hint?: string } {
+  return JSON.parse(stdout) as { data: Array<Record<string, unknown>>; error?: string; hint?: string };
+}
+
 describe("chunk / split one file across changelists", () => {
   it("submits only the assigned chunk, leaving the rest for default", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
@@ -18,7 +22,10 @@ describe("chunk / split one file across changelists", () => {
       // Assign only line 2's chunk to the named changelist.
       const assign = r.runSd(["chunk", "-c", cl, "f.txt:2-2"]);
       assert.equal(assign.status, 0, assign.stderr);
-      assert.match(assign.stdout, /1 chunk\(s\) assigned/);
+      const assigned = parseEnvelope(assign.stdout).data[0];
+      assert.equal(assigned.path, "f.txt");
+      assert.equal(assigned.cl, cl);
+      assert.equal(assigned.chunkCount, 1);
 
       // Submitting the named CL commits HEAD + only line 2's change.
       const subFix = r.runSd(["submit", "-c", cl]);
@@ -69,7 +76,8 @@ describe("chunk / guards", () => {
       const cl = r.newCl("fix");
       const out = r.runSd(["chunk", "-c", cl, "f.txt:3-3"]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /no changed lines/i);
+      assert.equal(out.stderr, "");
+      assert.match(parseEnvelope(out.stdout).error!, /no changed lines/i);
     } finally {
       r.destroy();
     }
@@ -82,7 +90,8 @@ describe("chunk / guards", () => {
       r.runSd(["opened"]);
       const out = r.runSd(["chunk", "-c", "default", "f.txt:2-2"]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /default/i);
+      assert.equal(out.stderr, "");
+      assert.match(parseEnvelope(out.stdout).error!, /default/i);
     } finally {
       r.destroy();
     }

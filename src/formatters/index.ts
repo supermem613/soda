@@ -1,53 +1,14 @@
 import type { ResultSet } from "../domain/ResultSet.js";
-import type { OutputFormat } from "../domain/types.js";
 import { SodaError } from "../errors.js";
-
-export function formatResult(rs: ResultSet, fmt: OutputFormat): string {
-  switch (fmt) {
-    case "text":
-      return formatText(rs);
-    case "ztag":
-      return formatZtag(rs);
-    case "json":
-      return formatJson(rs);
-    case "marshal":
-      throw new SodaError({
-        sdMessage: "soda: -G marshal output not implemented in this release.",
-        hint: "Use -Mj for JSON or -ztag for tagged output.",
-      });
-  }
-}
-
-function formatText(rs: ResultSet): string {
-  const out: string[] = [];
-  for (const rec of rs.records) {
-    if (rec.sdText !== undefined) {
-      out.push(rec.sdText);
-      continue;
-    }
-    const parts: string[] = [];
-    for (const f of rec.fields) {
-      parts.push(String(f.value));
-    }
-    out.push(parts.join(" "));
-  }
-  return out.length === 0 ? "" : out.join("\n") + "\n";
-}
-
-function formatZtag(rs: ResultSet): string {
-  const out: string[] = [];
-  for (const rec of rs.records) {
-    for (const f of rec.fields) {
-      out.push(`... ${f.tag} ${f.value}`);
-    }
-    out.push("");
-  }
-  return out.length === 0 ? "" : out.join("\n");
-}
 
 type JsonScalar = string | number | boolean;
 
-function formatJson(rs: ResultSet): string {
+/**
+ * soda is JSON-only. Every command result is a `{ ok, command, data }`
+ * envelope. There is no human / tagged / marshal rendering; `--help` and usage
+ * screens are the sole text surface and are produced by commander, not here.
+ */
+export function formatResult(rs: ResultSet): string {
   const data = rs.records.map((rec) => {
     const obj: Record<string, JsonScalar | JsonScalar[]> = {};
     for (const f of rec.fields) {

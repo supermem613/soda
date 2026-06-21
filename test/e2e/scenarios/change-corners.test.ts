@@ -9,20 +9,46 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonRecord = Record<string, unknown>;
+
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
+  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+}
+
+function successData(stdout: string, command: string): JsonRecord[] {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, command);
+  assert.ok(Array.isArray(json.data));
+  return json.data;
+}
+
+function errorMessage(stdout: string, command: string): string {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, false);
+  assert.equal(json.command, command);
+  assert.equal(typeof json.error, "string");
+  return json.error as string;
+}
+
+function hasChangelist(stdout: string, cl: string): boolean {
+  return successData(stdout, "opened").some((record) => record.kind === "changelist" && record.cl === cl);
+}
+
 describe("change / -d delete", () => {
   it("deletes an empty pending CL and prints 'Change <cl> deleted.'", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = r.newCl("to-delete");
       const before = r.runSd(["opened"]);
-      assert.match(before.stdout, new RegExp(cl), "CL should exist before delete");
+      assert.equal(hasChangelist(before.stdout, cl), true, "CL should exist before delete");
 
       const del = r.runSd(["change", "-d", cl]);
       assert.equal(del.status, 0, del.stderr);
-      assert.match(del.stdout, new RegExp(`Change\\s+${cl}\\s+deleted\\.`));
+      assert.ok(successData(del.stdout, "change").some((record) => record.cl === cl && record.action === "deleted"));
 
       const after = r.runSd(["opened"]);
-      assert.doesNotMatch(after.stdout, new RegExp(cl), "CL should be gone after delete");
+      assert.equal(hasChangelist(after.stdout, cl), false, "CL should be gone after delete");
     } finally {
       r.destroy();
     }
@@ -36,10 +62,10 @@ describe("change / -d delete", () => {
 
       const del = r.runSd(["change", "-d", cl]);
       assert.notEqual(del.status, 0, "delete with opened files must fail");
-      assert.match(del.stderr + del.stdout, /has\s+\d+\s+opened\s+file/i);
+      assert.match(errorMessage(del.stdout, "change"), /has\s+\d+\s+opened\s+file/i);
 
       // CL must still be present.
-      assert.match(r.runSd(["opened"]).stdout, new RegExp(cl));
+      assert.equal(hasChangelist(r.runSd(["opened"]).stdout, cl), true);
     } finally {
       r.destroy();
     }
@@ -57,7 +83,7 @@ describe("change / -d delete", () => {
 
       const del = r.runSd(["change", "-d", cl]);
       assert.notEqual(del.status, 0, "delete with shelf must fail");
-      assert.match(del.stderr + del.stdout, /shelved/i);
+      assert.match(errorMessage(del.stdout, "change"), /shelved/i);
     } finally {
       r.destroy();
     }
@@ -68,7 +94,7 @@ describe("change / -d delete", () => {
     try {
       const del = r.runSd(["change", "-d", "default"]);
       assert.notEqual(del.status, 0, "deleting default CL must fail");
-      assert.match(del.stderr + del.stdout, /default\s+change\s+can'?t\s+be\s+deleted/i);
+      assert.match(errorMessage(del.stdout, "change"), /default\s+change\s+can'?t\s+be\s+deleted/i);
     } finally {
       r.destroy();
     }
@@ -79,7 +105,7 @@ describe("change / -d delete", () => {
     try {
       const del = r.runSd(["change", "-d", "ffff.99"]);
       assert.notEqual(del.status, 0);
-      assert.match(del.stderr + del.stdout, /Change\s+ffff\.99\s+unknown/);
+      assert.match(errorMessage(del.stdout, "change"), /Change\s+ffff\.99\s+unknown/);
     } finally {
       r.destroy();
     }
@@ -92,8 +118,8 @@ describe("change / named CL create (sd change <name>)", () => {
     try {
       const out = r.runSd(["change", "fix-auth"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+fix-auth\s+created/);
-      assert.match(r.runSd(["opened"]).stdout, /fix-auth/);
+      assert.ok(successData(out.stdout, "change").some((record) => record.cl === "fix-auth" && record.action === "created"));
+      assert.equal(hasChangelist(r.runSd(["opened"]).stdout, "fix-auth"), true);
     } finally {
       r.destroy();
     }
@@ -105,10 +131,10 @@ describe("change / named CL create (sd change <name>)", () => {
       assert.equal(r.runSd(["change", "step-1"]).status, 0);
       const again = r.runSd(["change", "step-1"]);
       assert.equal(again.status, 0, again.stderr);
-      assert.match(again.stdout, /already exists/i);
-      const pending = r.runSd(["opened"]).stdout;
-      const count = (pending.match(/step-1/g) ?? []).length;
-      assert.equal(count, 1, `expected step-1 listed once, saw ${count}: ${pending}`);
+      assert.ok(successData(again.stdout, "change").some((record) => record.cl === "step-1" && record.action === "exists"));
+      const pending = successData(r.runSd(["opened"]).stdout, "opened");
+      const count = pending.filter((record) => record.cl === "step-1").length;
+      assert.equal(count, 1, `expected step-1 listed once, saw ${count}`);
     } finally {
       r.destroy();
     }
@@ -119,7 +145,7 @@ describe("change / named CL create (sd change <name>)", () => {
     try {
       const out = r.runSd(["change", "../evil"]);
       assert.notEqual(out.status, 0);
-      assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
+      assert.match(errorMessage(out.stdout, "change"), /not a valid pending changelist name/i);
     } finally {
       r.destroy();
     }
@@ -137,14 +163,13 @@ describe("change / named CL create (sd change <name>)", () => {
       for (const sha of shas) {
         const out = r.runSd(["change", sha]);
         assert.notEqual(out.status, 0, `sd change ${sha} must be rejected`);
-        assert.match(out.stderr + out.stdout, /not a valid pending changelist name/i);
-        const pending = r.runSd(["opened"]).stdout;
-        assert.doesNotMatch(pending, new RegExp(sha, "i"), `sha-shaped CL ${sha} must not be created`);
+        assert.match(errorMessage(out.stdout, "change"), /not a valid pending changelist name/i);
+        assert.equal(hasChangelist(r.runSd(["opened"]).stdout, sha), false, `sha-shaped CL ${sha} must not be created`);
       }
       // Positive control: a legitimate name still creates after the rejections.
       const ok = r.runSd(["change", "fix-auth"]);
       assert.equal(ok.status, 0, ok.stderr);
-      assert.match(r.runSd(["opened"]).stdout, /fix-auth/);
+      assert.equal(hasChangelist(r.runSd(["opened"]).stdout, "fix-auth"), true);
     } finally {
       r.destroy();
     }
@@ -157,7 +182,9 @@ describe("change / named CL create (sd change <name>)", () => {
       r.open("edit", ["a.txt"], { cl: "feature-x", content: "a2\n" });
       const submit = r.runSd(["submit", "-c", "feature-x"]);
       assert.equal(submit.status, 0, submit.stderr);
-      assert.match(submit.stdout, /submitted as\s+[0-9a-f]{7,}/i);
+      const submitted = successData(submit.stdout, "submit")[0];
+      assert.ok(typeof submitted.submittedChange === "string");
+      assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
     } finally {
       r.destroy();
     }

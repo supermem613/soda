@@ -1,2 +1,1 @@
-Change <SHA40> on <TS> by 'tester' 'c3'
-Change <SHA40> on <TS> by 'tester' 'c2'
+{"ok":true,"command":"changes","data":[{"cl":"<SHA40>","date":"<TS>","user":"tester","description":"c3"},{"cl":"<SHA40>","date":"<TS>","user":"tester","description":"c2"}]}

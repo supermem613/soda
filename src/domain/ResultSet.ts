@@ -1,9 +1,10 @@
 /**
- * Format-agnostic result container. Commands return a ResultSet, formatters
- * render to SD text, ztag, JSON, or marshal-G.
+ * Result container. Commands return a ResultSet; the JSON formatter renders it
+ * to the `{ ok, command, data }` envelope. soda is JSON-only.
  * One ResultSet = N records (rows). Each record is an ordered list of fields,
- * each field having a tag name (for -ztag / JSON) and a textual value
- * (for default SD output).
+ * each field having a tag name (the JSON key) and a value. The optional
+ * `sdText` on a record is retained for callers that build a preformatted line
+ * but is not emitted in JSON.
  */
 
 export interface ResultField {

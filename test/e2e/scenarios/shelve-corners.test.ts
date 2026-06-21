@@ -8,6 +8,17 @@ import { TestRepo, distAvailable, canSymlink } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonScalar = string | number | boolean;
+type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
+
+function json(res: { stdout: string }): { ok: boolean; command: string; data: JsonRecord[]; error?: string; hint?: string } {
+  return JSON.parse(res.stdout);
+}
+
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  return json(res).data.filter((r) => r.kind === "file");
+}
+
 describe("shelve / exec mode", () => {
   it("preserves the executable bit through shelve+unshelve", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["script.sh", "#!/bin/sh\necho hi\n", "first"]] });
@@ -51,8 +62,8 @@ describe("shelve / action round-trips", () => {
       const u = r.runSd(["unshelve", "-s", src, "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       assert.equal(r.readFile("new.txt"), "fresh\n");
-      const opened = r.runSd(["opened", "-c", dst]).stdout;
-      assert.match(opened, /new\.txt.*add/);
+      const files = openedFiles(r.runSd(["opened", "-c", dst]));
+      assert.ok(files.some((f) => f.path === "new.txt" && f.action === "add"));
     } finally {
       r.destroy();
     }
@@ -71,8 +82,8 @@ describe("shelve / action round-trips", () => {
       const dst = r.newCl("del-dst");
       const u = r.runSd(["unshelve", "-s", src, "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
-      const opened = r.runSd(["opened", "-c", dst]).stdout;
-      assert.match(opened, /a\.txt.*delete/);
+      const files = openedFiles(r.runSd(["opened", "-c", dst]));
+      assert.ok(files.some((f) => f.path === "a.txt" && f.action === "delete"));
     } finally {
       r.destroy();
     }
@@ -126,9 +137,9 @@ describe("shelve / atomicity", () => {
       // SD unshelve is non-atomic. We pin the safer behavior:
       // if b.txt collided, it must NOT have been silently overwritten and
       // must NOT appear in opened of dst.
-      const opened = r.runSd(["opened", "-c", dst]).stdout;
-      assert.doesNotMatch(opened, /b\.txt/,
-        `unshelve recorded b.txt despite dirty conflict. status=${u.status} out=${opened}`);
+      const files = openedFiles(r.runSd(["opened", "-c", dst]));
+      assert.equal(files.some((f) => f.path === "b.txt"), false,
+        `unshelve recorded b.txt despite dirty conflict. status=${u.status} files=${JSON.stringify(files)}`);
       assert.equal(r.readFile("b.txt"), "concurrent local change\n",
         "user's local b.txt was silently overwritten by unshelve");
     } finally {
@@ -144,7 +155,7 @@ describe("shelve / empty CL", () => {
       const cl = r.newCl("empty");
       const sh = r.runSd(["shelve", "-c", cl]);
       assert.notEqual(sh.status, 0);
-      assert.match(sh.stderr + sh.stdout, /no opened files|empty|nothing to/i);
+      assert.match(json(sh).error ?? "", /no opened files|empty|nothing to/i);
     } finally {
       r.destroy();
     }
@@ -288,7 +299,7 @@ describe("shelve / symlink", () => {
       const ed = r.runSd(["reopen", "-c", src, "link"]);
       if (ed.status !== 0) {
         // Decision: refuse symlinks entirely. That's acceptable.
-        assert.match(ed.stderr + ed.stdout, /symlink|not a regular file|not supported/i);
+        assert.match(json(ed).error ?? "", /symlink|not a regular file|not supported/i);
         return;
       }
       const sh = r.runSd(["shelve", "-c", src]);

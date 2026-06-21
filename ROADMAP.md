@@ -11,8 +11,8 @@ between the two, and the build arc that closes it.
    working-tree diff, down to **chunk** granularity. Where git has one index,
    soda has N named stages over the working tree; `submit` promotes one to a
    commit.
-2. **JSON-first output** — every command emits a structured record by default;
-   `--text` / `-ztag` are opt-in.
+2. **JSON-only output** — every command emits a structured JSON envelope; there
+   is no human or tagged format. Only `sd help` / `--help` is plain text.
 3. **Divergence-union reconcile** — `sd pull` / `sd push` / `sd sync` reconcile
    inbound history by append-only union and disjoint-path merge, publishing with
    a fast-forward-only (CAS) push.
@@ -136,7 +136,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ | Assign a file's changed lines to a CL so one dirty file submits / packs / shelves across CLs. `-d` unassigns. Content-anchored; survives line shifts. |
 | `sd chunks [<file>]` | ✅ | Structured read paired with `sd chunk`: every change chunk with worktree range, HEAD anchor, owning CL. See [`docs/DIFF.md`](./docs/DIFF.md). |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from `haveRev`; chunk-aware; globs match the opened set. |
-| `sd diff [-c <cl>] [<path>]` | ✅ | Structured output is a self-contained bundle (`meta` / `file` / `chunk`), renderable offline; `--text` is the lean patch. See [`docs/DIFF.md`](./docs/DIFF.md). |
+| `sd diff [-c <cl>] [<path>]` | ✅ | Structured JSON output is a self-contained bundle (`meta` / `file` / `chunk`), renderable offline. See [`docs/DIFF.md`](./docs/DIFF.md). |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | Promotes a CL to a commit via a CAS HEAD advance; chunk-aware partial staging. |
 
 ### Daily loop and history
@@ -181,9 +181,8 @@ edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PA
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd --json` / `sd -ztag` / `sd -Mj` | ✅ | Output-format globals; JSON is the default. |
-| `sd schema [--json]` | ✅ | Machine-readable command catalog. |
-| `sd doctor` | ✅ | Sidecar / git / repo sanity checks. |
+| `sd schema` | ✅ | Machine-readable command catalog. JSON is the only output format; there are no `--text` / `-ztag` / `-Mj` / `-G` flags. Only `--help` / usage screens are plain text. |
+| `sd doctor` | ✅ | Environment / git / repo sanity checks (JSON). |
 | `sd update` | ✅ | Self-update via `npm`. |
 
 ### Foundational behaviors
@@ -261,7 +260,7 @@ The git host owns identity, access, issues, and review.
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd cstat` | ⛔ | Per-CL client sync state; no git-working-tree equivalent. |
-| `-G` Python marshal output | ⛔ | soda is JSON-first; the format only emits a clear error. |
+| `-G` Python marshal output | ⛔ | soda is JSON-only; `-G` is not a recognized flag and is rejected as an unknown option. |
 | `$EDITOR` launcher for `sd change` / `sd label` | ⛔ | Agent-first: no TTY forms. Descriptions set at `sd submit -d`; `sd label -t <msg>` inline. |
 | `sd user` / `users` / `group` / `groups` | ⛔ | Local git identity + host auth. |
 | `sd protect` / `protects` / `login` / `logout` / `passwd` | ⛔ | Access and auth live in the git host. |

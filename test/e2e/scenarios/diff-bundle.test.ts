@@ -1,9 +1,8 @@
-// E2E scenarios for the default `sd diff` machine bundle. soda is JSON-first:
+// E2E scenarios for the default `sd diff` machine bundle. soda is JSON-only:
 // the structured default carries everything an agent or an offline vdiff needs
-// in one read - a meta head anchor, per-file tiles, and per-chunk ownership -
-// while the human `--text` view stays the lean patch. The per-field shapes are
-// locked in diff-contract.test.ts; this file pins the bundle composition and
-// the text/JSON split.
+// in one read - a meta head anchor, per-file tiles, and per-chunk ownership.
+// The per-field shapes are locked in diff-contract.test.ts; this file pins the
+// bundle composition.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -22,6 +21,7 @@ interface Rec {
   worktreeLines?: number;
   headStart?: number;
   cl_?: string;
+  diff?: string;
 }
 
 function bundle(r: TestRepo): Rec[] {
@@ -80,24 +80,21 @@ describe("diff bundle / JSON default", () => {
   });
 });
 
-describe("diff bundle / text view stays lean", () => {
-  it("the --text diff shows the patch but no meta or chunk-ownership records", { skip: skipAll }, () => {
+describe("diff bundle / JSON-only view carries patch text in file records", () => {
+  it("sd diff keeps the patch inside the structured bundle", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
       const cl = r.newCl("side");
       r.runSd(["chunk", "-c", cl, "f.txt:4-4"]);
 
-      // runSd appends --text by default: the human view.
-      const text = r.runSd(["diff"]);
-      assert.equal(text.status, 0, text.stderr);
-      assert.match(text.stdout, /^@@ |\n@@ /, "text view still shows the unified patch");
-      assert.doesNotMatch(text.stdout, /^head [0-9a-f]{40}$/m, "no meta head record in text");
-      assert.doesNotMatch(text.stdout, /:\d+(-\d+)? - change /, "no chunk-ownership records in text");
-
-      // The same scenario in JSON does carry chunk ownership.
       const json = bundle(r);
-      assert.ok(json.some((d) => d.kind === "chunk"), "JSON default carries chunk records");
+      const file = json.find((d) => d.kind === "file" && d.path === "f.txt");
+      assert.ok(file, "file record is present");
+      assert.equal(file.format, "unified");
+      assert.match(file.diff!, /^@@ /, "file record carries the unified patch");
+      assert.ok(json.some((d) => d.kind === "meta"), "JSON carries the meta head record");
+      assert.ok(json.some((d) => d.kind === "chunk"), "JSON carries chunk records");
     } finally {
       r.destroy();
     }

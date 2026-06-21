@@ -1,9 +1,6 @@
-// Phase 6 guards: soda's DEFAULT output format is JSON (agentic-first).
-//
-// The rest of the e2e suite asserts the human-readable text contract via the
-// harness `runSd` helper, which appends `--text`. These tests deliberately use
-// `runSdRaw` (no injection) to pin the REAL default and to prove the `--text`
-// bypass still yields SD-style text.
+// soda is JSON-ONLY: every command emits a JSON envelope, and there is no
+// human/text output format. These tests pin that contract: the success
+// envelope, the kind-discriminated streams, and the JSON error envelope.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -17,8 +14,8 @@ interface JsonEnvelope {
   data: Array<Record<string, string | number | boolean>>;
 }
 
-describe("default output format / JSON is the default", () => {
-  it("status emits a JSON envelope with a branch summary by default", { skip: skipAll }, () => {
+describe("output format / JSON is the only format", () => {
+  it("status emits a JSON envelope with a branch summary", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const js = JSON.parse(r.runSdRaw(["status"]).stdout) as JsonEnvelope;
@@ -32,7 +29,7 @@ describe("default output format / JSON is the default", () => {
     }
   });
 
-  it("opened emits a kind-discriminated changelist+file JSON stream by default", { skip: skipAll }, () => {
+  it("opened emits a kind-discriminated changelist+file JSON stream", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.open("edit", ["a.txt"]);
@@ -49,7 +46,7 @@ describe("default output format / JSON is the default", () => {
     }
   });
 
-  it("a SodaError surfaces as a JSON error envelope by default", { skip: skipAll }, () => {
+  it("a SodaError surfaces as a JSON error envelope", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = r.runSdRaw(["submit", "-d", "nothing"]);
@@ -63,13 +60,15 @@ describe("default output format / JSON is the default", () => {
     }
   });
 
-  it("--text opts back into SD-style text output", { skip: skipAll }, () => {
+  it("a removed format flag like --text surfaces as a JSON error envelope", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = r.runSdRaw(["--text", "status"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /On branch/);
-      assert.doesNotMatch(out.stdout, /^\{"ok":/);
+      assert.notEqual(out.status, 0, "--text is no longer a valid flag");
+      const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
+      assert.equal(js.ok, false);
+      assert.match(js.error, /unknown option|--text/i);
+      assert.equal(out.stderr, "", "parse errors are JSON on stdout, not human text on stderr");
     } finally {
       r.destroy();
     }

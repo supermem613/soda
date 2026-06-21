@@ -6,4 +6,3 @@ Options:
   -c <cl>           changelist to submit (default: 'default')
   -d <description>  override changelist description
   -h, --help        display help for command
-

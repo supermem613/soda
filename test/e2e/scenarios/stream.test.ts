@@ -185,9 +185,6 @@ describe("stream / status awareness", () => {
       );
       assert.ok(summary, "status has a branch/summary record");
       assert.equal(summary!.stream, "feature-x", "status JSON carries the current stream");
-
-      const text = r.runSd(["status"]).stdout;
-      assert.match(text, /stream feature-x/i, "text view names the stream, not a raw detached HEAD");
     } finally {
       r.destroy();
     }

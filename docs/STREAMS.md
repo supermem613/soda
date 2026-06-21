@@ -146,9 +146,8 @@ linear history.
 
 The JSON stream is a flat `kind`-tagged list: a `kind:"stream"` record per
 stream (name, current, ahead) followed by a `kind:"commit"` record per commit in
-that stream's unpushed stack (newest first, with sha and subject). The `--text`
-view renders it as a graph: each stream header, then its commits indented
-beneath. Richer multi-stream graph art and PR status are planned.
+that stream's unpushed stack (newest first, with sha and subject). Richer
+multi-stream graph art and PR status are planned.
 
 ---
 

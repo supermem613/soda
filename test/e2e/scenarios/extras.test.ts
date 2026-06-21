@@ -7,6 +7,20 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+type JsonRecord = Record<string, unknown>;
+
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
+  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+}
+
+function successData(stdout: string, command: string): JsonRecord[] {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, command);
+  assert.ok(Array.isArray(json.data));
+  return json.data;
+}
+
 describe("files", () => {
   it("lists tracked files matching a glob", { skip: skipAll }, () => {
     const r = new TestRepo({
@@ -19,10 +33,11 @@ describe("files", () => {
     try {
       const out = r.runSd(["files", "src/..."]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /foo\.ts/);
-      assert.match(out.stdout, /bar\.ts/);
-      assert.doesNotMatch(out.stdout, /README\.md/);
-      assert.doesNotMatch(out.stdout, /\/\/depot/);
+      const paths = successData(out.stdout, "files").map((record) => record.path);
+      assert.ok(paths.includes("src/foo.ts"));
+      assert.ok(paths.includes("src/bar.ts"));
+      assert.ok(!paths.includes("README.md"));
+      assert.ok(paths.every((filePath) => typeof filePath === "string" && !filePath.startsWith("//depot/")));
     } finally {
       r.destroy();
     }
@@ -35,8 +50,8 @@ describe("print", () => {
     try {
       const out = r.runSd(["print", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /hello/);
-      assert.match(out.stdout, /there/);
+      const printed = successData(out.stdout, "print").find((record) => record.path === "a.txt");
+      assert.equal(printed?.content, "hello\nthere\n");
     } finally {
       r.destroy();
     }
@@ -49,8 +64,10 @@ describe("describe", () => {
     try {
       const out = r.runSd(["describe", "HEAD"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /initial commit message/);
-      assert.match(out.stdout, /a\.txt/);
+      const description = successData(out.stdout, "describe")[0]?.body;
+      assert.ok(typeof description === "string");
+      assert.match(description, /initial commit message/);
+      assert.match(description, /a\.txt/);
     } finally {
       r.destroy();
     }
@@ -69,9 +86,7 @@ describe("changes", () => {
     try {
       const out = r.runSd(["changes", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
-      // Each line is one change.
-      const lines = out.stdout.trim().split("\n").filter((l) => l.startsWith("Change "));
-      assert.equal(lines.length, 2, `expected 2 changes, got ${lines.length}`);
+      assert.equal(successData(out.stdout, "changes").length, 2, "expected 2 changes");
     } finally {
       r.destroy();
     }
@@ -85,7 +100,7 @@ describe("opened / pending CL view", () => {
       r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /Change\s+default/);
+      assert.ok(successData(out.stdout, "opened").some((record) => record.kind === "changelist" && record.cl === "default"));
     } finally {
       r.destroy();
     }
@@ -103,8 +118,9 @@ describe("filelog", () => {
     try {
       const out = r.runSd(["filelog", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout, /first/);
-      assert.match(out.stdout, /second/);
+      const descriptions = successData(out.stdout, "filelog").map((record) => record.description);
+      assert.ok(descriptions.includes("first"));
+      assert.ok(descriptions.includes("second"));
     } finally {
       r.destroy();
     }

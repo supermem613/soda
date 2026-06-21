@@ -1,6 +1,26 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runSelfUpdate, gitPullMadeNoChanges } from "../../src/commands/update.js";
+import { runSelfUpdate, gitPullMadeNoChanges, updateCommand } from "../../src/commands/update.js";
+
+function captureStdout(fn: () => Promise<void>): Promise<string> {
+  const chunks: string[] = [];
+  const orig = process.stdout.write.bind(process.stdout);
+  (process.stdout as unknown as { write: (s: string) => boolean }).write = (s: string) => {
+    chunks.push(String(s));
+    return true;
+  };
+  return fn()
+    .then(() => chunks.join(""))
+    .finally(() => {
+      process.stdout.write = orig;
+    });
+}
+
+const upToDateDeps = {
+  repoRoot: "repo",
+  isGitRepo: () => true,
+  execCommand: async () => ({ stdout: "abc123\n", stderr: "" }),
+};
 
 describe("update", () => {
   it("skips install and build when pull keeps the same revision", async () => {
@@ -57,5 +77,13 @@ describe("update", () => {
   it("recognizes legacy git no-change output", () => {
     assert.equal(gitPullMadeNoChanges("Already up-to-date."), true);
     assert.equal(gitPullMadeNoChanges("Fast-forward"), false);
+  });
+
+  it("emits a JSON envelope (soda is JSON-only)", async () => {
+    const out = await captureStdout(() => updateCommand(upToDateDeps));
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.command, "update");
+    assert.equal(parsed.data.alreadyUpToDate, true);
   });
 });

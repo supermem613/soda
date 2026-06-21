@@ -19,18 +19,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 const DIST_CLI = path.join(REPO_ROOT, "dist", "cli.js");
 
-// soda's default output format is JSON (agentic-first). The e2e behavior
-// scenarios assert the stable human-readable text contract, which is now the
-// explicit `--text` bypass, so `runSd` appends `--text` unless the caller
-// already chose a format. Tests that assert the JSON default call `runSdRaw`.
-const FORMAT_FLAGS = new Set(["--text", "--json", "-Mj", "-ztag", "-G"]);
-
-function withTextBypass(args: string[]): string[] {
-  if (args.length === 0 || args.some((a) => FORMAT_FLAGS.has(a))) {
-    return args;
-  }
-  return [...args, "--text"];
-}
+// soda is JSON-only: there is no human output format. `runSd` and `runSdRaw`
+// are now identical and both exercise the JSON envelope; `runSdRaw` is kept as
+// an alias so existing JSON-default tests keep working.
 
 export interface RunResult {
   status: number;
@@ -94,19 +85,17 @@ export class TestRepo {
     return spawnToResult("git", args, this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
-  /** Run the built sd binary in the test repo. */
+  /** Run the built sd binary in the test repo. soda is JSON-only. */
   runSd(args: string[], opts: RunOptions = {}): RunResult {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnToResult("node", [DIST_CLI, ...withTextBypass(args)], this.cwd, this.env(opts.extraEnv), opts.input);
+    return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
   /**
-   * Run the built sd binary with NO output-format injection, exercising the
-   * real default format (JSON, agentic-first). Use this in tests that assert
-   * the JSON default. `runSd` instead pins the human-readable `--text` bypass
-   * so the large behavior-scraping suite stays stable.
+   * Alias of `runSd`. soda is JSON-only, so there is no text-injection variant
+   * anymore; both run the binary directly and get the JSON envelope.
    */
   runSdRaw(args: string[], opts: RunOptions = {}): RunResult {
     if (!fs.existsSync(DIST_CLI)) {
@@ -301,7 +290,7 @@ export class TestRepo {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnAsync("node", [DIST_CLI, ...withTextBypass(args)], this.cwd, this.env(opts.extraEnv), opts.input);
+    return spawnAsync("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
   destroy(): void {
@@ -475,7 +464,7 @@ export interface NormalizeContext {
 export function normalize(s: string, ctx: NormalizeContext): string {
   let out = s;
   // Replace HOME and CWD in raw, forward-slash, and JSON-escaped backslash
-  // forms so JSON-encoded paths in any --json output also get caught.
+  // forms so JSON-encoded paths in any JSON output also get caught.
   for (const [needle, token] of [
     ...(ctx.home ? [[ctx.home, "<HOME>"] as const] : []),
     [ctx.cwd, "<CWD>"] as const,

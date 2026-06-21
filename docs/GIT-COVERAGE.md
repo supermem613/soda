@@ -23,7 +23,8 @@ Some rows are conceptual workflow mappings, not exact git-semantic equivalents.
 Where the semantics differ (for example `sd shelve` leaves the workspace intact,
 unlike `git stash`), the row is marked 🟡 and the gap is spelled out.
 
-Output is JSON by default. Pass `--text` for the human form, `-ztag` for tagged.
+Output is JSON only — there is no human or tagged format. The single exception
+is `sd help` / `--help` usage text.
 
 ---
 
@@ -119,8 +120,7 @@ survives, and abort loudly and change nothing on a true same-path conflict.
 ## Move the workspace to a past revision
 
 git lets you check out a commit (detaching HEAD) or one path at an older
-revision. `sd` carries these forms on `sd sync`, inherited from Source Depot's
-`sd sync //depot/...#rev` muscle memory.
+revision. `sd` carries these forms on `sd sync` as a `@<rev>` revspec suffix.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ the wrapper:
 
 `sd` deliberately does not cover identity, access control, work-item tracking,
 review, or server administration. These belong to the git host (GitHub, ADO,
-etc.). The roadmap enumerates the specific Source Depot verbs (`user`, `group`,
+etc.). The roadmap enumerates the specific host-level verbs (`user`, `group`,
 `protect`, `login`, `job`, `review`, `lock`, `counter`, `triggers`, `verify`,
 `obliterate`, `export`, client views, sidecar GC) under its ⛔ sections.
 
@@ -217,10 +217,10 @@ inspection tool, it stays in git. Everything in the daily author loop is `sd`.
    `sd sync @<date>`) — a local time-travel operation that detaches HEAD or
    rewinds one file.
 
-These share a verb only because Source Depot spelled both `sd sync`. For a git
-user the overload is surprising: `sd sync @2025/01/01` reads like "sync as of a
-date" but actually detaches HEAD onto an old commit. The reconcile and the
-time-travel forms have nothing in common operationally.
+These share a verb only for historical reasons. For a git user the overload is
+surprising: `sd sync @2025/01/01` reads like "sync as of a date" but actually
+detaches HEAD onto an old commit. The reconcile and the time-travel forms have
+nothing in common operationally.
 
 **Options for review:**
 

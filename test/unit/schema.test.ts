@@ -50,23 +50,20 @@ describe("schema", () => {
     assert.deepEqual(schema.commandPaths, [["doctor"]]);
   });
 
-  it("advertises a truthful JSON-by-default contract", () => {
+  it("advertises a truthful JSON-only contract", () => {
     const schema = buildSchema("0.1.0") as {
       envelope: { stdout: string };
       globalFlags: Array<{ name: string; summary: string }>;
     };
-    // After the JSON-default flip the envelope must say JSON is the default and
-    // that --text/-ztag are the opt-out, not claim JSON requires --json.
-    assert.match(schema.envelope.stdout, /JSON by default/i);
-    assert.match(schema.envelope.stdout, /--text/);
+    // soda is JSON-only: the envelope says JSON is the only output and there is
+    // no human/text format flag.
+    assert.match(schema.envelope.stdout, /JSON/);
+    assert.match(schema.envelope.stdout, /JSON-only|no human|only `--help`/i);
 
-    // The format globals an agent needs must be discoverable from the schema.
     const flagNames = new Set(schema.globalFlags.map((f) => f.name));
-    for (const flag of ["--json", "--text", "-ztag"]) {
-      assert.ok(flagNames.has(flag), `schema globalFlags must advertise ${flag}`);
+    for (const flag of ["--text", "-ztag", "--json", "-Mj", "-G"]) {
+      assert.equal(flagNames.has(flag), false, `there is no ${flag} output-format flag`);
     }
-    const json = schema.globalFlags.find((f) => f.name === "--json");
-    assert.match(json!.summary, /default/i, "--json summary must state it is the default");
   });
 
   it("advertises the opened per-CL discriminated-union contract", () => {
