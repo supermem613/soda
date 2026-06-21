@@ -1,8 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { catBlob, git, resolveCommit } from "../git/plumbing.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 
@@ -84,15 +88,33 @@ export function registerDiff(globals: SdGlobalOpts) {
         }
       }
 
-      const diffTargets = targets.map((t): ClDiffTarget => ({
-        depotPath: t.depot,
-        workspacePath: t.abs,
-        action: t.action,
-        change: t.change,
-        header: t.header,
-        baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
-        targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
-      }));
+      const diffTargets = targets.map((t): ClDiffTarget => {
+        const dt: ClDiffTarget = {
+          depotPath: t.depot,
+          workspacePath: t.abs,
+          action: t.action,
+          change: t.change,
+          header: t.header,
+          baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
+          targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
+        };
+        // Chunk-scoped diff: when a changelist is named and the file is split
+        // across changelists, diff against that CL's reconstructed blob so the
+        // output shows only its chunks, not sibling chunks.
+        if (t.change && t.action === "edit") {
+          const assignments = pending.chunkOwnership?.[t.depot];
+          if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
+            const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
+            const headBytes = readHeadBlob(ctx.repoRoot, rel);
+            if (headBytes !== null) {
+              const workBytes = fs.readFileSync(t.abs);
+              dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
+              dt.targetWorkspacePath = undefined;
+            }
+          }
+        }
+        return dt;
+      });
 
       for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
         rs.addRecord(

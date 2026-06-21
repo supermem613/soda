@@ -1,6 +1,6 @@
 import { DEFAULT_CL, type ChunkAssignment } from "../domain/types.js";
 import { alignLines, type DiffSegment } from "./align.js";
-import { materializeClBlob, type Region } from "./materialize.js";
+import { materializeClBlob, materializeExcludingClBlob, type Region } from "./materialize.js";
 
 export type { ChunkAssignment, ChunkOwnership } from "../domain/types.js";
 
@@ -51,6 +51,21 @@ export function materializeWithOwnership(
   fallbackCl: string = DEFAULT_CL,
 ): Buffer {
   return materializeClBlob(resolveRegions(headBytes, workBytes, assignments, fallbackCl), cl);
+}
+
+/**
+ * The worktree bytes with changelist `cl`'s chunks removed but every other
+ * changelist's kept. This is what `revert -c <cl>` writes so reverting one
+ * changelist never discards a sibling's chunks of the same file.
+ */
+export function materializeExcludingOwnership(
+  headBytes: Buffer,
+  workBytes: Buffer,
+  assignments: readonly ChunkAssignment[],
+  cl: string,
+  fallbackCl: string = DEFAULT_CL,
+): Buffer {
+  return materializeExcludingClBlob(resolveRegions(headBytes, workBytes, assignments, fallbackCl), cl);
 }
 
 /** The current change segments of a file, for assignment and inspection. */

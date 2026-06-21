@@ -5,8 +5,10 @@ import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runt
 import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob } from "../git/plumbing.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
+import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd revert [-a] [-c <cl>] file... — discard pending changes.
@@ -71,7 +73,7 @@ export function registerRevert(globals: SdGlobalOpts) {
             }
             seen.add(key);
 
-            const opened = findOpenedFile(state, abs);
+            const opened = findOpenedInCl(state, abs, filterCl);
             if (!opened) {
               throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
             }
@@ -90,7 +92,12 @@ export function registerRevert(globals: SdGlobalOpts) {
         const successes: { cl: string; file: OpenedFile }[] = [];
 
         for (const t of targets) {
-          const outcome = applyRestore(t.file, ctx.repoRoot);
+          const assigns = state.chunkOwnership?.[t.file.depotPath];
+          const ownsChunks = !!assigns?.some((a) => a.cl === t.cl);
+          const outcome =
+            ownsChunks && t.file.action === "edit" && t.file.type === "text"
+              ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
+              : applyRestore(t.file, ctx.repoRoot);
           if (outcome.removeFromPending) {
             removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
             successes.push(t);
@@ -155,6 +162,59 @@ interface RestoreOutcome {
   removeFromPending: boolean;
   warning?: string;
   error?: string;
+}
+
+/**
+ * Find an opened file. When a changelist filter is given, prefer the entry in
+ * that changelist (a chunk-split file is opened in several CLs at once), so
+ * `revert -c <cl>` targets the right one instead of the first match.
+ */
+function findOpenedInCl(state: PendingState, abs: string, filterCl: string | undefined): { cl: string; file: OpenedFile } | null {
+  if (filterCl) {
+    const key = normalizePath(abs);
+    const file = state.changelists[filterCl]?.files.find((f) => normalizePath(f.workspacePath) === key);
+    if (file) {
+      return { cl: filterCl, file };
+    }
+  }
+  return findOpenedFile(state, abs);
+}
+
+/**
+ * Chunk-aware revert: rewrite the worktree to drop only this changelist's
+ * chunks (keeping every sibling changelist's chunks) and remove this CL's chunk
+ * assignments for the file. The file's entries in other changelists are left
+ * untouched.
+ */
+function applyChunkRestore(file: OpenedFile, cl: string, state: PendingState, repoRoot: string): RestoreOutcome {
+  const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+  const headBytes = readHeadBlob(repoRoot, rel);
+  if (headBytes === null) {
+    return { removeFromPending: false, error: "cannot read HEAD version for chunk revert" };
+  }
+  let workBytes: Buffer;
+  try {
+    workBytes = fs.readFileSync(file.workspacePath);
+  } catch (err) {
+    return { removeFromPending: false, error: `cannot read workspace file: ${(err as Error).message}` };
+  }
+  const assignments = state.chunkOwnership?.[file.depotPath] ?? [];
+  const reverted = materializeExcludingOwnership(headBytes, workBytes, assignments, cl);
+  try {
+    fs.writeFileSync(file.workspacePath, reverted);
+  } catch (err) {
+    return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
+  }
+  // Drop this CL's assignments for the file; keep siblings'.
+  if (state.chunkOwnership?.[file.depotPath]) {
+    const remaining = state.chunkOwnership[file.depotPath].filter((a) => a.cl !== cl);
+    if (remaining.length > 0) {
+      state.chunkOwnership[file.depotPath] = remaining;
+    } else {
+      delete state.chunkOwnership[file.depotPath];
+    }
+  }
+  return { removeFromPending: true };
 }
 
 function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
