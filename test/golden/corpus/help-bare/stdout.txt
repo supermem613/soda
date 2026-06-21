@@ -21,6 +21,8 @@ Commands:
                                       changelist (file:start-end)
   chunks [file]                       List the per-chunk ownership of opened
                                       text files
+  stream [name]                       List streams, or create/switch to a named
+                                      stream (hidden line of work)
   diff [options] [files...]           Diff opened files against have-revision
   submit [options]                    Submit a pending changelist as a git
                                       commit

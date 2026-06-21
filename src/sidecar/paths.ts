@@ -43,6 +43,10 @@ export function counterPath(sidecarDir: string): string {
   return path.join(sidecarDir, "cl-counter");
 }
 
+export function streamsPath(sidecarDir: string): string {
+  return path.join(sidecarDir, "streams.json");
+}
+
 export function worktreesRoot(sidecarDir: string): string {
   return path.join(sidecarDir, "worktrees");
 }

@@ -60,6 +60,23 @@ export interface SidecarState {
   lastReconcileAt: string | null;
 }
 
+/** A hidden, named line of work (Phase A: jj-style stream). */
+export interface Stream {
+  name: string;
+  createdAt: string;
+}
+
+/**
+ * The repo-wide stream registry plus the per-worktree current-stream pointer.
+ * `current` maps a worktree name to its active stream; an absent entry means
+ * the `default` stream.
+ */
+export interface StreamsState {
+  version: 1;
+  streams: Record<string, Stream>;
+  current: Record<string, string>;
+}
+
 export interface RepoMeta {
   version: 1;
   repoId: string;
@@ -84,6 +101,9 @@ export interface SdGlobalOpts {
 }
 
 export const DEFAULT_CL = "default";
+
+/** The always-present, auto-created stream every repo starts on. */
+export const DEFAULT_STREAM = "default";
 
 /**
  * A changelist name is the user-facing identity of a pending CL. Auto-minted
