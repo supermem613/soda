@@ -25,6 +25,7 @@ import { registerUnshelve } from "./commands/unshelve.js";
 import { registerSync } from "./commands/sync.js";
 import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
+import { registerChunk } from "./commands/chunk.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
 import { registerPack } from "./commands/pack.js";
@@ -93,6 +94,11 @@ program
   .description("Move opened files between pending changelists")
   .option("-c <cl>", "target changelist")
   .action(registerReopen(globals));
+program
+  .command("chunk <spec>")
+  .description("Assign changed lines of a file to a changelist (file:start-end)")
+  .option("-c <cl>", "target changelist")
+  .action(registerChunk(globals));
 program
   .command("diff [files...]")
   .description("Diff opened files against have-revision")

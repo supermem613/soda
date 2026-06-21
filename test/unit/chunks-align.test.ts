@@ -47,7 +47,9 @@ describe("chunks/align segment structure", () => {
   it("identical files produce one common segment and no change segments", () => {
     const segs = alignLines(b("a\nb\nc\n"), b("a\nb\nc\n"));
     assert.equal(segs.filter((s) => s.kind === "change").length, 0);
-    assert.deepEqual(segs, [{ kind: "common", lines: [b("a\n"), b("b\n"), b("c\n")] }] as DiffSegment[]);
+    assert.deepEqual(segs, [
+      { kind: "common", headStart: 0, workStart: 0, lines: [b("a\n"), b("b\n"), b("c\n")] },
+    ] as DiffSegment[]);
   });
 
   it("a single replaced middle line yields common / change / common", () => {

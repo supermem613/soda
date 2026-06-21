@@ -26,9 +26,25 @@ export interface PendingChangelist {
   updatedAt: string;
 }
 
+/**
+ * A chunk assignment pins one change segment of a file to a changelist by its
+ * HEAD anchor. `headStart`/`headLines` are the segment's pre-image line range
+ * in the HEAD blob. soda owns this representation; it is not a git construct.
+ */
+export interface ChunkAssignment {
+  headStart: number;
+  headLines: number;
+  cl: string;
+}
+
+/** Per-file chunk ownership: depot path -> the assignments away from default. */
+export type ChunkOwnership = Record<string, ChunkAssignment[]>;
+
 export interface PendingState {
   version: 1;
   changelists: Record<string, PendingChangelist>;
+  /** Per-file chunk ownership overlay. Absent means every file is whole-file. */
+  chunkOwnership?: ChunkOwnership;
 }
 
 export interface SidecarState {

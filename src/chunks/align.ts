@@ -14,8 +14,8 @@ import type { Region } from "./materialize.js";
  * diff-hunk grouping; git is only ever used as a byte-equality oracle in tests.
  */
 export type DiffSegment =
-  | { kind: "common"; lines: Buffer[] }
-  | { kind: "change"; headLines: Buffer[]; newLines: Buffer[] };
+  | { kind: "common"; headStart: number; workStart: number; lines: Buffer[] }
+  | { kind: "change"; headStart: number; workStart: number; headLines: Buffer[]; newLines: Buffer[] };
 
 // latin1 is a lossless byte<->string mapping, so two line buffers compare
 // equal here iff they are byte-for-byte identical (terminators included).
@@ -57,14 +57,14 @@ export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
 
   const flushChange = (): void => {
     if (pendHead.length || pendNew.length) {
-      segs.push({ kind: "change", headLines: pendHead, newLines: pendNew });
+      segs.push({ kind: "change", headStart: 0, workStart: 0, headLines: pendHead, newLines: pendNew });
       pendHead = [];
       pendNew = [];
     }
   };
   const flushCommon = (): void => {
     if (commonRun.length) {
-      segs.push({ kind: "common", lines: commonRun });
+      segs.push({ kind: "common", headStart: 0, workStart: 0, lines: commonRun });
       commonRun = [];
     }
   };
@@ -99,6 +99,22 @@ export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
     j++;
   }
   flushChange();
+
+  // Position pass: stamp each segment's HEAD and worktree line offsets so
+  // chunk ownership can anchor a change to its HEAD pre-image range.
+  let h = 0;
+  let w = 0;
+  for (const s of segs) {
+    s.headStart = h;
+    s.workStart = w;
+    if (s.kind === "common") {
+      h += s.lines.length;
+      w += s.lines.length;
+    } else {
+      h += s.headLines.length;
+      w += s.newLines.length;
+    }
+  }
 
   return segs;
 }

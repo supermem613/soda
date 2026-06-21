@@ -7,7 +7,8 @@ import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
-import { readHeadBlob, reconstructTextBlobForCl } from "../chunks/reconstruct.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
@@ -114,7 +115,11 @@ export function registerSubmit(globals: SdGlobalOpts) {
             if (f.action === "edit" && f.type === "text") {
               const headBytes = readHeadBlob(ctx.repoRoot, rel);
               if (headBytes !== null) {
-                content = reconstructTextBlobForCl(headBytes, content, cl);
+                const assignments = pending.chunkOwnership?.[f.depotPath] ?? [];
+                // Unassigned chunks belong to the file's home: the submitting
+                // CL when the file is whole-file here, default when it is split.
+                const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
+                content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
               }
             }
             const blob = hashObjectStdin(content, ctx.repoRoot);

@@ -17,6 +17,8 @@ Commands:
   revert [options] [files...]         Discard pending changes for file(s)
   reopen [options] <files...>         Move opened files between pending
                                       changelists
+  chunk [options] <spec>              Assign changed lines of a file to a
+                                      changelist (file:start-end)
   diff [options] [files...]           Diff opened files against have-revision
   submit [options]                    Submit a pending changelist as a git
                                       commit

@@ -13,8 +13,9 @@ import {
   type PackAction,
 } from "./manifest.js";
 import type { DpkEntry } from "./zip.js";
-import { reconstructTextBlobForCl } from "../chunks/reconstruct.js";
-import type { OpenAction, OpenedFile } from "../domain/types.js";
+import { materializeWithOwnership } from "../chunks/ownership.js";
+import { DEFAULT_CL } from "../domain/types.js";
+import type { ChunkAssignment, OpenAction, OpenedFile } from "../domain/types.js";
 
 /**
  * Shared pending-changelist -> DPK engine. Both `sd pack` (pending branch) and
@@ -72,7 +73,8 @@ function collectPendingRecords(
   const sorted = [...ch.files].sort((a, b) => a.depotPath.localeCompare(b.depotPath));
   let seq = 0;
   for (const f of sorted) {
-    pushRecordFromOpenedFile(seq, f, repoRoot, cl, records, entries);
+    const assignments = pending.chunkOwnership?.[f.depotPath] ?? [];
+    pushRecordFromOpenedFile(seq, f, repoRoot, cl, assignments, records, entries);
     seq++;
   }
 }
@@ -82,6 +84,7 @@ function pushRecordFromOpenedFile(
   f: OpenedFile,
   repoRoot: string,
   cl: string,
+  assignments: readonly ChunkAssignment[],
   records: PackRecord[],
   entries: DpkEntry[],
 ): void {
@@ -137,7 +140,8 @@ function pushRecordFromOpenedFile(
     if (action === "edit" && type === "text") {
       const headBytes = readHeadBlobBuf(f.workspacePath, repoRoot);
       if (headBytes !== null) {
-        changed = reconstructTextBlobForCl(headBytes, changed, cl);
+        const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
+        changed = materializeWithOwnership(headBytes, changed, assignments, cl, fallback);
       }
     }
     entries.push({ name: names.changed, data: changed });
