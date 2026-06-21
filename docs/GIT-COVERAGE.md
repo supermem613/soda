@@ -1,8 +1,8 @@
 # Git coverage: what sd covers, and when to drop to git
 
-`soda` is a full git wrapper. The intent is that you live in `sd` for the
-day-to-day version-control loop and reach for raw `git` only where this doc says
-to. This is the inverse of [`ROADMAP.md`](../ROADMAP.md): the roadmap lists every
+`soda` is an agent-first overlay on git. The intent is that you live in `sd` for
+the day-to-day version-control loop and reach for raw `git` only where this doc
+says to. This is the inverse of [`ROADMAP.md`](../ROADMAP.md): the roadmap lists every
 `sd` command and its status; this file starts from the git workflow you already
 know and tells you the `sd` way, how complete it is, and where the seams are.
 
@@ -61,7 +61,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | `git diff --numstat` | `sd diff` (read `additions` / `deletions`) | ✅ Per-file added and deleted line counts are fields on each record. |
 | `git commit -m "…"` | `sd submit -d "…"` | ✅ Commits the opened changelist with a compare-and-swap HEAD advance. |
 | `git commit --amend` | `git commit --amend` | 🔁 raw git. |
-| `git add -p` (hunk staging) | — | 🔁 raw git. `sd` changelists are file-level today; partial-file ownership is on the roadmap, not built. |
+| `git add -p` (hunk staging) | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ Assign a file's changed lines (a chunk) to a changelist. A superset of git's single-index hunk staging: the same file's chunks can live in several pending CLs at once. Content-anchored, so ownership survives line shifts. |
 
 ## Staging model: the index vs changelists ✨
 
@@ -74,6 +74,7 @@ on its own.
 | Goal | sd |
 | --- | --- |
 | Put this step's files in their own changelist | `sd reopen -c step-1 <f>` |
+| Split one file's changes across changelists | `sd chunk -c <cl> <file>:<a>-<b>` |
 | List what is open, by changelist | `sd opened -a` (or `sd status`) |
 | Move files between changelists | `sd reopen -c <cl> <files…>` |
 | Drop just one changelist's edits | `sd revert -c <cl> -a` |
@@ -92,7 +93,7 @@ one-changelist-per-step workflow this enables.
 | `git switch <b>` / `git checkout <b>` | `sd switch <b>` | ✅ |
 | `git switch -c <b>` | `sd switch -c <b>` | ✅ Creates the branch at HEAD first. |
 | `git branch -d <b>` | `sd branch -d <b>` | ✅ |
-| `git merge <b>` | `git merge <b>` | 🔁 raw git. The SD-shaped `sd integrate` / `sd merge` surface is not built. |
+| `git merge <b>` | `git merge <b>` | 🔁 raw git by design. Merging is git's job; soda's reconciler only unions inbound divergence on pull/sync. There is no `sd integrate` / `sd merge` surface and none is planned. |
 | `git rebase` | `git rebase` | 🔁 raw git. |
 | `git cherry-pick` | `git cherry-pick` | 🔁 raw git. |
 
@@ -167,11 +168,12 @@ rough edge under review.
 
 ## soda-native superpowers ✨
 
-No git command maps here. These are the three Source Depot ideas grafted onto
-git that justify the wrapper:
+No git command maps here. These are the soda-native capabilities that justify
+the wrapper:
 
-- **Changelists** — a multi-level stage. Build several independent pending
-  changes at once; submit, pack, or revert each alone.
+- **Changelists, down to the chunk** — a multi-level stage. Build several
+  independent pending changes at once, splitting even a single file's changed
+  lines across changelists with `sd chunk`; submit, pack, or revert each alone.
 - **DPK packs** — portable, out-of-branch snapshots of a changelist. Checkpoint
   a step, rewind to it, or ship it to another machine without touching git
   history. Validated byte-for-byte against real SDPack archives.

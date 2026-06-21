@@ -131,7 +131,7 @@ Changelist / workspace surface:
 | `sd push [-r <remote>] [-n]` | The publish half: a plain fast-forward push. Fails loudly when the upstream has advanced, telling you to run `sd pull` or `sd sync` first. |
 | `sd change [<name>] [-d <cl>]` | Create a named pending CL (`sd change <name>`) or delete one (`-d`). The name is the CL's identity; its description is the commit message, set at submit. |
 | `sd files <pattern>` | Lists tracked files matching a glob (`...`, `*`, `?`) against HEAD. |
-| `sd print [<rev>] <path>` | Prints file contents at a revision. |
+| `sd print <path>` | Prints file contents at HEAD. `@<rev>` revspecs are on the roadmap. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog <path>` | Per-file revision history. |
