@@ -1,7 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
-import { readPending } from "../sidecar/pending.js";
+import { readPending, mutateState } from "../sidecar/pending.js";
 import { readHeadDirect } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
@@ -158,6 +158,13 @@ async function switchStream(
       s.streams[name] = { name, createdAt: new Date().toISOString(), tip: head.sha ?? undefined };
     }
     s.current[ctx.wtName] = name;
+  });
+  // The switch intentionally moved HEAD; record it so the next command's D8
+  // drift check does not flag this as an external rewrite.
+  const movedTo = revParse("HEAD", ctx.repoRoot);
+  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+    s.lastKnownHEAD = movedTo;
+    s.lastReconcileAt = new Date().toISOString();
   });
 
   const rs = new ResultSet("stream");

@@ -4,6 +4,8 @@ import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
+import { readStreams, currentStream } from "../sidecar/streams.js";
+import { DEFAULT_STREAM } from "../domain/types.js";
 import { resolveCommit } from "../git/plumbing.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -48,6 +50,16 @@ export function registerSync(globals: SdGlobalOpts) {
       const rs = new ResultSet("sync");
       const head = readHeadDirect(ctx.repoRoot);
       if (!head.ref) {
+        // On a named stream HEAD is detached at the stream tip. Publishing a
+        // stream maps to the stream-to-PR flow (Phase C), which is not built;
+        // refuse with that reason rather than the generic detached-HEAD message.
+        const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+        if (stream !== DEFAULT_STREAM) {
+          throw new SodaError({
+            sdMessage: `soda: sd sync cannot publish stream ${stream} yet (stream publishing is Phase C).`,
+            hint: "Use 'sd pull' to rebase the stream onto the latest base, or 'sd switch' to the default branch to publish it directly.",
+          });
+        }
         throw new SodaError({ sdMessage: "soda: sync requires a branch checkout (detached HEAD)." });
       }
 

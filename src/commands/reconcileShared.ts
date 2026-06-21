@@ -3,10 +3,12 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
-import { originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
+import { git, originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
 import { mutateState, readPending } from "../sidecar/pending.js";
+import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
+import { DEFAULT_STREAM } from "../domain/types.js";
 import {
   reconcileBranch,
   fetchUpstream,
@@ -34,6 +36,16 @@ export interface ReconcileRunOpts {
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
   const { label } = opts;
   const head = readHeadDirect(ctx.repoRoot);
+
+  // On a named stream, HEAD is detached at the stream tip. Reconcile means
+  // "rebase my stream onto the advanced base", not the branch fast-forward
+  // path below. The default stream and any attached branch keep the original
+  // behavior untouched.
+  const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+  if (!head.ref && stream !== DEFAULT_STREAM) {
+    return streamReconcile(ctx, opts, stream);
+  }
+
   if (!head.ref) {
     throw new SodaError({
       sdMessage: `soda: cannot ${label} on detached HEAD.`,
@@ -101,6 +113,211 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
 function countOpened(ctx: SdContext): number {
   const pending = readPending(ctx.sidecarDir, ctx.wtName);
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
+}
+
+/**
+ * Reconcile a named stream: rebase its commits onto the advanced default-branch
+ * tip. B-1 rebases onto the LOCAL default tip; B-2 fetches the requested remote
+ * and fast-forwards the local default first; B-3 makes a rebase conflict
+ * first-class (the stream is left untouched and the conflicted paths are
+ * reported). Publishing a stream is Phase C and is refused here, not silently
+ * skipped.
+ */
+async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: string): Promise<ResultSet> {
+  const state = readStreams(ctx.sidecarDir);
+  const defaultBranch = state.defaultBranch ?? "main";
+
+  // Publishing a stream (sd sync / sd push) maps to the stream-to-PR flow
+  // (Phase C), which is not built. Refuse rather than degrade sync to a local
+  // rebase that never pushes.
+  if (opts.publish) {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label} cannot publish stream ${stream} yet (stream publishing is Phase C).`,
+      hint: `Use 'sd pull' to rebase the stream onto the latest base, or 'sd switch ${defaultBranch}' to publish the default branch directly.`,
+    });
+  }
+
+  // Determine the base tip the stream will rebase onto. When a remote applies,
+  // fetch it and prefer the remote default tip when it fast-forwards the local
+  // default. Preview computes against this prospective tip without moving refs;
+  // a live reconcile advances the local default ref to it.
+  const remoteApplies = !(opts.remote === "origin" && !originUrl(ctx.repoRoot));
+  const localDefault = revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
+  let defaultTip = localDefault;
+  if (remoteApplies) {
+    const fr = fetchUpstream(opts.remote, defaultBranch, ctx.repoRoot);
+    if (fr.kind === "fatal") {
+      throw new SodaError({
+        sdMessage: `soda: sd ${opts.label}: git fetch ${opts.remote} ${defaultBranch} failed: ${fr.stderr.trim()}`,
+        hint: "Check the remote name and network connectivity.",
+      });
+    }
+    if (
+      fr.kind === "ok" &&
+      fr.tip &&
+      localDefault &&
+      fr.tip !== localDefault &&
+      git(["merge-base", "--is-ancestor", localDefault, fr.tip], { cwd: ctx.repoRoot }).status === 0
+    ) {
+      // Record the prospective base only. The local default ref is advanced
+      // after the opened-files guard passes, so a refused pull never leaves a
+      // partially fast-forwarded branch behind.
+      defaultTip = fr.tip;
+    }
+  }
+
+  const streamTip = revParse("HEAD", ctx.repoRoot);
+
+  if (!defaultTip || !streamTip) {
+    return streamRebasedRecord(opts.label, stream, defaultBranch, streamTip, 0, true);
+  }
+  const oldBase = mergeBaseOf(ctx.repoRoot, defaultTip, streamTip);
+  // Already sitting on (or ahead of) the latest default tip: nothing to rebase.
+  if (!oldBase || oldBase === defaultTip) {
+    const ahead = revListCount(defaultTip, streamTip, ctx.repoRoot);
+    return streamRebasedRecord(opts.label, stream, defaultBranch, streamTip, ahead, true);
+  }
+
+  if (opts.preview) {
+    const behind = revListCount(streamTip, defaultTip, ctx.repoRoot);
+    const ahead = revListCount(oldBase, streamTip, ctx.repoRoot);
+    const rs = new ResultSet(opts.label);
+    rs.addRecord(
+      [
+        { tag: "status", value: "preview" },
+        { tag: "stream", value: stream },
+        { tag: "onto", value: defaultBranch },
+        { tag: "behind", value: behind },
+        { tag: "ahead", value: ahead },
+      ],
+      `would rebase stream ${stream} (${ahead} commit(s)) onto ${defaultBranch} (${behind} new commit(s)).`,
+    );
+    return rs;
+  }
+
+  if (countOpened(ctx) > 0 && !opts.force) {
+    throw new SodaError({
+      sdMessage: `soda: cannot ${opts.label} stream ${stream} with opened files.`,
+      hint: "Submit or revert your opened files first.",
+    });
+  }
+
+  // Guard passed: now it is safe to advance the local default to the fetched
+  // tip before rebasing the stream onto it.
+  if (defaultTip !== localDefault) {
+    git(["update-ref", `refs/heads/${defaultBranch}`, defaultTip], { cwd: ctx.repoRoot });
+  }
+
+  return withLock(ctx.sidecarDir, async (): Promise<{ newTip: string | null } | { conflictPaths: string[] }> => {
+    const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
+    if (rb.status !== 0) {
+      // First-class conflict: capture the unmerged paths, then abort so git is
+      // never left mid-rebase and the stream tip and worktree are restored. The
+      // stream's commits are not lost; they remain at refs/sd/streams/<stream>.
+      const unmerged = git(["diff", "--name-only", "--diff-filter=U"], { cwd: ctx.repoRoot });
+      const conflictPaths = unmerged.stdout
+        .split("\n")
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      git(["rebase", "--abort"], { cwd: ctx.repoRoot });
+      return { conflictPaths };
+    }
+    const newTip = revParse("HEAD", ctx.repoRoot);
+    if (newTip) {
+      git(["update-ref", `refs/sd/streams/${stream}`, newTip], { cwd: ctx.repoRoot });
+    }
+    return { newTip };
+  }).then(async (outcome) => {
+    if ("conflictPaths" in outcome) {
+      // Persist the conflict so a follow-up sd command can surface it; the stream
+      // tip is intentionally left untouched.
+      await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+        s.lastReconcileAt = new Date().toISOString();
+      });
+      return streamConflictRecord(opts.label, stream, defaultBranch, outcome.conflictPaths);
+    }
+    const newTip = outcome.newTip;
+    // Sidecar updates run AFTER the outer lock releases (mutateStreams and
+    // mutateState take their own locks), mirroring submit's pattern.
+    await mutateStreams(ctx.sidecarDir, (s) => {
+      if (s.streams[stream]) {
+        s.streams[stream].tip = newTip ?? undefined;
+      }
+    });
+    await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+      s.lastKnownHEAD = newTip;
+      s.lastReconcileAt = new Date().toISOString();
+    });
+    const ahead = newTip ? revListCount(defaultTip, newTip, ctx.repoRoot) : 0;
+    return streamRebasedRecord(opts.label, stream, defaultBranch, newTip, ahead, false);
+  });
+}
+
+/**
+ * First-class rebase conflict: one `kind:"status"` summary record plus one
+ * `kind:"conflict"` record per unmerged path. The stream tip is unchanged and
+ * git is not left mid-rebase; the caller resolves the overlap on the default
+ * branch and re-runs.
+ */
+function streamConflictRecord(
+  label: string,
+  stream: string,
+  onto: string,
+  paths: string[],
+): ResultSet {
+  const rs = new ResultSet(label);
+  rs.addRecord(
+    [
+      { tag: "kind", value: "status" },
+      { tag: "status", value: "conflicted" },
+      { tag: "stream", value: stream },
+      { tag: "onto", value: onto },
+      { tag: "conflicts", value: paths.length },
+    ],
+    `Rebasing stream ${stream} onto ${onto} conflicts in ${paths.length} file(s); stream left untouched.`,
+  );
+  for (const p of paths) {
+    rs.addRecord(
+      [
+        { tag: "kind", value: "conflict" },
+        { tag: "path", value: p },
+      ],
+      `  conflict: ${p}`,
+    );
+  }
+  return rs;
+}
+
+function streamRebasedRecord(
+  label: string,
+  stream: string,
+  onto: string,
+  tip: string | null,
+  ahead: number,
+  noop: boolean,
+): ResultSet {
+  const rs = new ResultSet(label);
+  rs.addRecord(
+    [
+      { tag: "status", value: noop ? "up-to-date" : "rebased" },
+      { tag: "stream", value: stream },
+      { tag: "onto", value: onto },
+      { tag: "commit", value: tip ?? "" },
+      { tag: "ahead", value: ahead },
+    ],
+    noop
+      ? `Stream ${stream} is up to date with ${onto}.`
+      : `Rebased stream ${stream} onto ${onto} at ${tip}.`,
+  );
+  return rs;
+}
+
+function mergeBaseOf(repoRoot: string, a: string, b: string): string | null {
+  const r = git(["merge-base", a, b], { cwd: repoRoot });
+  if (r.status !== 0) {
+    return null;
+  }
+  return r.stdout.trim() || null;
 }
 
 function previewReconcile(ctx: SdContext, opts: ReconcileRunOpts, branch: string, remote: string): ResultSet {

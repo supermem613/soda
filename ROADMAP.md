@@ -46,7 +46,7 @@ Measured against the four north-star scenarios:
 | # | Scenario | Shipped today | Gap to close | Status |
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
-| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard | Snapshot→rebase→rematerialize of pending CLs; **first-class conflicted chunks** so pull never hard-aborts | **partial** |
+| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard; **stream rebase-on-pull (fetch + advance default + rebase) with first-class conflicted paths so pull never hard-aborts** | Snapshot→rebase→rematerialize of pending CLs into worktree conflict markers | **mostly shipped** |
 | 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
@@ -88,17 +88,21 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   branch-hiding mechanism itself.
 - Cheapest visible win; unblocks Phase C.
 
-### Phase B — Reconcile as rebase, conflicts first-class (Scenario 2)
+### Phase B — Reconcile as rebase, conflicts first-class (Scenario 2) — ✅ shipped (file-level)
 
-- At reconcile, **snapshot** each pending CL (with chunk ownership) into an
-  ephemeral commit, **rebase** the stream onto the new upstream, **rematerialize**
-  the CLs back into worktree + ownership. Reuses the shipped chunk engine
-  (`align` / `materialize`).
-- **Conflicted chunks become data**: worktree markers + a sidecar `conflicted`
-  state, so `sd pull` **never hard-aborts** — it yields a state you resolve in
-  the CL. Append-only / disjoint union still applies losslessly.
-- Makes "pull/merge while holding pending CLs" bulletproof — the invariant
-  scenario 2 demands.
+- On a named stream, `sd pull` **rebases** the stream's commits onto the advanced
+  default tip instead of refusing on detached HEAD (B-1). With a remote, it
+  **fetches** and fast-forwards the local default first, then rebases onto it
+  (B-2). The default-stream reconcile path is byte-identical.
+- **Conflicts are data, not aborts** (B-3): a rebase conflict yields a
+  `kind:"status" status:"conflicted"` record plus one `kind:"conflict"` record
+  per unmerged path. The stream tip is left untouched, git is never left
+  mid-rebase, and the stream's commits are preserved at `refs/sd/streams/<name>`
+  so no work is lost. `sd pull` **never hard-aborts**.
+- **Deferred**: snapshotting each pending CL (with chunk ownership) into an
+  ephemeral commit and **rematerializing** CLs with worktree conflict markers
+  after the rebase. The file-level slice satisfies "pull while holding a stream";
+  the pending-CL chunk rematerialization is scoped forward, not silently dropped.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 
@@ -157,7 +161,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. (Phase B upgrades this to rebase-with-conflicts.) |
+| `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). |
 | `sd push [-r <remote>] [-n]` | ✅ | Fast-forward publish; fails loudly when upstream advanced. (Phase C turns this into stream→PR.) |
 | `sd sync [-r <remote>] [-f] [-n] [<rev>]` | ✅ | Bare form = pull + push with CAS. Carries `@<rev>` time-travel forms today (to be re-homed; see smaller items). See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
 

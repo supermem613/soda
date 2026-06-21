@@ -181,7 +181,9 @@ change **where submitted commits go** and **how you move between lines of work.*
 | `sd log` smartlog — streams + each stream's unpushed commit stack | ✅ |
 | `sd status` shows the current stream instead of raw detached HEAD | ✅ |
 | `sd stream -d <name>` (delete a stream) | ✅ |
-| Reconcile-as-rebase under a stream, first-class conflicts (Scenario 2 / Phase B) | 🎯 |
+| `sd pull` on a stream rebases onto the advanced default (fetch + ff first) | ✅ |
+| First-class conflicts: `sd pull` reports conflicted paths, never hard-aborts | ✅ |
+| Pending-CL chunk rematerialization with worktree markers (Phase B deferred) | 🎯 |
 | Stream → PR, push iteration (Scenario 4 / Phase C) | 🎯 |
 
 ---
