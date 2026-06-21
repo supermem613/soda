@@ -48,14 +48,6 @@ export interface RepoMeta {
   clonePrefix: string;
 }
 
-export interface ShelfMeta {
-  version: 1;
-  cl: string;
-  description: string;
-  shelvedAt: string;
-  files: { workspacePath: string; depotPath: string; action: OpenAction; type: string }[];
-}
-
 export interface SdGlobalOpts {
   outputFormat: OutputFormat;
   client?: string;

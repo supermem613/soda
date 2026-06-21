@@ -50,7 +50,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev (commit sha, branch, tag, HEAD~N) to its full commit sha. |
 | `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs are identified by their full git commit sha, read straight from `git log`. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog [-m <n>] <path>` | ✅ | |
-| `sd shelve [-c <cl>] [-d]` | ✅ | Plain file copies under `~/.sd/repos/<id>/shelves/`. |
+| `sd shelve [-c <cl>] [-d]` | ✅ | DPK archive per CL under `~/.sd/repos/<id>/shelves/<cl>.dpk`. Non-destructive; same archive format as `sd pack`. Never touches git stash. |
 | `sd unshelve -s <cl> [-c <cl>]` | ✅ | |
 | `sd undo [-f] <cl>` | ✅ | `git revert` (no merge commit) into a new pending CL. |
 | `sd label [-o] [-t <msg>] <name>` | ✅ | Maps to lightweight or annotated git tag. `-o` deletes. |

@@ -1,16 +1,19 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { mutatePending, readPending } from "../sidecar/pending.js";
-import { deleteShelf, listShelves, writeShelf } from "../sidecar/shelves.js";
+import { deleteShelf, writeShelfArchive } from "../sidecar/shelves.js";
+import { buildPendingArchive } from "../pack/pending.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd shelve [-c <cl>] [-d] — shelve a pending CL (P4-style).
+ * sd shelve [-c <cl>] [-d] — back a pending CL up to a sidecar DPK.
  *
- * Without -d: snapshot all opened files into ~/.sd/repos/<id>/shelves/<cl>/.
- * With -d: delete the shelf for the given CL.
+ * Without -d: pack all opened files in the CL into
+ * ~/.sd/repos/<id>/shelves/<cl>.dpk. Non-destructive: the working tree and the
+ * pending CL are untouched, so shelve is a safety snapshot the user can restore
+ * later with `sd unshelve`. soda never writes to git stash.
+ * With -d: delete the shelf DPK for the given CL.
  */
 export function registerShelve(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; d?: boolean }) => {
@@ -22,27 +25,19 @@ export function registerShelve(globals: SdGlobalOpts) {
         rs.addRecord([{ tag: "action", value: "deleted" }, { tag: "cl", value: cl }], `Shelf for change ${cl} deleted.`);
         return rs;
       }
-      const pending = readPending(ctx.repoId, ctx.wtName);
-      const ch = pending.changelists[cl];
-      if (!ch || ch.files.length === 0) {
+      const built = await buildPendingArchive(ctx.repoId, ctx.wtName, ctx.repoRoot, cl);
+      if (built.records.length === 0) {
         throw new SodaError({ sdMessage: `soda: no opened files in change ${cl}.` });
       }
-      await writeShelf(ctx.repoId, {
-        cl,
-        description: ch.description,
-        files: ch.files,
-        resolveWorkspacePath: (p) => p,
-      });
+      await writeShelfArchive(ctx.repoId, cl, built.manifestText, built.entries);
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },
           { tag: "cl", value: cl },
-          { tag: "fileCount", value: ch.files.length },
+          { tag: "fileCount", value: built.records.length },
         ],
-        `Change ${cl} files shelved (${ch.files.length}).`,
+        `Change ${cl} files shelved (${built.records.length}).`,
       );
-      void listShelves;
-      void mutatePending;
       return rs;
     });
   };

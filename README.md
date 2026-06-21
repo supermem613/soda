@@ -134,7 +134,7 @@ Changelist / workspace surface:
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
 | `sd filelog <path>` | Per-file revision history. |
-| `sd shelve [-c <cl>]` | Shelves the contents of a pending CL (plain file copies under `~/.sd/`). |
+| `sd shelve [-c <cl>] [-d]` | Backs a pending CL up to a sidecar DPK archive under `~/.sd/` (non-destructive; never touches git stash). `-d` deletes the shelf. |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
 | `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
@@ -190,7 +190,7 @@ Everything `soda` needs that git cannot express lives under `~/.sd/`:
     <sha1-of-realpath>/
       meta.json            # repoId, originUrl, bootstrappedAt, firstCommitSha
       cl-counter           # monotonically incrementing pending CL number
-      shelves/<cl>/        # plain file copies (no git stash, no refs/sd/*)
+      shelves/<cl>.dpk    # DPK archive per shelved CL (no git stash, no refs/sd/*)
       worktrees/<wt>/
         pending.json       # named pending CLs (default + numbered)
         state.json         # lastKnownHEAD for D8 lazy reconciliation

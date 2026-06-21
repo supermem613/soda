@@ -2,82 +2,48 @@ import fs from "node:fs";
 import path from "node:path";
 import { withLock } from "./locks.js";
 import { ensureDir, shelvesRoot } from "./paths.js";
-import type { OpenedFile, ShelfMeta } from "../domain/types.js";
+import { SodaError } from "../errors.js";
+import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
+import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
+import type { OpenAction } from "../domain/types.js";
 
 /**
- * Shelves are plain file copies under ~/.sd/repos/<id>/shelves/<cl>/.
- * I2 forbids git-stash-backed shelving because either it collides with the
- * user's stash stack (refs/stash) or git GC silently drops orphaned commits.
- * Plain file copies side-step both problems and survive any repo wipe.
+ * Shelves are DPK archives under ~/.sd/repos/<id>/shelves/<cl>.dpk. soda uses
+ * the same archive format for pack/apply and shelve/unshelve so there is one
+ * encoder and one round-trip contract. shelve is a local, sidecar-backed
+ * backup that never touches git stash: refs/stash collides with the user's own
+ * stash stack, and git GC can silently drop orphaned stash commits. A sidecar
+ * DPK side-steps both and survives any repo wipe.
  */
 
-function shelfDir(repoId: string, cl: string): string {
-  return path.join(shelvesRoot(repoId), cl);
-}
-
-function shelfMetaPath(repoId: string, cl: string): string {
-  return path.join(shelfDir(repoId, cl), "meta.json");
-}
-
-function shelfFilesRoot(repoId: string, cl: string): string {
-  return path.join(shelfDir(repoId, cl), "files");
-}
-
-export interface ShelveInput {
-  cl: string;
-  description: string;
-  files: OpenedFile[];
-  resolveWorkspacePath: (depotPathOrRel: string) => string;
-}
-
-export async function writeShelf(repoId: string, input: ShelveInput): Promise<void> {
-  return withLock(shelvesRoot(repoId), async () => {
-    const filesRoot = shelfFilesRoot(repoId, input.cl);
-    ensureDir(filesRoot);
-
-    const meta: ShelfMeta = {
-      version: 1,
-      cl: input.cl,
-      description: input.description,
-      shelvedAt: new Date().toISOString(),
-      files: input.files.map((f) => ({
-        workspacePath: f.workspacePath,
-        depotPath: f.depotPath,
-        action: f.action,
-        type: f.type,
-      })),
-    };
-
-    for (const f of input.files) {
-      if (f.action === "delete") {
-        continue;
-      }
-      const src = f.workspacePath;
-      const rel = depotToShelveRel(f.depotPath);
-      const dst = path.join(filesRoot, rel);
-      ensureDir(path.dirname(dst));
-      if (fs.existsSync(src)) {
-        fs.copyFileSync(src, dst);
-      }
-    }
-    fs.writeFileSync(shelfMetaPath(repoId, input.cl), JSON.stringify(meta, null, 2) + "\n", "utf8");
-  });
-}
-
-export function readShelfMeta(repoId: string, cl: string): ShelfMeta | null {
-  const p = shelfMetaPath(repoId, cl);
-  if (!fs.existsSync(p)) {
-    return null;
-  }
-  try {
-    return JSON.parse(fs.readFileSync(p, "utf8")) as ShelfMeta;
-  } catch {
-    return null;
-  }
+export function shelfPath(repoId: string, cl: string): string {
+  return path.join(shelvesRoot(repoId), `${cl}.dpk`);
 }
 
 export function shelfExists(repoId: string, cl: string): boolean {
-  return fs.existsSync(shelfMetaPath(repoId, cl));
+  return fs.existsSync(shelfPath(repoId, cl));
+}
+
+export async function writeShelfArchive(
+  repoId: string,
+  cl: string,
+  manifestText: string,
+  entries: DpkEntry[],
+): Promise<void> {
+  return withLock(shelvesRoot(repoId), async () => {
+    ensureDir(shelvesRoot(repoId));
+    const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
+    await writeArchive(shelfPath(repoId, cl), [manifestEntry, ...entries]);
+  });
+}
+
+export async function deleteShelf(repoId: string, cl: string): Promise<void> {
+  return withLock(shelvesRoot(repoId), async () => {
+    const p = shelfPath(repoId, cl);
+    if (fs.existsSync(p)) {
+      fs.rmSync(p, { force: true });
+    }
+  });
 }
 
 export function listShelves(repoId: string): string[] {
@@ -87,31 +53,59 @@ export function listShelves(repoId: string): string[] {
   }
   return fs
     .readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && fs.existsSync(path.join(root, d.name, "meta.json")))
-    .map((d) => d.name);
+    .filter((d) => d.isFile() && d.name.endsWith(".dpk"))
+    .map((d) => d.name.slice(0, -".dpk".length));
 }
 
-export async function deleteShelf(repoId: string, cl: string): Promise<void> {
-  return withLock(shelvesRoot(repoId), async () => {
-    const dir = shelfDir(repoId, cl);
-    if (fs.existsSync(dir)) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
+export interface ShelfFile {
+  depotPath: string;
+  action: OpenAction;
+  type: string;
+  /** Working-tree bytes captured at shelve time. Null for a delete record. */
+  content: Buffer | null;
 }
 
-export function shelfFileContent(repoId: string, cl: string, depotPath: string): Buffer | null {
-  const p = path.join(shelfFilesRoot(repoId, cl), depotToShelveRel(depotPath));
+export interface ShelfView {
+  description: string;
+  files: ShelfFile[];
+}
+
+/**
+ * Decode a shelf DPK into the per-file view unshelve needs: action, type, and
+ * the shelved content bytes (the `changed` facet). Returns null when no shelf
+ * exists for the CL. The content buffer is the same WIP snapshot the old
+ * plain-copy store kept, so unshelve's three-way overwrite guard is unchanged.
+ */
+export async function readShelf(repoId: string, cl: string): Promise<ShelfView | null> {
+  const p = shelfPath(repoId, cl);
   if (!fs.existsSync(p)) {
     return null;
   }
-  return fs.readFileSync(p);
+  const entries = await readArchive(p);
+  const manBuf = entries.get("_MANIFEST");
+  if (!manBuf) {
+    throw new SodaError({ sdMessage: `soda: shelf ${p} is missing its _MANIFEST entry.` });
+  }
+  const decoded = decodeManifest(manBuf.toString("utf8"));
+  const files: ShelfFile[] = decoded.records.map((r) => ({
+    depotPath: r.depotSpec,
+    action: toOpenAction(r),
+    type: r.type,
+    content: r.action === "delete" ? null : changedFacet(r, entries),
+  }));
+  return { description: decoded.meta.description, files };
 }
 
-function depotToShelveRel(depotPath: string): string {
-  const prefix = "//depot/";
-  if (!depotPath.startsWith(prefix)) {
-    throw new Error(`Not a depot path: ${depotPath}`);
+function changedFacet(r: PackRecord, entries: Map<string, Buffer>): Buffer | null {
+  const names = facetNames(facetStem(r.seqno, r.depotSpec, r.baseRev));
+  return entries.get(names.changed) ?? null;
+}
+
+function toOpenAction(r: PackRecord): OpenAction {
+  if (r.action === "edit" || r.action === "add" || r.action === "delete") {
+    return r.action;
   }
-  return depotPath.substring(prefix.length);
+  // soda only ever shelves edit/add/delete CLs, so a branch/integrate record
+  // means the shelf was hand-crafted or corrupt.
+  throw new SodaError({ sdMessage: `${r.depotSpec} - shelf record action "${r.action}" is not supported.` });
 }

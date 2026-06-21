@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
@@ -11,14 +10,13 @@ import {
   encodeManifest,
   facetNames,
   facetStem,
-  SODA_WRITE_VERSION,
-  type PackMeta,
   type PackRecord,
   type PackAction,
   type PackType,
 } from "../pack/manifest.js";
 import { writeArchive, type DpkEntry } from "../pack/zip.js";
-import type { OpenAction, OpenedFile, SdGlobalOpts } from "../domain/types.js";
+import { buildMeta, buildPendingArchive } from "../pack/pending.js";
+import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
 
 /**
@@ -57,23 +55,27 @@ export function registerPack(globals: SdGlobalOpts) {
 
       const records: PackRecord[] = [];
       const entries: DpkEntry[] = [];
+      let manifestText: string;
 
       if (submittedSha) {
         await collectSubmittedRecords(submittedSha, ctx.repoRoot, records, entries);
+        if (records.length === 0) {
+          throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
+        }
+        const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
+        const meta = await buildMeta(ctx.repoRoot, description);
+        manifestText = encodeManifest(meta, records);
       } else {
-        collectPendingRecords(ctx.repoId, ctx.wtName, ctx.repoRoot, cl, records, entries);
+        const built = await buildPendingArchive(ctx.repoId, ctx.wtName, ctx.repoRoot, cl);
+        if (built.records.length === 0) {
+          throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
+        }
+        records.push(...built.records);
+        entries.push(...built.entries);
+        manifestText = built.manifestText;
       }
 
-      if (records.length === 0) {
-        throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
-      }
-
-      const description = await loadDescription(ctx.repoId, ctx.wtName, cl, submittedSha, ctx.repoRoot);
-      const meta = await buildMeta(ctx.repoRoot, description);
-
-      const manifestText = encodeManifest(meta, records);
       const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-
       await writeArchive(outFile, [manifestEntry, ...entries]);
 
       const rs = new ResultSet("pack");
@@ -93,86 +95,6 @@ export function registerPack(globals: SdGlobalOpts) {
       return rs;
     });
   };
-}
-
-function collectPendingRecords(
-  repoId: string,
-  wtName: string,
-  repoRoot: string,
-  cl: string,
-  records: PackRecord[],
-  entries: DpkEntry[],
-): void {
-  const pending = readPending(repoId, wtName);
-  const ch = pending.changelists[cl];
-  if (!ch || ch.files.length === 0) {
-    return;
-  }
-  // Pack in lexicographic depot order so the output is deterministic
-  // and round-trip tests can assert byte equality.
-  const sorted = [...ch.files].sort((a, b) => a.depotPath.localeCompare(b.depotPath));
-  let seq = 0;
-  for (const f of sorted) {
-    pushRecordFromOpenedFile(seq, f, repoRoot, records, entries);
-    seq++;
-  }
-}
-
-function pushRecordFromOpenedFile(
-  seq: number,
-  f: OpenedFile,
-  repoRoot: string,
-  records: PackRecord[],
-  entries: DpkEntry[],
-): void {
-  const action = toPackAction(f.action);
-  const type = f.type === "binary" ? "binary" : "text";
-  const baseRev = action === "add" ? 0 : 1;
-
-  let ocd: string;
-  switch (action) {
-    case "add": ocd = "_c_"; break;
-    case "edit": ocd = "oc_"; break;
-    case "delete": ocd = type === "binary" ? "___" : "o__"; break;
-    default:
-      throw new SodaError({ sdMessage: `soda: pack does not support action "${f.action}".` });
-  }
-
-  const record: PackRecord = {
-    seqno: seq,
-    action,
-    type,
-    ocd,
-    depotSpec: f.depotPath,
-    baseRev,
-    mappedSpec: f.depotPath,
-  };
-  records.push(record);
-
-  const stem = facetStem(seq, f.depotPath, baseRev);
-  const names = facetNames(stem);
-
-  // For pending CL the orig blob is what HEAD currently has on disk
-  // for this path. For non-delete, the changed blob is the current
-  // working tree bytes. Read both raw so we never normalize encodings.
-  if (ocd.charAt(0) === "o") {
-    const orig = readHeadBlobBuf(f.workspacePath, repoRoot);
-    if (orig === null) {
-      throw new SodaError({
-        sdMessage: `${f.depotPath} - cannot read HEAD blob for orig facet (file not in HEAD?).`,
-      });
-    }
-    entries.push({ name: names.orig, data: orig });
-  }
-  if (ocd.charAt(1) === "c") {
-    if (!fs.existsSync(f.workspacePath)) {
-      throw new SodaError({
-        sdMessage: `${f.depotPath} - working file is missing; cannot pack changed facet.`,
-      });
-    }
-    const changed = fs.readFileSync(f.workspacePath);
-    entries.push({ name: names.changed, data: changed });
-  }
 }
 
 async function collectSubmittedRecords(
@@ -273,22 +195,6 @@ function parseDiffNameStatusZ(stdout: string): DiffItem[] {
   return out;
 }
 
-function toPackAction(a: OpenAction): PackAction {
-  if (a === "edit" || a === "add" || a === "delete") {
-    return a;
-  }
-  throw new SodaError({ sdMessage: `soda: pack does not support action "${a}".` });
-}
-
-function readHeadBlobBuf(absPath: string, repoRoot: string): Buffer | null {
-  const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
-  const r = gitBuf(["show", `HEAD:${rel}`], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout;
-}
-
 async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Promise<Buffer | null> {
   const r = gitBuf(["show", `${sha}:${repoRel}`], { cwd: repoRoot });
   if (r.status !== 0) {
@@ -297,40 +203,9 @@ async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Prom
   return r.stdout;
 }
 
-async function loadDescription(
-  repoId: string,
-  wtName: string,
-  cl: string,
-  submittedSha: string | null,
-  repoRoot: string,
-): Promise<string> {
-  if (submittedSha) {
-    const r = git(["log", "-1", "--format=%B", submittedSha], { cwd: repoRoot });
-    return r.status === 0 ? r.stdout.replace(/\n+$/, "") : "";
-  }
-  const pending = readPending(repoId, wtName);
-  return pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`;
-}
-
-async function buildMeta(repoRoot: string, description: string): Promise<PackMeta> {
-  const user = readGitConfig(repoRoot, "user.name") || "soda";
-  const client = readGitConfig(repoRoot, "soda.client") || "SODA-CLIENT";
-  return {
-    versionRead: SODA_WRITE_VERSION,
-    port: "soda:0",
-    user,
-    client,
-    datime: Math.floor(Date.now() / 1000),
-    description,
-  };
-}
-
-function readGitConfig(repoRoot: string, key: string): string {
-  const r = git(["config", "--get", key], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return "";
-  }
-  return r.stdout.trim();
+async function loadSubmittedDescription(submittedSha: string, repoRoot: string): Promise<string> {
+  const r = git(["log", "-1", "--format=%B", submittedSha], { cwd: repoRoot });
+  return r.status === 0 ? r.stdout.replace(/\n+$/, "") : "";
 }
 
 function isBinaryBuf(buf: Buffer): boolean {
