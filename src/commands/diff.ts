@@ -10,6 +10,7 @@ import { readHeadDirect } from "../git/head.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
+import type { SdContext } from "../context.js";
 
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
@@ -21,176 +22,181 @@ import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
-      const pending = readPending(ctx.repoId, ctx.wtName);
-      const rs = new ResultSet("diff");
-      // Structured output carries the full machine bundle (a base-anchor meta
-      // record, per-file tiles, and per-chunk ownership) so an agent gets
-      // everything from one read. Human `--text` stays the lean patch view.
-      const bundle = globals.outputFormat !== "text";
-
-      const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
-
-      if (cmdOpts.c) {
-        const ch = pending.changelists[cmdOpts.c];
-        if (!ch) {
-          // Not a pending CL: resolve as a git commit and show it. The
-          // displayed change id is the full sha so output never carries a
-          // short, ambiguity-prone form.
-          const submittedSha = resolveCommit(cmdOpts.c, ctx.repoRoot);
-          if (!submittedSha) {
-            throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
-          }
-          const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
-          if (r.status !== 0) {
-            throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
-          }
-          rs.addRecord(
-            [
-              { tag: "cl", value: submittedSha },
-              { tag: "commit", value: submittedSha },
-              { tag: "diff", value: r.stdout },
-            ],
-            `Change ${submittedSha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
-          );
-          return rs;
-        }
-        for (const [index, f] of ch.files.entries()) {
-          targets.push({
-            abs: f.workspacePath,
-            depot: f.depotPath,
-            haveRev: f.haveRev,
-            action: f.action,
-            type: f.type,
-            change: cmdOpts.c,
-            header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
-          });
-        }
-      } else if (files.length === 0) {
-        for (const [cl, ch] of orderedChangelists(pending.changelists)) {
-          for (const [index, f] of ch.files.entries()) {
-            targets.push({
-              abs: f.workspacePath,
-              depot: f.depotPath,
-              haveRev: f.haveRev,
-              action: f.action,
-              type: f.type,
-              change: cl,
-              header: index === 0 ? changeHeader(cl, ch) : undefined,
-            });
-          }
-        }
-      } else {
-        for (const f of files) {
-          const abs = resolveFileArg(f, ctx);
-          const found = findOpenedFile(pending, abs);
-          if (!found) {
-            throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
-          }
-          targets.push({
-            abs,
-            depot: found.file.depotPath,
-            haveRev: found.file.haveRev,
-            action: found.file.action,
-            type: found.file.type,
-          });
-        }
-      }
-
-      const diffTargets = targets.map((t): ClDiffTarget => {
-        const dt: ClDiffTarget = {
-          depotPath: t.depot,
-          workspacePath: t.abs,
-          action: t.action,
-          change: t.change,
-          header: t.header,
-          baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
-          targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
-        };
-        // Chunk-scoped diff: when a changelist is named and the file is split
-        // across changelists, diff against that CL's reconstructed blob so the
-        // output shows only its chunks, not sibling chunks.
-        if (t.change && t.action === "edit") {
-          const assignments = pending.chunkOwnership?.[t.depot];
-          if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
-            const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-            const headBytes = readHeadBlob(ctx.repoRoot, rel);
-            if (headBytes !== null) {
-              const workBytes = fs.readFileSync(t.abs);
-              dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
-              dt.targetWorkspacePath = undefined;
-            }
-          }
-        }
-        return dt;
-      });
-
-      // Offline bundle: prepend a base anchor so a viewer with no checkout or
-      // sidecar still knows the HEAD the diff is against.
-      if (bundle) {
-        const head = readHeadDirect(ctx.repoRoot);
-        rs.addRecord(
-          [{ tag: "kind", value: "meta" }, { tag: "head", value: head.sha ?? "" }],
-          `head ${head.sha ?? ""}`,
-        );
-      }
-
-      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
-        rs.addRecord(
-          [
-            ...(bundle ? [{ tag: "kind", value: "file" }] : []),
-            { tag: "path", value: depotToRepoRel(rendered.depotPath) },
-            { tag: "action", value: rendered.action },
-            ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
-            { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
-            { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
-            { tag: "format", value: rendered.format },
-            { tag: "additions", value: rendered.additions },
-            { tag: "deletions", value: rendered.deletions },
-            { tag: "diff", value: rendered.diff },
-          ],
-          rendered.display,
-        );
-      }
-
-      // Offline bundle: per-chunk ownership, once per unique edited text file.
-      // Same engine `sd chunks` uses, so the bundle and the live read agree.
-      if (bundle) {
-        const seen = new Set<string>();
-        for (const t of targets) {
-          if (seen.has(t.depot) || t.action !== "edit" || t.type !== "text") {
-            continue;
-          }
-          seen.add(t.depot);
-          const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-          const headBytes = readHeadBlob(ctx.repoRoot, rel);
-          if (headBytes === null || !fs.existsSync(t.abs)) {
-            continue;
-          }
-          const workBytes = fs.readFileSync(t.abs);
-          const assignments = pending.chunkOwnership?.[t.depot] ?? [];
-          const repoRel = depotToRepoRel(t.depot);
-          for (const c of chunkViews(headBytes, workBytes, assignments)) {
-            rs.addRecord(
-              [
-                { tag: "kind", value: "chunk" },
-                { tag: "path", value: repoRel },
-                { tag: "index", value: c.index },
-                { tag: "worktreeStart", value: c.worktreeStart },
-                { tag: "worktreeLines", value: c.worktreeLines },
-                { tag: "headStart", value: c.headStart },
-                { tag: "headLines", value: c.headLines },
-                { tag: "cl", value: c.cl },
-              ],
-              `${repoRel}:${c.worktreeStart}` +
-                (c.worktreeLines > 1 ? `-${c.worktreeStart + c.worktreeLines - 1}` : "") +
-                ` - change ${c.cl}`,
-            );
-          }
-        }
-      }
-      return rs;
+      return buildDiffResultSet(ctx, files, cmdOpts, globals.outputFormat !== "text");
     });
   };
+}
+
+export function buildDiffResultSet(
+  ctx: SdContext,
+  files: string[],
+  cmdOpts: { c?: string },
+  bundle: boolean,
+): ResultSet {
+  const pending = readPending(ctx.repoId, ctx.wtName);
+  const rs = new ResultSet("diff");
+
+  const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
+
+  if (cmdOpts.c) {
+    const ch = pending.changelists[cmdOpts.c];
+    if (!ch) {
+      // Not a pending CL: resolve as a git commit and show it. The
+      // displayed change id is the full sha so output never carries a
+      // short, ambiguity-prone form.
+      const submittedSha = resolveCommit(cmdOpts.c, ctx.repoRoot);
+      if (!submittedSha) {
+        throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+      }
+      const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
+      if (r.status !== 0) {
+        throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+      }
+      rs.addRecord(
+        [
+          { tag: "cl", value: submittedSha },
+          { tag: "commit", value: submittedSha },
+          { tag: "diff", value: r.stdout },
+        ],
+        `Change ${submittedSha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
+      );
+      return rs;
+    }
+    for (const [index, f] of ch.files.entries()) {
+      targets.push({
+        abs: f.workspacePath,
+        depot: f.depotPath,
+        haveRev: f.haveRev,
+        action: f.action,
+        type: f.type,
+        change: cmdOpts.c,
+        header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
+      });
+    }
+  } else if (files.length === 0) {
+    for (const [cl, ch] of orderedChangelists(pending.changelists)) {
+      for (const [index, f] of ch.files.entries()) {
+        targets.push({
+          abs: f.workspacePath,
+          depot: f.depotPath,
+          haveRev: f.haveRev,
+          action: f.action,
+          type: f.type,
+          change: cl,
+          header: index === 0 ? changeHeader(cl, ch) : undefined,
+        });
+      }
+    }
+  } else {
+    for (const f of files) {
+      const abs = resolveFileArg(f, ctx);
+      const found = findOpenedFile(pending, abs);
+      if (!found) {
+        throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
+      }
+      targets.push({
+        abs,
+        depot: found.file.depotPath,
+        haveRev: found.file.haveRev,
+        action: found.file.action,
+        type: found.file.type,
+      });
+    }
+  }
+
+  const diffTargets = targets.map((t): ClDiffTarget => {
+    const dt: ClDiffTarget = {
+      depotPath: t.depot,
+      workspacePath: t.abs,
+      action: t.action,
+      change: t.change,
+      header: t.header,
+      baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
+      targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
+    };
+    // Chunk-scoped diff: when a changelist is named and the file is split
+    // across changelists, diff against that CL's reconstructed blob so the
+    // output shows only its chunks, not sibling chunks.
+    if (t.change && t.action === "edit") {
+      const assignments = pending.chunkOwnership?.[t.depot];
+      if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
+        const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
+        const headBytes = readHeadBlob(ctx.repoRoot, rel);
+        if (headBytes !== null) {
+          const workBytes = fs.readFileSync(t.abs);
+          dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
+          dt.targetWorkspacePath = undefined;
+        }
+      }
+    }
+    return dt;
+  });
+
+  // Offline bundle: prepend a base anchor so a viewer with no checkout or
+  // sidecar still knows the HEAD the diff is against.
+  if (bundle) {
+    const head = readHeadDirect(ctx.repoRoot);
+    rs.addRecord(
+      [{ tag: "kind", value: "meta" }, { tag: "head", value: head.sha ?? "" }],
+      `head ${head.sha ?? ""}`,
+    );
+  }
+
+  for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
+    rs.addRecord(
+      [
+        ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+        { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+        { tag: "action", value: rendered.action },
+        ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+        { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+        { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+        { tag: "format", value: rendered.format },
+        { tag: "additions", value: rendered.additions },
+        { tag: "deletions", value: rendered.deletions },
+        { tag: "diff", value: rendered.diff },
+      ],
+      rendered.display,
+    );
+  }
+
+  // Offline bundle: per-chunk ownership, once per unique edited text file.
+  // Same engine `sd chunks` uses, so the bundle and the live read agree.
+  if (bundle) {
+    const seen = new Set<string>();
+    for (const t of targets) {
+      if (seen.has(t.depot) || t.action !== "edit" || t.type !== "text") {
+        continue;
+      }
+      seen.add(t.depot);
+      const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
+      const headBytes = readHeadBlob(ctx.repoRoot, rel);
+      if (headBytes === null || !fs.existsSync(t.abs)) {
+        continue;
+      }
+      const workBytes = fs.readFileSync(t.abs);
+      const assignments = pending.chunkOwnership?.[t.depot] ?? [];
+      const repoRel = depotToRepoRel(t.depot);
+      for (const c of chunkViews(headBytes, workBytes, assignments)) {
+        rs.addRecord(
+          [
+            { tag: "kind", value: "chunk" },
+            { tag: "path", value: repoRel },
+            { tag: "index", value: c.index },
+            { tag: "worktreeStart", value: c.worktreeStart },
+            { tag: "worktreeLines", value: c.worktreeLines },
+            { tag: "headStart", value: c.headStart },
+            { tag: "headLines", value: c.headLines },
+            { tag: "cl", value: c.cl },
+          ],
+          `${repoRel}:${c.worktreeStart}` +
+                (c.worktreeLines > 1 ? `-${c.worktreeStart + c.worktreeLines - 1}` : "") +
+                ` - change ${c.cl}`,
+        );
+      }
+    }
+  }
+  return rs;
 }
 
 function firstDescriptionLine(description: string): string {
@@ -222,4 +228,3 @@ function orderedChangelists(changelists: Record<string, PendingChangelist>): Arr
       return left < right ? -1 : left > right ? 1 : 0;
     });
 }
-

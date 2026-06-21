@@ -115,6 +115,17 @@ export class TestRepo {
     return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
+  spawnSdRaw(args: string[]): ReturnType<typeof spawn> {
+    if (!fs.existsSync(DIST_CLI)) {
+      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+    }
+    return spawn("node", [DIST_CLI, ...args], {
+      cwd: this.cwd,
+      env: this.env(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+
   writeFile(rel: string, content: string): void {
     const full = path.join(this.cwd, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });

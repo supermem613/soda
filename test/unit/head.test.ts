@@ -38,6 +38,27 @@ describe("git/head direct parsing", () => {
     }
   });
 
+  it("readHeadDirect resolves worktree branch refs from the common git dir", () => {
+    const mainGit = fs.mkdtempSync(path.join(os.tmpdir(), "soda-main-git-"));
+    const worktreeGit = fs.mkdtempSync(path.join(os.tmpdir(), "soda-worktree-git-"));
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "soda-worktree-"));
+    try {
+      fs.mkdirSync(path.join(mainGit, "refs", "heads"), { recursive: true });
+      fs.writeFileSync(path.join(mainGit, "refs", "heads", "feature"), "badc0ffee".padEnd(40, "0") + "\n");
+      fs.writeFileSync(path.join(worktreeGit, "HEAD"), "ref: refs/heads/feature\n");
+      fs.writeFileSync(path.join(worktreeGit, "commondir"), mainGit + "\n");
+      fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${worktreeGit}\n`);
+
+      const r = readHeadDirect(worktree);
+      assert.equal(r.ref, "refs/heads/feature");
+      assert.equal(r.sha, "badc0ffee".padEnd(40, "0"));
+    } finally {
+      fs.rmSync(mainGit, { recursive: true, force: true });
+      fs.rmSync(worktreeGit, { recursive: true, force: true });
+      fs.rmSync(worktree, { recursive: true, force: true });
+    }
+  });
+
   it("worktreeName is 'main' for primary worktree", () => {
     const dir = tmpRepo();
     try {
