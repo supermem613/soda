@@ -21,7 +21,7 @@ import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const rs = new ResultSet("diff");
       // Structured output carries the full machine bundle (a base-anchor meta
       // record, per-file tiles, and per-chunk ownership) so an agent gets

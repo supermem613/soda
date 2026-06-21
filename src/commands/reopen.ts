@@ -34,7 +34,7 @@ export function registerReopen(globals: SdGlobalOpts) {
 
       const rs = new ResultSet("reopen");
 
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
 
         // Expand wildcard args (*.ts, dir/...) against the opened-file set so

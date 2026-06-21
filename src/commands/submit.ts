@@ -11,7 +11,7 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
+import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -52,7 +52,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
       }
       const branch = head.ref.replace(/^refs\/heads\//, "");
 
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const ch = pending.changelists[cl];
       if (!ch || ch.files.length === 0) {
         throw new SodaError({
@@ -62,9 +62,9 @@ export function registerSubmit(globals: SdGlobalOpts) {
 
       const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
 
-      const result = await withLock(repoDir(ctx.repoId), async () => {
-        ensureRepoLayout(ctx.repoId, ctx.wtName);
-        const idxPath = scratchIndexPath(ctx.repoId, ctx.wtName);
+      const result = await withLock(ctx.sidecarDir, async () => {
+        ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
+        const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
         if (fs.existsSync(idxPath)) {
           fs.rmSync(idxPath, { force: true });
         }
@@ -208,7 +208,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
       // pass on the next command) may have legitimately added new entries
       // to this CL. Wiping wholesale would lose them.
       const submittedSet = new Set(result.files);
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         const c = state.changelists[cl];
         if (c) {
           c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
@@ -223,7 +223,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
       });
       // Update lastKnownHEAD so the next sd invocation doesn't flag our own
       // submit as drift.
-      await mutateState(ctx.repoId, ctx.wtName, (s) => {
+      await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
         s.lastKnownHEAD = result.newSha;
         s.lastReconcileAt = new Date().toISOString();
       });

@@ -5,7 +5,7 @@ import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
 import { mutateState, readPending } from "../sidecar/pending.js";
-import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
+import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import {
   reconcileBranch,
@@ -65,9 +65,9 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
     }
   };
 
-  const result = await withLock(repoDir(ctx.repoId), async () => {
-    ensureRepoLayout(ctx.repoId, ctx.wtName);
-    const idxPath = scratchIndexPath(ctx.repoId, ctx.wtName);
+  const result = await withLock(ctx.sidecarDir, async () => {
+    ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
+    const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
     if (fs.existsSync(idxPath)) {
       fs.rmSync(idxPath, { force: true });
     }
@@ -90,7 +90,7 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
 
   // Keep the drift detector aligned with the advanced branch ref so the next
   // sd invocation does not flag this reconcile as external drift.
-  await mutateState(ctx.repoId, ctx.wtName, (s) => {
+  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = result.newSha;
     s.lastReconcileAt = new Date().toISOString();
   });
@@ -99,7 +99,7 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
 }
 
 function countOpened(ctx: SdContext): number {
-  const pending = readPending(ctx.repoId, ctx.wtName);
+  const pending = readPending(ctx.sidecarDir, ctx.wtName);
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
 }
 

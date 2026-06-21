@@ -96,7 +96,7 @@ export function registerChunk(globals: SdGlobalOpts) {
         sig: chunkSignature(s.headLines, s.newLines),
       }));
 
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         const ownership = state.chunkOwnership ?? {};
         const existing = ownership[depot] ?? [];
         // Reassign: drop any prior owner of the same anchors, then record ours.
@@ -145,13 +145,13 @@ export function registerChunk(globals: SdGlobalOpts) {
  * longer owns any of its chunks.
  */
 async function unassignChunks(
-  ctx: { repoId: string; wtName: string },
+  ctx: { sidecarDir: string; wtName: string },
   depot: string,
   selected: Array<{ headStart: number; headLines: Buffer[]; newLines: Buffer[] }>,
   _workBytes: Buffer,
 ): Promise<ResultSet> {
   let removed = 0;
-  await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
     const ownership = state.chunkOwnership;
     if (!ownership?.[depot]) {
       return;

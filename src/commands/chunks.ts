@@ -20,7 +20,7 @@ import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 export function registerChunks(globals: SdGlobalOpts) {
   return async (file: string | undefined) => {
     return runCommand("chunks", globals, async (ctx) => {
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const rs = new ResultSet("chunks");
 
       const filterDepot = file ? toDepotPath(resolveFileArg(file, ctx), ctx) : undefined;

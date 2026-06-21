@@ -77,7 +77,7 @@ export function registerUndo(globals: SdGlobalOpts) {
       // Pending CLs are not committed, so they have no commit to undo. Route
       // those to sd revert. Everything else is resolved as a git rev so a
       // full sha, short sha, branch, tag, or HEAD~N all work.
-      const pendingForArg = readPending(ctx.repoId, ctx.wtName);
+      const pendingForArg = readPending(ctx.sidecarDir, ctx.wtName);
       if (pendingForArg.changelists[cl]) {
         throw new SodaError({
           sdMessage: `soda: change ${cl} is pending, not submitted.`,
@@ -124,7 +124,7 @@ export function registerUndo(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `soda: change ${cl} has no files to undo.` });
       }
 
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const head = git(["rev-parse", "HEAD"], { cwd: ctx.repoRoot });
       const headSha = head.status === 0 ? head.stdout.trim() : null;
 
@@ -222,7 +222,7 @@ export function registerUndo(globals: SdGlobalOpts) {
         });
       }
 
-      const newCl = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
+      const newCl = await nextCl(ctx.sidecarDir, ctx.meta.clonePrefix);
 
       // Apply with in-memory rollback. Each entry's backup captures whether
       // the path existed and, if so, its bytes — enough to restore on any
@@ -266,7 +266,7 @@ export function registerUndo(globals: SdGlobalOpts) {
 
       const now = new Date().toISOString();
       const description = `Undo of change ${sha}.`;
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         const ch = ensureChangelist(state, newCl);
         ch.description = description;
         for (const inv of inverses) {

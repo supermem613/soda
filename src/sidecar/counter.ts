@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { withLock } from "./locks.js";
-import { counterPath, repoDir, ensureDir } from "./paths.js";
+import { counterPath, ensureDir } from "./paths.js";
 
 /**
  * Salted CL counter. CL id = "<clonePrefix>.<seq>". Counter file holds the
@@ -9,9 +9,9 @@ import { counterPath, repoDir, ensureDir } from "./paths.js";
  * "default" is the special un-numbered CL and does not consume from this seq.
  */
 
-export async function nextCl(repoId: string, clonePrefix: string): Promise<string> {
-  return withLock(repoDir(repoId), async () => {
-    const p = counterPath(repoId);
+export async function nextCl(sidecarDir: string, clonePrefix: string): Promise<string> {
+  return withLock(sidecarDir, async () => {
+    const p = counterPath(sidecarDir);
     ensureDir(path.dirname(p));
     let seq = 1;
     if (fs.existsSync(p)) {

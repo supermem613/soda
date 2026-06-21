@@ -25,7 +25,7 @@ export function registerChange(globals: SdGlobalOpts) {
     return runCommand("change", globals, async (ctx) => {
       // -d <cl>: delete the named changelist.
       if (cmdOpts.d !== undefined) {
-        return deleteChange(ctx.repoId, ctx.wtName, cmdOpts.d);
+        return deleteChange(ctx.sidecarDir, ctx.wtName, cmdOpts.d);
       }
 
       // Bareword `sd change <name>`: create the named CL if absent, else
@@ -33,7 +33,7 @@ export function registerChange(globals: SdGlobalOpts) {
       // Idempotent so an agent can call it at the start of every step
       // regardless of whether the CL already exists.
       if (cl !== undefined) {
-        return createNamedChange(ctx.repoId, ctx.wtName, cl);
+        return createNamedChange(ctx.sidecarDir, ctx.wtName, cl);
       }
 
       // No CL name and no flags: there is nothing to do.
@@ -44,14 +44,14 @@ export function registerChange(globals: SdGlobalOpts) {
   };
 }
 
-async function createNamedChange(repoId: string, wtName: string, cl: string): Promise<ResultSet> {
+async function createNamedChange(sidecarDir: string, wtName: string, cl: string): Promise<ResultSet> {
   if (!isValidPendingClName(cl)) {
     throw invalidPendingClName(cl);
   }
-  const pending = readPending(repoId, wtName);
+  const pending = readPending(sidecarDir, wtName);
   const exists = !!pending.changelists[cl];
   if (!exists) {
-    await mutatePending(repoId, wtName, (state) => {
+    await mutatePending(sidecarDir, wtName, (state) => {
       ensureChangelist(state, cl);
     });
   }
@@ -68,11 +68,11 @@ async function createNamedChange(repoId: string, wtName: string, cl: string): Pr
   return rs;
 }
 
-async function deleteChange(repoId: string, wtName: string, cl: string): Promise<ResultSet> {
+async function deleteChange(sidecarDir: string, wtName: string, cl: string): Promise<ResultSet> {
   if (cl === DEFAULT_CL) {
     throw new SodaError({ sdMessage: "Default change can't be deleted." });
   }
-  const pending = readPending(repoId, wtName);
+  const pending = readPending(sidecarDir, wtName);
   const target = pending.changelists[cl];
   if (!target) {
     throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
@@ -84,13 +84,13 @@ async function deleteChange(repoId: string, wtName: string, cl: string): Promise
       hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
     });
   }
-  if (shelfExists(repoId, cl)) {
+  if (shelfExists(sidecarDir, cl)) {
     throw new SodaError({
       sdMessage: `Change ${cl} has shelved files associated with it and can't be deleted.`,
       hint: `Run 'sd shelve -d -c ${cl}' to remove the shelf first.`,
     });
   }
-  await mutatePending(repoId, wtName, (state) => {
+  await mutatePending(sidecarDir, wtName, (state) => {
     delete state.changelists[cl];
     // Defensive: clear any chunk assignments naming this CL so deletion can
     // never leave ownership pointing at a gone changelist.

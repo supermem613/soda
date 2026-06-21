@@ -56,7 +56,7 @@ export function registerApply(globals: SdGlobalOpts) {
       }
 
       // Preflight every record before any disk mutation.
-      const plan = preflightAll(decoded.records, entries, ctx.repoId, ctx.wtName, ctx.repoRoot, cmdOpts.f === true);
+      const plan = preflightAll(decoded.records, entries, ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cmdOpts.f === true);
 
       // Target CL: explicit -c selects a pending CL (default or
       // numbered, existing or to-be-created). Default behaviour
@@ -69,7 +69,7 @@ export function registerApply(globals: SdGlobalOpts) {
         cl = targetCl;
         mintedNew = false;
       } else {
-        cl = await nextCl(ctx.repoId, ctx.meta.clonePrefix);
+        cl = await nextCl(ctx.sidecarDir, ctx.meta.clonePrefix);
         mintedNew = true;
       }
 
@@ -100,7 +100,7 @@ export function registerApply(globals: SdGlobalOpts) {
       // and CLs created on demand we set the description from the
       // pack; for pre-existing CLs we preserve the user's existing
       // description so apply does not overwrite intent.
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         const alreadyExisted = Object.prototype.hasOwnProperty.call(state.changelists, cl);
         ensureChangelist(state, cl);
         if (!alreadyExisted) {
@@ -172,12 +172,12 @@ function validateTargetCl(cl: string): void {
 function preflightAll(
   records: PackRecord[],
   entries: Map<string, Buffer>,
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   repoRoot: string,
   force: boolean,
 ): ApplyStep[] {
-  const pending = readPendingSafe(repoId, wtName);
+  const pending = readPendingSafe(sidecarDir, wtName);
   const plan: ApplyStep[] = [];
 
   for (const r of records) {
@@ -315,9 +315,9 @@ function rollback(backups: Map<string, Buffer | null>): void {
   }
 }
 
-function readPendingSafe(repoId: string, wtName: string) {
+function readPendingSafe(sidecarDir: string, wtName: string) {
   try {
-    return readPending(repoId, wtName);
+    return readPending(sidecarDir, wtName);
   } catch (err) {
     throw new SodaError({ sdMessage: `soda: cannot read pending state: ${(err as Error).message}` });
   }

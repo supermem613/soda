@@ -148,12 +148,11 @@ sd describe <cl> # full description and file list of a changelist
 
 ## Where packs live
 
-Write step packs under soda's own storage home, `~/.sd/steps/<project>/` (the
-examples set `STEPS` to this). `~/.sd/` is where soda already keeps the state
-git can't express; soda calls it `soda home`. A `steps/` directory
-there sits alongside soda's managed `repos/` data without being part of it —
-soda only ever enumerates `~/.sd/repos/`, so your packs are never mistaken for
-sidecar state, and nothing soda does will touch them.
+Write step packs **outside any repo working tree** — e.g. `~/.sd/steps/<project>/`
+(the examples set `STEPS` to this). Any location under your home that is not
+inside a git repo works; `~/.sd/steps/` is a convenient default. soda's own
+per-repo state lives in `<repo>/.sd/` (a git-excluded sibling of `.git`); your
+step packs are entirely separate from it, so nothing soda does will touch them.
 
 Putting packs there (rather than inside the repo) avoids two real failure
 modes:

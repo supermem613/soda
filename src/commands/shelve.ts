@@ -21,15 +21,15 @@ export function registerShelve(globals: SdGlobalOpts) {
       const cl = cmdOpts.c ?? DEFAULT_CL;
       const rs = new ResultSet("shelve");
       if (cmdOpts.d) {
-        await deleteShelf(ctx.repoId, cl);
+        await deleteShelf(ctx.sidecarDir, cl);
         rs.addRecord([{ tag: "action", value: "deleted" }, { tag: "cl", value: cl }], `Shelf for change ${cl} deleted.`);
         return rs;
       }
-      const built = await buildPendingArchive(ctx.repoId, ctx.wtName, ctx.repoRoot, cl);
+      const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
       if (built.records.length === 0) {
         throw new SodaError({ sdMessage: `soda: no opened files in change ${cl}.` });
       }
-      await writeShelfArchive(ctx.repoId, cl, built.manifestText, built.entries);
+      await writeShelfArchive(ctx.sidecarDir, cl, built.manifestText, built.entries);
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },

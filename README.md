@@ -191,25 +191,29 @@ documented in [`docs/AGENTIC.md`](./docs/AGENTIC.md).
 
 ## Sidecar storage
 
-Everything `soda` needs that git cannot express lives under `~/.sd/`:
+Everything `soda` needs that git cannot express lives in a `.sd/` directory at
+the repo root, a sibling of `.git`:
 
 ```
-~/.sd/
-  config.json
-  repos/
-    <sha1-of-realpath>/
-      meta.json            # repoId, originUrl, bootstrappedAt, firstCommitSha
-      cl-counter           # monotonically incrementing pending CL number
-      shelves/<cl>.dpk    # DPK archive per shelved CL (no git stash, no refs/sd/*)
-      worktrees/<wt>/
-        pending.json       # named pending CLs (default + numbered)
-        state.json         # lastKnownHEAD for D8 lazy reconciliation
-        scratch.idx        # GIT_INDEX_FILE used during submit; never reused
+<repo>/.sd/
+  meta.json              # clonePrefix, originUrl, firstCommitSha, timestamps
+  cl-counter             # monotonically incrementing pending CL number
+  shelves/<cl>.dpk      # DPK archive per shelved CL (no git stash, no refs)
+  worktrees/<wt>/
+    pending.json         # named pending CLs (default + numbered)
+    state.json           # lastKnownHEAD for D8 lazy reconciliation
+    scratch.idx          # GIT_INDEX_FILE used during submit; never reused
 ```
 
-The git repo itself is untouched. No new refs, no new files, no commit
-trailers, no hooks. Run `git` against the repo and it behaves exactly the
-way it always has.
+`.sd/` lives next to the **common** `.git`, so every linked worktree shares one
+`.sd` while keeping its own per-worktree state under `worktrees/<wt>/`. soda
+adds `/.sd/` to `.git/info/exclude` on first run — per-clone and uncommitted, so
+it never shows up as untracked and never touches the shared `.gitignore`.
+
+The git history itself is untouched: soda adds exactly one ignored `.sd/`
+directory and writes no commits, trailers, or hooks. Run `git` against the repo
+and it behaves exactly the way it always has. (Caveat: `git clean -fdx` / `-X`
+removes ignored files and would delete `.sd/`; plain `git clean -fd` is safe.)
 
 ## Drift handling (D8)
 

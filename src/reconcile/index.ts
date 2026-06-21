@@ -31,17 +31,17 @@ export interface ReconcileReport {
  * return a message that callers log on stderr so the user notices before
  * submitting pending edits against the wrong line of history.
  */
-export async function reconcile(repoId: string, wtName: string, repoRoot: string): Promise<ReconcileReport> {
+export async function reconcile(sidecarDir: string, wtName: string, repoRoot: string): Promise<ReconcileReport> {
   const head = readHeadDirect(repoRoot);
   const headSha = head.sha;
-  const state = readState(repoId, wtName);
+  const state = readState(sidecarDir, wtName);
   const before = state.lastKnownHEAD;
 
   if (before === headSha) {
     // Happy path: zero git spawn. Touch lastReconcileAt only if it's the
     // first call (avoid an extra disk write on every invocation).
     if (!state.lastReconcileAt) {
-      await mutateState(repoId, wtName, (s) => {
+      await mutateState(sidecarDir, wtName, (s) => {
         s.lastReconcileAt = new Date().toISOString();
       });
     }
@@ -77,7 +77,7 @@ export async function reconcile(repoId: string, wtName: string, repoRoot: string
     message = `soda: HEAD is now unborn (was ${before.substring(0, 7)}). Sidecar opened files are stale.`;
   }
 
-  await mutateState(repoId, wtName, (s) => {
+  await mutateState(sidecarDir, wtName, (s) => {
     s.lastKnownHEAD = headSha;
     s.lastReconcileAt = new Date().toISOString();
   });

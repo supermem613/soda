@@ -45,7 +45,7 @@ interface DiscoveredEntry {
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
 export async function autoDiscoverPending(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   repoRoot: string,
 ): Promise<void> {
@@ -109,7 +109,7 @@ export async function autoDiscoverPending(
   }
 
   let addedCount = 0;
-  await mutatePendingIfChanged(repoId, wtName, (state) => {
+  await mutatePendingIfChanged(sidecarDir, wtName, (state) => {
     const explicit = new Set<string>();
     for (const [cl, ch] of Object.entries(state.changelists)) {
       for (const f of ch.files) {

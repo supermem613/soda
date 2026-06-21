@@ -31,7 +31,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerOpened(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; a?: boolean; pretty?: boolean }) => {
     return runCommand("opened", globals, async (ctx) => {
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const rs = new ResultSet("opened");
 
       const cls: string[] = cmdOpts.c

@@ -38,32 +38,32 @@ export interface BuiltArchive {
  * the worktree or the sidecar.
  */
 export async function buildPendingArchive(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   repoRoot: string,
   cl: string,
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
-  collectPendingRecords(repoId, wtName, repoRoot, cl, records, entries);
+  collectPendingRecords(sidecarDir, wtName, repoRoot, cl, records, entries);
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [] };
   }
-  const pending = readPending(repoId, wtName);
+  const pending = readPending(sidecarDir, wtName);
   const description = pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`;
   const meta = await buildMeta(repoRoot, description);
   return { manifestText: encodeManifest(meta, records), entries, records };
 }
 
 function collectPendingRecords(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   repoRoot: string,
   cl: string,
   records: PackRecord[],
   entries: DpkEntry[],
 ): void {
-  const pending = readPending(repoId, wtName);
+  const pending = readPending(sidecarDir, wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
     return;

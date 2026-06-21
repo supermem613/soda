@@ -1,26 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import crypto from "node:crypto";
 
+import { mainGitDir } from "../git/head.js";
 import { notInRepo } from "../errors.js";
-
-/**
- * Soda's authoritative storage root. Always ~/.sd/. The test runner sandboxes
- * HOME/USERPROFILE before tests so os.homedir() naturally points at a tmpdir
- * during tests — no env var read in production code.
- */
-export function sodaHome(): string {
-  return path.join(os.homedir(), ".sd");
-}
-
-export function reposRoot(): string {
-  return path.join(sodaHome(), "repos");
-}
-
-export function registryPath(): string {
-  return path.join(sodaHome(), "index.json");
-}
 
 /**
  * Walk up from `start` looking for `.git` (file or directory).
@@ -42,54 +25,59 @@ export function findRepoRoot(start: string): string {
 }
 
 /**
- * Repo id = SHA1 of canonical (realpath, lowercased on Windows) repo root.
- * Stable for the life of the repo at that path. Path moves are recovered via
- * the registry by firstCommitSha (handled in repoMeta module).
+ * soda's per-repo storage root: `<main-repo-root>/.sd`, a sibling of the common
+ * `.git`. Resolved from the common git dir so every linked worktree shares one
+ * `.sd` (per-worktree state still separates under `worktrees/<wt>/`). The
+ * directory is kept out of git via `.git/info/exclude` (see `ensureSdExcluded`).
  */
-export function repoIdFor(repoRoot: string): string {
-  const real = fs.realpathSync.native(repoRoot);
-  const canonical = process.platform === "win32" ? real.toLowerCase() : real;
-  return crypto.createHash("sha1").update(canonical, "utf8").digest("hex");
+export function repoSidecarDir(repoRoot: string): string {
+  const commonGitDir = mainGitDir(repoRoot);
+  return path.join(path.dirname(commonGitDir), ".sd");
 }
 
-export function clonePrefix(repoId: string): string {
-  return repoId.substring(0, 4);
+export function metaPath(sidecarDir: string): string {
+  return path.join(sidecarDir, "meta.json");
 }
 
-export function repoDir(repoId: string): string {
-  return path.join(reposRoot(), repoId);
+export function counterPath(sidecarDir: string): string {
+  return path.join(sidecarDir, "cl-counter");
 }
 
-export function metaPath(repoId: string): string {
-  return path.join(repoDir(repoId), "meta.json");
+export function worktreesRoot(sidecarDir: string): string {
+  return path.join(sidecarDir, "worktrees");
 }
 
-export function counterPath(repoId: string): string {
-  return path.join(repoDir(repoId), "cl-counter");
+export function shelvesRoot(sidecarDir: string): string {
+  return path.join(sidecarDir, "shelves");
 }
 
-export function worktreesRoot(repoId: string): string {
-  return path.join(repoDir(repoId), "worktrees");
+export function worktreeDir(sidecarDir: string, wtName: string): string {
+  return path.join(worktreesRoot(sidecarDir), wtName);
 }
 
-export function shelvesRoot(repoId: string): string {
-  return path.join(repoDir(repoId), "shelves");
+export function pendingPath(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "pending.json");
 }
 
-export function worktreeDir(repoId: string, wtName: string): string {
-  return path.join(worktreesRoot(repoId), wtName);
+export function statePath(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "state.json");
 }
 
-export function pendingPath(repoId: string, wtName: string): string {
-  return path.join(worktreeDir(repoId, wtName), "pending.json");
+export function scratchIndexPath(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "scratch.idx");
 }
 
-export function statePath(repoId: string, wtName: string): string {
-  return path.join(worktreeDir(repoId, wtName), "state.json");
-}
-
-export function scratchIndexPath(repoId: string, wtName: string): string {
-  return path.join(worktreeDir(repoId, wtName), "scratch.idx");
+/**
+ * The CL-counter prefix for `<prefix>.<seq>` changelist ids. Derived from the
+ * repo's first commit so it is stable across path moves; falls back to a hash
+ * of the repo root for an unborn repo. Four hex chars keeps concurrent clones'
+ * counters visually distinct.
+ */
+export function clonePrefixFor(firstCommitSha: string | null, repoRoot: string): string {
+  if (firstCommitSha && firstCommitSha.length >= 4) {
+    return firstCommitSha.substring(0, 4);
+  }
+  return crypto.createHash("sha1").update(repoRoot, "utf8").digest("hex").substring(0, 4);
 }
 
 export function ensureDir(dir: string): void {
@@ -97,42 +85,34 @@ export function ensureDir(dir: string): void {
 }
 
 /**
- * Lazily ensure ~/.sd/repos/<repoId>/worktrees/<wt>/ exists.
+ * Lazily ensure `<repo>/.sd/worktrees/<wt>/` and the shelves dir exist.
  */
-export function ensureRepoLayout(repoId: string, wtName: string): void {
-  ensureDir(worktreeDir(repoId, wtName));
-  ensureDir(shelvesRoot(repoId));
+export function ensureRepoLayout(sidecarDir: string, wtName: string): void {
+  ensureDir(worktreeDir(sidecarDir, wtName));
+  ensureDir(shelvesRoot(sidecarDir));
 }
 
 /**
- * List every repo id currently tracked under ~/.sd/repos/. Used by sd changes
- * -s pending which spans repos so a user can see in-flight work from anywhere.
- * Returns an empty list when the sodaHome doesn't exist yet.
+ * Ensure `/.sd/` is listed in the repo's `.git/info/exclude` so the in-repo
+ * sidecar never shows up as an untracked path. Per-clone and uncommitted: it
+ * does not touch the shared `.gitignore`, so soda imposes nothing on
+ * collaborators. Idempotent.
  */
-export function listRepoIds(): string[] {
-  const root = reposRoot();
-  if (!fs.existsSync(root)) {
-    return [];
-  }
+export function ensureSdExcluded(repoRoot: string): void {
+  const infoDir = path.join(mainGitDir(repoRoot), "info");
+  const excludePath = path.join(infoDir, "exclude");
+  const line = "/.sd/";
+  let body = "";
   try {
-    return fs.readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name);
+    body = fs.readFileSync(excludePath, "utf8");
   } catch {
-    return [];
+    // exclude file may not exist yet; we'll create it.
   }
-}
-
-export function listWorktreesForRepo(repoId: string): string[] {
-  const root = worktreesRoot(repoId);
-  if (!fs.existsSync(root)) {
-    return [];
+  const has = body.split(/\r?\n/).some((l) => l.trim() === line);
+  if (has) {
+    return;
   }
-  try {
-    return fs.readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name);
-  } catch {
-    return [];
-  }
+  ensureDir(infoDir);
+  const sep = body.length === 0 || body.endsWith("\n") ? "" : "\n";
+  fs.appendFileSync(excludePath, `${sep}${line}\n`, "utf8");
 }

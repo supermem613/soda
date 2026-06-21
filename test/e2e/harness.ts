@@ -232,24 +232,16 @@ export class TestRepo {
   }
 
   /**
-   * Return the on-disk path to soda's sidecar dir for THIS repo. Assumes the
-   * spawned sd binary has run at least once so the layout exists. The test
-   * HOME contains exactly one ~/.sd/repos/<id>/ entry for the duration of
-   * each test, so we return that uniquely.
+   * Return the on-disk path to soda's sidecar dir for THIS repo: `<repo>/.sd`,
+   * a sibling of `.git`. Assumes the spawned sd binary has run at least once so
+   * the layout exists.
    */
   sidecarRepoDir(): string {
-    const reposRoot = path.join(this.home, ".sd", "repos");
-    if (!fs.existsSync(reposRoot)) {
-      throw new Error("sidecar layout not yet created; run an sd command first");
+    const dir = path.join(this.cwd, ".sd");
+    if (!fs.existsSync(dir)) {
+      throw new Error(`sidecar layout not yet created at ${dir}; run an sd command first`);
     }
-    const entries = fs.readdirSync(reposRoot);
-    if (entries.length === 0) {
-      throw new Error(`no sidecar repo dir under ${reposRoot}`);
-    }
-    if (entries.length > 1) {
-      throw new Error(`expected exactly one sidecar repo dir, found ${entries.length}`);
-    }
-    return path.join(reposRoot, entries[0]);
+    return dir;
   }
 
   /** Path of the worktree subdir; assumes the default single-worktree. */

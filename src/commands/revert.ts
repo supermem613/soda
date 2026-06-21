@@ -51,7 +51,7 @@ export function registerRevert(globals: SdGlobalOpts) {
 
       const rs = new ResultSet("revert");
 
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         const targets: { cl: string; file: OpenedFile }[] = [];
 
         if (all) {

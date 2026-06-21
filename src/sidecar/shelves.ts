@@ -16,38 +16,38 @@ import type { OpenAction } from "../domain/types.js";
  * DPK side-steps both and survives any repo wipe.
  */
 
-export function shelfPath(repoId: string, cl: string): string {
-  return path.join(shelvesRoot(repoId), `${cl}.dpk`);
+export function shelfPath(sidecarDir: string, cl: string): string {
+  return path.join(shelvesRoot(sidecarDir), `${cl}.dpk`);
 }
 
-export function shelfExists(repoId: string, cl: string): boolean {
-  return fs.existsSync(shelfPath(repoId, cl));
+export function shelfExists(sidecarDir: string, cl: string): boolean {
+  return fs.existsSync(shelfPath(sidecarDir, cl));
 }
 
 export async function writeShelfArchive(
-  repoId: string,
+  sidecarDir: string,
   cl: string,
   manifestText: string,
   entries: DpkEntry[],
 ): Promise<void> {
-  return withLock(shelvesRoot(repoId), async () => {
-    ensureDir(shelvesRoot(repoId));
+  return withLock(shelvesRoot(sidecarDir), async () => {
+    ensureDir(shelvesRoot(sidecarDir));
     const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-    await writeArchive(shelfPath(repoId, cl), [manifestEntry, ...entries]);
+    await writeArchive(shelfPath(sidecarDir, cl), [manifestEntry, ...entries]);
   });
 }
 
-export async function deleteShelf(repoId: string, cl: string): Promise<void> {
-  return withLock(shelvesRoot(repoId), async () => {
-    const p = shelfPath(repoId, cl);
+export async function deleteShelf(sidecarDir: string, cl: string): Promise<void> {
+  return withLock(shelvesRoot(sidecarDir), async () => {
+    const p = shelfPath(sidecarDir, cl);
     if (fs.existsSync(p)) {
       fs.rmSync(p, { force: true });
     }
   });
 }
 
-export function listShelves(repoId: string): string[] {
-  const root = shelvesRoot(repoId);
+export function listShelves(sidecarDir: string): string[] {
+  const root = shelvesRoot(sidecarDir);
   if (!fs.existsSync(root)) {
     return [];
   }
@@ -76,8 +76,8 @@ export interface ShelfView {
  * exists for the CL. The content buffer is the same WIP snapshot the old
  * plain-copy store kept, so unshelve's three-way overwrite guard is unchanged.
  */
-export async function readShelf(repoId: string, cl: string): Promise<ShelfView | null> {
-  const p = shelfPath(repoId, cl);
+export async function readShelf(sidecarDir: string, cl: string): Promise<ShelfView | null> {
+  const p = shelfPath(sidecarDir, cl);
   if (!fs.existsSync(p)) {
     return null;
   }

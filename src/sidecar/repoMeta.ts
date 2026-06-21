@@ -2,34 +2,11 @@ import fs from "node:fs";
 import { withLock } from "./locks.js";
 import {
   metaPath,
-  repoDir,
   ensureRepoLayout,
-  clonePrefix,
-  registryPath,
-  reposRoot,
+  clonePrefixFor,
   ensureDir,
-  sodaHome,
 } from "./paths.js";
-import { worktreeName } from "../git/head.js";
 import type { RepoMeta } from "../domain/types.js";
-
-/**
- * Registry maps firstCommitSha (or path fallback) → repoId so soda can detect
- * path moves and rebind state without prompting.
- */
-interface RegistryEntry {
-  repoId: string;
-  repoPath: string;
-  firstCommitSha: string | null;
-  lastUsed: string;
-}
-
-interface Registry {
-  version: 1;
-  entries: RegistryEntry[];
-}
-
-const EMPTY_REGISTRY: Registry = { version: 1, entries: [] };
 
 function readJsonSafe<T>(p: string, fallback: T): T {
   try {
@@ -48,90 +25,58 @@ function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
-export function readMeta(repoId: string): RepoMeta | null {
-  return readJsonSafe<RepoMeta | null>(metaPath(repoId), null);
+export function readMeta(sidecarDir: string): RepoMeta | null {
+  return readJsonSafe<RepoMeta | null>(metaPath(sidecarDir), null);
 }
 
-export function writeMeta(repoId: string, meta: RepoMeta): void {
-  ensureDir(repoDir(repoId));
-  writeJsonAtomic(metaPath(repoId), meta);
-}
-
-export function readRegistry(): Registry {
-  return readJsonSafe<Registry>(registryPath(), EMPTY_REGISTRY);
-}
-
-export function writeRegistry(reg: Registry): void {
-  ensureDir(sodaHome());
-  writeJsonAtomic(registryPath(), reg);
+export function writeMeta(sidecarDir: string, meta: RepoMeta): void {
+  ensureDir(sidecarDir);
+  writeJsonAtomic(metaPath(sidecarDir), meta);
 }
 
 /**
- * Ensure ~/.sd/repos/<repoId>/ exists with a meta.json. Create on first use.
- * If repo has moved (registry has the same firstCommitSha under a different
- * repoId), rename the old dir to the new repoId.
- * Called eagerly at the start of every command after reconciliation paths
- * have been discovered.
+ * Ensure `<repo>/.sd/` exists with a `meta.json`, created on first use. The
+ * sidecar lives in the repo (sibling of `.git`), so there is no path-move
+ * recovery: moving or renaming the repo moves its state with it. Called eagerly
+ * at the start of every command after the worktree name is known.
  */
 export async function ensureRepoBootstrapped(opts: {
   repoRoot: string;
-  repoId: string;
+  sidecarDir: string;
+  wtName: string;
   firstCommitSha: string | null;
   originUrl: string | null;
 }): Promise<RepoMeta> {
-  const { repoRoot, repoId, firstCommitSha, originUrl } = opts;
+  const { repoRoot, sidecarDir, wtName, firstCommitSha, originUrl } = opts;
 
-  return withLock(sodaHome(), async () => {
-    ensureDir(reposRoot());
+  return withLock(sidecarDir, async () => {
+    ensureRepoLayout(sidecarDir, wtName);
 
-    // Detect path move: registry has entry with same firstCommitSha but different repoId.
-    if (firstCommitSha) {
-      const reg = readRegistry();
-      const moved = reg.entries.find(
-        (e) => e.firstCommitSha === firstCommitSha && e.repoId !== repoId,
-      );
-      if (moved && fs.existsSync(repoDir(moved.repoId)) && !fs.existsSync(repoDir(repoId))) {
-        fs.renameSync(repoDir(moved.repoId), repoDir(repoId));
-      }
-    }
-
-    const wt = worktreeName(repoRoot);
-    ensureRepoLayout(repoId, wt);
-
-    let meta = readMeta(repoId);
+    const prefix = clonePrefixFor(firstCommitSha, repoRoot);
+    let meta = readMeta(sidecarDir);
     const now = new Date().toISOString();
     if (!meta) {
       meta = {
         version: 1,
-        repoId,
+        repoId: prefix,
         repoPath: repoRoot,
         originUrl,
         firstCommitSha,
         createdAt: now,
         lastUsed: now,
-        clonePrefix: clonePrefix(repoId),
+        clonePrefix: prefix,
       };
     } else {
-      meta = { ...meta, repoPath: repoRoot, originUrl, firstCommitSha: firstCommitSha ?? meta.firstCommitSha, lastUsed: now };
+      meta = {
+        ...meta,
+        repoPath: repoRoot,
+        originUrl,
+        firstCommitSha: firstCommitSha ?? meta.firstCommitSha,
+        clonePrefix: meta.clonePrefix || prefix,
+        lastUsed: now,
+      };
     }
-    writeMeta(repoId, meta);
-
-    // Update registry
-    const reg = readRegistry();
-    const idx = reg.entries.findIndex((e) => e.repoId === repoId);
-    const entry: RegistryEntry = {
-      repoId,
-      repoPath: repoRoot,
-      firstCommitSha,
-      lastUsed: now,
-    };
-    if (idx >= 0) {
-      reg.entries[idx] = entry;
-    } else {
-      reg.entries.push(entry);
-    }
-    writeRegistry(reg);
-
+    writeMeta(sidecarDir, meta);
     return meta;
   });
 }

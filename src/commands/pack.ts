@@ -44,7 +44,7 @@ export function registerPack(globals: SdGlobalOpts) {
       // those names are never valid git revs so the namespaces are disjoint.
       // Anything else is resolved as a git commit. The canonical change id we
       // print and name the archive with is the full sha for submitted CLs.
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const isPending = cl === DEFAULT_CL || !!pending.changelists[cl];
       const submittedSha = isPending ? null : resolveCommit(cl, ctx.repoRoot);
       if (!isPending && !submittedSha) {
@@ -66,7 +66,7 @@ export function registerPack(globals: SdGlobalOpts) {
         const meta = await buildMeta(ctx.repoRoot, description);
         manifestText = encodeManifest(meta, records);
       } else {
-        const built = await buildPendingArchive(ctx.repoId, ctx.wtName, ctx.repoRoot, cl);
+        const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
         if (built.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
         }

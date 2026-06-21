@@ -78,23 +78,23 @@ function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
-export function readPending(repoId: string, wtName: string): PendingState {
-  return readJsonStrict<PendingState>(pendingPath(repoId, wtName), structuredClone(EMPTY_PENDING));
+export function readPending(sidecarDir: string, wtName: string): PendingState {
+  return readJsonStrict<PendingState>(pendingPath(sidecarDir, wtName), structuredClone(EMPTY_PENDING));
 }
 
-export function readState(repoId: string, wtName: string): SidecarState {
-  return readJsonLenient<SidecarState>(statePath(repoId, wtName), structuredClone(EMPTY_STATE));
+export function readState(sidecarDir: string, wtName: string): SidecarState {
+  return readJsonLenient<SidecarState>(statePath(sidecarDir, wtName), structuredClone(EMPTY_STATE));
 }
 
 export async function mutatePending(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   fn: (state: PendingState) => PendingState | void,
 ): Promise<PendingState> {
-  return withLock(worktreeDir(repoId, wtName), async () => {
-    const cur = readPending(repoId, wtName);
+  return withLock(worktreeDir(sidecarDir, wtName), async () => {
+    const cur = readPending(sidecarDir, wtName);
     const next = fn(cur) ?? cur;
-    writeJsonAtomic(pendingPath(repoId, wtName), next);
+    writeJsonAtomic(pendingPath(sidecarDir, wtName), next);
     return next;
   });
 }
@@ -105,29 +105,29 @@ export async function mutatePending(
  * no detected drift costs zero IO.
  */
 export async function mutatePendingIfChanged(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   fn: (state: PendingState) => boolean,
 ): Promise<PendingState> {
-  return withLock(worktreeDir(repoId, wtName), async () => {
-    const cur = readPending(repoId, wtName);
+  return withLock(worktreeDir(sidecarDir, wtName), async () => {
+    const cur = readPending(sidecarDir, wtName);
     const changed = fn(cur);
     if (changed) {
-      writeJsonAtomic(pendingPath(repoId, wtName), cur);
+      writeJsonAtomic(pendingPath(sidecarDir, wtName), cur);
     }
     return cur;
   });
 }
 
 export async function mutateState(
-  repoId: string,
+  sidecarDir: string,
   wtName: string,
   fn: (state: SidecarState) => SidecarState | void,
 ): Promise<SidecarState> {
-  return withLock(worktreeDir(repoId, wtName), async () => {
-    const cur = readState(repoId, wtName);
+  return withLock(worktreeDir(sidecarDir, wtName), async () => {
+    const cur = readState(sidecarDir, wtName);
     const next = fn(cur) ?? cur;
-    writeJsonAtomic(statePath(repoId, wtName), next);
+    writeJsonAtomic(statePath(sidecarDir, wtName), next);
     return next;
   });
 }

@@ -176,7 +176,7 @@ edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PA
 
 | Behavior | Status | Notes |
 | --- | --- | --- |
-| Sidecar storage under `~/.sd/` (no new git refs today) | ✅ | **Phase A will add soda-owned `refs/sd/streams/*`** — a deliberate, scoped relaxation of the no-new-refs rule. GC stays explicit-only. |
+| Sidecar storage in `<repo>/.sd/` (sibling of `.git`, git-excluded) | ✅ | Per-repo state lives in `.sd/` next to the common `.git`; soda adds `/.sd/` to `.git/info/exclude` (per-clone, not the shared `.gitignore`). Moving/renaming the repo moves its state with it. **Phase A will add soda-owned `refs/sd/streams/*`** — a deliberate, scoped relaxation of the no-new-refs rule. GC stays explicit-only. |
 | Lazy reconciliation when HEAD moves outside soda (D8) | ✅ | Silent on benign fast-forwards; one-line warning on risky rewinds / divergence. |
 | Auto-discovery of working-tree edits at command start | ✅ | New edits sink into `default`; existing CLs preserved. |
 | CAS HEAD advance on submit | ✅ | No force-push, no overwrite of concurrent commits. |

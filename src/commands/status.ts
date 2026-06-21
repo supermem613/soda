@@ -25,7 +25,7 @@ export function registerStatus(globals: SdGlobalOpts) {
       const upstream = detectUpstream(ctx.repoRoot);
       const { ahead, behind } = upstream ? aheadBehind(ctx.repoRoot, upstream) : { ahead: 0, behind: 0 };
 
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const files: Array<{ cl: string; action: string; path: string; depotPath: string; workspacePath: string; type: string }> = [];
       for (const [cl, ch] of Object.entries(pending.changelists)) {
         for (const f of ch.files) {

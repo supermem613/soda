@@ -54,7 +54,7 @@ export function registerSync(globals: SdGlobalOpts) {
       const parsed = files.map(parseArg);
       const hasRev = parsed.some((p) => p.rev !== null);
 
-      const pending = readPending(ctx.repoId, ctx.wtName);
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
 
       if (hasRev) {
         // Resolve every rev once; reject early if any is unresolvable.
@@ -188,7 +188,7 @@ function parseArg(raw: string): ParsedArg {
 
 const DATE_RE = /^\d{4}\/\d{1,2}\/\d{1,2}([T :]\d{1,2}:\d{1,2}(:\d{1,2})?)?$/;
 
-function resolveRev(rev: string, ctx: { repoId: string; repoRoot: string }): string | null {
+function resolveRev(rev: string, ctx: { sidecarDir: string; repoRoot: string }): string | null {
   // 1. Date form → git rev-list -1 --before=<rev> HEAD.
   if (DATE_RE.test(rev)) {
     // Translate YYYY/MM/DD to YYYY-MM-DD which git accepts natively.

@@ -34,7 +34,7 @@ export function registerUnshelve(globals: SdGlobalOpts) {
       if (!isValidPendingClName(dst)) {
         throw invalidPendingClName(dst);
       }
-      const shelf = await readShelf(ctx.repoId, src);
+      const shelf = await readShelf(ctx.sidecarDir, src);
       if (!shelf) {
         throw new SodaError({ sdMessage: `soda: no shelf for change ${src}.` });
       }
@@ -71,7 +71,7 @@ export function registerUnshelve(globals: SdGlobalOpts) {
       // Pass 2: every file passed the guard. Restore content and record the
       // sidecar entries under the target CL.
       const rs = new ResultSet("unshelve");
-      await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
         ensureChangelist(state, dst);
         const now = new Date().toISOString();
         for (const { f, abs } of steps) {
