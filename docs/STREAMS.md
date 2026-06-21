@@ -176,8 +176,8 @@ change **where submitted commits go** and **how you move between lines of work.*
 | `sd submit` advances the stream ref (base branch untouched) | ✅ |
 | Opened-files guard on worktree-moving switches | ✅ |
 | `sd log` smartlog (repurpose from the `changes` alias) | ✅ (first slice: streams + ahead-of-base stacks) |
-| `sd status` shows the current stream instead of raw detached HEAD | 🎯 |
-| `sd stream -d <name>` (delete a stream) | 🎯 |
+| `sd status` shows the current stream instead of raw detached HEAD | ✅ |
+| `sd stream -d <name>` (delete a stream) | ✅ |
 | Reconcile-as-rebase under a stream, first-class conflicts (Scenario 2 / Phase B) | 🎯 |
 | Stream → PR, push iteration (Scenario 4 / Phase C) | 🎯 |
 

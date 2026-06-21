@@ -110,6 +110,7 @@ program
 program
   .command("stream [name]")
   .description("List streams, or create/switch to a named stream (hidden line of work)")
+  .option("-d", "delete the named stream")
   .action(registerStream(globals));
 program
   .command("diff [files...]")

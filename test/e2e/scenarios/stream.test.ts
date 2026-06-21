@@ -172,3 +172,67 @@ describe("stream / create + switch", () => {
     }
   });
 });
+
+describe("stream / status awareness", () => {
+  it("sd status reports the current stream when on a named stream", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.runSd(["stream", "feature-x"]);
+      const raw = r.runSdRaw(["status"]);
+      assert.equal(raw.status, 0, raw.stderr);
+      const summary = (JSON.parse(raw.stdout) as { data: Array<{ kind?: string; stream?: string }> }).data.find(
+        (d) => d.kind === "branch",
+      );
+      assert.ok(summary, "status has a branch/summary record");
+      assert.equal(summary!.stream, "feature-x", "status JSON carries the current stream");
+
+      const text = r.runSd(["status"]).stdout;
+      assert.match(text, /stream feature-x/i, "text view names the stream, not a raw detached HEAD");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("stream / delete", () => {
+  it("deletes a named stream and removes its ref", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.runSd(["stream", "feature-x"]);
+      r.runSd(["stream", "default"]); // switch away first
+      const del = r.runSd(["stream", "-d", "feature-x"]);
+      assert.equal(del.status, 0, del.stderr);
+
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "refs/sd/streams/feature-x"]).status,
+        0,
+        "the stream ref is gone",
+      );
+      assert.ok(!streams(r).some((s) => s.name === "feature-x"), "no longer listed");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to delete the current stream", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.runSd(["stream", "feature-x"]); // current
+      const del = r.runSd(["stream", "-d", "feature-x"]);
+      assert.notEqual(del.status, 0, "deleting the current stream must fail");
+      assert.match(del.stderr + del.stdout, /current|switch/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to delete the default stream", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const del = r.runSd(["stream", "-d", "default"]);
+      assert.notEqual(del.status, 0, "deleting default must fail");
+    } finally {
+      r.destroy();
+    }
+  });
+});

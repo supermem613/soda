@@ -18,8 +18,17 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * stream is the repo's real git branch; switching to it re-attaches HEAD.
  */
 export function registerStream(globals: SdGlobalOpts) {
-  return async (name: string | undefined) => {
+  return async (name: string | undefined, cmdOpts: { d?: boolean }) => {
     return runCommand("stream", globals, async (ctx) => {
+      if (cmdOpts.d) {
+        if (!name) {
+          throw new SodaError({ sdMessage: "Usage: stream -d <name>" });
+        }
+        if (!isValidPendingClName(name)) {
+          throw invalidPendingClName(name);
+        }
+        return deleteStream(ctx, name);
+      }
       if (name !== undefined) {
         if (!isValidPendingClName(name)) {
           throw invalidPendingClName(name);
@@ -46,6 +55,42 @@ export function registerStream(globals: SdGlobalOpts) {
       return rs;
     });
   };
+}
+
+async function deleteStream(
+  ctx: { repoRoot: string; sidecarDir: string; wtName: string },
+  name: string,
+): Promise<ResultSet> {
+  if (name === DEFAULT_STREAM) {
+    throw new SodaError({ sdMessage: "soda: the default stream cannot be deleted." });
+  }
+  const state = readStreams(ctx.sidecarDir);
+  if (name === currentStream(state, ctx.wtName)) {
+    throw new SodaError({
+      sdMessage: `soda: cannot delete the current stream ${name}.`,
+      hint: "Switch away first: sd stream default.",
+    });
+  }
+  if (!state.streams[name]) {
+    throw new SodaError({ sdMessage: `soda: no such stream ${name}.` });
+  }
+
+  // Remove the anchoring ref (best-effort: a missing ref is fine).
+  git(["update-ref", "-d", `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
+
+  await mutateStreams(ctx.sidecarDir, (s) => {
+    delete s.streams[name];
+  });
+
+  const rs = new ResultSet("stream");
+  rs.addRecord(
+    [
+      { tag: "name", value: name },
+      { tag: "action", value: "deleted" },
+    ],
+    `Deleted stream ${name}.`,
+  );
+  return rs;
 }
 
 async function switchStream(

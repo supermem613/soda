@@ -3,7 +3,9 @@ import { runCommand, repoRelative } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { readPending } from "../sidecar/pending.js";
+import { readStreams, currentStream } from "../sidecar/streams.js";
 import { ownedChunksLabel } from "../chunks/display.js";
+import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -22,6 +24,8 @@ export function registerStatus(globals: SdGlobalOpts) {
     return runCommand("status", globals, async (ctx) => {
       const head = readHeadDirect(ctx.repoRoot);
       const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
+      const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+      const onStream = stream !== DEFAULT_STREAM;
       const upstream = detectUpstream(ctx.repoRoot);
       const { ahead, behind } = upstream ? aheadBehind(ctx.repoRoot, upstream) : { ahead: 0, behind: 0 };
 
@@ -44,7 +48,7 @@ export function registerStatus(globals: SdGlobalOpts) {
       const rs = new ResultSet("status");
 
       const summaryLines: string[] = [];
-      summaryLines.push(`On branch ${branch}`);
+      summaryLines.push(onStream ? `On stream ${stream}` : `On branch ${branch}`);
       summaryLines.push(`HEAD ${head.sha ? head.sha.slice(0, 12) : "<unborn>"}`);
       if (upstream) {
         summaryLines.push(`Upstream ${upstream}: ahead ${ahead}, behind ${behind}`);
@@ -54,6 +58,7 @@ export function registerStatus(globals: SdGlobalOpts) {
         [
           { tag: "kind", value: "branch" },
           { tag: "branch", value: branch },
+          { tag: "stream", value: stream },
           { tag: "head", value: head.sha ?? "" },
           { tag: "upstream", value: upstream ?? "" },
           { tag: "ahead", value: ahead },

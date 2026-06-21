@@ -47,7 +47,7 @@ Measured against the four north-star scenarios:
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
 | 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard | Snapshot→rebase→rematerialize of pending CLs; **first-class conflicted chunks** so pull never hard-aborts | **partial** |
-| 3 | **Branchless daily loop** | `sd stream` (list/create/switch), `refs/sd/streams/*` anchoring, stream-aware `sd submit`, opened-files switch guard, `sd log` smartlog ([`STREAMS.md`](./docs/STREAMS.md)) | richer smartlog graph, `sd status` stream-awareness, `sd stream -d` | **partial** |
+| 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog ([`STREAMS.md`](./docs/STREAMS.md)) | richer smartlog graph (commits, not just counts) | **partial** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
 **The honest read.** soda's foundation is real and tested: scenario 1 works
@@ -78,7 +78,8 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   fork point for a named stream), current stream marked. Repurposed from the old
   `sd changes` alias; `sd changes` keeps the linear list. Richer graph rendering
   and PR status are planned.
-- `sd status` stream-awareness and `sd stream -d <name>` (delete) ❌ — remaining.
+- `sd status` stream-awareness ✅ (shows the current stream, not a raw detached
+  HEAD) and `sd stream -d <name>` (delete) ✅ — shipped.
 - Branch nouns leave the daily loop; `sd branch` / `sd switch` remain as the
   explicit opt-in for real branches.
 - **Foundational change, done:** stream tips are soda-owned refs
@@ -141,7 +142,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd status` | ✅ | Branch, upstream ahead/behind, opened files by CL. (Smartlog reframe is Phase A.) |
 | `sd branch [<name>] [-d <name>]` | ✅ | List / create / delete branches. (To be hidden behind streams in normal use.) |
 | `sd switch <name> [-c]` | ✅ | Switch branches; `-c` creates first. |
-| `sd stream [<name>]` | ✅ | List streams, or create/switch a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
+| `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev to its full commit sha. |
