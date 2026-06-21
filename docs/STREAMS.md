@@ -144,8 +144,11 @@ answers "what does my work look like right now?"** — without you ever building
 mental model from `git log` + `git branch`. `sd changes` remains for the plain
 linear history.
 
-The first slice (streams + their ahead-of-base commit counts, JSON-first) is
-shipped; richer graph rendering and PR status are planned.
+The JSON stream is a flat `kind`-tagged list: a `kind:"stream"` record per
+stream (name, current, ahead) followed by a `kind:"commit"` record per commit in
+that stream's unpushed stack (newest first, with sha and subject). The `--text`
+view renders it as a graph: each stream header, then its commits indented
+beneath. Richer multi-stream graph art and PR status are planned.
 
 ---
 
@@ -175,7 +178,7 @@ change **where submitted commits go** and **how you move between lines of work.*
 | `default` stream = the real git branch; switch re-attaches | ✅ |
 | `sd submit` advances the stream ref (base branch untouched) | ✅ |
 | Opened-files guard on worktree-moving switches | ✅ |
-| `sd log` smartlog (repurpose from the `changes` alias) | ✅ (first slice: streams + ahead-of-base stacks) |
+| `sd log` smartlog — streams + each stream's unpushed commit stack | ✅ |
 | `sd status` shows the current stream instead of raw detached HEAD | ✅ |
 | `sd stream -d <name>` (delete a stream) | ✅ |
 | Reconcile-as-rebase under a stream, first-class conflicts (Scenario 2 / Phase B) | 🎯 |

@@ -9,9 +9,13 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 interface LogStream {
-  name: string;
-  current: boolean;
-  ahead: number;
+  kind?: string;
+  name?: string;
+  current?: boolean;
+  ahead?: number;
+  stream?: string;
+  sha?: string;
+  subject?: string;
 }
 
 function smartlog(r: TestRepo): LogStream[] {
@@ -32,7 +36,7 @@ describe("log / smartlog", () => {
       r.open("edit", ["a.txt"], { content: "2\n" });
       assert.equal(r.runSd(["submit", "-d", "s2"]).status, 0);
 
-      const list = smartlog(r);
+      const list = smartlog(r).filter((d) => d.kind === "stream" || d.kind === undefined);
       const fx = list.find((s) => s.name === "feature-x");
       assert.ok(fx, "feature-x appears in the smartlog");
       assert.equal(fx!.current, true, "feature-x is current");
@@ -41,6 +45,25 @@ describe("log / smartlog", () => {
       const def = list.find((s) => s.name === "default");
       assert.ok(def, "default appears in the smartlog");
       assert.equal(def!.ahead, 0, "default has no unpushed stack here");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("lists each stream's unpushed commits, newest first", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.runSd(["stream", "feature-x"]);
+      r.open("edit", ["a.txt"], { content: "1\n" });
+      r.runSd(["submit", "-d", "first step"]);
+      r.open("edit", ["a.txt"], { content: "2\n" });
+      r.runSd(["submit", "-d", "second step"]);
+
+      const commits = smartlog(r).filter((d) => d.kind === "commit" && d.stream === "feature-x");
+      assert.equal(commits.length, 2, "both stack commits are listed");
+      assert.equal(commits[0].subject, "second step", "newest commit first");
+      assert.equal(commits[1].subject, "first step");
+      assert.match(String(commits[0].sha), /^[0-9a-f]{7,40}$/, "each commit carries its sha");
     } finally {
       r.destroy();
     }

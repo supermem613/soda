@@ -47,7 +47,7 @@ Measured against the four north-star scenarios:
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
 | 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard | Snapshot→rebase→rematerialize of pending CLs; **first-class conflicted chunks** so pull never hard-aborts | **partial** |
-| 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog ([`STREAMS.md`](./docs/STREAMS.md)) | richer smartlog graph (commits, not just counts) | **partial** |
+| 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
 **The honest read.** soda's foundation is real and tested: scenario 1 works
@@ -73,11 +73,11 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   detached HEAD; the `default` stream is the real git branch. **Shipped**, plus
   stream-aware `sd submit` (advances the stream ref, base branch untouched) and
   an opened-files guard on worktree-moving switches.
-- **`sd log` = smartlog** ✅ (first slice) — your streams and each stream's
-  unpushed stack (commits ahead of its base: the upstream for `default`, the
-  fork point for a named stream), current stream marked. Repurposed from the old
-  `sd changes` alias; `sd changes` keeps the linear list. Richer graph rendering
-  and PR status are planned.
+- **`sd log` = smartlog** ✅ — your streams and each stream's unpushed stack as
+  a `kind`-tagged graph: a `stream` record per stream (name, current, ahead) then
+  a `commit` record per commit in its stack (sha, subject, newest first).
+  Repurposed from the old `sd changes` alias; `sd changes` keeps the linear list.
+  Richer multi-stream graph art and PR status are later polish.
 - `sd status` stream-awareness ✅ (shows the current stream, not a raw detached
   HEAD) and `sd stream -d <name>` (delete) ✅ — shipped.
 - Branch nouns leave the daily loop; `sd branch` / `sd switch` remain as the

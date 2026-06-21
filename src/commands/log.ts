@@ -29,38 +29,64 @@ export function registerLog(globals: SdGlobalOpts) {
       );
       for (const name of names) {
         const isCurrent = name === current;
-        let ahead: number;
+        let base: string | null;
+        let tip: string | null;
         if (name === DEFAULT_STREAM) {
-          const upstream = revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot);
-          ahead = countAhead(ctx.repoRoot, upstream, defaultTip);
+          tip = defaultTip;
+          base = revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot);
         } else {
-          const tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
-          const base = mergeBase(ctx.repoRoot, defaultTip, tip);
-          ahead = countAhead(ctx.repoRoot, base, tip);
+          tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
+          base = mergeBase(ctx.repoRoot, defaultTip, tip);
         }
+        const stack = stackCommits(ctx.repoRoot, base, tip);
+        const ahead = stack.length;
+
         rs.addRecord(
           [
+            { tag: "kind", value: "stream" },
             { tag: "name", value: name },
             { tag: "current", value: isCurrent },
             { tag: "ahead", value: ahead },
           ],
           `${isCurrent ? "@ " : "  "}${name}${ahead > 0 ? ` (${ahead} ahead)` : ""}`,
         );
+        for (const c of stack) {
+          rs.addRecord(
+            [
+              { tag: "kind", value: "commit" },
+              { tag: "stream", value: name },
+              { tag: "sha", value: c.sha },
+              { tag: "subject", value: c.subject },
+            ],
+            `    ${c.sha.slice(0, 9)} ${c.subject}`,
+          );
+        }
       }
       return rs;
     });
   };
 }
 
-function countAhead(repoRoot: string, base: string | null, tip: string | null): number {
-  if (!base || !tip) {
-    return 0;
+function stackCommits(
+  repoRoot: string,
+  base: string | null,
+  tip: string | null,
+): Array<{ sha: string; subject: string }> {
+  if (!base || !tip || base === tip) {
+    return [];
   }
-  const r = git(["rev-list", "--count", `${base}..${tip}`], { cwd: repoRoot });
+  // Newest first. NUL-free tab separator between sha and subject.
+  const r = git(["log", "--format=%H%x09%s", `${base}..${tip}`], { cwd: repoRoot });
   if (r.status !== 0) {
-    return 0;
+    return [];
   }
-  return parseInt(r.stdout.trim(), 10) || 0;
+  return r.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      const i = line.indexOf("\t");
+      return i < 0 ? { sha: line, subject: "" } : { sha: line.slice(0, i), subject: line.slice(i + 1) };
+    });
 }
 
 function mergeBase(repoRoot: string, a: string | null, b: string | null): string | null {
