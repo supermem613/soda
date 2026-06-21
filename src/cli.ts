@@ -36,6 +36,7 @@ import { registerApply } from "./commands/apply.js";
 import { registerStatus } from "./commands/status.js";
 import { registerBranch } from "./commands/branch.js";
 import { registerSwitch } from "./commands/switch.js";
+import { registerVdiff } from "./commands/vdiff.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -117,6 +118,14 @@ program
   .description("Diff opened files against have-revision")
   .option("-c <cl>", "filter by changelist")
   .action(registerDiff(globals));
+program
+  .command("vdiff")
+  .description("Serve or write the standalone visual diff surface")
+  .option("--from-diff <file>", "render captured sd diff JSON output")
+  .option("--stdin", "read captured sd diff JSON output from stdin")
+  .option("--bundle <file>", "deprecated alias for --from-diff")
+  .option("--html <file>", "write a self-contained HTML artifact and exit")
+  .action(registerVdiff(globals));
 program
   .command("submit")
   .description("Submit a pending changelist as a git commit")

@@ -10,6 +10,7 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
+import type { SdContext } from "../context.js";
 
 /**
  * sd revert [-a] [-c <cl>] file... — discard pending changes.
@@ -38,146 +39,133 @@ import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js"
  */
 export function registerRevert(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string; a?: boolean }) => {
-    return runCommand("revert", globals, async (ctx) => {
-      const filterCl = cmdOpts.c;
-      const all = !!cmdOpts.a;
-
-      if (!all && files.length === 0) {
-        throw new SodaError({ sdMessage: "Usage: revert [-a] [-c changelist#] files..." });
-      }
-      if (all && files.length > 0) {
-        throw new SodaError({ sdMessage: "Usage: -a and file arguments are mutually exclusive." });
-      }
-
-      const rs = new ResultSet("revert");
-
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
-        const targets: { cl: string; file: OpenedFile }[] = [];
-
-        if (all) {
-          for (const [cl, ch] of Object.entries(state.changelists)) {
-            if (filterCl && cl !== filterCl) {
-              continue;
-            }
-            for (const f of ch.files) {
-              targets.push({ cl, file: f });
-            }
-          }
-        } else {
-          // Explicit file args. Expand wildcards against the opened set (scoped
-          // to -c when present), resolve, dedupe, then look up in pending.
-          const opened: OpenedRef[] = [];
-          for (const [cl, ch] of Object.entries(state.changelists)) {
-            if (filterCl && cl !== filterCl) {
-              continue;
-            }
-            for (const f of ch.files) {
-              opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
-            }
-          }
-          const { expanded, unmatched } = expandWildcardArgs(files, opened);
-          if (unmatched.length > 0) {
-            throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
-          }
-
-          const seen = new Set<string>();
-          for (const arg of expanded) {
-            const abs = resolveFileArg(arg, ctx);
-            const key = normalizePath(abs);
-            if (seen.has(key)) {
-              continue;
-            }
-            seen.add(key);
-
-            const opened = findOpenedInCl(state, abs, filterCl);
-            if (!opened) {
-              throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
-            }
-            if (filterCl && opened.cl !== filterCl) {
-              throw new SodaError({
-                sdMessage: `${toDepotPath(abs, ctx)} - is opened in change ${opened.cl}, not ${filterCl}.`,
-              });
-            }
-            targets.push(opened);
-          }
-        }
-
-        // Classify each target.
-        const removeFromPending = new Set<string>();
-        const warnings: string[] = [];
-        const successes: { cl: string; file: OpenedFile }[] = [];
-
-        for (const t of targets) {
-          const assigns = state.chunkOwnership?.[t.file.depotPath];
-          const ownsChunks = !!assigns?.some((a) => a.cl === t.cl);
-          const outcome =
-            ownsChunks && t.file.action === "edit" && t.file.type === "text"
-              ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
-              : applyRestore(t.file, ctx.repoRoot);
-          if (outcome.removeFromPending) {
-            removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
-            successes.push(t);
-          }
-          if (outcome.warning) {
-            warnings.push(`${t.file.depotPath}: ${outcome.warning}`);
-          }
-          if (outcome.error) {
-            // Source-read failure: keep sidecar, surface as a real error.
-            // We don't throw — multiple files may be in flight; we record the
-            // error and continue so the rest can revert. The exit code stays
-            // non-zero via SodaError below.
-            warnings.push(`${t.file.depotPath}: ${outcome.error}`);
-          }
-        }
-
-        // Drop the successful targets from sidecar.
-        for (const [cl, ch] of Object.entries(state.changelists)) {
-          ch.files = ch.files.filter(
-            (f) => !removeFromPending.has(`${cl}::${normalizePath(f.workspacePath)}`),
-          );
-          if (ch.files.length === 0 && cl !== DEFAULT_CL) {
-            // Keep numbered CLs around even when emptied; sd change -d is the
-            // way to remove them.
-          }
-          ch.updatedAt = new Date().toISOString();
-        }
-
-        // Prune chunk assignments for every reverted (cl, file) so ownership
-        // never outlives the changelist entry it described.
-        for (const t of successes) {
-          dropAssignments(state.chunkOwnership, t.file.depotPath, t.cl);
-        }
-
-        // Default CL must always exist.
-        if (!state.changelists[DEFAULT_CL]) {
-          const now = new Date().toISOString();
-          state.changelists[DEFAULT_CL] = {
-            description: "",
-            files: [],
-            createdAt: now,
-            updatedAt: now,
-          };
-        }
-
-        // One record per successful revert, plus any warnings.
-        for (const t of successes) {
-          rs.addRecord(
-            [
-              { tag: "path", value: depotToRepoRel(t.file.depotPath) },
-              { tag: "action", value: "reverted" },
-              { tag: "cl", value: t.cl },
-              { tag: "was", value: t.file.action },
-            ],
-            `${t.file.depotPath}#${t.file.haveRev === "0" ? "none" : "have"} - was ${t.file.action}, reverted`,
-          );
-        }
-        for (const w of warnings) {
-          rs.addRecord([{ tag: "warning", value: w }], `warning: ${w}`);
-        }
-      });
-      return rs;
-    });
+    return runCommand("revert", globals, async (ctx) => revertOpenedFiles(ctx, files, cmdOpts));
   };
+}
+
+export async function revertOpenedFiles(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
+  const filterCl = cmdOpts.c;
+  const all = !!cmdOpts.a;
+
+  if (!all && files.length === 0) {
+    throw new SodaError({ sdMessage: "Usage: revert [-a] [-c changelist#] files..." });
+  }
+  if (all && files.length > 0) {
+    throw new SodaError({ sdMessage: "Usage: -a and file arguments are mutually exclusive." });
+  }
+
+  const rs = new ResultSet("revert");
+
+  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+    const targets: { cl: string; file: OpenedFile }[] = [];
+
+    if (all) {
+      for (const [cl, ch] of Object.entries(state.changelists)) {
+        if (filterCl && cl !== filterCl) {
+          continue;
+        }
+        for (const f of ch.files) {
+          targets.push({ cl, file: f });
+        }
+      }
+    } else {
+      // Explicit file args. Expand wildcards against the opened set scoped to -c when present.
+      const opened: OpenedRef[] = [];
+      for (const [cl, ch] of Object.entries(state.changelists)) {
+        if (filterCl && cl !== filterCl) {
+          continue;
+        }
+        for (const f of ch.files) {
+          opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
+        }
+      }
+      const { expanded, unmatched } = expandWildcardArgs(files, opened);
+      if (unmatched.length > 0) {
+        throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
+      }
+
+      const seen = new Set<string>();
+      for (const arg of expanded) {
+        const abs = resolveFileArg(arg, ctx);
+        const key = normalizePath(abs);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+
+        const opened = findOpenedInCl(state, abs, filterCl);
+        if (!opened) {
+          throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
+        }
+        if (filterCl && opened.cl !== filterCl) {
+          throw new SodaError({
+            sdMessage: `${toDepotPath(abs, ctx)} - is opened in change ${opened.cl}, not ${filterCl}.`,
+          });
+        }
+        targets.push(opened);
+      }
+    }
+
+    const removeFromPending = new Set<string>();
+    const warnings: string[] = [];
+    const successes: { cl: string; file: OpenedFile }[] = [];
+
+    for (const t of targets) {
+      const assigns = state.chunkOwnership?.[t.file.depotPath];
+      const ownsChunks = !!assigns?.some((a) => a.cl === t.cl);
+      const outcome =
+        ownsChunks && t.file.action === "edit" && t.file.type === "text"
+          ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
+          : applyRestore(t.file, ctx.repoRoot);
+      if (outcome.removeFromPending) {
+        removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
+        successes.push(t);
+      }
+      if (outcome.warning) {
+        warnings.push(`${t.file.depotPath}: ${outcome.warning}`);
+      }
+      if (outcome.error) {
+        warnings.push(`${t.file.depotPath}: ${outcome.error}`);
+      }
+    }
+
+    for (const [cl, ch] of Object.entries(state.changelists)) {
+      ch.files = ch.files.filter(
+        (f) => !removeFromPending.has(`${cl}::${normalizePath(f.workspacePath)}`),
+      );
+      ch.updatedAt = new Date().toISOString();
+    }
+
+    for (const t of successes) {
+      dropAssignments(state.chunkOwnership, t.file.depotPath, t.cl);
+    }
+
+    if (!state.changelists[DEFAULT_CL]) {
+      const now = new Date().toISOString();
+      state.changelists[DEFAULT_CL] = {
+        description: "",
+        files: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    for (const t of successes) {
+      rs.addRecord(
+        [
+          { tag: "path", value: depotToRepoRel(t.file.depotPath) },
+          { tag: "action", value: "reverted" },
+          { tag: "cl", value: t.cl },
+          { tag: "was", value: t.file.action },
+        ],
+        `${t.file.depotPath}#${t.file.haveRev === "0" ? "none" : "have"} - was ${t.file.action}, reverted`,
+      );
+    }
+    for (const w of warnings) {
+      rs.addRecord([{ tag: "warning", value: w }], `warning: ${w}`);
+    }
+  });
+  return rs;
 }
 
 interface RestoreOutcome {

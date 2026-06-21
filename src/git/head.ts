@@ -14,7 +14,7 @@ export function readHeadDirect(repoRoot: string): { sha: string | null; ref: str
 
   if (head.startsWith("ref: ")) {
     const ref = head.substring(5).trim();
-    const sha = resolveRefDirect(gitDir, ref);
+    const sha = resolveRefDirect(gitDir, ref) ?? resolveCommonRefDirect(gitDir, ref);
     return { sha, ref, gitDir };
   }
   // Detached HEAD: file contains a SHA directly.
@@ -65,6 +65,19 @@ export function resolveRefDirect(gitDir: string, ref: string): string | null {
     }
   }
   return null;
+}
+
+function resolveCommonRefDirect(gitDir: string, ref: string): string | null {
+  const commonDirFile = path.join(gitDir, "commondir");
+  if (!fs.existsSync(commonDirFile)) {
+    return null;
+  }
+  const commonDir = fs.readFileSync(commonDirFile, "utf8").trim();
+  const commonGitDir = path.isAbsolute(commonDir) ? commonDir : path.resolve(gitDir, commonDir);
+  if (commonGitDir === gitDir) {
+    return null;
+  }
+  return resolveRefDirect(commonGitDir, ref);
 }
 
 /**

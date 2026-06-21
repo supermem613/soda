@@ -1,0 +1,354 @@
+// E2E scenarios for `sd vdiff` standalone HTML generation. The command is a
+// public visual surface over the structured `sd diff` bundle, so these tests
+// verify the CLI artifact rather than internal renderer helpers.
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { TestRepo, distAvailable } from "../harness.js";
+import { startVdiffServer } from "../../../src/vdiff/server.js";
+import type { VdiffRecord } from "../../../src/vdiff/html.js";
+
+const skipAll = !distAvailable();
+const here = path.dirname(fileURLToPath(import.meta.url));
+const distCli = path.resolve(here, "..", "..", "..", "dist", "cli.js");
+
+describe("vdiff / standalone HTML", () => {
+  it("writes a self-contained visual diff surface with embedded bundle data", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [
+        ["src/app.ts", "const alpha = 1;\nconst beta = 2;\nconst gamma = 3;\nconst delta = 4;\nexport const done = true;\n", "seed"],
+        ["src/old.ts", "export const oldValue = true;\n", "old seed"],
+      ],
+    });
+    try {
+      r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\nconst gamma = 3;\nconst delta = 40;\nexport const done = true;\n" });
+      r.open("add", ["src/new.ts"], { content: "export const newValue = true;\n" });
+      r.open("delete", ["src/old.ts"]);
+      const cl = r.newCl("side");
+      const assign = r.runSd(["chunk", "-c", cl, "src/app.ts:4-4"]);
+      assert.equal(assign.status, 0, assign.stderr);
+
+      const outFile = path.join(r.cwd, "vdiff.html");
+      const out = r.runSdRaw(["vdiff", "--html", outFile]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      assert.equal(payload.ok, true);
+      assert.equal(payload.command, "vdiff");
+      assert.equal(payload.data[0].path, "vdiff.html");
+      assert.equal(payload.data[0].mode, "html");
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assertClientScriptsParse(html);
+      assertClientBootOrder(html);
+      assert.match(html, /<title>sd vdiff<\/title>/);
+      assert.match(html, /data-sd-vdiff-data/);
+      assert.match(html, /Changelists/);
+      assert.match(html, /data-cl-file/);
+      assert.match(html, /data-cl-name/);
+      assert.match(html, /data-file-action/);
+      assert.match(html, /act-add/);
+      assert.match(html, /act-edit/);
+      assert.match(html, /act-delete/);
+      assert.match(html, /data-file-pane/);
+      assert.match(html, /data-refresh-data/);
+      assert.match(html, /refreshData/);
+      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /data-edit-state="locked"/);
+      assert.match(html, /contenteditable/);
+      assert.match(html, /data-context-menu/);
+      assert.match(html, /data-elided-context/);
+      assert.match(html, /data-elision-marker/);
+      assert.match(html, /parseDiffRows/);
+      assert.match(html, /Show unchanged context/);
+      assert.match(html, /Revert file/);
+      assert.match(html, /Submit changelist/);
+      assert.match(html, /Revert changelist/);
+      assert.match(html, /revertCommand/);
+      assert.match(html, /submitCl/);
+      assert.match(html, /revertCl/);
+      assert.match(html, /sd submit -c/);
+      assert.match(html, /sd revert -a -c/);
+      assert.match(html, /Move to CL/);
+      assert.match(html, /has-submenu/);
+      assert.match(html, /submenu/);
+      assert.match(html, /New\u2026/);
+      assert.match(html, /liveActionUrl/);
+      assert.match(html, /sd reopen -c/);
+      assert.match(html, /sd chunk -c/);
+      assert.match(html, /sd chunk -d/);
+      assert.match(html, /data-work-line/);
+      assert.match(html, /data-view-mode="unified"/);
+      assert.match(html, /data-view-mode="split"/);
+      assert.match(html, /split-grid/);
+      assert.match(html, /data-language/);
+      assert.match(html, /typescript/);
+      assert.match(html, /tok-keyword/);
+      assert.match(html, /data-syntax-token/);
+      assert.doesNotMatch(html, />Chunks</);
+      assert.doesNotMatch(html, /Move chunk/);
+      assert.doesNotMatch(html, /Revert chunk/);
+      assert.match(html, /"kind":"meta"/);
+      assert.match(html, /"kind":"file"/);
+      assert.match(html, /"kind":"chunk"/);
+      assert.match(html, /"action":"add"/);
+      assert.match(html, /"action":"edit"/);
+      assert.match(html, /"action":"delete"/);
+      assert.match(html, /"cl":"default"/);
+      assert.match(html, new RegExp(`"cl":"${cl}"`));
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("documents the app-window launcher without serve-only switches", { skip: skipAll }, () => {
+    const out = spawnSync(process.execPath, [distCli, "schema"], {
+      cwd: here,
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr || out.stdout);
+    assert.doesNotMatch(out.stdout, /--no-window/);
+    assert.doesNotMatch(out.stdout, /--no-open/);
+  });
+
+  it("renders captured sd diff JSON without a checkout or sidecar", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "seed"]] });
+    const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
+    try {
+      r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
+      const captured = r.runSdRaw(["diff"]);
+      assert.equal(captured.status, 0, captured.stderr);
+
+      const diffFile = path.join(offlineDir, "diff.json");
+      const outFile = path.join(offlineDir, "offline.html");
+      fs.writeFileSync(diffFile, captured.stdout);
+
+      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", outFile], {
+        cwd: offlineDir,
+        encoding: "utf8",
+      });
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      assert.equal(payload.ok, true);
+      assert.equal(payload.command, "vdiff");
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /Changelists/);
+      assert.match(html, /"kind":"file"/);
+      assert.match(html, /"kind":"chunk"/);
+    } finally {
+      r.destroy();
+      fs.rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders captured sd diff JSON from stdin", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\n", "seed"]] });
+    const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-stdin-")));
+    try {
+      r.open("edit", ["f.txt"], { content: "a\nB\nc\n" });
+      const captured = r.runSdRaw(["diff"]);
+      assert.equal(captured.status, 0, captured.stderr);
+
+      const outFile = path.join(offlineDir, "stdin.html");
+      const out = spawnSync(process.execPath, [distCli, "vdiff", "--stdin", "--html", outFile], {
+        cwd: offlineDir,
+        encoding: "utf8",
+        input: captured.stdout,
+      });
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /Changelists/);
+      assert.match(html, /"kind":"file"/);
+    } finally {
+      r.destroy();
+      fs.rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the sd diff hint when captured JSON has the wrong envelope", { skip: skipAll }, () => {
+    const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-bad-diff-")));
+    try {
+      const diffFile = path.join(offlineDir, "not-diff.json");
+      fs.writeFileSync(diffFile, JSON.stringify({ ok: true, command: "status", data: [] }));
+
+      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", "out.html"], {
+        cwd: offlineDir,
+        encoding: "utf8",
+      });
+      assert.equal(out.status, 1);
+      const payload = JSON.parse(out.stdout) as { ok: boolean; error: string; hint?: string };
+      assert.equal(payload.ok, false);
+      assert.match(payload.error, /is not sd diff JSON output/);
+      assert.equal(payload.hint, "Capture one with: sd diff > diff.json");
+    } finally {
+      fs.rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+
+  it("serves a live localhost surface with actions", { skip: skipAll, timeout: 10_000 }, async () => {
+    let records: VdiffRecord[] = [
+      { kind: "meta", head: "abc123" },
+      { kind: "file", path: "f.txt", action: "edit", cl: "default", oldPath: "f.txt", newPath: "f.txt", format: "unified", additions: 1, deletions: 1, diff: "@@ -1,2 +1,2 @@\n a\n-b\n+B\n" },
+      { kind: "file", path: "g.txt", action: "edit", cl: "visual-revert", oldPath: "g.txt", newPath: "g.txt", format: "unified", additions: 1, deletions: 1, diff: "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n" },
+    ];
+    const server = await startVdiffServer(
+      () => records,
+      async (action) => {
+        assert.ok(isActionRecord(action));
+        if (action.action === "chunk") {
+          const cl = String(action.cl);
+          records = records.filter((record) => !(record.kind === "file" && record.path === "f.txt" && record.cl === "chunk-move"));
+          if (cl !== "default") {
+            records.push({ kind: "file", path: "f.txt", action: "edit", cl, oldPath: "f.txt", newPath: "f.txt", format: "unified", additions: 1, deletions: 1, diff: "@@ -1,2 +1,2 @@\n a\n-b\n+B\n" });
+          }
+        } else if (action.action === "reopen") {
+          const cl = String(action.cl);
+          const files = Array.isArray(action.files) ? action.files.map(String) : [];
+          for (const file of files) {
+            records = records.filter((record) => !(record.kind === "file" && record.path === file));
+            records.push(fileRecord(file, cl));
+          }
+        } else if (action.action === "revertCl") {
+          const cl = String(action.cl);
+          records = records.filter((record) => record.cl !== cl);
+        } else if (action.action === "submitCl") {
+          const cl = String(action.cl);
+          records = records.filter((record) => record.cl !== cl);
+        }
+        return records;
+      },
+    );
+    try {
+      const url = server.url;
+      assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]{32,}$/);
+
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.match(html, /<title>sd vdiff<\/title>/);
+      assert.match(html, /data-sd-vdiff-data/);
+
+      const actionUrl = new URL(url);
+      actionUrl.pathname = "/action";
+      const chunkCl = "chunk-move";
+      const chunkActionResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "chunk", cl: chunkCl, file: "f.txt", line: 2 }),
+      });
+      assert.equal(chunkActionResponse.status, 200);
+      const chunkActionPayload = await chunkActionResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(chunkActionPayload.ok, true);
+      assert.ok(chunkActionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
+
+      const defaultChunkResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "chunk", cl: "default", file: "f.txt", line: 2 }),
+      });
+      assert.equal(defaultChunkResponse.status, 200);
+      const defaultChunkPayload = await defaultChunkResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(defaultChunkPayload.ok, true);
+      assert.ok(!defaultChunkPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
+
+      const cl = "visual-move";
+      const actionResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reopen", cl, files: ["f.txt"] }),
+      });
+      assert.equal(actionResponse.status, 200);
+      const actionPayload = await actionResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(actionPayload.ok, true);
+      assert.ok(actionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === cl));
+
+      const defaultFileResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reopen", cl: "default", files: ["f.txt"] }),
+      });
+      assert.equal(defaultFileResponse.status, 200);
+      const defaultFilePayload = await defaultFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(defaultFilePayload.ok, true);
+      assert.ok(defaultFilePayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
+
+      const revertCl = "visual-revert";
+      const moveRevertFileResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reopen", cl: revertCl, files: ["g.txt"] }),
+      });
+      assert.equal(moveRevertFileResponse.status, 200);
+      const moveRevertFilePayload = await moveRevertFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(moveRevertFilePayload.ok, true);
+      assert.ok(moveRevertFilePayload.data.some((record) => record.kind === "file" && record.path === "g.txt" && record.cl === revertCl));
+
+      const revertClResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "revertCl", cl: revertCl }),
+      });
+      assert.equal(revertClResponse.status, 200);
+      const revertClPayload = await revertClResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(revertClPayload.ok, true);
+      assert.ok(!revertClPayload.data.some((record) => record.kind === "file" && record.path === "g.txt"));
+
+      const dataUrl = new URL(url);
+      dataUrl.pathname = "/data";
+      const dataResponse = await fetch(dataUrl);
+      assert.equal(dataResponse.status, 200);
+      const live = await dataResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(live.ok, true);
+      assert.ok(live.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
+
+      const submitClResponse = await fetch(actionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "submitCl", cl: "default" }),
+      });
+      assert.equal(submitClResponse.status, 200);
+      const submitClPayload = await submitClResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(submitClPayload.ok, true);
+      assert.ok(!submitClPayload.data.some((record) => record.kind === "file" && record.path === "f.txt"));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+function isActionRecord(value: unknown): value is { action?: unknown; cl?: unknown; files?: unknown } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function fileRecord(file: string, cl: string): VdiffRecord {
+  if (file === "g.txt") {
+    return { kind: "file", path: "g.txt", action: "edit", cl, oldPath: "g.txt", newPath: "g.txt", format: "unified", additions: 1, deletions: 1, diff: "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n" };
+  }
+  return { kind: "file", path: "f.txt", action: "edit", cl, oldPath: "f.txt", newPath: "f.txt", format: "unified", additions: 1, deletions: 1, diff: "@@ -1,2 +1,2 @@\n a\n-b\n+B\n" };
+}
+
+function assertClientScriptsParse(html: string): void {
+  const scripts = [...html.matchAll(/<script(?![^>]*type="application\/json")[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  assert.ok(scripts.length > 0, "expected at least one executable client script");
+  for (const script of scripts) {
+    assert.doesNotThrow(() => new Function(script));
+  }
+}
+
+function assertClientBootOrder(html: string): void {
+  const langMap = html.indexOf("var LANG_MAP=");
+  const syntaxRegex = html.indexOf("var KW_RE=");
+  const initialRender = html.indexOf("setData(JSON.parse");
+  assert.ok(langMap >= 0, "expected language map initialization");
+  assert.ok(syntaxRegex >= 0, "expected syntax regex initialization");
+  assert.ok(initialRender >= 0, "expected initial file render");
+  assert.ok(langMap < initialRender, "language detection must be initialized before the first file render");
+  assert.ok(syntaxRegex < initialRender, "syntax highlighting must be initialized before the first file render");
+}

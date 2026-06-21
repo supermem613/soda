@@ -30,6 +30,23 @@ together and lets the user reassign chunks.
 
 ---
 
+## `sd vdiff` window mode
+
+```bash
+sd vdiff                         # open the visual diff in an app window
+sd vdiff --html vdiff.html       # write a self-contained HTML artifact
+sd vdiff --from-diff diff.json   # open a captured bundle read-only
+```
+
+By default `sd vdiff` starts the local token-protected server and opens the
+surface in a chrome-less app window using an installed Edge, Chrome, or Chromium
+runtime. The terminal process owns the local server lifetime; press `Ctrl+C` to
+stop it. Closing the app window also stops the local server and returns control
+to the terminal. If no app-window runtime is available, `sd vdiff` falls back to
+serving the URL and reports why the window launch failed.
+
+---
+
 ## Read 1 — `sd diff` (the change, and the bundle)
 
 ```bash
@@ -283,7 +300,8 @@ two worktrees never edit the same region.
 
 | Command | Role | Output |
 | --- | --- | --- |
-| `sd diff [-c <cl>] [<file>...]` | textual change + bundle | structured: flat `kind`-tagged stream (`meta`/`file`/`chunk`); `--text`: lean patch |
+| `sd diff [-c <cl>] [<file>...]` | textual change + offline visualizer data | structured: flat `kind`-tagged stream (`meta`/`file`/`chunk`); `--text`: lean patch |
+| `sd vdiff [--from-diff <file>\|--stdin] [--html <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `--html`; captured `sd diff` JSON accepted offline |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
 | `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |

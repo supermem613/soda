@@ -15,6 +15,7 @@ import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import type { SdContext } from "../context.js";
 
 /**
  * sd submit [-c <cl>] [-d <description>] — commit opened files to git.
@@ -41,53 +42,57 @@ import type { SdGlobalOpts } from "../domain/types.js";
  */
 export function registerSubmit(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; d?: string }) => {
-    return runCommand("submit", globals, async (ctx) => {
-      const cl = cmdOpts.c ?? DEFAULT_CL;
-      const head = readHeadDirect(ctx.repoRoot);
+    return runCommand("submit", globals, async (ctx) => submitChangelist(ctx, cmdOpts));
+  };
+}
 
-      // On a named stream, HEAD is intentionally detached at the stream tip,
-      // and submit advances refs/sd/streams/<stream> rather than a branch. A
-      // truly detached HEAD (default stream but no branch) is still refused.
-      const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
-      const onStream = stream !== DEFAULT_STREAM;
+export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+  const cl = cmdOpts.c ?? DEFAULT_CL;
+  const head = readHeadDirect(ctx.repoRoot);
 
-      if (!head.ref && !onStream) {
-        throw new SodaError({
-          sdMessage: "soda: cannot submit on detached HEAD.",
-          hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
-        });
+  // On a named stream, HEAD is intentionally detached at the stream tip,
+  // and submit advances refs/sd/streams/<stream> rather than a branch. A
+  // truly detached HEAD (default stream but no branch) is still refused.
+  const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+  const onStream = stream !== DEFAULT_STREAM;
+
+  if (!head.ref && !onStream) {
+    throw new SodaError({
+      sdMessage: "soda: cannot submit on detached HEAD.",
+      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
+    });
+  }
+  const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
+  const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
+
+  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const ch = pending.changelists[cl];
+  if (!ch || ch.files.length === 0) {
+    throw new SodaError({
+      sdMessage: `soda: changelist ${cl} has no files to submit.`,
+    });
+  }
+
+  const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
+
+  const result = await withLock(ctx.sidecarDir, async () => {
+    ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
+    const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
+    if (fs.existsSync(idxPath)) {
+      fs.rmSync(idxPath, { force: true });
+    }
+
+    const env = { ...process.env, GIT_INDEX_FILE: idxPath };
+
+    // Seed scratch index from HEAD.
+    if (head.sha) {
+      const r = git(["read-tree", head.sha], { cwd: ctx.repoRoot, env });
+      if (r.status !== 0) {
+        throw new Error(`read-tree failed: ${r.stderr}`);
       }
-      const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
-      const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
+    }
 
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
-      const ch = pending.changelists[cl];
-      if (!ch || ch.files.length === 0) {
-        throw new SodaError({
-          sdMessage: `soda: changelist ${cl} has no files to submit.`,
-        });
-      }
-
-      const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
-
-      const result = await withLock(ctx.sidecarDir, async () => {
-        ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
-        const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
-        if (fs.existsSync(idxPath)) {
-          fs.rmSync(idxPath, { force: true });
-        }
-
-        const env = { ...process.env, GIT_INDEX_FILE: idxPath };
-
-        // Seed scratch index from HEAD.
-        if (head.sha) {
-          const r = git(["read-tree", head.sha], { cwd: ctx.repoRoot, env });
-          if (r.status !== 0) {
-            throw new Error(`read-tree failed: ${r.stderr}`);
-          }
-        }
-
-        const submittedDepotFiles: string[] = [];
+    const submittedDepotFiles: string[] = [];
         interface CommittedEntry {
           rel: string;
           action: "delete" | "edit" | "add";
@@ -211,63 +216,61 @@ export function registerSubmit(globals: SdGlobalOpts) {
         }
 
         return { newSha, files: submittedDepotFiles };
-      });
+  });
 
-      // Sidecar updates happen AFTER the outer repoDir lock is released to
-      // avoid nested locking. The git commit is already durable; if a
-      // sidecar update fails the user can re-run with a manual fix.
-      // The submitted change's identity is its commit sha — no CL number is
-      // minted or recorded. Submitting the default CL therefore reports the
-      // new commit sha directly, matching git semantics.
-      const submittedAs = result.newSha;
-      // Path-specific cleanup: remove ONLY the exact depot paths we just
-      // submitted. Never `c.files = []` — between the lock release above
-      // and this mutate call, another invocation (or the auto-discovery
-      // pass on the next command) may have legitimately added new entries
-      // to this CL. Wiping wholesale would lose them.
-      const submittedSet = new Set(result.files);
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
-        const c = state.changelists[cl];
-        if (c) {
-          c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
-          c.updatedAt = new Date().toISOString();
-        }
-        // Prune this CL's chunk assignments for the submitted files. Their
-        // chunks are now in HEAD; a lingering assignment could otherwise
-        // mis-bind a future identical change.
-        for (const depotPath of submittedSet) {
-          dropAssignments(state.chunkOwnership, depotPath, cl);
-        }
-      });
-      // Update lastKnownHEAD so the next sd invocation doesn't flag our own
-      // submit as drift.
-      await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
-        s.lastKnownHEAD = result.newSha;
-        s.lastReconcileAt = new Date().toISOString();
-      });
-      // Mirror the new tip into the stream registry (the ref is the source of
-      // truth; this keeps the cached tip in sync).
-      if (onStream) {
-        await mutateStreams(ctx.sidecarDir, (s) => {
-          if (s.streams[stream]) {
-            s.streams[stream].tip = result.newSha;
-          }
-        });
+  // Sidecar updates happen AFTER the outer repoDir lock is released to
+  // avoid nested locking. The git commit is already durable; if a
+  // sidecar update fails the user can re-run with a manual fix.
+  // The submitted change's identity is its commit sha — no CL number is
+  // minted or recorded. Submitting the default CL therefore reports the
+  // new commit sha directly, matching git semantics.
+  const submittedAs = result.newSha;
+  // Path-specific cleanup: remove ONLY the exact depot paths we just
+  // submitted. Never `c.files = []` — between the lock release above
+  // and this mutate call, another invocation (or the auto-discovery
+  // pass on the next command) may have legitimately added new entries
+  // to this CL. Wiping wholesale would lose them.
+  const submittedSet = new Set(result.files);
+  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+    const c = state.changelists[cl];
+    if (c) {
+      c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
+      c.updatedAt = new Date().toISOString();
+    }
+    // Prune this CL's chunk assignments for the submitted files. Their
+    // chunks are now in HEAD; a lingering assignment could otherwise
+    // mis-bind a future identical change.
+    for (const depotPath of submittedSet) {
+      dropAssignments(state.chunkOwnership, depotPath, cl);
+    }
+  });
+  // Update lastKnownHEAD so the next sd invocation doesn't flag our own
+  // submit as drift.
+  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+    s.lastKnownHEAD = result.newSha;
+    s.lastReconcileAt = new Date().toISOString();
+  });
+  // Mirror the new tip into the stream registry (the ref is the source of
+  // truth; this keeps the cached tip in sync).
+  if (onStream) {
+    await mutateStreams(ctx.sidecarDir, (s) => {
+      if (s.streams[stream]) {
+        s.streams[stream].tip = result.newSha;
       }
+    });
+  }
 
-      const rs = new ResultSet("submit");
-      rs.addRecord(
-        [
-          { tag: "submittedChange", value: submittedAs },
-          { tag: "commit", value: result.newSha },
-        ],
-        `Submitting change ${cl}.\nLocking ${result.files.length} file(s).` +
+  const rs = new ResultSet("submit");
+  rs.addRecord(
+    [
+      { tag: "submittedChange", value: submittedAs },
+      { tag: "commit", value: result.newSha },
+    ],
+    `Submitting change ${cl}.\nLocking ${result.files.length} file(s).` +
           result.files.map((f) => `\n${f}#head - submitted`).join("") +
           `\nChange ${cl} submitted as ${result.newSha}.`,
-      );
-      return rs;
-    });
-  };
+  );
+  return rs;
 }
 
 function relRepoPath(absPath: string, repoRoot: string): string {
