@@ -35,6 +35,13 @@ export interface ChunkAssignment {
   headStart: number;
   headLines: number;
   cl: string;
+  /**
+   * Content signature of the chunk (pre-image + post-image bytes). When HEAD
+   * moves and the position anchor goes stale, the chunk is rebound to the
+   * current change segment that uniquely matches this signature. Optional for
+   * assignments minted before signatures existed.
+   */
+  sig?: string;
 }
 
 /** Per-file chunk ownership: depot path -> the assignments away from default. */

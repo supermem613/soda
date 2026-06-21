@@ -6,7 +6,7 @@ import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pend
 import { invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { changeSegments } from "../chunks/ownership.js";
+import { changeSegments, chunkSignature } from "../chunks/ownership.js";
 import type { ChunkAssignment, SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -85,6 +85,7 @@ export function registerChunk(globals: SdGlobalOpts) {
         headStart: s.headStart,
         headLines: s.headLines.length,
         cl: target,
+        sig: chunkSignature(s.headLines, s.newLines),
       }));
 
       await mutatePending(ctx.repoId, ctx.wtName, (state) => {

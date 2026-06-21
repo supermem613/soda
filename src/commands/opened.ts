@@ -1,8 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { readPending } from "../sidecar/pending.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { formatOpenedPretty, type PrettyChangelist } from "../output/prettyOpened.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { formatOwnedRanges, ownedChunkRanges } from "../chunks/ownership.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -88,16 +92,21 @@ export function registerOpened(globals: SdGlobalOpts) {
           emitted += 1;
           const revLabel = f.haveRev === "0" ? "1" : "head";
           const clLabel = cl === DEFAULT_CL ? "default change" : `change ${cl}`;
+          const chunks = ownedChunksFor(pending, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl);
+          const tags = [
+            { tag: "kind", value: "file" },
+            { tag: "path", value: depotToRepoRel(f.depotPath) },
+            { tag: "rev", value: revLabel },
+            { tag: "action", value: f.action },
+            { tag: "cl", value: cl },
+            { tag: "type", value: f.type },
+          ];
+          if (chunks) {
+            tags.push({ tag: "chunks", value: chunks });
+          }
           rs.addRecord(
-            [
-              { tag: "kind", value: "file" },
-              { tag: "path", value: depotToRepoRel(f.depotPath) },
-              { tag: "rev", value: revLabel },
-              { tag: "action", value: f.action },
-              { tag: "cl", value: cl },
-              { tag: "type", value: f.type },
-            ],
-            `${f.depotPath}#${revLabel} - ${f.action} ${clLabel} (${f.type})`,
+            tags,
+            `${f.depotPath}#${revLabel} - ${f.action} ${clLabel} (${f.type})${chunks ? ` [chunks ${chunks}]` : ""}`,
           );
         }
       }
@@ -126,4 +135,36 @@ export function registerOpened(globals: SdGlobalOpts) {
       return rs;
     });
   };
+}
+
+/**
+ * For a chunk-split text file, the compact worktree line ranges this changelist
+ * owns (e.g. "2" or "2-4,7"). Returns null when the file has no chunk ownership
+ * so a whole-file entry renders unchanged. Best-effort: a missing HEAD blob or
+ * unreadable worktree file simply omits the annotation.
+ */
+function ownedChunksFor(
+  pending: ReturnType<typeof readPending>,
+  repoRoot: string,
+  depotPath: string,
+  workspacePath: string,
+  action: string,
+  type: string,
+  cl: string,
+): string | null {
+  if (action !== "edit" || type !== "text") {
+    return null;
+  }
+  const assignments = pending.chunkOwnership?.[depotPath];
+  if (!assignments || assignments.length === 0) {
+    return null;
+  }
+  const rel = path.relative(repoRoot, workspacePath).split(path.sep).join("/");
+  const headBytes = readHeadBlob(repoRoot, rel);
+  if (headBytes === null || !fs.existsSync(workspacePath)) {
+    return null;
+  }
+  const workBytes = fs.readFileSync(workspacePath);
+  const ranges = ownedChunkRanges(headBytes, workBytes, assignments, cl, DEFAULT_CL);
+  return ranges.length > 0 ? formatOwnedRanges(ranges) : null;
 }

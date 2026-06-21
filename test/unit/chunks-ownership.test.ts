@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import {
   changeSegments,
+  chunkSignature,
   materializeWithOwnership,
   resolveRegions,
   staleAssignments,
@@ -67,6 +68,27 @@ describe("chunks/ownership materialize with assignments", () => {
       materializeWithOwnership(HEAD, WORK, assignToSide, "side", "default"),
       b("1\nB\n3\n4\n5\n"),
     );
+  });
+});
+
+describe("chunks/ownership signature rebind", () => {
+  const head = b("a\nb\nc\n");
+  const work = b("a\nB\nc\n");
+  const sig = chunkSignature([b("b\n")], [b("B\n")]);
+
+  it("rebinds a chunk by unique signature when the position anchor is stale", () => {
+    const stale: ChunkAssignment[] = [{ headStart: 99, headLines: 1, cl: "cl-x", sig }];
+    assert.deepEqual(materializeWithOwnership(head, work, stale, "cl-x", "default"), work);
+  });
+
+  it("does not capture both of two identical chunks from one assignment", () => {
+    const dupHead = b("b\nx\nb\n");
+    const dupWork = b("B\nx\nB\n");
+    const dupSig = chunkSignature([b("b\n")], [b("B\n")]);
+    const one: ChunkAssignment[] = [{ headStart: 0, headLines: 1, cl: "cl-x", sig: dupSig }];
+    const regions = resolveRegions(dupHead, dupWork, one, "default");
+    const owners = regions.filter((r) => r.kind === "edit").map((r) => (r as { cl: string }).cl);
+    assert.equal(owners.filter((o) => o === "cl-x").length, 1, "cl-x must own exactly one identical chunk");
   });
 });
 
