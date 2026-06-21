@@ -4,13 +4,14 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
+import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { dropAssignments } from "../chunks/ownership.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -44,13 +45,20 @@ export function registerSubmit(globals: SdGlobalOpts) {
       const cl = cmdOpts.c ?? DEFAULT_CL;
       const head = readHeadDirect(ctx.repoRoot);
 
-      if (!head.ref) {
+      // On a named stream, HEAD is intentionally detached at the stream tip,
+      // and submit advances refs/sd/streams/<stream> rather than a branch. A
+      // truly detached HEAD (default stream but no branch) is still refused.
+      const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+      const onStream = stream !== DEFAULT_STREAM;
+
+      if (!head.ref && !onStream) {
         throw new SodaError({
           sdMessage: "soda: cannot submit on detached HEAD.",
-          hint: "Check out a branch with 'git switch <branch>' first.",
+          hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
         });
       }
-      const branch = head.ref.replace(/^refs\/heads\//, "");
+      const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
+      const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
 
       const pending = readPending(ctx.sidecarDir, ctx.wtName);
       const ch = pending.changelists[cl];
@@ -153,15 +161,25 @@ export function registerSubmit(globals: SdGlobalOpts) {
         }
         const newSha = ct.stdout.trim();
 
-        // CAS update-ref. If branch advanced under us, this fails — user
+        // CAS update-ref. If the target advanced under us, this fails — user
         // must sync and retry.
-        const curHeadOnRef = revParse(`refs/heads/${branch}`, ctx.repoRoot);
+        const curHeadOnRef = revParse(targetRef, ctx.repoRoot);
         if (curHeadOnRef !== head.sha) {
           throw new SodaError({
-            sdMessage: `soda: refs/heads/${branch} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
+            sdMessage: `soda: ${targetLabel} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
           });
         }
-        updateRefCas(`refs/heads/${branch}`, newSha, head.sha, ctx.repoRoot);
+        updateRefCas(targetRef, newSha, head.sha, ctx.repoRoot);
+
+        // On a named stream HEAD is detached, so advancing the stream ref does
+        // not move HEAD. Repoint the detached HEAD at the new commit so the
+        // worktree stays on the stream tip.
+        if (onStream) {
+          const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+          if (mv.status !== 0) {
+            throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+          }
+        }
 
         // Refresh .git/index for the submitted paths ONLY, so that the user's
         // independently staged changes survive. `git read-tree --reset newSha`
@@ -227,6 +245,15 @@ export function registerSubmit(globals: SdGlobalOpts) {
         s.lastKnownHEAD = result.newSha;
         s.lastReconcileAt = new Date().toISOString();
       });
+      // Mirror the new tip into the stream registry (the ref is the source of
+      // truth; this keeps the cached tip in sync).
+      if (onStream) {
+        await mutateStreams(ctx.sidecarDir, (s) => {
+          if (s.streams[stream]) {
+            s.streams[stream].tip = result.newSha;
+          }
+        });
+      }
 
       const rs = new ResultSet("submit");
       rs.addRecord(

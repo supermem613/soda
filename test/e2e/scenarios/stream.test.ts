@@ -36,6 +36,71 @@ describe("stream / list", () => {
   });
 });
 
+describe("stream / git anchoring (slice 2)", () => {
+  it("switching to a named stream detaches HEAD at refs/sd/streams/<name> = current commit", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const before = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const sw = r.runSd(["stream", "feature-x"]);
+      assert.equal(sw.status, 0, sw.stderr);
+
+      assert.equal(
+        r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
+        before,
+        "stream ref points at the commit we forked from",
+      );
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), before, "HEAD at the same commit");
+      assert.notEqual(
+        r.runGit(["symbolic-ref", "-q", "HEAD"]).status,
+        0,
+        "HEAD is detached on a named stream",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("switching back to default reattaches HEAD to the base branch", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const branch = r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
+      r.runSd(["stream", "feature-x"]);
+      const back = r.runSd(["stream", "default"]);
+      assert.equal(back.status, 0, back.stderr);
+      assert.equal(
+        r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim(),
+        branch,
+        "HEAD reattached to the base branch",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("submit on a named stream advances the stream ref, not the base branch", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const baseBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
+      r.runSd(["stream", "feature-x"]);
+      r.open("edit", ["a.txt"], { content: "a changed\n" });
+      const sub = r.runSd(["submit", "-d", "work on stream"]);
+      assert.equal(sub.status, 0, sub.stderr);
+
+      const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      const headNow = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(headNow, streamTip, "HEAD advanced to the new stream commit");
+      assert.notEqual(streamTip, baseBefore, "the stream advanced past its base");
+      assert.equal(
+        r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim(),
+        baseBefore,
+        "the base branch is untouched",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("stream / create + switch", () => {
   it("creates a named stream and makes it current", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });

@@ -64,17 +64,22 @@ export interface SidecarState {
 export interface Stream {
   name: string;
   createdAt: string;
+  /** Commit the stream tip points at; mirrors refs/sd/streams/<name>. */
+  tip?: string;
 }
 
 /**
  * The repo-wide stream registry plus the per-worktree current-stream pointer.
  * `current` maps a worktree name to its active stream; an absent entry means
- * the `default` stream.
+ * the `default` stream. `defaultBranch` records the real git branch the
+ * `default` stream re-attaches HEAD to (captured the first time a worktree
+ * leaves the default stream).
  */
 export interface StreamsState {
   version: 1;
   streams: Record<string, Stream>;
   current: Record<string, string>;
+  defaultBranch?: string;
 }
 
 export interface RepoMeta {
