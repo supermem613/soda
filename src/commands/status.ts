@@ -3,6 +3,7 @@ import { runCommand, repoRelative } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { readPending } from "../sidecar/pending.js";
+import { ownedChunksLabel } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -25,10 +26,17 @@ export function registerStatus(globals: SdGlobalOpts) {
       const { ahead, behind } = upstream ? aheadBehind(ctx.repoRoot, upstream) : { ahead: 0, behind: 0 };
 
       const pending = readPending(ctx.repoId, ctx.wtName);
-      const files: Array<{ cl: string; action: string; path: string }> = [];
+      const files: Array<{ cl: string; action: string; path: string; depotPath: string; workspacePath: string; type: string }> = [];
       for (const [cl, ch] of Object.entries(pending.changelists)) {
         for (const f of ch.files) {
-          files.push({ cl, action: f.action, path: repoRelative(f.workspacePath, ctx) });
+          files.push({
+            cl,
+            action: f.action,
+            path: repoRelative(f.workspacePath, ctx),
+            depotPath: f.depotPath,
+            workspacePath: f.workspacePath,
+            type: f.type,
+          });
         }
       }
       const clean = files.length === 0;
@@ -56,14 +64,19 @@ export function registerStatus(globals: SdGlobalOpts) {
       );
 
       for (const f of files) {
+        const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, f.cl);
+        const tags = [
+          { tag: "kind", value: "file" },
+          { tag: "cl", value: f.cl },
+          { tag: "action", value: f.action },
+          { tag: "path", value: f.path },
+        ];
+        if (chunks) {
+          tags.push({ tag: "chunks", value: chunks });
+        }
         rs.addRecord(
-          [
-            { tag: "kind", value: "file" },
-            { tag: "cl", value: f.cl },
-            { tag: "action", value: f.action },
-            { tag: "path", value: f.path },
-          ],
-          `  ${f.action}\t${f.path}\t(${f.cl})`,
+          tags,
+          `  ${f.action}\t${f.path}\t(${f.cl})${chunks ? ` [chunks ${chunks}]` : ""}`,
         );
       }
 

@@ -9,6 +9,7 @@ import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
+import { dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
@@ -212,6 +213,12 @@ export function registerSubmit(globals: SdGlobalOpts) {
         if (c) {
           c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
           c.updatedAt = new Date().toISOString();
+        }
+        // Prune this CL's chunk assignments for the submitted files. Their
+        // chunks are now in HEAD; a lingering assignment could otherwise
+        // mis-bind a future identical change.
+        for (const depotPath of submittedSet) {
+          dropAssignments(state.chunkOwnership, depotPath, cl);
         }
       });
       // Update lastKnownHEAD so the next sd invocation doesn't flag our own

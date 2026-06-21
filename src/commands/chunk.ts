@@ -21,19 +21,25 @@ import type { ChunkAssignment, SdGlobalOpts } from "../domain/types.js";
  * dirty file can be submitted across several changelists.
  */
 export function registerChunk(globals: SdGlobalOpts) {
-  return async (spec: string | undefined, cmdOpts: { c?: string }) => {
+  return async (spec: string | undefined, cmdOpts: { c?: string; d?: boolean }) => {
     return runCommand("chunk", globals, async (ctx) => {
       const target = cmdOpts.c;
-      if (!target || !spec) {
-        throw new SodaError({ sdMessage: "Usage: chunk -c <cl> <file>:<startLine>-<endLine>" });
+      const unassign = !!cmdOpts.d;
+      if (!spec) {
+        throw new SodaError({ sdMessage: "Usage: chunk -c <cl> <file>:<start>-<end>  |  chunk -d <file>:<start>-<end>" });
       }
-      if (!isValidPendingClName(target)) {
-        throw invalidPendingClName(target);
-      }
-      if (target === DEFAULT_CL) {
-        throw new SodaError({
-          sdMessage: "soda: assign chunks to a named changelist; unassigned chunks already belong to default.",
-        });
+      if (!unassign) {
+        if (!target) {
+          throw new SodaError({ sdMessage: "Usage: chunk -c <cl> <file>:<startLine>-<endLine>" });
+        }
+        if (!isValidPendingClName(target)) {
+          throw invalidPendingClName(target);
+        }
+        if (target === DEFAULT_CL) {
+          throw new SodaError({
+            sdMessage: "soda: assign chunks to a named changelist; unassigned chunks already belong to default.",
+          });
+        }
       }
 
       const m = /^(.*):(\d+)-(\d+)$/.exec(spec);
@@ -62,17 +68,15 @@ export function registerChunk(globals: SdGlobalOpts) {
       }
       const workBytes = fs.readFileSync(abs);
 
-      // Select change segments that PRODUCE worktree lines (edits/insertions)
-      // intersecting the requested 1-based inclusive range. Pure deletions
-      // produce no worktree lines and are not selectable by a worktree range.
+      // Select change segments intersecting the 1-based inclusive range. A pure
+      // deletion produces no worktree lines, so it is treated as occupying one
+      // worktree line at its position: point at the line that now sits where
+      // the deletion happened.
       const lo = startLine - 1;
       const hi = endLine;
       const selected = changeSegments(headBytes, workBytes).filter((s) => {
-        if (s.newLines.length === 0) {
-          return false;
-        }
         const segLo = s.workStart;
-        const segHi = s.workStart + s.newLines.length;
+        const segHi = s.workStart + Math.max(s.newLines.length, 1);
         return segLo < hi && lo < segHi;
       });
       if (selected.length === 0) {
@@ -81,10 +85,14 @@ export function registerChunk(globals: SdGlobalOpts) {
         });
       }
 
+      if (unassign) {
+        return unassignChunks(ctx, depot, selected, workBytes);
+      }
+
       const assignments: ChunkAssignment[] = selected.map((s) => ({
         headStart: s.headStart,
         headLines: s.headLines.length,
-        cl: target,
+        cl: target!,
         sig: chunkSignature(s.headLines, s.newLines),
       }));
 
@@ -100,11 +108,11 @@ export function registerChunk(globals: SdGlobalOpts) {
 
         // The file must be opened in the target CL so `submit -c target` sees
         // it. It also stays opened in default for its unassigned chunks.
-        ensureChangelist(state, target);
-        const alreadyInTarget = state.changelists[target].files.some((f) => f.depotPath === depot);
+        ensureChangelist(state, target!);
+        const alreadyInTarget = state.changelists[target!].files.some((f) => f.depotPath === depot);
         if (!alreadyInTarget) {
           const found = findOpenedFile(state, abs);
-          state.changelists[target].files.push({
+          state.changelists[target!].files.push({
             workspacePath: abs,
             depotPath: depot,
             action: "edit",
@@ -113,7 +121,7 @@ export function registerChunk(globals: SdGlobalOpts) {
             openedAt: new Date().toISOString(),
             auto: false,
           });
-          state.changelists[target].updatedAt = new Date().toISOString();
+          state.changelists[target!].updatedAt = new Date().toISOString();
         }
       });
 
@@ -121,12 +129,65 @@ export function registerChunk(globals: SdGlobalOpts) {
       rs.addRecord(
         [
           { tag: "path", value: depotToRepoRel(depot) },
-          { tag: "cl", value: target },
+          { tag: "cl", value: target! },
           { tag: "chunkCount", value: selected.length },
         ],
-        `${depotToRepoRel(depot)} - ${selected.length} chunk(s) assigned to change ${target}.`,
+        `${depotToRepoRel(depot)} - ${selected.length} chunk(s) assigned to change ${target!}.`,
       );
       return rs;
     });
   };
+}
+
+/**
+ * sd chunk -d: return the selected chunks to the default changelist by removing
+ * their assignments, then drop the file from any named changelist that no
+ * longer owns any of its chunks.
+ */
+async function unassignChunks(
+  ctx: { repoId: string; wtName: string },
+  depot: string,
+  selected: Array<{ headStart: number; headLines: Buffer[]; newLines: Buffer[] }>,
+  _workBytes: Buffer,
+): Promise<ResultSet> {
+  let removed = 0;
+  await mutatePending(ctx.repoId, ctx.wtName, (state) => {
+    const ownership = state.chunkOwnership;
+    if (!ownership?.[depot]) {
+      return;
+    }
+    const matches = (a: ChunkAssignment): boolean =>
+      selected.some(
+        (s) =>
+          (a.headStart === s.headStart && a.headLines === s.headLines.length) ||
+          (a.sig !== undefined && a.sig === chunkSignature(s.headLines, s.newLines)),
+      );
+    const affectedCls = new Set(ownership[depot].filter(matches).map((a) => a.cl));
+    const remaining = ownership[depot].filter((a) => !matches(a));
+    removed = ownership[depot].length - remaining.length;
+    if (remaining.length > 0) {
+      ownership[depot] = remaining;
+    } else {
+      delete ownership[depot];
+    }
+    // Drop the file from named CLs that no longer own any of its chunks.
+    for (const cl of affectedCls) {
+      const stillOwns = ownership[depot]?.some((a) => a.cl === cl);
+      if (!stillOwns && state.changelists[cl]) {
+        state.changelists[cl].files = state.changelists[cl].files.filter((f) => f.depotPath !== depot);
+        state.changelists[cl].updatedAt = new Date().toISOString();
+      }
+    }
+  });
+
+  const rs = new ResultSet("chunk");
+  rs.addRecord(
+    [
+      { tag: "path", value: depotToRepoRel(depot) },
+      { tag: "action", value: "unassigned" },
+      { tag: "chunkCount", value: removed },
+    ],
+    `${depotToRepoRel(depot)} - ${removed} chunk(s) returned to default.`,
+  );
+  return rs;
 }

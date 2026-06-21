@@ -25,6 +25,7 @@ to git or the git host. For the inverse view — each git workflow mapped to its
 | (no mark-for-edit verb) | ✅ | soda has no `sd edit` / `sd add` / `sd delete`. Edit, add, or delete files normally; auto-discovery tracks the working-tree change into the `default` changelist on the next command. Use `sd reopen -c <cl>` to group files into a named CL. |
 | `sd opened [-a] [-c <cl>] [-p]` | ✅ | Groups opened files by pending CL (each CL header then its files); absorbs the old `sd pending`. `-a` all CLs, `-p` pretty multi-CL output, `-c` filters. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between pending CLs. |
+| `sd chunk -c <cl> <file>:<a>-<b>` | ✅ | Assign a file's changed lines (a chunk) to a changelist so one dirty file submits, packs, and shelves across several CLs. `-d` unassigns back to default. Chunk ownership is anchored by content and survives line shifts. |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from recorded `haveRev`. |
 | `sd diff [-c <cl>] [<path>]` | ✅ | Opened-file diff. No-arg output groups opened files by CL. `-c` filters pending CLs or shows a submitted CL patch. JSON records include repo-relative paths, unified chunk text, format, additions, and deletions for agent and visualizer use. |
 | `sd submit [-c <cl>] [-d <desc>]` | ✅ | CAS HEAD advance via `git update-ref`. |

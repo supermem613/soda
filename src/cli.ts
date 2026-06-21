@@ -98,6 +98,7 @@ program
   .command("chunk <spec>")
   .description("Assign changed lines of a file to a changelist (file:start-end)")
   .option("-c <cl>", "target changelist")
+  .option("-d", "unassign the chunk(s) back to default")
   .action(registerChunk(globals));
 program
   .command("diff [files...]")

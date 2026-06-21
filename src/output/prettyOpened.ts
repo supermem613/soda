@@ -35,6 +35,8 @@ export interface PrettyFile {
   action: OpenAction;
   type: string;
   haveRev: string;
+  /** Owned chunk line ranges for a chunk-split file (e.g. "2-4,7"). */
+  chunks?: string;
 }
 
 export interface PrettyChangelist {
@@ -142,7 +144,8 @@ function renderFile(f: PrettyFile, opts: PrettyOptions): string {
   const dirpart = lastSlash >= 0 ? rel.slice(0, lastSlash + 1) : "";
   const basename = lastSlash >= 0 ? rel.slice(lastSlash + 1) : rel;
   const colored = opts.color ? colorBasename(basename, f.action) : basename;
-  return `\t${dirpart}${colored}\n`;
+  const chunks = f.chunks ? ` [chunks ${f.chunks}]` : "";
+  return `\t${dirpart}${colored}${chunks}\n`;
 }
 
 function relPath(workspacePath: string, repoRoot: string): string {

@@ -2,6 +2,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending, readPending } from "../sidecar/pending.js";
 import { shelfExists } from "../sidecar/shelves.js";
+import { dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -91,6 +92,9 @@ async function deleteChange(repoId: string, wtName: string, cl: string): Promise
   }
   await mutatePending(repoId, wtName, (state) => {
     delete state.changelists[cl];
+    // Defensive: clear any chunk assignments naming this CL so deletion can
+    // never leave ownership pointing at a gone changelist.
+    dropAllAssignmentsForCl(state.chunkOwnership, cl);
   });
   const rs = new ResultSet("change");
   rs.addRecord(

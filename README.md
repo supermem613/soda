@@ -109,6 +109,7 @@ files normally and the change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). Absorbs the old `sd pending`. |
 | `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). |
+| `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |

@@ -6,7 +6,7 @@ import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob } from "../git/plumbing.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { materializeExcludingOwnership } from "../chunks/ownership.js";
+import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 
@@ -126,6 +126,12 @@ export function registerRevert(globals: SdGlobalOpts) {
           ch.updatedAt = new Date().toISOString();
         }
 
+        // Prune chunk assignments for every reverted (cl, file) so ownership
+        // never outlives the changelist entry it described.
+        for (const t of successes) {
+          dropAssignments(state.chunkOwnership, t.file.depotPath, t.cl);
+        }
+
         // Default CL must always exist.
         if (!state.changelists[DEFAULT_CL]) {
           const now = new Date().toISOString();
@@ -204,15 +210,6 @@ function applyChunkRestore(file: OpenedFile, cl: string, state: PendingState, re
     fs.writeFileSync(file.workspacePath, reverted);
   } catch (err) {
     return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
-  }
-  // Drop this CL's assignments for the file; keep siblings'.
-  if (state.chunkOwnership?.[file.depotPath]) {
-    const remaining = state.chunkOwnership[file.depotPath].filter((a) => a.cl !== cl);
-    if (remaining.length > 0) {
-      state.chunkOwnership[file.depotPath] = remaining;
-    } else {
-      delete state.chunkOwnership[file.depotPath];
-    }
   }
   return { removeFromPending: true };
 }

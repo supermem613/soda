@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_CL, type ChunkAssignment } from "../domain/types.js";
+import { DEFAULT_CL, type ChunkAssignment, type ChunkOwnership } from "../domain/types.js";
 import { alignLines, type DiffSegment } from "./align.js";
 import { materializeClBlob, materializeExcludingClBlob, type Region } from "./materialize.js";
 
@@ -38,7 +38,11 @@ function resolveOwners(
   const unmatched: ChunkAssignment[] = [];
   for (const a of assignments) {
     const idx = changeSegs.findIndex(
-      (s, i) => !used.has(i) && s.headStart === a.headStart && s.headLines.length === a.headLines,
+      (s, i) =>
+        !used.has(i) &&
+        s.headStart === a.headStart &&
+        s.headLines.length === a.headLines &&
+        (!a.sig || chunkSignature(s.headLines, s.newLines) === a.sig),
     );
     if (idx >= 0) {
       used.add(idx);
@@ -131,6 +135,80 @@ export function ownedChunkRanges(
 /** Render owned ranges compactly: single lines as "2", runs as "2-4". */
 export function formatOwnedRanges(ranges: readonly OwnedRange[]): string {
   return ranges.map((r) => (r.count <= 1 ? `${r.start}` : `${r.start}-${r.start + r.count - 1}`)).join(",");
+}
+
+/** Assignments that match neither a position anchor nor a unique signature. */
+export function unresolvedAssignments(
+  headBytes: Buffer,
+  workBytes: Buffer,
+  assignments: readonly ChunkAssignment[],
+): ChunkAssignment[] {
+  const segments = alignLines(headBytes, workBytes);
+  const changeSegs: ChangeSegment[] = segments.filter((s): s is ChangeSegment => s.kind === "change");
+  const used = new Set<number>();
+  const unresolved: ChunkAssignment[] = [];
+
+  const remaining: ChunkAssignment[] = [];
+  for (const a of assignments) {
+    const idx = changeSegs.findIndex(
+      (s, i) =>
+        !used.has(i) &&
+        s.headStart === a.headStart &&
+        s.headLines.length === a.headLines &&
+        (!a.sig || chunkSignature(s.headLines, s.newLines) === a.sig),
+    );
+    if (idx >= 0) {
+      used.add(idx);
+    } else {
+      remaining.push(a);
+    }
+  }
+  for (const a of remaining) {
+    if (!a.sig) {
+      unresolved.push(a);
+      continue;
+    }
+    const candidates: number[] = [];
+    for (let i = 0; i < changeSegs.length; i++) {
+      if (!used.has(i) && chunkSignature(changeSegs[i].headLines, changeSegs[i].newLines) === a.sig) {
+        candidates.push(i);
+      }
+    }
+    if (candidates.length === 1) {
+      used.add(candidates[0]);
+    } else {
+      unresolved.push(a);
+    }
+  }
+  return unresolved;
+}
+
+/**
+ * Remove changelist `cl`'s chunk assignments for a file, deleting the file's
+ * ownership entry when nothing remains. Called whenever a file leaves a
+ * changelist (submit, revert, change -d) so an assignment can never outlive the
+ * changelist that owns it and silently mis-bind a future identical change.
+ */
+export function dropAssignments(ownership: ChunkOwnership | undefined, depotPath: string, cl: string): void {
+  if (!ownership || !ownership[depotPath]) {
+    return;
+  }
+  const remaining = ownership[depotPath].filter((a) => a.cl !== cl);
+  if (remaining.length > 0) {
+    ownership[depotPath] = remaining;
+  } else {
+    delete ownership[depotPath];
+  }
+}
+
+/** Remove every chunk assignment naming changelist `cl`, across all files. */
+export function dropAllAssignmentsForCl(ownership: ChunkOwnership | undefined, cl: string): void {
+  if (!ownership) {
+    return;
+  }
+  for (const depotPath of Object.keys(ownership)) {
+    dropAssignments(ownership, depotPath, cl);
+  }
 }
 
 /**
