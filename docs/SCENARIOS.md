@@ -183,6 +183,70 @@ sd push                 # updates the SAME PR (ff or force-with-lease, chosen fo
 
 ---
 
+## Worked examples — how to drive each scenario with `sd`
+
+One concrete flow per scenario. Commands are marked ✅ (works today) or
+🎯 (planned; shown so the intended shape is clear).
+
+### Scenario 1 — Multi-changelist editing ✅
+
+You edited `src/auth.ts` and the changes belong to two logical units.
+
+```bash
+sd chunks src/auth.ts                  # ✅ read the file's change chunks + ownership
+sd chunk -c fix-auth src/auth.ts:10-14 # ✅ assign one chunk to the fix-auth CL
+sd chunk -c refactor src/auth.ts:40-52 # ✅ assign another to the refactor CL
+sd diff -c fix-auth                    # ✅ review just that CL's chunks
+sd submit -c fix-auth -d "tighten auth check"  # ✅ only its chunks land
+```
+
+### Scenario 2 — Reconcile under pending work 🎯 (partly ✅)
+
+You hold pending changelists and the upstream moved.
+
+```bash
+sd opened                 # ✅ your pending work, grouped by changelist
+sd pull                   # ✅ today: fetch + union/disjoint reconcile + fast-forward
+                          # 🎯 target: rebase your CLs onto the new upstream,
+                          #    representing any conflict as a conflicted chunk
+sd status                 # ✅ shows opened files; 🎯 will flag conflicted chunks
+# resolve the conflicted chunk in the worktree, then carry on — pull never aborts
+sd submit -d "..."        # ✅ land your work once reconciled
+```
+
+### Scenario 3 — Branchless daily loop ✅
+
+Keep several independent lines of work without ever naming a branch.
+
+```bash
+sd stream feature-x       # ✅ start a hidden line of work (detached HEAD on refs/sd/streams/*)
+# edit files, group into changelists as usual …
+sd submit -d "first step" # ✅ lands on feature-x, not on main
+sd submit -d "second step"
+sd log                    # ✅ smartlog: your streams + each one's unpushed stack
+sd stream default         # ✅ hop back to your real branch; feature-x waits
+sd stream                 # ✅ list your lines of work
+```
+
+You never typed `git branch`, `git checkout -b`, or `git switch`. See
+[`STREAMS.md`](./STREAMS.md).
+
+### Scenario 4 — Stream → PR → iterate 🎯
+
+Publish a stream as a PR and iterate on review feedback.
+
+```bash
+sd push                   # 🎯 first push: create the remote branch + open the PR;
+                          #    record stream ↔ branch ↔ PR#
+# address review: edit, sd submit …
+sd push                   # 🎯 update the SAME PR — fast-forward, or --force-with-lease
+                          #    after a rebase, chosen automatically
+```
+
+You never name or switch a branch to do this; the stream *is* the PR.
+
+---
+
 ## How to use this document
 
 - **Designing a command or change?** Walk all four scenarios. If your change
