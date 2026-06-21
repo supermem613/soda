@@ -7,6 +7,7 @@ import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
+import { readHeadBlob, reconstructTextBlobForCl } from "../chunks/reconstruct.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, repoDir } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
@@ -106,7 +107,16 @@ export function registerSubmit(globals: SdGlobalOpts) {
               });
             }
             assertNotSymlink(f.workspacePath, f.depotPath);
-            const content = fs.readFileSync(f.workspacePath);
+            let content: Buffer = fs.readFileSync(f.workspacePath);
+            // For a text edit, commit the bytes THIS changelist contributes
+            // (HEAD + only this CL's chunks). With no chunk ownership the file
+            // is wholly owned, so this is byte-identical to the worktree.
+            if (f.action === "edit" && f.type === "text") {
+              const headBytes = readHeadBlob(ctx.repoRoot, rel);
+              if (headBytes !== null) {
+                content = reconstructTextBlobForCl(headBytes, content, cl);
+              }
+            }
             const blob = hashObjectStdin(content, ctx.repoRoot);
             const mode = currentFileMode(f.workspacePath);
             const r = git(

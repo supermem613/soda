@@ -13,6 +13,7 @@ import {
   type PackAction,
 } from "./manifest.js";
 import type { DpkEntry } from "./zip.js";
+import { reconstructTextBlobForCl } from "../chunks/reconstruct.js";
 import type { OpenAction, OpenedFile } from "../domain/types.js";
 
 /**
@@ -71,7 +72,7 @@ function collectPendingRecords(
   const sorted = [...ch.files].sort((a, b) => a.depotPath.localeCompare(b.depotPath));
   let seq = 0;
   for (const f of sorted) {
-    pushRecordFromOpenedFile(seq, f, repoRoot, records, entries);
+    pushRecordFromOpenedFile(seq, f, repoRoot, cl, records, entries);
     seq++;
   }
 }
@@ -80,6 +81,7 @@ function pushRecordFromOpenedFile(
   seq: number,
   f: OpenedFile,
   repoRoot: string,
+  cl: string,
   records: PackRecord[],
   entries: DpkEntry[],
 ): void {
@@ -128,7 +130,16 @@ function pushRecordFromOpenedFile(
         sdMessage: `${f.depotPath} - working file is missing; cannot pack changed facet.`,
       });
     }
-    const changed = fs.readFileSync(f.workspacePath);
+    let changed: Buffer = fs.readFileSync(f.workspacePath);
+    // For a text edit, the changed facet is the bytes THIS changelist
+    // contributes (HEAD + only its chunks). Whole-file ownership leaves this
+    // byte-identical to the worktree.
+    if (action === "edit" && type === "text") {
+      const headBytes = readHeadBlobBuf(f.workspacePath, repoRoot);
+      if (headBytes !== null) {
+        changed = reconstructTextBlobForCl(headBytes, changed, cl);
+      }
+    }
     entries.push({ name: names.changed, data: changed });
   }
 }
