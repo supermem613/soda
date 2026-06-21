@@ -137,6 +137,52 @@ export function formatOwnedRanges(ranges: readonly OwnedRange[]): string {
   return ranges.map((r) => (r.count <= 1 ? `${r.start}` : `${r.start}-${r.start + r.count - 1}`)).join(",");
 }
 
+export interface ChunkView {
+  /** Position of the chunk among the file's change chunks, in worktree order. */
+  index: number;
+  /** 1-based first worktree line of the chunk (the line for a pure deletion). */
+  worktreeStart: number;
+  /** Worktree line count; 0 for a pure deletion. */
+  worktreeLines: number;
+  /** 1-based first HEAD line the chunk replaces. */
+  headStart: number;
+  /** HEAD line count the chunk replaces; 0 for a pure insertion. */
+  headLines: number;
+  /** The changelist that currently owns the chunk (default when unassigned). */
+  cl: string;
+}
+
+/**
+ * The full per-chunk ownership model of a file: every change chunk with its
+ * worktree range, HEAD anchor, and owning changelist. This is the structured
+ * read that pairs with `sd chunk` writes; a visual layer renders these and
+ * feeds `worktreeStart`..`worktreeStart+worktreeLines-1` straight back into
+ * `sd chunk -c <cl> <file>:<a>-<b>`.
+ */
+export function chunkViews(
+  headBytes: Buffer,
+  workBytes: Buffer,
+  assignments: readonly ChunkAssignment[],
+  fallbackCl: string = DEFAULT_CL,
+): ChunkView[] {
+  const segments = alignLines(headBytes, workBytes);
+  const owners = resolveOwners(segments, assignments, fallbackCl);
+  const changeSegs: ChangeSegment[] = segments.filter((s): s is ChangeSegment => s.kind === "change");
+  const out: ChunkView[] = [];
+  for (let i = 0; i < changeSegs.length; i++) {
+    const s = changeSegs[i];
+    out.push({
+      index: i,
+      worktreeStart: s.workStart + 1,
+      worktreeLines: s.newLines.length,
+      headStart: s.headStart + 1,
+      headLines: s.headLines.length,
+      cl: owners[i],
+    });
+  }
+  return out;
+}
+
 /** Assignments that match neither a position anchor nor a unique signature. */
 export function unresolvedAssignments(
   headBytes: Buffer,

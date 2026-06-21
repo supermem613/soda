@@ -61,7 +61,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | `git diff --numstat` | `sd diff` (read `additions` / `deletions`) | ✅ Per-file added and deleted line counts are fields on each record. |
 | `git commit -m "…"` | `sd submit -d "…"` | ✅ Commits the opened changelist with a compare-and-swap HEAD advance. |
 | `git commit --amend` | `git commit --amend` | 🔁 raw git. |
-| `git add -p` (hunk staging) | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ Assign a file's changed lines (a chunk) to a changelist. A superset of git's single-index hunk staging: the same file's chunks can live in several pending CLs at once. Content-anchored, so ownership survives line shifts. |
+| `git add -p` (hunk staging) | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ Assign a file's changed lines (a chunk) to a changelist. A superset of git's single-index hunk staging: the same file's chunks can live in several pending CLs at once. Content-anchored, so ownership survives line shifts. Read current ownership with `sd chunks` (see [`DIFF.md`](./DIFF.md)). |
 
 ## Staging model: the index vs changelists ✨
 
@@ -75,6 +75,7 @@ on its own.
 | --- | --- |
 | Put this step's files in their own changelist | `sd reopen -c step-1 <f>` |
 | Split one file's changes across changelists | `sd chunk -c <cl> <file>:<a>-<b>` |
+| Read which chunk belongs to which changelist | `sd chunks [<file>]` |
 | List what is open, by changelist | `sd opened -a` (or `sd status`) |
 | Move files between changelists | `sd reopen -c <cl> <files…>` |
 | Drop just one changelist's edits | `sd revert -c <cl> -a` |

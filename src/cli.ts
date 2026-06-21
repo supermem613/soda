@@ -26,6 +26,7 @@ import { registerSync } from "./commands/sync.js";
 import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
 import { registerChunk } from "./commands/chunk.js";
+import { registerChunks } from "./commands/chunks.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
 import { registerPack } from "./commands/pack.js";
@@ -100,6 +101,10 @@ program
   .option("-c <cl>", "target changelist")
   .option("-d", "unassign the chunk(s) back to default")
   .action(registerChunk(globals));
+program
+  .command("chunks [file]")
+  .description("List the per-chunk ownership of opened text files")
+  .action(registerChunks(globals));
 program
   .command("diff [files...]")
   .description("Diff opened files against have-revision")

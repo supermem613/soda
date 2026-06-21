@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import {
   changeSegments,
   chunkSignature,
+  chunkViews,
   materializeWithOwnership,
   resolveRegions,
   staleAssignments,
@@ -101,5 +102,40 @@ describe("chunks/ownership stale detection", () => {
   it("does not flag an assignment that still matches", () => {
     const live: ChunkAssignment[] = [{ headStart: 1, headLines: 1, cl: "cl-a" }];
     assert.deepEqual(staleAssignments(HEAD, WORK, live), []);
+  });
+});
+
+describe("chunks/ownership chunkViews", () => {
+  it("reports both chunks with worktree ranges, HEAD anchors, and default owners", () => {
+    const views = chunkViews(HEAD, WORK, []);
+    assert.equal(views.length, 2);
+    assert.deepEqual(views[0], {
+      index: 0,
+      worktreeStart: 2,
+      worktreeLines: 1,
+      headStart: 2,
+      headLines: 1,
+      cl: "default",
+    });
+    assert.deepEqual(views[1], {
+      index: 1,
+      worktreeStart: 4,
+      worktreeLines: 1,
+      headStart: 4,
+      headLines: 1,
+      cl: "default",
+    });
+  });
+
+  it("tags only the assigned chunk with its owning CL", () => {
+    const assignFirst: ChunkAssignment[] = [{ headStart: 1, headLines: 1, cl: "cl-a" }];
+    const views = chunkViews(HEAD, WORK, assignFirst);
+    assert.equal(views[0].cl, "cl-a", "first chunk owned by cl-a");
+    assert.equal(views[1].cl, "default", "second chunk still default");
+  });
+
+  it("uses the given fallback CL for unassigned chunks", () => {
+    const views = chunkViews(HEAD, WORK, [], "side");
+    assert.ok(views.every((v) => v.cl === "side"), "fallback owns every unassigned chunk");
   });
 });

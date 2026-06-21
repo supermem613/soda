@@ -1,0 +1,232 @@
+# Diff and chunks: the visual diff (vdiff) blueprint
+
+This document is the contract and design blueprint for a **visual diff layer**
+(`vdiff`) built on top of `sd`. It specifies the two JSON reads the visualizer
+consumes (`sd diff`, `sd chunks`), the one write it issues (`sd chunk`), how to
+join them, and the invariants it may rely on. A visual layer should treat this
+file as its API spec: `sd` is the engine, the visualizer is a renderer plus a
+thin control surface over these commands.
+
+soda is **agent-first**: every command here is JSON by default. Pass `--text`
+for the human form. The visualizer never parses human text and never reads
+`pending.json` directly. Everything it needs is projected onto **worktree line
+numbers** by these commands, so the visualizer never reimplements soda's
+alignment engine.
+
+---
+
+## The model in one paragraph
+
+A file that differs from HEAD is **opened**. Its line-level changes are split
+into **chunks** (maximal runs of contiguous changed lines). Each chunk is owned
+by exactly one **changelist (CL)** — `default` unless explicitly assigned with
+`sd chunk`. One dirty file can therefore have chunks living in several CLs at
+once. `sd diff` renders the textual change; `sd chunks` reports the ownership;
+`sd chunk` moves a chunk between CLs. The visualizer renders diff + ownership
+together and lets the user reassign chunks.
+
+---
+
+## Read 1 — `sd diff` (the textual change)
+
+```bash
+sd diff            # all opened files, grouped by CL
+sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
+sd diff <file>...  # explicit files (ungrouped)
+```
+
+### Grouped record shape (default and `-c <pending-cl>`)
+
+`{ ok: true, command: "diff", data: DiffRecord[] }`, one record per file:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Repo-relative POSIX path. |
+| `action` | string | `edit` \| `add` \| `delete`. |
+| `cl` | string | Owning changelist. **Present only in grouped output.** |
+| `oldPath` | string | Pre-image path (same as `path` today; rename is delete+add). |
+| `newPath` | string | Post-image path. |
+| `format` | string | Always the literal `"unified"`. |
+| `additions` | number | Added line count (0 for binary / pure delete). |
+| `deletions` | number | Removed line count (0 for binary / pure add). |
+| `diff` | string | **Chunk-only** unified text: starts at the first `@@`. Empty or `Binary files ... differ` for binary. |
+
+The nine fields are **locked** by `test/e2e/scenarios/diff-contract.test.ts`
+across edit / add / delete / binary / multi-CL. They will not silently change
+shape. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
+fields are identical.
+
+### Notes per action
+
+- **edit** — `diff` is one or more `@@` chunks; `additions` and `deletions`
+  both ≥ 1.
+- **add** — `additions` ≥ 1, `deletions` = 0.
+- **delete** — `additions` = 0, `deletions` ≥ 1.
+- **binary** — `additions` = `deletions` = 0; `diff` announces a binary
+  difference and has no `@@` chunks. Render as an opaque "binary changed" tile.
+- **submitted CL** — `sd diff -c <commit-sha>` is a *different* shape: a single
+  record `{ cl, commit, diff }` carrying the whole `git show` patch. Use it for
+  history views, not for the live editing surface.
+
+### `diff` text and worktree lines
+
+The `diff` string is standard unified format. Each hunk header
+`@@ -<a>,<b> +<c>,<d> @@` gives the **worktree** line span on the `+` side
+(`<c>` start, `<d>` count). That `+` span is the same coordinate space
+`sd chunks` and `sd chunk` use, so the visualizer can line diff hunks up with
+chunk ownership by worktree line number.
+
+---
+
+## Read 2 — `sd chunks` (the ownership)
+
+```bash
+sd chunks          # every change chunk of every opened text file
+sd chunks <file>   # filter to one file
+```
+
+`{ ok: true, command: "chunks", data: ChunkView[] }`, one record per chunk:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Repo-relative POSIX path. |
+| `index` | number | 0-based chunk position within the file, in worktree order. |
+| `worktreeStart` | number | 1-based first worktree line of the chunk. |
+| `worktreeLines` | number | Worktree line count. **0 for a pure deletion.** |
+| `headStart` | number | 1-based first HEAD line the chunk replaces. |
+| `headLines` | number | HEAD line count replaced. 0 for a pure insertion. |
+| `cl` | string | Owning changelist (`default` when unassigned). |
+
+Only **edit-on-text** files appear. Adds, deletes, and binaries are whole-file
+and have no sub-file chunks — represent those at file granularity from `sd diff`
+/ `sd opened`.
+
+`worktreeStart .. worktreeStart + worktreeLines - 1` is exactly the range you
+pass back to `sd chunk` (see below). For a pure deletion (`worktreeLines = 0`),
+target the single line where the deletion sits: `worktreeStart-worktreeStart`.
+
+Ownership is **content-anchored**: a chunk keeps its CL even when edits
+elsewhere in the file shift its line numbers. `headStart`/`headLines` are the
+stable anchor; the engine rebinds by content signature when positions drift.
+`sd chunks` always reports the *current* worktree coordinates, so the
+visualizer never has to track this itself.
+
+---
+
+## Write — `sd chunk` (reassign a chunk)
+
+```bash
+sd chunk -c <cl> <file>:<a>-<b>   # assign the chunk(s) in worktree lines a..b to <cl>
+sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
+```
+
+- The range selects **whole chunks**: any change chunk whose worktree lines
+  intersect `a..b` is assigned in full. soda never splits a chunk, so a sloppy
+  range that grazes a chunk still moves the whole chunk.
+- Assigning to a named CL opens the file in that CL while leaving its other
+  chunks where they were. A file can be open in `default` and several named CLs
+  simultaneously.
+- `-d` returns the chunk to `default` and drops the file from any named CL that
+  loses its last chunk.
+
+There is intentionally **no glob form** of `sd chunk`: a line range is
+inherently per-file. The visualizer always issues one `sd chunk` per file.
+
+---
+
+## The visualizer loop
+
+```
+1. GET  sd diff   --json   → textual hunks per file (+ counts, action)
+   GET  sd chunks --json   → chunk ownership per file (worktree ranges + cl)
+2. JOIN by path; align each diff @@ hunk to the chunk covering its + span
+3. RENDER each chunk colored by its owning cl; show CL lanes
+4. User drags chunk (path, worktreeStart..end) onto a CL lane
+5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -d to unassign)
+6. Re-GET sd chunks (cheap) to repaint ownership; diff text is unchanged
+```
+
+Only step 5 mutates state, and it mutates only the sidecar (no git, no
+workspace bytes). Steps 1, 2, 6 are pure reads.
+
+### Joining diff to ownership
+
+Both reads are keyed by repo-relative `path` and both speak worktree line
+numbers. For a file:
+
+- Parse each `@@ -.. +c,d @@` from `diff` → a hunk at worktree lines `c .. c+d-1`.
+- For each `sd chunks` record on that file, its `worktreeStart .. +worktreeLines`
+  identifies the owning CL of those lines.
+
+Because soda emits the diff with zero context between adjacent edits, a diff
+hunk and a chunk line up one-to-one in the common case. When a hunk spans
+multiple chunks (different CLs), split the rendered hunk at chunk boundaries
+using the `sd chunks` ranges.
+
+---
+
+## Invariants the visualizer may rely on
+
+These hold by construction; build on them rather than re-deriving them.
+
+1. **Union equals the worktree.** The union of every CL's chunks for a file
+   reconstructs the working-tree bytes exactly. Nothing is dropped or
+   double-counted.
+2. **Each CL is a real git blob.** A CL's view of a file is a byte-exact blob
+   git can commit. `sd submit -c <cl>` and `sd pack <cl>` both materialize that
+   blob. What the visualizer shows for a CL is what will be committed.
+3. **Chunk-only diff text.** `diff` starts at the first `@@`; no file headers to
+   strip. Binary yields a non-`@@` body.
+4. **Worktree coordinates everywhere.** `sd diff` (+ side), `sd chunks`, and
+   `sd chunk` all use 1-based worktree line numbers. One coordinate space.
+5. **Content-anchored ownership.** A chunk keeps its CL across unrelated edits
+   that shift its position. If the user edits the chunk's own content so it no
+   longer matches, that assignment falls back to `default`; `sd opened` surfaces
+   a one-line warning. `sd chunks` will simply report the chunk as `default`.
+6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
+   free. Only `sd chunk` / `sd reopen` / `sd revert` / `sd submit` change state.
+
+---
+
+## Edge cases
+
+| Case | What the reads report | Render guidance |
+| --- | --- | --- |
+| Pure insertion | chunk `headLines = 0`, `worktreeLines ≥ 1` | added lines, no HEAD side |
+| Pure deletion | chunk `worktreeLines = 0` at `worktreeStart` | a deletion marker between lines; target `worktreeStart-worktreeStart` to reassign |
+| Adjacent edits | soda splits them into separate chunks (no context) | independently reassignable |
+| Truly contiguous changed lines | one chunk (cannot be split) | one reassignable unit; this is a design floor |
+| add / delete / binary file | no `sd chunks` records | whole-file tile from `sd diff` |
+| Stale assignment | chunk shows `cl = default`; `sd opened` warns | repaint as default; surface the warning |
+
+---
+
+## Parallel development note
+
+The visualizer is built in its own git worktree on its own branch. soda's
+sidecar is keyed by `sha1(realpath)` of the working directory, so a worktree at
+a different path gets an isolated set of pending changelists — the two checkouts
+cannot stomp each other's CLs. They share only the git object store and the
+branch ref; concurrent `sd submit` is handled by soda's compare-and-swap HEAD
+advance.
+
+The only shared source files a new `vdiff` command touches are `src/cli.ts` and
+`src/registry.ts` (one line each to register the command). Keep the renderer in
+a new command file (e.g. `src/commands/vdiff.ts`) plus its own module dir so the
+two worktrees never edit the same region.
+
+---
+
+## Command reference
+
+| Command | Role | Output |
+| --- | --- | --- |
+| `sd diff [-c <cl>] [<file>...]` | textual change | `DiffRecord[]` (9 fields; 8 for explicit files) |
+| `sd chunks [<file>]` | chunk ownership | `ChunkView[]` (7 fields) |
+| `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
+| `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
+| `sd opened [-a] [-c <cl>] [-p]` | files by CL (+ chunk label, stale warnings) | `OpenedFile[]` |
+| `sd submit -c <cl> -d <msg>` | commit one CL's blobs | submit result |
+
+Run `sd schema --json` for the authoritative machine-readable catalog of every
+command, flag, and output schema name.

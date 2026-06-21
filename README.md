@@ -110,6 +110,7 @@ files normally and the change auto-tracks into the `default` changelist.
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). Absorbs the old `sd pending`. |
 | `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
+| `sd chunks [<file>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD). |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
@@ -154,6 +155,9 @@ clean-room spec.
 
 Run `sd schema` for a machine-readable catalog of every command, flag, and
 output shape.
+
+The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — the
+blueprint for a visual diff layer — are documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
 Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few
