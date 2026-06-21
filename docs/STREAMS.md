@@ -124,29 +124,28 @@ common "branch off my current work" case, and it stays frictionless.
 
 ---
 
-## Where `sd log` (the smartlog) fits 🎯
+## Where `sd log` (the smartlog) fits ✅
 
-Today `sd log` is just an **alias for `sd changes`** — a flat list of submitted
-changelists from `git log`. The plan is to **repurpose `sd log` into a smartlog**
-(the Sapling model) while keeping `sd changes` as the linear list.
+`sd log` is no longer an alias for `sd changes`. It is now the **smartlog** (the
+Sapling model): the lens onto your streams. `sd changes` keeps the linear list
+of submitted changelists.
 
 The **smartlog is the lens onto streams.** Where `sd stream` lists names, the
 smartlog shows the *shape* of your work:
 
 - every **stream** and which one is **current** (`@`),
 - each stream's **unpushed stack** — the commits it has ahead of its base
-  (the base branch for `default`; the fork point for a named stream),
-- the base branch collapsed to a single line (the thousands of upstream commits
-  elided),
-- planned: PR status per stream once Scenario 4 (stream → PR) lands.
+  (the upstream for `default`; the fork point / merge-base for a named stream),
+- planned: the base branch collapsed to a single line, and PR status per stream
+  once Scenario 4 (stream → PR) lands.
 
 In short: **`sd stream` answers "what lines of work exist?"; `sd log` (smartlog)
 answers "what does my work look like right now?"** — without you ever building a
 mental model from `git log` + `git branch`. `sd changes` remains for the plain
 linear history.
 
-This repurposing is **planned, not yet built.** Until it ships, `sd log` ==
-`sd changes`.
+The first slice (streams + their ahead-of-base commit counts, JSON-first) is
+shipped; richer graph rendering and PR status are planned.
 
 ---
 
@@ -176,7 +175,7 @@ change **where submitted commits go** and **how you move between lines of work.*
 | `default` stream = the real git branch; switch re-attaches | ✅ |
 | `sd submit` advances the stream ref (base branch untouched) | ✅ |
 | Opened-files guard on worktree-moving switches | ✅ |
-| `sd log` smartlog (repurpose from the `changes` alias) | 🎯 |
+| `sd log` smartlog (repurpose from the `changes` alias) | ✅ (first slice: streams + ahead-of-base stacks) |
 | `sd status` shows the current stream instead of raw detached HEAD | 🎯 |
 | `sd stream -d <name>` (delete a stream) | 🎯 |
 | Reconcile-as-rebase under a stream, first-class conflicts (Scenario 2 / Phase B) | 🎯 |

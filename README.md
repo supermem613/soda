@@ -140,7 +140,8 @@ Changelist / workspace surface:
 | `sd files <pattern>[@<rev>]` | Lists tracked files matching a glob (`...`, `*`, `?`). `@<rev>` lists the tree at any revision instead of HEAD. |
 | `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha. Aliased as `sd log`. Pending CLs are shown by `sd opened`. |
+| `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha (linear history). Pending CLs are shown by `sd opened`. |
+| `sd log` | Smartlog: your streams and their unpushed stacks (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd shelve [-c <cl>] [-d]` | Backs a pending CL up to a sidecar DPK archive under `~/.sd/` (non-destructive; never touches git stash). `-d` deletes the shelf. |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |

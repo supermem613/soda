@@ -19,6 +19,7 @@ import { registerFiles } from "./commands/files.js";
 import { registerPrint } from "./commands/print.js";
 import { registerDescribe } from "./commands/describe.js";
 import { registerChanges } from "./commands/changes.js";
+import { registerLog } from "./commands/log.js";
 import { registerFilelog } from "./commands/filelog.js";
 import { registerShelve } from "./commands/shelve.js";
 import { registerUnshelve } from "./commands/unshelve.js";
@@ -182,11 +183,14 @@ program
   .action(registerDescribe(globals));
 program
   .command("changes [pattern...]")
-  .alias("log")
   .description("List submitted changelists matching pattern(s)")
   .option("-m <count>", "max number of changes to list")
   .option("-u <user>", "filter by author (substring match against name or email)")
   .action(registerChanges(globals));
+program
+  .command("log")
+  .description("Smartlog: your streams and their unpushed stacks")
+  .action(registerLog(globals));
 program
   .command("filelog <files...>")
   .description("Show revision history for file(s)")
