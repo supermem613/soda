@@ -126,10 +126,11 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   CL that holds a carried conflict, so raw `<<<<<<<` marker text can never enter git
   history. `sd pack` and `sd shelve` refuse the same case, since serializing only the
   worktree bytes would ship a degraded marker-only artifact and drop the structured
-  sides. Both gates key on the conflict record, not a text scan, and clear with
-  `sd resolve`. Lossless conflict-carrying pack (ship the `conflicts.json` sidecar so
-  a conflicted CL travels structurally) is a tracked follow-up that will lift the pack
-  gate.
+  sides. Both gates key on the conflict record, not a text scan, name the conflicted
+  files and the exact resolve-then-retry steps, and clear with `sd resolve`. This is by
+  design: a conflict is resolved where it arose, never packed or shipped. soda does not
+  carry an unresolved conflict across a pack because a carried conflict is a per-machine
+  rebase against that machine's remote and is not meaningful to a receiver.
 - **The gate is concurrency-safe**: `sd pull` writes the worktree markers and the
   `conflicts.json` record as one atomic step under the per-repo SIDECAR lock, and the
   submit/pack/shelve gate readers take that same lock across their record read and

@@ -44,6 +44,7 @@ export async function buildPendingArchive(
   wtName: string,
   repoRoot: string,
   cl: string,
+  opLabel = "pack",
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
@@ -59,8 +60,9 @@ export async function buildPendingArchive(
   // conflicts.json, not the worktree. Serializing the worktree bytes alone would
   // ship a degraded marker-only artifact and silently drop the structured
   // base/ours/theirs sides, so the receiver could never reconstruct the conflict.
-  // Refuse until `sd resolve` clears it. This is the single chokepoint both
-  // `sd pack` (pending branch) and `sd shelve` funnel through.
+  // Refuse until the conflict is resolved. By design soda never packs or shelves
+  // an unresolved conflict; resolve it where it arose. This is the single
+  // chokepoint both `sd pack` (pending branch) and `sd shelve` funnel through.
   const carried = readConflicts(sidecarDir, wtName).conflicts;
   if (carried.length > 0) {
     const conflictedPaths = new Set(carried.map((c) => c.path));
@@ -69,9 +71,13 @@ export async function buildPendingArchive(
       .map((f) => depotToRepoRel(f.depotPath))
       .filter((rel) => conflictedPaths.has(rel));
     if (blocked.length > 0) {
+      const many = blocked.length > 1;
       throw new SodaError({
-        sdMessage: `soda: cannot pack change ${cl}; unresolved carried conflict in ${blocked.join(", ")}.`,
-        hint: "Reconcile the file, then run 'sd resolve <path>' to clear the conflict before packing.",
+        sdMessage: `soda: cannot ${opLabel} change ${cl}; unresolved carried conflict in ${blocked.join(", ")}.`,
+        hint:
+          `Edit ${many ? "each file" : "the file"} to remove the <<<<<<< / ======= / >>>>>>> markers, ` +
+          `then run 'sd resolve ${blocked[0]}'${many ? " for each path" : ""} to clear it, then re-run ${opLabel}. ` +
+          `'sd conflicts' lists every carried conflict.`,
       });
     }
   }

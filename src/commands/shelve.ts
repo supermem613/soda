@@ -32,7 +32,7 @@ export function registerShelve(globals: SdGlobalOpts) {
       // writeShelfArchive locks the shelves dir (a different target), so this does
       // not re-enter the SIDECAR lock.
       const built = await withLock(ctx.sidecarDir, async () => {
-        const b = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
+        const b = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl, "shelve");
         if (b.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: no opened files in change ${cl}.` });
         }

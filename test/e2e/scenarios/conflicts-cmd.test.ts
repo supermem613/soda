@@ -270,7 +270,10 @@ describe("sd pack / sd shelve refuse carried conflicts", () => {
       makeConflict(r);
       const res = r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
       assert.notEqual(res.status, 0, "pack must refuse while a carried conflict is unresolved");
-      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
+      assert.match(env.error, /cannot pack/i, "error names the pack operation the user ran");
+      assert.match(env.error, /conf\.txt/, "error names the conflicted file");
+      assert.match(`${env.error} ${env.hint ?? ""}`, /sd resolve/, "next step points at sd resolve");
       assert.equal(fs.existsSync(path.join(r.cwd, "out.dpk")), false, "no artifact was written");
     } finally {
       r.destroy();
@@ -283,7 +286,10 @@ describe("sd pack / sd shelve refuse carried conflicts", () => {
       makeConflict(r);
       const res = r.runSdRaw(["shelve"]);
       assert.notEqual(res.status, 0, "shelve must refuse while a carried conflict is unresolved");
-      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
+      assert.match(env.error, /cannot shelve/i, "error names the shelve operation the user ran, not pack");
+      assert.doesNotMatch(env.error, /cannot pack/i, "shelve error must not say pack");
+      assert.match(`${env.error} ${env.hint ?? ""}`, /sd resolve/, "next step points at sd resolve");
     } finally {
       r.destroy();
     }

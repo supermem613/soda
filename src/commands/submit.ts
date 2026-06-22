@@ -93,9 +93,13 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
         .map((f) => depotToRepoRel(f.depotPath))
         .filter((rel) => conflictedPaths.has(rel));
       if (blocked.length > 0) {
+        const many = blocked.length > 1;
         throw new SodaError({
           sdMessage: `soda: cannot submit; unresolved carried conflict in ${blocked.join(", ")}.`,
-          hint: "Reconcile the file, then run 'sd resolve <path>' to clear the conflict before submitting.",
+          hint:
+            `Edit ${many ? "each file" : "the file"} to remove the <<<<<<< / ======= / >>>>>>> markers, ` +
+            `then run 'sd resolve ${blocked[0]}'${many ? " for each path" : ""} to clear it, then re-run submit. ` +
+            `'sd conflicts' lists every carried conflict.`,
         });
       }
     }
