@@ -4,6 +4,7 @@ import { resolveFileArg, repoRelative, runCommand, depotToRepoRel } from "../run
 import { findOpenedFile, normalizePath, readPending } from "../sidecar/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
+import { hashObjectNoWrite } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { SodaError } from "../errors.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
@@ -12,7 +13,7 @@ import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js"
  * The on-wire schema version of a materialize record. A client gates support by
  * checking this; bump it when the record shape changes incompatibly.
  */
-const MATERIALIZE_SCHEMA_VERSION = 1 as const;
+const MATERIALIZE_SCHEMA_VERSION = 2 as const;
 
 /**
  * sd materialize <path> -c <cl> — return the two documents a native diff editor
@@ -24,11 +25,13 @@ const MATERIALIZE_SCHEMA_VERSION = 1 as const;
  * chunks are split across changelists, `post` is HEAD plus ONLY this CL's
  * chunks, so the diff shows that changelist's contribution and not a sibling's.
  *
- * Binary files carry no text content (`base`/`post` are null) and set
- * `binary: true` so the client gates instead of rendering a text diff. `binary`
- * is also set for a soda-text file whose bytes are not valid UTF-8, since
- * returning corrupted text to a diff editor is worse than gating. An add has a
- * null `base`; a delete has a null `post`.
+ * `binary` is the renderability gate: it is true for a binary-typed file OR for
+ * a file soda calls text whose bytes are not valid UTF-8. In both cases `base`
+ * and `post` are null so the client gates instead of rendering corrupted text.
+ * For those gated files the record still carries `baseSize`/`postSize` (byte
+ * counts) and `baseSha`/`postSha` (git blob ids, so equal shas mean identical
+ * bytes), which a client uses to render a native binary delta without the
+ * content. An add has a null `base`; a delete has a null `post`.
  */
 export function registerMaterialize(globals: SdGlobalOpts) {
   return async (file: string, cmdOpts: { c?: string }) => {
@@ -83,6 +86,10 @@ export function registerMaterialize(globals: SdGlobalOpts) {
           { tag: "schemaVersion", value: MATERIALIZE_SCHEMA_VERSION },
           { tag: "base", value: binary ? null : baseStr },
           { tag: "post", value: binary ? null : postStr },
+          { tag: "baseSize", value: headBytes !== null ? headBytes.length : null },
+          { tag: "postSize", value: postBytes !== null ? postBytes.length : null },
+          { tag: "baseSha", value: headBytes !== null ? hashObjectNoWrite(headBytes, ctx.repoRoot) : null },
+          { tag: "postSha", value: postBytes !== null ? hashObjectNoWrite(postBytes, ctx.repoRoot) : null },
         ],
         `${depotToRepoRel(depot)} @ ${cl} (${opened.action})`,
       );

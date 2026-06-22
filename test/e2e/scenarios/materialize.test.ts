@@ -23,6 +23,10 @@ interface MaterializeRecord {
   schemaVersion?: number;
   base?: string | null;
   post?: string | null;
+  baseSize?: number | null;
+  postSize?: number | null;
+  baseSha?: string | null;
+  postSha?: string | null;
 }
 
 function materialize(r: TestRepo, args: string[]): { status: number; rec?: MaterializeRecord; stdout: string; stderr: string } {
@@ -117,6 +121,65 @@ describe("sd materialize", () => {
       assert.equal(rec!.type, "binary");
       assert.equal(rec!.base, null, "no text content for a binary file");
       assert.equal(rec!.post, null, "no text content for a binary file");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("returns byte sizes and git blob shas for a binary file so the client can render a native delta", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["data.bin", "seed\n", "c1"]] });
+    try {
+      const postBytes = Buffer.from([0x00, 0x01, 0x02, 0x00, 0xff, 0x00, 0x09]);
+      r.writeBytes("data.bin", postBytes);
+      assert.equal(r.runSd(["opened"]).status, 0);
+      const { status, rec, stderr } = materialize(r, ["data.bin", "-c", "default"]);
+      assert.equal(status, 0, stderr);
+      assert.equal(rec!.binary, true);
+      assert.equal(rec!.schemaVersion, 2, "schema version signals binary metadata support");
+
+      assert.equal(rec!.baseSize, 5, "base is the 5-byte HEAD content 'seed\\n'");
+      assert.equal(rec!.postSize, postBytes.length, "post size is the worktree byte count");
+
+      // The shas MUST equal git's own blob ids so equal shas mean identical bytes.
+      const expectedBaseSha = r.runGit(["rev-parse", "HEAD:data.bin"]).stdout.trim();
+      const expectedPostSha = r.runGit(["hash-object", "data.bin"]).stdout.trim();
+      assert.equal(rec!.baseSha, expectedBaseSha, "baseSha is git's HEAD blob id");
+      assert.equal(rec!.postSha, expectedPostSha, "postSha is git's worktree blob id");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reports null base metadata for a binary add and null post metadata for a binary delete", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["keep.txt", "x\n", "c1"]] });
+    try {
+      r.writeBytes("new.bin", Buffer.from([0x00, 0x01, 0x00]));
+      assert.equal(r.runSd(["reopen", "-c", "default", "new.bin"]).status, 0);
+      const add = materialize(r, ["new.bin", "-c", "default"]);
+      assert.equal(add.status, 0, add.stderr);
+      assert.equal(add.rec!.action, "add");
+      assert.equal(add.rec!.binary, true);
+      assert.equal(add.rec!.baseSize, null, "an add has no base size");
+      assert.equal(add.rec!.baseSha, null, "an add has no base sha");
+      assert.equal(add.rec!.postSize, 3, "post size is the added binary byte count");
+      assert.ok(add.rec!.postSha, "post sha is present for an add");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("emits SHA-256 git blob ids in a SHA-256 repo, not SHA-1", { skip: skipAll }, () => {
+    const r = new TestRepo({ objectFormat: "sha256", seed: [["data.bin", "seed\n", "c1"]] });
+    try {
+      r.writeBytes("data.bin", Buffer.from([0x00, 0x01, 0x02, 0x00, 0xff, 0x00]));
+      assert.equal(r.runSd(["opened"]).status, 0);
+      const { status, rec, stderr } = materialize(r, ["data.bin", "-c", "default"]);
+      assert.equal(status, 0, stderr);
+      // SHA-256 blob ids are 64 hex chars; a hardcoded SHA-1 would be 40.
+      assert.equal(rec!.baseSha!.length, 64, "baseSha is a 64-hex SHA-256 id");
+      assert.equal(rec!.postSha!.length, 64, "postSha is a 64-hex SHA-256 id");
+      assert.equal(rec!.baseSha, r.runGit(["rev-parse", "HEAD:data.bin"]).stdout.trim(), "matches git's SHA-256 blob id");
+      assert.equal(rec!.postSha, r.runGit(["hash-object", "data.bin"]).stdout.trim(), "matches git's SHA-256 blob id");
     } finally {
       r.destroy();
     }

@@ -188,7 +188,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd files <pattern>[@<rev>]` | Lists tracked files matching a glob (`...`, `*`, `?`). `@<rev>` lists the tree at any revision instead of HEAD. |
 | `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
-| `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. |
+| `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha (linear history). |
 | `sd filelog <path>` | Per-file revision history. |

@@ -38,6 +38,8 @@ export interface TestRepoOptions {
   branch?: string;
   /** Optional initial files to commit. Each entry is [relpath, content, msg]. */
   seed?: Array<[string, string, string]>;
+  /** Git object format for the repo. Defaults to sha1; pass "sha256" for SHA-256 repos. */
+  objectFormat?: "sha1" | "sha256";
 }
 
 /**
@@ -51,7 +53,7 @@ export class TestRepo {
 
   constructor(opts: TestRepoOptions = {}) {
     const branch = opts.branch ?? "main";
-    const template = ensureTemplate(branch);
+    const template = ensureTemplate(branch, opts.objectFormat ?? "sha1");
     this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-home-")));
     // Copy the pre-initialized template git dir rather than re-running
@@ -330,18 +332,19 @@ function spawnToResult(
 const templateCache = new Map<string, string>();
 let templateCleanupRegistered = false;
 
-function ensureTemplate(branch: string): string {
-  const cached = templateCache.get(branch);
+function ensureTemplate(branch: string, objectFormat: "sha1" | "sha256" = "sha1"): string {
+  const key = `${branch}:${objectFormat}`;
+  const cached = templateCache.get(key);
   if (cached) {
     return cached;
   }
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `soda-tpl-${branch}-`)));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `soda-tpl-${branch}-${objectFormat}-`)));
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_CONFIG_GLOBAL: path.join(dir, ".gitconfig-empty"),
     GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
   };
-  const init = spawnSync("git", ["init", "-q", "-b", branch], { cwd: dir, env });
+  const init = spawnSync("git", ["init", "-q", "-b", branch, `--object-format=${objectFormat}`], { cwd: dir, env });
   if (init.status !== 0) {
     throw new Error(`template git init failed: ${init.stderr?.toString()}`);
   }
@@ -352,7 +355,7 @@ function ensureTemplate(branch: string): string {
     cfgPath,
     "[user]\n\temail = t@t\n\tname = tester\n[commit]\n\tgpgsign = false\n",
   );
-  templateCache.set(branch, dir);
+  templateCache.set(key, dir);
   if (!templateCleanupRegistered) {
     templateCleanupRegistered = true;
     process.once("exit", () => {

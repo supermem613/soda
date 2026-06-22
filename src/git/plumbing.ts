@@ -78,6 +78,20 @@ export function hashObjectStdin(content: Buffer, cwd: string): string {
 }
 
 /**
+ * git hash-object --stdin → blob sha WITHOUT writing the object. Uses the
+ * repo's configured object format (sha1 or sha256), so the result is byte
+ * identical to `git hash-object` and to blob ids git reports. Pure compute:
+ * safe for read-only commands that must not mutate the object store.
+ */
+export function hashObjectNoWrite(content: Buffer, cwd: string): string {
+  const r = gitBuf(["hash-object", "--stdin"], { cwd, stdin: content });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object failed: ${r.stderr}`);
+  }
+  return r.stdout.toString("utf8").trim();
+}
+
+/**
  * Read blob content by sha from the user's git store.
  */
 export function catBlob(sha: string, cwd: string): Buffer {
