@@ -145,7 +145,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-35 commands. Grouped by the primitive they serve. `sd schema` is the
+37 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -176,7 +176,9 @@ change auto-tracks into the `default` changelist.
 | `sd conflicts` | List carried conflicts a stream pull recorded (path, owning CL, which sides exist). |
 | `sd resolve <file>` | Clear a carried conflict once you've reconciled the file (refuses while markers remain). |
 | `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
-| `sd sync [<rev>]` | Reconcile inbound and publish (pull + push) in one step on the default branch. Also supports `@<cl>`, `@<date>`, `<path>@<cl>` revspec checkouts. |
+| `sd sync` | Reconcile inbound and publish the current branch (pull + push) in one step. Takes no path/rev args. |
+| `sd goto <rev>` | Move the whole workspace to a revision, detaching HEAD (history navigation; pairs with `sd log`). |
+| `sd restore <path>@<rev>` | Rewind a single file to a past revision in the worktree; HEAD is not moved. |
 | `sd branch [<name>] [-d <name>]` | List, create, or delete git branches (interop layer beneath streams). |
 | `sd switch <name> [-c]` | Switch branches (`-c` creates the branch first). |
 

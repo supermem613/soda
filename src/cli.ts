@@ -24,6 +24,8 @@ import { registerFilelog } from "./commands/filelog.js";
 import { registerShelve } from "./commands/shelve.js";
 import { registerUnshelve } from "./commands/unshelve.js";
 import { registerSync } from "./commands/sync.js";
+import { registerGoto } from "./commands/goto.js";
+import { registerRestore } from "./commands/restore.js";
 import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
 import { registerChunk } from "./commands/chunk.js";
@@ -173,12 +175,25 @@ program
 
 // Workspace / metadata surface.
 program
-  .command("sync [files...]")
-  .description("Reconcile inbound and publish (pull + push), or sync the workspace to a revision")
+  .command("sync")
+  .description("Reconcile inbound and publish the current branch (pull + push)")
   .option("-r <remote>", "remote to reconcile against (default: 'origin')")
   .option("-f", "force overwrite of local changes")
   .option("-n", "preview without applying")
-  .action(registerSync(globals));
+  .allowExcessArguments(true)
+  .action((cmdOpts, command) => registerSync(globals)(command.args, cmdOpts));
+program
+  .command("goto <rev>")
+  .description("Move the whole workspace to a revision (detaches HEAD)")
+  .option("-n", "preview without moving")
+  .option("-f", "move even with opened files")
+  .action(registerGoto(globals));
+program
+  .command("restore <path@rev>")
+  .description("Rewind a single file to a past revision (HEAD unmoved)")
+  .option("-n", "preview without restoring")
+  .option("-f", "restore even when the file is opened")
+  .action(registerRestore(globals));
 program
   .command("change [cl]")
   .description("Create or delete a named pending changelist")

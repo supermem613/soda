@@ -40,8 +40,12 @@ Commands:
   branch [options] [name]         List, create, or delete branches
   switch [options] <name>         Switch to another branch (use -c to create it
                                   first)
-  sync [options] [files...]       Reconcile inbound and publish (pull + push),
-                                  or sync the workspace to a revision
+  sync [options]                  Reconcile inbound and publish the current
+                                  branch (pull + push)
+  goto [options] <rev>            Move the whole workspace to a revision
+                                  (detaches HEAD)
+  restore [options] <path@rev>    Rewind a single file to a past revision (HEAD
+                                  unmoved)
   change [options] [cl]           Create or delete a named pending changelist
   files <pattern...>              List files in the depot matching pattern(s)
   print [options] <files...>      Print contents of file(s) at a given revision

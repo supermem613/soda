@@ -67,103 +67,50 @@ function openedFiles(res: SdResult): OpenedFile[] {
   return j.data.filter(isOpenedFile);
 }
 
-describe("sync / @cl", () => {
-  it("syncs workspace to a submitted change by commit sha", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
-    try {
-      // Build two commits via sd submit; the first holds the target content.
-      r.open("edit", ["a.txt"], { content: "target\n" });
-      const sub1 = r.runSd(["submit", "-d", "target"]);
-      assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = submittedChange(sub1);
-
-      r.open("edit", ["a.txt"], { content: "tip\n" });
-      const sub2 = r.runSd(["submit", "-d", "tip"]);
-      assert.equal(sub2.status, 0, sub2.stderr);
-
-      // Workspace is now at the tip. Sync back to cl1 (which holds target).
-      const out = r.runSd(["sync", `@${cl1}`]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.readFile("a.txt"), "target\n", "sync to CL must produce target content");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("syncs a single path by path@cl form (no HEAD movement)", { skip: skipAll }, () => {
+describe("sync / no longer does revision time-travel", () => {
+  it("rejects a bare @rev arg and points at sd goto", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       r.open("edit", ["a.txt"], { content: "target\n" });
-      const sub1 = r.runSd(["submit", "-d", "target"]);
-      assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = submittedChange(sub1);
-
-      r.open("edit", ["a.txt"], { content: "tip\n" });
-      r.runSd(["submit", "-d", "tip"]);
-
-      // Per-path sync rewinds a.txt without moving HEAD.
-      const out = r.runSd(["sync", `a.txt@${cl1}`]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.readFile("a.txt"), "target\n");
-      // HEAD still points at the tip commit (not detached).
-      const branchRef = r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
-      assert.notEqual(branchRef, "", "HEAD should still be on a branch after per-path sync");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("refuses to sync @rev when opened files exist (without -f)", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
-    try {
-      r.open("edit", ["a.txt"], { content: "target\n" });
-      const sub1 = r.runSd(["submit", "-d", "target"]);
-      assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = submittedChange(sub1);
-
-      r.open("edit", ["a.txt"]);
-      const out = r.runSd(["sync", `@${cl1}`]);
-      assert.notEqual(out.status, 0, "sync with opened files must refuse without -f");
-      assert.match(parseError(out).error, /opened|revert|-f/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("previews @rev with opened files without changing HEAD or workspace files", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
-    try {
-      r.open("edit", ["a.txt"], { content: "target\n" });
-      const sub1 = r.runSd(["submit", "-d", "target"]);
-      assert.equal(sub1.status, 0, sub1.stderr);
-      const cl1 = submittedChange(sub1);
-
+      const cl1 = submittedChange(r.runSd(["submit", "-d", "target"]));
       r.open("edit", ["a.txt"], { content: "tip\n" });
       assert.equal(r.runSd(["submit", "-d", "tip"]).status, 0);
-      const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      r.open("edit", ["a.txt"], { content: "pending edit\n" });
-      const out = r.runSd(["sync", "-n", `@${cl1}`]);
-
-      assert.equal(out.status, 0, out.stderr);
-      const preview = parseSd(out);
-      assert.equal(preview.ok, true, out.stdout);
-      assert.ok(preview.data.some((x) => x.preview === `@${cl1}`),
-        `preview missing @rev checkout target: ${out.stdout}`);
-      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "preview must not move HEAD");
-      assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
-      assert.ok(openedFiles(r.runSd(["opened"])).some((f) => f.path === "a.txt"), "preview must leave opened file tracking intact");
+      const out = r.runSd(["sync", `@${cl1}`]);
+      assert.match(parseError(out).error, /goto/i);
     } finally {
       r.destroy();
     }
   });
 
-  it("errors clearly on unresolvable @rev", { skip: skipAll }, () => {
+  it("rejects a <path>@rev arg and points at sd restore", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      const out = r.runSd(["sync", "@nope.99"]);
-      assert.notEqual(out.status, 0);
-      assert.match(parseError(out).error, /resolve|@nope|unknown|invalid/i);
+      r.open("edit", ["a.txt"], { content: "target\n" });
+      const cl1 = submittedChange(r.runSd(["submit", "-d", "target"]));
+      const out = r.runSd(["sync", `a.txt@${cl1}`]);
+      assert.match(parseError(out).error, /restore/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("rejects a bare path arg (sync takes no file arguments)", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
+    try {
+      const out = r.runSd(["sync", "a.txt"]);
+      assert.match(parseError(out).error, /goto|restore|no .*argument|takes no/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("help for sync no longer advertises a positional file/rev argument", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
+    try {
+      const out = r.runSd(["help", "sync"]);
+      assert.equal(out.status, 0, out.stderr);
+      assert.doesNotMatch(out.stdout, /\[files\.\.\.\]|<rev>|\[<rev>\]/, "sync help must not show a positional arg");
     } finally {
       r.destroy();
     }

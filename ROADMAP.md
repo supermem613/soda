@@ -133,7 +133,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| `sd sync` verb overload | ❌ | Bare `sd sync` should mean reconcile+publish only (one JSON shape). The `@<rev>` / `<path>@<rev>` time-travel forms re-home onto stream / `sd log` navigation rather than overloading `sync`. Folded into Phase A thinking. |
+| `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The `@<rev>` workspace navigation re-homed onto **`sd goto <rev>`** and the `<path>@<rev>` file restore onto **`sd restore <path>@<rev>`**. |
 | Streaming pack writer (50MB+) | ❌ | The one open pillar-4 item; in-memory buffering today. Matters once an agent packs a CL larger than comfortable memory. |
 
 ---
@@ -178,7 +178,9 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | --- | --- | --- |
 | `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). |
 | `sd push [-r <remote>] [-n]` | ✅ | Fast-forward publish; fails loudly when upstream advanced. (Phase C turns this into stream→PR.) |
-| `sd sync [-r <remote>] [-f] [-n] [<rev>]` | ✅ | Bare form = pull + push with CAS. Carries `@<rev>` time-travel forms today (to be re-homed; see smaller items). See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
+| `sd sync [-r <remote>] [-f] [-n]` | ✅ | Pull + push with CAS. Reconcile-and-publish only; takes no path/rev args. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
+| `sd goto <rev> [-n] [-f]` | ✅ | Move the whole workspace to a revision, detaching HEAD. History navigation (pairs with `sd log`). |
+| `sd restore <path>@<rev> [-n] [-f]` | ✅ | Rewind a single file to a past revision; HEAD unmoved. |
 
 ### Pillar 4 — DPK packs
 

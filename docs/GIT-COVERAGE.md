@@ -120,13 +120,14 @@ survives, and abort loudly and change nothing on a true same-path conflict.
 ## Move the workspace to a past revision
 
 git lets you check out a commit (detaching HEAD) or one path at an older
-revision. `sd` carries these forms on `sd sync` as a `@<rev>` revspec suffix.
+revision. `sd goto <rev>` moves the whole workspace; `sd restore <path>@<rev>`
+rewinds a single file. Both accept any git rev and the `YYYY/MM/DD` date form.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git checkout <rev>` (detached) | `sd sync @<rev>` | ✅ Checks out the commit, detaching HEAD. `<rev>` is any sha, short sha, branch, tag, or `HEAD~N`. |
-| `git checkout <rev> -- <path>` | `sd sync <path>@<rev>` | ✅ Restores a single path at `<rev>`; HEAD is not moved. |
-| Time-based checkout | `sd sync @<YYYY/MM/DD>` | ✅ Checks out the commit at or before that date on the current branch. |
+| `git checkout <rev>` (detached) | `sd goto <rev>` | ✅ Moves the whole workspace to the commit, detaching HEAD. `<rev>` is any sha, short sha, branch, tag, or `HEAD~N`. |
+| `git checkout <rev> -- <path>` | `sd restore <path>@<rev>` | ✅ Restores a single path at `<rev>`; HEAD is not moved. |
+| Time-based checkout | `sd goto @<YYYY/MM/DD>` | ✅ Moves to the commit at or before that date on the current branch. |
 | `git switch <branch>` (reattach) | `sd switch <branch>` | ✅ |
 
 See the design note at the end of this file: these revspec forms work today, but
@@ -207,35 +208,21 @@ inspection tool, it stays in git. Everything in the daily author loop is `sd`.
 
 ---
 
-## Design note: the `sd sync` revspec fate
+## Design note: `sd sync` is reconcile-only
 
-`sd sync` now means two unrelated things:
+`sd sync` used to mean two unrelated things — reconcile-and-publish, and
+"move the workspace to a revision" (`sd sync @<rev>`, `sd sync <path>@<rev>`).
+That overload is gone. Each verb now means exactly one thing:
 
-1. **Reconcile and publish** (bare `sd sync`) — a network, mutating, daily-loop
-   operation.
-2. **Move the workspace to a revision** (`sd sync @<rev>`, `sd sync <path>@<rev>`,
-   `sd sync @<date>`) — a local time-travel operation that detaches HEAD or
-   rewinds one file.
+- **`sd sync`** — reconcile inbound and publish the current branch (pull + push).
+  It takes no path or revision arguments; passing one errors and points at the
+  verb below.
+- **`sd goto <rev>`** — move the whole workspace to a revision, detaching HEAD.
+  The history-navigation verb that pairs with the `sd log` smartlog.
+- **`sd restore <path>@<rev>`** — rewind a single file to a past revision in the
+  worktree; HEAD is not moved.
 
-These share a verb only for historical reasons. For a git user the overload is
-surprising: `sd sync @2025/01/01` reads like "sync as of a date" but actually
-detaches HEAD onto an old commit. The reconcile and the time-travel forms have
-nothing in common operationally.
+Both `goto` and `restore` accept any git rev (sha, short sha, branch, tag,
+`HEAD~N`) and the `YYYY/MM/DD` date form, and support `-n` (preview) and `-f`
+(act with opened files).
 
-**Options for review:**
-
-- **A. Status quo.** Keep both on `sd sync`. Zero churn, preserves SD muscle
-  memory, accepts the conceptual overload.
-- **B. Split the verb (recommended).** Keep bare `sd sync` as reconcile-and-
-  publish only. Route the revspec forms to verbs that match their git concept:
-  `git checkout <rev>` → a detaching `sd switch --detach <rev>`; the single-path
-  form → `sd print <path>@<rev>` (once `print` learns revspecs) or
-  `sd revert <path>@<rev>`. Leave `sd sync <rev>` as a thin deprecated alias for
-  one release so existing scripts keep working.
-- **C. Document only.** Keep the code as-is but treat the revspec forms as an
-  advanced, documented corner rather than a first-class daily verb.
-
-The split in option B is the cleaner long-term shape because it makes each verb
-mean exactly one thing and aligns `sd` with the git command a user already
-knows. It is **not implemented**; this note exists to drive that decision. Until
-it is made, the forms documented above are the supported behavior.
