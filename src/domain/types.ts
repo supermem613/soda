@@ -72,6 +72,16 @@ export interface CarryConflict {
    * (their edits are the new truth and must be preserved).
    */
   materialized?: string | null;
+  /**
+   * True once the worktree markers for this conflict have been flushed. The
+   * record is written with `viewFlushed: false` BEFORE the markers and flipped
+   * to true AFTER them, so `viewFlushed === false` is the durable signature of a
+   * reconcile that crashed between the record write and the marker flush. Heal
+   * re-materializes the markers from this record in that case. A completed
+   * conflict has `viewFlushed: true`, so a later resolve to the base is treated
+   * as a genuine user resolution, not crash residue.
+   */
+  viewFlushed?: boolean;
   createdAt: string;
 }
 

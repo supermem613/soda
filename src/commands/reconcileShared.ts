@@ -16,6 +16,7 @@ import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
 import { awaitConflictBarrier } from "../sidecar/conflictBarrier.js";
+import { healCarriedConflicts } from "./conflictHeal.js";
 import type { CarryConflict } from "../domain/types.js";
 import {
   reconcileBranch,
@@ -329,6 +330,7 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
       ours: toB64(ours),
       theirs: toB64(theirs),
       materialized: markers.bytes.toString("base64"),
+      viewFlushed: false,
       createdAt: now,
     });
   }
@@ -377,6 +379,15 @@ function threeWayMerge(
 async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: string): Promise<ResultSet> {
   const state = readStreams(ctx.sidecarDir);
   const defaultBranch = state.defaultBranch ?? "main";
+
+  // Recover from an interrupted prior reconcile FIRST: if a carried conflict's
+  // worktree view was lost between the record write and the marker flush, restore
+  // it from the durable record before any early return or fresh capture, so the
+  // carried edit is never dropped. Runs even when the stream is up to date, but
+  // NOT in preview (-n) mode, which must never mutate the worktree.
+  if (!opts.preview) {
+    healCarriedConflicts(ctx);
+  }
 
   // Publishing a stream (sd sync / sd push) maps to the stream-to-PR flow
   // (Phase C), which is not built. Refuse rather than degrade sync to a local
@@ -499,6 +510,17 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
     await awaitConflictBarrier(ctx.sidecarDir);
     writeMarkers(markerWrites);
+    // Markers are now in the worktree: flip the durable viewFlushed flag so a
+    // later resolve to the base is treated as a real user resolution, not crash
+    // residue. A crash between the marker flush and this write leaves
+    // viewFlushed:false with markers present, which heal treats as a no-op (it
+    // only re-materializes when markers are absent).
+    if (carryConflicts.length > 0) {
+      writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+        version: 1,
+        conflicts: carryConflicts.map((c) => ({ ...c, viewFlushed: true })),
+      });
+    }
     return { newTip, carryConflicts };
   }).then(async (outcome) => {
     if ("conflictPaths" in outcome) {
