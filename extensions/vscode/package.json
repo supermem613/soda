@@ -1,0 +1,237 @@
+{
+  "name": "soda",
+  "displayName": "soda",
+  "description": "Native VS Code integration for the soda sd CLI.",
+  "version": "0.0.5",
+  "publisher": "soda",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:.git",
+    "onView:soda.repositories",
+    "onView:soda.changelists",
+    "onView:soda.submit",
+    "onCommand:soda.refresh",
+    "onCommand:soda.showOutput",
+    "onCommand:soda.openDiff",
+    "onCommand:soda.createChangelist",
+    "onCommand:soda.submitChangelist",
+    "onCommand:soda.moveFileToChangelist",
+    "onCommand:soda.moveFileToDefault",
+    "onCommand:soda.moveCurrentChunkToChangelist",
+    "onCommand:soda.returnCurrentChunkToDefault",
+    "onCommand:soda.revertChangelist"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "soda.refresh",
+        "title": "Refresh",
+        "category": "Soda",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "soda.showOutput",
+        "title": "Show Output",
+        "category": "Soda",
+        "icon": "$(output)"
+      },
+      {
+        "command": "soda.openDiff",
+        "title": "Open Diff",
+        "category": "Soda",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "soda.submit",
+        "title": "Submit Changelist",
+        "category": "Soda",
+        "icon": "$(check)"
+      },
+      {
+        "command": "soda.createChangelist",
+        "title": "Create Changelist",
+        "category": "Soda",
+        "icon": "$(add)"
+      },
+      {
+        "command": "soda.submitChangelist",
+        "title": "Submit Selected Changelist",
+        "category": "Soda",
+        "icon": "$(check)"
+      },
+      {
+        "command": "soda.moveFileToChangelist",
+        "title": "Move File to Changelist",
+        "category": "Soda",
+        "icon": "$(move)"
+      },
+      {
+        "command": "soda.moveFileToDefault",
+        "title": "Move File to Default Changelist",
+        "category": "Soda",
+        "icon": "$(debug-reverse-continue)"
+      },
+      {
+        "command": "soda.moveCurrentChunkToChangelist",
+        "title": "Move Current Chunk to Changelist",
+        "category": "Soda",
+        "icon": "$(symbol-method)"
+      },
+      {
+        "command": "soda.returnCurrentChunkToDefault",
+        "title": "Return Current Chunk to Default",
+        "category": "Soda",
+        "icon": "$(debug-reverse-continue)"
+      },
+      {
+        "command": "soda.revertChangelist",
+        "title": "Revert Changelist",
+        "category": "Soda",
+        "icon": "$(discard)"
+      }
+    ],
+    "configuration": {
+      "title": "soda",
+      "properties": {
+        "soda.sdPath": {
+          "type": "string",
+          "default": "sd",
+          "description": "Path to the sd executable. Use a full path if VS Code was launched outside the shell that has sd on PATH."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "soda",
+          "title": "soda",
+          "icon": "media/activity-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "soda": [
+        {
+          "id": "soda.changelists",
+          "name": "Changelists"
+        },
+        {
+          "id": "soda.submit",
+          "name": "Submit",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "soda.repositories",
+          "name": "Repositories",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "menus": {
+      "scm/title": [
+        {
+          "command": "soda.refresh",
+          "group": "navigation"
+        },
+        {
+          "command": "soda.createChangelist",
+          "group": "navigation"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "soda.openDiff",
+          "group": "inline"
+        },
+        {
+          "command": "soda.moveFileToChangelist",
+          "group": "1_modification"
+        },
+        {
+          "command": "soda.moveFileToDefault",
+          "group": "1_modification"
+        },
+        {
+          "command": "soda.revertChangelist",
+          "group": "9_destructive"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "soda.refresh",
+          "when": "view == soda.changelists || view == soda.repositories",
+          "group": "navigation"
+        },
+        {
+          "command": "soda.createChangelist",
+          "when": "view == soda.changelists",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "soda.createChangelist",
+          "when": "view == soda.repositories && viewItem == soda.repository",
+          "group": "1_repository"
+        },
+        {
+          "command": "soda.submitChangelist",
+          "when": "view == soda.changelists && viewItem == soda.changelist",
+          "group": "inline"
+        },
+        {
+          "command": "soda.revertChangelist",
+          "when": "view == soda.changelists && viewItem == soda.changelist",
+          "group": "inline"
+        },
+        {
+          "command": "soda.openDiff",
+          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
+          "group": "inline"
+        },
+        {
+          "command": "soda.moveFileToChangelist",
+          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
+          "group": "1_modification"
+        },
+        {
+          "command": "soda.moveFileToDefault",
+          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
+          "group": "1_modification"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "soda.moveCurrentChunkToChangelist",
+          "group": "soda"
+        },
+        {
+          "command": "soda.returnCurrentChunkToDefault",
+          "group": "soda"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "dogfood": "node ./scripts/install-local.mjs",
+    "package": "vsce package --out dist/soda.vsix --allow-missing-repository",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.96.0",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^5.7.0"
+  }
+}
