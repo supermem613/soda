@@ -130,9 +130,8 @@ rewinds a single file. Both accept any git rev and the `YYYY/MM/DD` date form.
 | Time-based checkout | `sd goto @<YYYY/MM/DD>` | ✅ Moves to the commit at or before that date on the current branch. |
 | `git switch <branch>` (reattach) | `sd switch <branch>` | ✅ |
 
-See the design note at the end of this file: these revspec forms work today, but
-overloading the network-mutating `sd sync` with local time-travel is a known
-rough edge under review.
+`sd goto` and `sd restore` are the dedicated history-navigation verbs; `sd sync`
+no longer carries any revspec form. See the design note at the end of this file.
 
 ## History and inspection
 
