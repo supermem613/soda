@@ -1,14 +1,20 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
-import { git, originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
+import { git, gitBuf, originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
 import { mutateState, readPending } from "../sidecar/pending.js";
 import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { depotToRepoRel } from "../domain/depotPath.js";
+import { mutateConflicts, readConflicts } from "../sidecar/conflicts.js";
+import type { CarryConflict } from "../domain/types.js";
 import {
   reconcileBranch,
   fetchUpstream,
@@ -115,6 +121,223 @@ function countOpened(ctx: SdContext): number {
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
 }
 
+/** A pending worktree edit set aside across a stream rebase and re-applied after. */
+interface CarriedFile {
+  repoRel: string;
+  abs: string;
+  cl: string;
+  action: string;
+  /**
+   * Merge "ours" input. For an unresolved carried conflict this is the stored
+   * original side (not the markered worktree), which is what keeps repeated
+   * pulls single-level. null means the file was opened for delete.
+   */
+  work: Buffer | null;
+  /** Merge base: pre-rebase HEAD (or stored conflict base). null = added. */
+  oldHead: Buffer | null;
+  /** Actual pre-pull worktree bytes, restored verbatim if the rebase aborts. */
+  liveWork: Buffer | null;
+}
+
+function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string; cl: string }> {
+  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const out: Array<{ repoRel: string; action: string; cl: string }> = [];
+  for (const [cl, ch] of Object.entries(pending.changelists)) {
+    for (const f of ch.files) {
+      out.push({ repoRel: depotToRepoRel(f.depotPath), action: f.action, cl });
+    }
+  }
+  return out;
+}
+
+/**
+ * Capture each opened file's worktree and pre-rebase HEAD bytes, then restore
+ * the path to its HEAD state so `git rebase` runs on a clean tree.
+ *
+ * For a path that already carries an UNRESOLVED conflict (a stored conflict and
+ * worktree markers still present), the stored `ours`/`base` sides are the truth,
+ * not the markered worktree text. Re-merging from those original sides is what
+ * keeps repeated pulls single-level instead of nesting markers inside markers
+ * (the jj model). Once the user resolves the markers, the live worktree is used
+ * normally and the conflict clears.
+ */
+function captureAndClean(
+  ctx: SdContext,
+  opened: Array<{ repoRel: string; action: string; cl: string }>,
+  prior: Map<string, CarryConflict>,
+): CarriedFile[] {
+  const carried: CarriedFile[] = [];
+  for (const { repoRel, action, cl } of opened) {
+    const abs = path.join(ctx.repoRoot, repoRel);
+    const liveWork = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+    const liveHead = readHeadBlob(ctx.repoRoot, repoRel);
+
+    const p = prior.get(repoRel);
+    // Reuse the stored sides only when the worktree still holds exactly what we
+    // materialized — i.e. the user has not touched the markers. Then re-merging
+    // from the original sides keeps the conflict single-level. The moment the
+    // user edits the markered file, those edits become the new "ours" and are
+    // preserved instead of discarded.
+    const untouchedConflict =
+      p !== undefined &&
+      liveWork !== null &&
+      (p.materialized != null
+        ? liveWork.toString("base64") === p.materialized
+        : hasConflictMarkers(liveWork));
+    let work: Buffer | null;
+    let oldHead: Buffer | null;
+    if (untouchedConflict) {
+      work = p!.ours === null ? null : Buffer.from(p!.ours, "base64");
+      oldHead = p!.base === null ? null : Buffer.from(p!.base, "base64");
+    } else {
+      work = liveWork;
+      oldHead = liveHead;
+    }
+    carried.push({ repoRel, abs, cl, action, work, oldHead, liveWork });
+
+    // Clean the worktree path to the CURRENT HEAD so the rebase runs clean.
+    if (liveHead === null) {
+      if (fs.existsSync(abs)) {
+        fs.rmSync(abs);
+      }
+    } else {
+      git(["checkout", "HEAD", "--", repoRel], { cwd: ctx.repoRoot });
+    }
+  }
+  return carried;
+}
+
+/** True when a blob still contains git-style conflict markers (unresolved). */
+function hasConflictMarkers(buf: Buffer): boolean {
+  const text = buf.toString("utf8");
+  return /^<{7}/m.test(text) && /^>{7}/m.test(text);
+}
+
+/** Restore the actual pre-pull worktree bytes (used when a rebase aborts). */
+function restoreCarried(carried: CarriedFile[]): void {
+  for (const c of carried) {
+    if (c.liveWork === null) {
+      if (fs.existsSync(c.abs)) {
+        fs.rmSync(c.abs);
+      }
+    } else {
+      fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+      fs.writeFileSync(c.abs, c.liveWork);
+    }
+  }
+}
+
+function buffersEqual(a: Buffer | null, b: Buffer | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return a.equals(b);
+}
+
+function toB64(b: Buffer | null): string | null {
+  return b === null ? null : b.toString("base64");
+}
+
+/**
+ * Re-apply each carried pending edit onto the new base. The outcome is decided
+ * by an explicit state table over (oldHead, work, newHead) so every conflict
+ * shape — edit/edit, add/add, delete/modify, modify/delete — is lossless:
+ *
+ *   - A clean, disjoint re-apply writes (or deletes) the file directly.
+ *   - A conflict materializes BOTH sides as worktree markers AND records a
+ *     structured {base, ours, theirs} `CarryConflict` so no side is discarded
+ *     and the conflict can later be re-merged without nesting.
+ *
+ * Returns the structured conflicts (empty when every carry re-applied cleanly).
+ */
+function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): CarryConflict[] {
+  const conflicts: CarryConflict[] = [];
+  const now = new Date().toISOString();
+  for (const c of carried) {
+    const newHead = readHeadBlob(ctx.repoRoot, c.repoRel);
+    const base = c.oldHead;
+    const ours = c.work;
+    const theirs = newHead;
+
+    let conflicted: boolean;
+    if (ours === null) {
+      // We opened the file for delete. Clean when the rebased base did not also
+      // change it; otherwise it is a delete/modify (or delete/delete is clean).
+      conflicted = theirs !== null && !buffersEqual(theirs, base);
+      if (!conflicted) {
+        if (fs.existsSync(c.abs)) {
+          fs.rmSync(c.abs);
+        }
+        continue;
+      }
+    } else if (base === null) {
+      // We added the file. Clean when the rebased base did not also add it, or
+      // added byte-identical content.
+      conflicted = theirs !== null && !buffersEqual(ours, theirs);
+      if (!conflicted) {
+        fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+        fs.writeFileSync(c.abs, ours);
+        continue;
+      }
+    } else {
+      // We edited a tracked file: 3-way merge against the rebased base.
+      const merged = threeWayMerge(ctx.repoRoot, ours, base, theirs ?? Buffer.alloc(0));
+      if (merged.clean) {
+        fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+        fs.writeFileSync(c.abs, merged.bytes);
+        continue;
+      }
+      conflicted = true;
+    }
+
+    // Conflict: materialize both sides as worktree markers (empty buffers stand
+    // in for an absent side) and record the structured conflict, including the
+    // exact bytes materialized so a later pull can tell an untouched conflict
+    // from one the user has started editing.
+    const markers = threeWayMerge(
+      ctx.repoRoot,
+      ours ?? Buffer.alloc(0),
+      base ?? Buffer.alloc(0),
+      theirs ?? Buffer.alloc(0),
+    );
+    fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+    fs.writeFileSync(c.abs, markers.bytes);
+    conflicts.push({
+      path: c.repoRel,
+      cl: c.cl,
+      base: toB64(base),
+      ours: toB64(ours),
+      theirs: toB64(theirs),
+      materialized: markers.bytes.toString("base64"),
+      createdAt: now,
+    });
+  }
+  return conflicts;
+}
+
+/** 3-way merge of `ours` and `theirs` over `base`, via `git merge-file`. */
+function threeWayMerge(
+  repoRoot: string,
+  ours: Buffer,
+  base: Buffer,
+  theirs: Buffer,
+): { clean: boolean; bytes: Buffer } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-carry-"));
+  try {
+    const ourPath = path.join(dir, "ours");
+    const basePath = path.join(dir, "base");
+    const theirPath = path.join(dir, "theirs");
+    fs.writeFileSync(ourPath, ours);
+    fs.writeFileSync(basePath, base);
+    fs.writeFileSync(theirPath, theirs);
+    // git merge-file exit code: 0 clean, >0 number of conflicts, <0 error.
+    const r = gitBuf(["merge-file", "-p", ourPath, basePath, theirPath], { cwd: repoRoot });
+    return { clean: r.status === 0, bytes: r.stdout };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Reconcile a named stream: rebase its commits onto the advanced default-branch
  * tip. B-1 rebases onto the LOCAL default tip; B-2 fetches the requested remote
@@ -195,20 +418,24 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     return rs;
   }
 
-  if (countOpened(ctx) > 0 && !opts.force) {
-    throw new SodaError({
-      sdMessage: `soda: cannot ${opts.label} stream ${stream} with opened files.`,
-      hint: "Submit or revert your opened files first.",
-    });
-  }
+  // Pending (uncommitted) chunk-owned work is carried across the rebase rather
+  // than refused: capture it, run the rebase on a clean tree, then re-apply it
+  // onto the new base. This is the jj model — a reconcile that holds work in
+  // progress carries it forward instead of halting.
+  const opened = openedEntries(ctx);
+  const priorConflicts = new Map<string, CarryConflict>(
+    readConflicts(ctx.sidecarDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
+  );
 
-  // Guard passed: now it is safe to advance the local default to the fetched
-  // tip before rebasing the stream onto it.
+  // Advance the local default to the fetched tip before rebasing the stream.
   if (defaultTip !== localDefault) {
     git(["update-ref", `refs/heads/${defaultBranch}`, defaultTip], { cwd: ctx.repoRoot });
   }
 
-  return withLock(ctx.sidecarDir, async (): Promise<{ newTip: string | null } | { conflictPaths: string[] }> => {
+  return withLock(ctx.sidecarDir, async (): Promise<
+    { newTip: string | null; carryConflicts: CarryConflict[] } | { conflictPaths: string[] }
+  > => {
+    const carried = captureAndClean(ctx, opened, priorConflicts);
     const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
     if (rb.status !== 0) {
       // First-class conflict: capture the unmerged paths, then abort so git is
@@ -220,13 +447,19 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
         .map((p) => p.trim())
         .filter((p) => p.length > 0);
       git(["rebase", "--abort"], { cwd: ctx.repoRoot });
+      // Put the carried pending edits back so an aborted rebase loses nothing.
+      restoreCarried(carried);
       return { conflictPaths };
     }
     const newTip = revParse("HEAD", ctx.repoRoot);
     if (newTip) {
       git(["update-ref", `refs/sd/streams/${stream}`, newTip], { cwd: ctx.repoRoot });
     }
-    return { newTip };
+    // Re-apply the carried pending edits onto the new base. A pending edit that
+    // overlaps the rebased base is materialized as worktree conflict markers and
+    // its path is reported; nothing is aborted or dropped.
+    const carryConflicts = reapplyCarried(ctx, carried);
+    return { newTip, carryConflicts };
   }).then(async (outcome) => {
     if ("conflictPaths" in outcome) {
       // Persist the conflict so a follow-up sd command can surface it; the stream
@@ -249,6 +482,15 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       s.lastReconcileAt = new Date().toISOString();
     });
     const ahead = newTip ? revListCount(defaultTip, newTip, ctx.repoRoot) : 0;
+    // Persist this run's structured carried conflicts (replacing any prior set):
+    // the store mirrors the conflicts currently live in the worktree.
+    await mutateConflicts(ctx.sidecarDir, ctx.wtName, (s) => {
+      s.conflicts = outcome.carryConflicts;
+    });
+    if (outcome.carryConflicts.length > 0) {
+      const paths = outcome.carryConflicts.map((c) => c.path);
+      return streamCarriedConflictRecord(opts.label, stream, defaultBranch, newTip, ahead, paths);
+    }
     return streamRebasedRecord(opts.label, stream, defaultBranch, newTip, ahead, false);
   });
 }
@@ -309,6 +551,46 @@ function streamRebasedRecord(
       ? `Stream ${stream} is up to date with ${onto}.`
       : `Rebased stream ${stream} onto ${onto} at ${tip}.`,
   );
+  return rs;
+}
+
+/**
+ * The stream rebased cleanly, but a carried pending edit overlapped the new base
+ * and was materialized as worktree conflict markers. The rebase still succeeds
+ * (jj model): one summary record marking the conflicted carry plus one
+ * `kind:"conflict"` record per path. The caller resolves the markers in place;
+ * each conflicted file stays a normal opened edit afterward.
+ */
+function streamCarriedConflictRecord(
+  label: string,
+  stream: string,
+  onto: string,
+  tip: string | null,
+  ahead: number,
+  paths: string[],
+): ResultSet {
+  const rs = new ResultSet(label);
+  rs.addRecord(
+    [
+      { tag: "kind", value: "status" },
+      { tag: "status", value: "conflicted" },
+      { tag: "stream", value: stream },
+      { tag: "onto", value: onto },
+      { tag: "commit", value: tip ?? "" },
+      { tag: "ahead", value: ahead },
+      { tag: "conflicts", value: paths.length },
+    ],
+    `Rebased stream ${stream} onto ${onto} at ${tip}; ${paths.length} carried edit(s) conflicted and were left as worktree markers to resolve.`,
+  );
+  for (const p of paths) {
+    rs.addRecord(
+      [
+        { tag: "kind", value: "conflict" },
+        { tag: "path", value: p },
+      ],
+      `  conflict: ${p}`,
+    );
+  }
   return rs;
 }
 

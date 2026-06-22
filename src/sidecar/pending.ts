@@ -24,7 +24,7 @@ const EMPTY_STATE: SidecarState = {
   lastReconcileAt: null,
 };
 
-function readJsonStrict<T>(p: string, fallback: T): T {
+export function readJsonStrict<T>(p: string, fallback: T): T {
   if (!fs.existsSync(p)) {
     return fallback;
   }
@@ -71,7 +71,7 @@ function readJsonLenient<T>(p: string, fallback: T): T {
   }
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+export function writeJsonAtomic(p: string, value: unknown): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");

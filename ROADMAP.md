@@ -46,7 +46,7 @@ Measured against the four north-star scenarios:
 | # | Scenario | Shipped today | Gap to close | Status |
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
-| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; opened-files guard; **stream rebase-on-pull (fetch + advance default + rebase) with first-class conflicted paths so pull never hard-aborts** | Snapshot→rebase→rematerialize of pending CLs into worktree conflict markers | **mostly shipped** |
+| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (sidecar) conflict storage for carrying a conflict across repeated rebases without nesting | **shipped** |
 | 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
@@ -88,21 +88,35 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   branch-hiding mechanism itself.
 - Cheapest visible win; unblocks Phase C.
 
-### Phase B — Reconcile as rebase, conflicts first-class (Scenario 2) — ✅ shipped (file-level)
+### Phase B — Reconcile as rebase, conflicts first-class (Scenario 2) — ✅ shipped
 
 - On a named stream, `sd pull` **rebases** the stream's commits onto the advanced
   default tip instead of refusing on detached HEAD (B-1). With a remote, it
   **fetches** and fast-forwards the local default first, then rebases onto it
   (B-2). The default-stream reconcile path is byte-identical.
-- **Conflicts are data, not aborts** (B-3): a rebase conflict yields a
-  `kind:"status" status:"conflicted"` record plus one `kind:"conflict"` record
+- **Commit-level conflicts are data, not aborts** (B-3): a rebase conflict yields
+  a `kind:"status" status:"conflicted"` record plus one `kind:"conflict"` record
   per unmerged path. The stream tip is left untouched, git is never left
   mid-rebase, and the stream's commits are preserved at `refs/sd/streams/<name>`
   so no work is lost. `sd pull` **never hard-aborts**.
-- **Deferred**: snapshotting each pending CL (with chunk ownership) into an
-  ephemeral commit and **rematerializing** CLs with worktree conflict markers
-  after the rebase. The file-level slice satisfies "pull while holding a stream";
-  the pending-CL chunk rematerialization is scoped forward, not silently dropped.
+- **Pull carries pending work** (B item 2): a `sd pull` that holds uncommitted,
+  chunk-owned CLs no longer refuses. soda captures the pending edits, rebases on
+  a clean tree, and re-applies them onto the new base with a per-file 3-way merge.
+  A pending edit that overlaps the rebased base is **materialized as worktree
+  conflict markers** (the jj model: the rebase succeeds, the conflict is recorded
+  in the worktree and reported as `status:"conflicted"`, exit 0) rather than
+  aborting or dropping the edit. The conflicted file stays a normal opened edit;
+  resolving is editing the markers.
+- **Conflicts are stored structurally, jj-style**: a carried conflict is recorded
+  in a versioned `conflicts.json` as a logical `{ base, ours, theirs }` (each side
+  base64, null when absent), lossless for every shape — edit/edit, add/add,
+  delete/modify, modify/delete. Worktree markers are only a materialized view. A
+  repeated `sd pull` over an unresolved conflict re-merges from the **stored**
+  sides against the newer base, so it stays single-level and never nests markers.
+- **Refinement (later)**: a first-class `sd conflicts` read and an explicit
+  `sd resolve`, plus re-anchoring named-CL chunk ownership through a conflicted
+  re-apply. Today a conflict clears implicitly when the markers are edited away
+  and the next pull re-applies cleanly.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 

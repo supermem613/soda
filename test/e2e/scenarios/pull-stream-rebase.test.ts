@@ -285,7 +285,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("leaves refs/heads/main and the stream untouched when pull is refused for opened files", { skip: skipAll }, () => {
+  it("carries a pending opened file across a pull that fast-forwards from a remote", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2g-")));
     try {
@@ -297,10 +297,8 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       r.runSd(["stream", "feature-x"]);
       r.open("add", ["a.txt"], { content: "from stream\n" });
       assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
-      const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
-      const mainBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
-      // Advance origin/main.
+      // Advance origin/main with a disjoint file.
       const up = path.join(tmp, "up");
       assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
       gitIn(up, ["config", "user.email", "u@t"]);
@@ -309,22 +307,36 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       gitIn(up, ["add", "b.txt"]);
       gitIn(up, ["commit", "-qm", "origin work"]);
       assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+      const x2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
 
-      // Open a file on the stream, then pull must refuse without -f.
+      // Open a disjoint pending file on the stream, then pull. It carries the
+      // pending edit across the rebase instead of refusing.
       r.open("add", ["dirty.txt"], { content: "uncommitted\n" });
       const pull = r.runSd(["pull"]);
-      assert.notEqual(pull.status, 0, "pull is refused while files are opened");
-      assert.match(JSON.parse(pull.stdout).error, /opened files/i);
+      assert.equal(pull.status, 0, pull.stderr);
 
       assert.equal(
         r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim(),
-        mainBefore,
-        "refused pull did not fast-forward main",
+        x2,
+        "local default fast-forwarded to origin",
       );
       assert.equal(
-        r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
-        streamBefore,
-        "refused pull did not move the stream",
+        r.runGit(["rev-parse", "refs/sd/streams/feature-x^"]).stdout.trim(),
+        x2,
+        "the stream was rebased onto the advanced default",
+      );
+      // The pending edit survived the carry and is still opened.
+      assert.equal(
+        fs.readFileSync(path.join(r.cwd, "dirty.txt"), "utf8"),
+        "uncommitted\n",
+        "pending file carried across the rebase",
+      );
+      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+        data: Array<{ kind?: string; path?: string }>;
+      };
+      assert.ok(
+        opened.data.some((d) => d.kind === "file" && d.path === "dirty.txt"),
+        "dirty.txt is still opened after the carry",
       );
     } finally {
       r.destroy();

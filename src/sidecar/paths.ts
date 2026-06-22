@@ -67,6 +67,10 @@ export function statePath(sidecarDir: string, wtName: string): string {
   return path.join(worktreeDir(sidecarDir, wtName), "state.json");
 }
 
+export function conflictsPath(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "conflicts.json");
+}
+
 export function scratchIndexPath(sidecarDir: string, wtName: string): string {
   return path.join(worktreeDir(sidecarDir, wtName), "scratch.idx");
 }

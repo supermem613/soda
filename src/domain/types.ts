@@ -45,6 +45,45 @@ export interface ChunkAssignment {
 /** Per-file chunk ownership: depot path -> the assignments away from default. */
 export type ChunkOwnership = Record<string, ChunkAssignment[]>;
 
+/**
+ * A carried conflict, stored as a logical object rather than as worktree marker
+ * text (the jj model). When `sd pull` rebases a stream while holding pending
+ * work and a carried edit overlaps the rebased base, the three sides are
+ * recorded structurally so the conflict can be re-merged against a still-newer
+ * base without nesting, and so no side is ever discarded. Each side is the
+ * base64 of its bytes, or null when that side does not exist (an add has no
+ * `base`; a delete has no `ours`; a delete on the other side has no `theirs`).
+ */
+export interface CarryConflict {
+  /** Repo-relative path of the conflicted file. */
+  path: string;
+  /** Changelist that owns the conflicted edit. */
+  cl: string;
+  /** Merge base: the pre-rebase HEAD blob. null = the file was added (no base). */
+  base: string | null;
+  /** Our side: the carried pending edit. null = we opened the file for delete. */
+  ours: string | null;
+  /** Their side: the rebased base blob. null = the rebased base deleted the file. */
+  theirs: string | null;
+  /**
+   * base64 of the marker blob soda wrote into the worktree for this conflict.
+   * On a later pull it distinguishes an untouched conflict (re-merge from the
+   * stored sides to stay single-level) from one the user has begun editing
+   * (their edits are the new truth and must be preserved).
+   */
+  materialized?: string | null;
+  createdAt: string;
+}
+
+/**
+ * Versioned sidecar store for carried conflicts. `version` gates forward
+ * evolution: a store written by a newer soda is refused rather than misread.
+ */
+export interface ConflictState {
+  version: 1;
+  conflicts: CarryConflict[];
+}
+
 export interface PendingState {
   version: 1;
   changelists: Record<string, PendingChangelist>;

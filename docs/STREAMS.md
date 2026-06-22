@@ -182,7 +182,10 @@ change **where submitted commits go** and **how you move between lines of work.*
 | `sd stream -d <name>` (delete a stream) | ✅ |
 | `sd pull` on a stream rebases onto the advanced default (fetch + ff first) | ✅ |
 | First-class conflicts: `sd pull` reports conflicted paths, never hard-aborts | ✅ |
-| Pending-CL chunk rematerialization with worktree markers (Phase B deferred) | 🎯 |
+| Pull carries uncommitted CLs across the rebase; overlaps become worktree conflict markers | ✅ |
+| Conflicts stored structurally (versioned `conflicts.json`), lossless for every conflict shape | ✅ |
+| Repeated pulls re-merge from the stored sides — single-level, no nested markers (jj model) | ✅ |
+| First-class `sd conflicts` read + explicit `sd resolve`; named-CL chunk re-anchoring | 🎯 |
 | Stream → PR, push iteration (Scenario 4 / Phase C) | 🎯 |
 
 ---
