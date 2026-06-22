@@ -254,14 +254,26 @@ function toB64(b: Buffer | null): string | null {
  * shape — edit/edit, add/add, delete/modify, modify/delete — is lossless:
  *
  *   - A clean, disjoint re-apply writes (or deletes) the file directly.
- *   - A conflict materializes BOTH sides as worktree markers AND records a
- *     structured {base, ours, theirs} `CarryConflict` so no side is discarded
- *     and the conflict can later be re-merged without nesting.
+ *   - A conflict records a structured {base, ours, theirs} `CarryConflict` so no
+ *     side is discarded, and DEFERS the worktree marker bytes to the caller.
  *
- * Returns the structured conflicts (empty when every carry re-applied cleanly).
+ * The marker writes are deferred (not written here) so the caller can persist
+ * the conflict record to conflicts.json BEFORE the markers reach the worktree.
+ * That ordering is the crash-atomicity guarantee: a crash between the two leaves
+ * a record with no markers, which the submit/pack/shelve gate already refuses,
+ * rather than markers with no record, which would leak raw marker text. The
+ * clean re-applies above are non-conflict content with no record, so writing
+ * them inline is safe.
+ *
+ * Returns the structured conflicts (empty when every carry re-applied cleanly)
+ * and the deferred marker writes the caller must flush after the record.
  */
-function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): CarryConflict[] {
+function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
+  conflicts: CarryConflict[];
+  markerWrites: Array<{ abs: string; bytes: Buffer }>;
+} {
   const conflicts: CarryConflict[] = [];
+  const markerWrites: Array<{ abs: string; bytes: Buffer }> = [];
   const now = new Date().toISOString();
   for (const c of carried) {
     const newHead = readHeadBlob(ctx.repoRoot, c.repoRel);
@@ -300,18 +312,16 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): CarryConflict[]
       conflicted = true;
     }
 
-    // Conflict: materialize both sides as worktree markers (empty buffers stand
-    // in for an absent side) and record the structured conflict, including the
-    // exact bytes materialized so a later pull can tell an untouched conflict
-    // from one the user has started editing.
+    // Conflict: record the structured conflict (including the exact bytes that
+    // WILL be materialized so a later pull can tell an untouched conflict from
+    // one the user has started editing) and defer the worktree marker write.
     const markers = threeWayMerge(
       ctx.repoRoot,
       ours ?? Buffer.alloc(0),
       base ?? Buffer.alloc(0),
       theirs ?? Buffer.alloc(0),
     );
-    fs.mkdirSync(path.dirname(c.abs), { recursive: true });
-    fs.writeFileSync(c.abs, markers.bytes);
+    markerWrites.push({ abs: c.abs, bytes: markers.bytes });
     conflicts.push({
       path: c.repoRel,
       cls: c.cls,
@@ -322,7 +332,15 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): CarryConflict[]
       createdAt: now,
     });
   }
-  return conflicts;
+  return { conflicts, markerWrites };
+}
+
+/** Flush the deferred conflict marker bytes into the worktree. */
+function writeMarkers(markerWrites: Array<{ abs: string; bytes: Buffer }>): void {
+  for (const m of markerWrites) {
+    fs.mkdirSync(path.dirname(m.abs), { recursive: true });
+    fs.writeFileSync(m.abs, m.bytes);
+  }
 }
 
 /** 3-way merge of `ours` and `theirs` over `base`, via `git merge-file`. */
@@ -469,18 +487,18 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       git(["update-ref", `refs/sd/streams/${stream}`, newTip], { cwd: ctx.repoRoot });
     }
     // Re-apply the carried pending edits onto the new base. A pending edit that
-    // overlaps the rebased base is materialized as worktree conflict markers and
-    // its path is reported; nothing is aborted or dropped.
-    const carryConflicts = reapplyCarried(ctx, carried);
-    // Persist the conflict record HERE, inside the held SIDECAR lock, so the
-    // worktree markers written by reapplyCarried and the conflicts.json record
-    // become one atomic write. A concurrent submit/pack/shelve (which take the
-    // same SIDECAR lock for their gate) can never observe markers without the
-    // record and serialize raw marker text. writeConflictsDirect skips locking
-    // because we already hold SIDECAR; calling mutateConflicts would re-lock it
-    // and deadlock.
+    // overlaps the rebased base becomes a structured conflict record plus a
+    // DEFERRED worktree marker write; nothing is aborted or dropped.
+    const { conflicts: carryConflicts, markerWrites } = reapplyCarried(ctx, carried);
+    // Persist the conflict record BEFORE the worktree markers, both inside the
+    // held SIDECAR lock. The ordering is the crash-atomicity guarantee: a crash
+    // between the two leaves a record with no markers, which submit/pack/shelve
+    // already refuse, instead of markers with no record, which would leak raw
+    // marker text. writeConflictsDirect skips locking because we hold SIDECAR;
+    // mutateConflicts would re-lock it and deadlock.
     writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
     await awaitConflictBarrier(ctx.sidecarDir);
+    writeMarkers(markerWrites);
     return { newTip, carryConflicts };
   }).then(async (outcome) => {
     if ("conflictPaths" in outcome) {

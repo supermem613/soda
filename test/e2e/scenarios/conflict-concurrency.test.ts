@@ -1,12 +1,13 @@
-// Concurrency hardening for the carried-conflict gate.
+// Concurrency and crash-atomicity for the carried-conflict gate.
 //
-// `sd pull` (streamReconcile) must materialize worktree conflict markers AND
-// persist conflicts.json as one atomic step under the SIDECAR lock. If the
-// record were written after the lock released, a concurrent pack/submit could
-// read an empty record while marker bytes already sit in the worktree and
-// serialize them. These tests freeze reconcile mid-critical-section with a
-// deterministic file barrier and inspect on-disk state, proving the record is
-// present before the lock is released — no flaky timing race.
+// `sd pull` (streamReconcile) persists the conflicts.json record BEFORE flushing
+// the worktree markers, both under the SIDECAR lock. That ordering is the
+// crash-atomicity guarantee: a crash (or any interruption) between the two
+// leaves a record with no markers — which submit/pack/shelve already refuse —
+// instead of markers with no record, which would leak raw marker text. These
+// tests freeze reconcile mid-critical-section with a deterministic file barrier
+// and inspect on-disk state, proving the record lands before the markers and
+// that a concurrent reader refuses — no flaky timing race.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -50,8 +51,8 @@ async function pollUntil(pred: () => boolean, timeoutMs: number): Promise<boolea
   return pred();
 }
 
-describe("sd pull writes the conflict record atomically with the markers", () => {
-  it("conflicts.json holds the record while reconcile is still frozen under the lock", { skip: skipAll }, async () => {
+describe("sd pull writes the conflict record before the worktree markers", () => {
+  it("the record is on disk while the markers are not yet flushed (crash-atomic ordering)", { skip: skipAll }, async () => {
     const r = seedRepo();
     let release: (() => void) | null = null;
     try {
@@ -61,7 +62,8 @@ describe("sd pull writes the conflict record atomically with the markers", () =>
       const conflictsJson = path.join(r.sidecarWorktreeDir(), "conflicts.json");
       const confTxt = path.join(r.cwd, "conf.txt");
 
-      // Arm the barrier so reconcile freezes at the end of its critical section.
+      // Arm the barrier so reconcile freezes between writing the conflict record
+      // and flushing the worktree markers.
       fs.writeFileSync(barrier, "");
       const child = r.spawnSdRaw(["pull"]);
       release = () => {
@@ -70,28 +72,30 @@ describe("sd pull writes the conflict record atomically with the markers", () =>
         }
       };
 
-      // Wait until reconcile has materialized the worktree markers; at that
-      // point it is paused at the barrier with the SIDECAR lock still held.
-      const reached = await pollUntil(
-        () => fs.existsSync(confTxt) && fs.readFileSync(confTxt, "utf8").includes("<<<<<<<"),
-        20_000,
-      );
-      assert.ok(reached, "reconcile materialized the worktree markers and reached the barrier");
+      // Wait until reconcile has written the conflict record; at that point it is
+      // paused at the barrier with the SIDECAR lock still held, BEFORE the markers
+      // are flushed. This is exactly the state a crash would leave.
+      const recorded = await pollUntil(() => {
+        if (!fs.existsSync(conflictsJson)) {
+          return false;
+        }
+        const s = JSON.parse(fs.readFileSync(conflictsJson, "utf8")) as { conflicts: Array<{ path: string }> };
+        return s.conflicts.some((c) => c.path === "conf.txt");
+      }, 20_000);
+      assert.ok(recorded, "conf.txt is recorded in conflicts.json while reconcile is frozen");
 
-      // The record MUST already be on disk while the lock is still held, so a
-      // concurrent reader can never observe markers without the record.
-      assert.ok(fs.existsSync(conflictsJson), "conflicts.json exists at the barrier");
-      const state = JSON.parse(fs.readFileSync(conflictsJson, "utf8")) as { conflicts: Array<{ path: string }> };
-      assert.ok(
-        state.conflicts.some((c) => c.path === "conf.txt"),
-        `conf.txt recorded before the lock releases: ${JSON.stringify(state)}`,
-      );
+      // Crash-atomicity invariant: the record is on disk BEFORE the markers, so a
+      // crash here leaves a record with no markers (which the gate refuses), never
+      // markers with no record (which would leak marker text).
+      const live = fs.existsSync(confTxt) ? fs.readFileSync(confTxt, "utf8") : "";
+      assert.ok(!live.includes("<<<<<<<"), "worktree markers are NOT yet present at the barrier");
 
-      // Release reconcile and let it finish cleanly.
+      // Release reconcile and let it finish cleanly; markers are flushed after.
       release();
       release = null;
       const done = await pollUntil(() => child.exitCode !== null, 20_000);
       assert.ok(done, "pull completed after the barrier was lifted");
+      assert.ok(fs.readFileSync(confTxt, "utf8").includes("<<<<<<<"), "markers are flushed once reconcile completes");
     } finally {
       if (release) {
         release();
@@ -109,7 +113,6 @@ describe("a concurrent reader cannot finalize a file mid-reconcile", () => {
       arrangeConflict(r);
       const sidecar = r.sidecarRepoDir();
       const barrier = path.join(sidecar, ".conflict-barrier");
-      const confTxt = path.join(r.cwd, "conf.txt");
 
       fs.writeFileSync(barrier, "");
       const pull = r.spawnSdRaw(["pull"]);
@@ -118,11 +121,15 @@ describe("a concurrent reader cannot finalize a file mid-reconcile", () => {
           fs.rmSync(barrier, { force: true });
         }
       };
-      const reached = await pollUntil(
-        () => fs.existsSync(confTxt) && fs.readFileSync(confTxt, "utf8").includes("<<<<<<<"),
-        20_000,
-      );
-      assert.ok(reached, "reconcile reached the barrier holding the lock");
+      const conflictsJson = path.join(r.sidecarWorktreeDir(), "conflicts.json");
+      const reached = await pollUntil(() => {
+        if (!fs.existsSync(conflictsJson)) {
+          return false;
+        }
+        const s = JSON.parse(fs.readFileSync(conflictsJson, "utf8")) as { conflicts: Array<{ path: string }> };
+        return s.conflicts.some((c) => c.path === "conf.txt");
+      }, 20_000);
+      assert.ok(reached, "reconcile recorded the conflict and reached the barrier holding the lock");
 
       // Start a pack while reconcile is frozen holding SIDECAR. By construction
       // it overlaps the reconcile: it cannot bootstrap past the held lock until
