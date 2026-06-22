@@ -15,6 +15,7 @@ import { dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
+import { awaitBarrier } from "../sidecar/testBarrier.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 
@@ -77,6 +78,19 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
 
   const result = await withLock(ctx.sidecarDir, async () => {
+    // Re-read pending INSIDE the lock and derive the submit fileset from this
+    // snapshot, not the pre-lock `ch` read above. The pre-lock read can be stale
+    // if another command mutated pending while we waited for the lock. The
+    // authoritative set of files this submit commits is whatever the CL holds at
+    // lock time.
+    const lockedPending = readPending(ctx.sidecarDir, ctx.wtName);
+    const lockedCh = lockedPending.changelists[cl];
+    if (!lockedCh || lockedCh.files.length === 0) {
+      throw new SodaError({
+        sdMessage: `soda: changelist ${cl} has no files to submit.`,
+      });
+    }
+
     // A carried conflict is unresolved work. Submitting a conflicted file would
     // either commit raw `<<<<<<<` marker text into history or, if the user hand
     // removed the markers without `sd resolve`, finalize the file while leaving
@@ -89,7 +103,7 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
     if (carried.length > 0) {
       const conflictedPaths = new Set(carried.map((c) => c.path));
-      const blocked = ch.files
+      const blocked = lockedCh.files
         .map((f) => depotToRepoRel(f.depotPath))
         .filter((rel) => conflictedPaths.has(rel));
       if (blocked.length > 0) {
@@ -121,129 +135,129 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     }
 
     const submittedDepotFiles: string[] = [];
-        interface CommittedEntry {
-          rel: string;
-          action: "delete" | "edit" | "add";
-          blob?: string;
-          mode?: string;
+    interface CommittedEntry {
+      rel: string;
+      action: "delete" | "edit" | "add";
+      blob?: string;
+      mode?: string;
+    }
+    const committedEntries: CommittedEntry[] = [];
+    for (const f of lockedCh.files) {
+      const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
+      if (f.action === "delete") {
+        // --force-remove drops the entry from the index even when the file
+        // is still on disk. Plain --remove only removes entries when the
+        // file is already gone, which is not what sd delete wants here.
+        const r = git(["update-index", "--force-remove", rel], { cwd: ctx.repoRoot, env });
+        if (r.status !== 0) {
+          throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
         }
-        const committedEntries: CommittedEntry[] = [];
-        for (const f of ch.files) {
-          const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
-          if (f.action === "delete") {
-            // --force-remove drops the entry from the index even when the file
-            // is still on disk. Plain --remove only removes entries when the
-            // file is already gone, which is not what sd delete wants here.
-            const r = git(["update-index", "--force-remove", rel], { cwd: ctx.repoRoot, env });
-            if (r.status !== 0) {
-              throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
-            }
-            // sd also unlinks the file from the workspace at submit time.
-            if (fs.existsSync(f.workspacePath)) {
-              fs.rmSync(f.workspacePath, { force: true });
-            }
-            committedEntries.push({ rel, action: "delete" });
-          } else {
-            if (!fs.existsSync(f.workspacePath)) {
-              throw new SodaError({
-                sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
-              });
-            }
-            assertNotSymlink(f.workspacePath, f.depotPath);
-            let content: Buffer = fs.readFileSync(f.workspacePath);
-            // For a text edit, commit the bytes THIS changelist contributes
-            // (HEAD + only this CL's chunks). With no chunk ownership the file
-            // is wholly owned, so this is byte-identical to the worktree.
-            if (f.action === "edit" && f.type === "text") {
-              const headBytes = readHeadBlob(ctx.repoRoot, rel);
-              if (headBytes !== null) {
-                const assignments = pending.chunkOwnership?.[f.depotPath] ?? [];
-                // Unassigned chunks belong to the file's home: the submitting
-                // CL when the file is whole-file here, default when it is split.
-                const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
-                content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
-              }
-            }
-            const blob = hashObjectStdin(content, ctx.repoRoot);
-            const mode = currentFileMode(f.workspacePath);
-            const r = git(
-              ["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`],
-              { cwd: ctx.repoRoot, env },
-            );
-            if (r.status !== 0) {
-              throw new Error(`update-index --add ${rel}: ${r.stderr}`);
-            }
-            committedEntries.push({ rel, action: f.action as "edit" | "add", blob, mode });
-          }
-          submittedDepotFiles.push(f.depotPath);
+        // sd also unlinks the file from the workspace at submit time.
+        if (fs.existsSync(f.workspacePath)) {
+          fs.rmSync(f.workspacePath, { force: true });
         }
-
-        const wt = git(["write-tree"], { cwd: ctx.repoRoot, env });
-        if (wt.status !== 0) {
-          throw new Error(`write-tree: ${wt.stderr}`);
-        }
-        const tree = wt.stdout.trim();
-
-        const args = ["commit-tree", tree, "-m", description];
-        if (head.sha) {
-          args.push("-p", head.sha);
-        }
-        const ct = git(args, { cwd: ctx.repoRoot });
-        if (ct.status !== 0) {
-          throw new Error(`commit-tree: ${ct.stderr}`);
-        }
-        const newSha = ct.stdout.trim();
-
-        // CAS update-ref. If the target advanced under us, this fails — user
-        // must sync and retry.
-        const curHeadOnRef = revParse(targetRef, ctx.repoRoot);
-        if (curHeadOnRef !== head.sha) {
+        committedEntries.push({ rel, action: "delete" });
+      } else {
+        if (!fs.existsSync(f.workspacePath)) {
           throw new SodaError({
-            sdMessage: `soda: ${targetLabel} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
+            sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
           });
         }
-        updateRefCas(targetRef, newSha, head.sha, ctx.repoRoot);
-
-        // On a named stream HEAD is detached, so advancing the stream ref does
-        // not move HEAD. Repoint the detached HEAD at the new commit so the
-        // worktree stays on the stream tip.
-        if (onStream) {
-          const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
-          if (mv.status !== 0) {
-            throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+        assertNotSymlink(f.workspacePath, f.depotPath);
+        let content: Buffer = fs.readFileSync(f.workspacePath);
+        // For a text edit, commit the bytes THIS changelist contributes
+        // (HEAD + only this CL's chunks). With no chunk ownership the file
+        // is wholly owned, so this is byte-identical to the worktree.
+        if (f.action === "edit" && f.type === "text") {
+          const headBytes = readHeadBlob(ctx.repoRoot, rel);
+          if (headBytes !== null) {
+            const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
+            // Unassigned chunks belong to the file's home: the submitting
+            // CL when the file is whole-file here, default when it is split.
+            const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
+            content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
           }
         }
-
-        // Refresh .git/index for the submitted paths ONLY, so that the user's
-        // independently staged changes survive. `git read-tree --reset newSha`
-        // (the old approach) overwrites the whole index and would clobber
-        // anything the user staged via `git add` outside soda's view.
-        //
-        // For each committed entry, target only its path in the user's index:
-        //   - edit/add → update-index --add --cacheinfo mode,blob,rel
-        //   - delete   → update-index --force-remove rel
-        for (const e of committedEntries) {
-          if (e.action === "delete") {
-            const r = git(["update-index", "--force-remove", e.rel], { cwd: ctx.repoRoot });
-            if (r.status !== 0) {
-              process.stderr.write(
-                `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
-              );
-            }
-          } else {
-            const r = git(
-              ["update-index", "--add", "--cacheinfo", `${e.mode},${e.blob},${e.rel}`],
-              { cwd: ctx.repoRoot },
-            );
-            if (r.status !== 0) {
-              process.stderr.write(
-                `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
-              );
-            }
-          }
+        const blob = hashObjectStdin(content, ctx.repoRoot);
+        const mode = currentFileMode(f.workspacePath);
+        const r = git(
+          ["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`],
+          { cwd: ctx.repoRoot, env },
+        );
+        if (r.status !== 0) {
+          throw new Error(`update-index --add ${rel}: ${r.stderr}`);
         }
+        committedEntries.push({ rel, action: f.action as "edit" | "add", blob, mode });
+      }
+      submittedDepotFiles.push(f.depotPath);
+    }
 
-        return { newSha, files: submittedDepotFiles };
+    const wt = git(["write-tree"], { cwd: ctx.repoRoot, env });
+    if (wt.status !== 0) {
+      throw new Error(`write-tree: ${wt.stderr}`);
+    }
+    const tree = wt.stdout.trim();
+
+    const args = ["commit-tree", tree, "-m", description];
+    if (head.sha) {
+      args.push("-p", head.sha);
+    }
+    const ct = git(args, { cwd: ctx.repoRoot });
+    if (ct.status !== 0) {
+      throw new Error(`commit-tree: ${ct.stderr}`);
+    }
+    const newSha = ct.stdout.trim();
+
+    // CAS update-ref. If the target advanced under us, this fails — user
+    // must sync and retry.
+    const curHeadOnRef = revParse(targetRef, ctx.repoRoot);
+    if (curHeadOnRef !== head.sha) {
+      throw new SodaError({
+        sdMessage: `soda: ${targetLabel} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
+      });
+    }
+    updateRefCas(targetRef, newSha, head.sha, ctx.repoRoot);
+
+    // On a named stream HEAD is detached, so advancing the stream ref does
+    // not move HEAD. Repoint the detached HEAD at the new commit so the
+    // worktree stays on the stream tip.
+    if (onStream) {
+      const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+      if (mv.status !== 0) {
+        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+      }
+    }
+
+    // Refresh .git/index for the submitted paths ONLY, so that the user's
+    // independently staged changes survive. `git read-tree --reset newSha`
+    // (the old approach) overwrites the whole index and would clobber
+    // anything the user staged via `git add` outside soda's view.
+    //
+    // For each committed entry, target only its path in the user's index:
+    //   - edit/add → update-index --add --cacheinfo mode,blob,rel
+    //   - delete   → update-index --force-remove rel
+    for (const e of committedEntries) {
+      if (e.action === "delete") {
+        const r = git(["update-index", "--force-remove", e.rel], { cwd: ctx.repoRoot });
+        if (r.status !== 0) {
+          process.stderr.write(
+            `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
+          );
+        }
+      } else {
+        const r = git(
+          ["update-index", "--add", "--cacheinfo", `${e.mode},${e.blob},${e.rel}`],
+          { cwd: ctx.repoRoot },
+        );
+        if (r.status !== 0) {
+          process.stderr.write(
+            `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
+          );
+        }
+      }
+    }
+
+    return { newSha, files: submittedDepotFiles };
   });
 
   // Sidecar updates happen AFTER the outer repoDir lock is released to
@@ -253,21 +267,40 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   // minted or recorded. Submitting the default CL therefore reports the
   // new commit sha directly, matching git semantics.
   const submittedAs = result.newSha;
-  // Path-specific cleanup: remove ONLY the exact depot paths we just
-  // submitted. Never `c.files = []` — between the lock release above
-  // and this mutate call, another invocation (or the auto-discovery
-  // pass on the next command) may have legitimately added new entries
-  // to this CL. Wiping wholesale would lose them.
+  // Deterministic test seam: a test can freeze submit here, between the durable
+  // commit and the pending cleanup, to drive a concurrent `sd reopen` and prove
+  // the cleanup prunes the submitted file from wherever it now lives. Inert in
+  // normal use (no sentinel).
+  await awaitBarrier(ctx.sidecarDir, "submit-barrier");
+  // Path-specific cleanup. The submitted entries are removed from the source CL.
+  // For every OTHER changelist, a submitted path is pruned only if it is now
+  // STALE — its worktree content equals HEAD, i.e. the submit fully consumed it
+  // (whole file, or a split file all of whose chunks were owned by the source
+  // CL). A path that still differs from HEAD is left alone: it is either a split
+  // file's sibling chunks or new pending work edited after the commit. This is
+  // what keeps a concurrent `sd reopen` from leaving the file ghost-opened while
+  // never deleting genuinely-new work. Never `c.files = []`.
   const submittedSet = new Set(result.files);
   await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
-    const c = state.changelists[cl];
-    if (c) {
-      c.files = c.files.filter((f) => !submittedSet.has(f.depotPath));
-      c.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    for (const [clName, c] of Object.entries(state.changelists)) {
+      const before = c.files.length;
+      c.files = c.files.filter((f) => {
+        if (!submittedSet.has(f.depotPath)) {
+          return true;
+        }
+        if (clName === cl) {
+          return false;
+        }
+        return !isConsumedBySubmit(ctx.repoRoot, f.workspacePath);
+      });
+      if (c.files.length !== before) {
+        c.updatedAt = now;
+      }
     }
-    // Prune this CL's chunk assignments for the submitted files. Their
-    // chunks are now in HEAD; a lingering assignment could otherwise
-    // mis-bind a future identical change.
+    // Prune this CL's chunk assignments for the submitted files. Their chunks
+    // are now in HEAD; a lingering assignment could otherwise mis-bind a future
+    // identical change.
     for (const depotPath of submittedSet) {
       dropAssignments(state.chunkOwnership, depotPath, cl);
     }
@@ -303,6 +336,22 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
 
 function relRepoPath(absPath: string, repoRoot: string): string {
   return path.relative(repoRoot, absPath).split("\\").join("/");
+}
+
+/**
+ * True when a submitted path is now fully reflected in HEAD: its worktree
+ * content equals HEAD (or both are absent for a delete). Such a pending entry is
+ * stale and safe to prune from a non-source changelist. A path that still
+ * differs from HEAD is NOT consumed: it is a split file's sibling chunks or new
+ * work edited after the commit, so it must be kept.
+ */
+function isConsumedBySubmit(repoRoot: string, absPath: string): boolean {
+  const rel = relRepoPath(absPath, repoRoot);
+  const headBytes = readHeadBlob(repoRoot, rel);
+  if (!fs.existsSync(absPath)) {
+    return headBytes === null;
+  }
+  return headBytes !== null && fs.readFileSync(absPath).equals(headBytes);
 }
 
 function currentFileMode(absPath: string): string {
