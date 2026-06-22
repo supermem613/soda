@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { assertNotSymlink, runCommand } from "../runtime.js";
+import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
+import { readConflicts } from "../sidecar/conflicts.js";
 import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
@@ -71,6 +72,26 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     throw new SodaError({
       sdMessage: `soda: changelist ${cl} has no files to submit.`,
     });
+  }
+
+  // A carried conflict is unresolved work. Submitting a conflicted file would
+  // either commit raw `<<<<<<<` marker text into history or, if the user hand
+  // removed the markers without `sd resolve`, finalize the file while leaving
+  // an orphaned conflict record behind. The conflict record (not the worktree
+  // bytes) is the source of truth for "resolved", so refuse until `sd resolve`
+  // clears it. This is the one gate that keeps marker text out of history.
+  const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+  if (carried.length > 0) {
+    const conflictedPaths = new Set(carried.map((c) => c.path));
+    const blocked = ch.files
+      .map((f) => depotToRepoRel(f.depotPath))
+      .filter((rel) => conflictedPaths.has(rel));
+    if (blocked.length > 0) {
+      throw new SodaError({
+        sdMessage: `soda: cannot submit; unresolved carried conflict in ${blocked.join(", ")}.`,
+        hint: "Reconcile the file, then run 'sd resolve <path>' to clear the conflict before submitting.",
+      });
+    }
   }
 
   const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;

@@ -210,6 +210,59 @@ describe("sd status / sd opened surface carried conflicts", () => {
   });
 });
 
+describe("sd submit refuses carried conflicts", () => {
+  it("refuses to submit a file whose worktree still holds conflict markers", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      // conf.txt is on feature-x with markers, owned by default CL.
+      const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const res = r.runSdRaw(["submit", "-d", "should be refused"]);
+      assert.notEqual(res.status, 0, "submit must fail while a carried conflict is unresolved");
+      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+
+      // The commit must NOT have happened: HEAD is unchanged and the conflict
+      // remains, so no `<<<<<<<` marker text was ever written into history.
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "HEAD did not advance");
+      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] };
+      assert.notEqual(conflicts.data.length, 0, "the conflict is still recorded");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to submit a hand-resolved file until sd resolve clears the record", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      // User edits the markers away but forgets `sd resolve`, so the structured
+      // conflict record still exists. Submit must not silently finalize and
+      // orphan that record.
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "HANDFIXED\n");
+      const res = r.runSdRaw(["submit", "-d", "hand resolved but not sd resolve"]);
+      assert.notEqual(res.status, 0, "submit must fail while the conflict record survives");
+      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("submits normally once sd resolve has cleared the conflict", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "RESOLVED\n");
+      assert.equal(r.runSdRaw(["resolve", "conf.txt"]).status, 0);
+
+      const res = r.runSdRaw(["submit", "-d", "resolved then submitted"]);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(r.runGit(["show", "HEAD:conf.txt"]).stdout, "RESOLVED\n", "the resolved bytes are committed");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("sd resolve", () => {
   it("clears a conflict once the user has removed the markers", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
