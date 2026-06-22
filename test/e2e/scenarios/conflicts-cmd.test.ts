@@ -84,6 +84,26 @@ describe("sd conflicts", () => {
     }
   });
 
+  it("reports the live owning changelist after a reopen, not the stale recorded one", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      assert.equal(r.runSd(["change", "feat"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "feat", "conf.txt"]).status, 0);
+
+      const js = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as {
+        data: Array<{ path?: string; cl?: string | string[] }>;
+      };
+      const rec = js.data.find((d) => d.path === "conf.txt");
+      assert.ok(rec, "conf.txt still listed as a conflict");
+      const owners = ([] as string[]).concat(rec!.cl ?? []);
+      assert.ok(owners.includes("feat"), `live owner feat reported: ${JSON.stringify(rec)}`);
+      assert.ok(!owners.includes("default"), `stale owner default not reported: ${JSON.stringify(rec)}`);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("returns an empty list when there are no conflicts", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
