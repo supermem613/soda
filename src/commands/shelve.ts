@@ -2,6 +2,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { deleteShelf, writeShelfArchive } from "../sidecar/shelves.js";
 import { buildPendingArchive } from "../pack/pending.js";
+import { withLock } from "../sidecar/locks.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -25,11 +26,19 @@ export function registerShelve(globals: SdGlobalOpts) {
         rs.addRecord([{ tag: "action", value: "deleted" }, { tag: "cl", value: cl }], `Shelf for change ${cl} deleted.`);
         return rs;
       }
-      const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
-      if (built.records.length === 0) {
-        throw new SodaError({ sdMessage: `soda: no opened files in change ${cl}.` });
-      }
-      await writeShelfArchive(ctx.sidecarDir, cl, built.manifestText, built.entries);
+      // Hold the SIDECAR lock across the conflict read (inside buildPendingArchive)
+      // AND the archive write, which streams file-backed entry bytes. Dropping it
+      // between would let a concurrent pull materialize markers mid-stream.
+      // writeShelfArchive locks the shelves dir (a different target), so this does
+      // not re-enter the SIDECAR lock.
+      const built = await withLock(ctx.sidecarDir, async () => {
+        const b = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
+        if (b.records.length === 0) {
+          throw new SodaError({ sdMessage: `soda: no opened files in change ${cl}.` });
+        }
+        await writeShelfArchive(ctx.sidecarDir, cl, b.manifestText, b.entries);
+        return b;
+      });
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },

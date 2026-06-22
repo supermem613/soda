@@ -14,7 +14,8 @@ import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
-import { mutateConflicts, readConflicts } from "../sidecar/conflicts.js";
+import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
+import { awaitConflictBarrier } from "../sidecar/conflictBarrier.js";
 import type { CarryConflict } from "../domain/types.js";
 import {
   reconcileBranch,
@@ -432,9 +433,6 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
   // onto the new base. This is the jj model — a reconcile that holds work in
   // progress carries it forward instead of halting.
   const opened = openedEntries(ctx);
-  const priorConflicts = new Map<string, CarryConflict>(
-    readConflicts(ctx.sidecarDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
-  );
 
   // Advance the local default to the fetched tip before rebasing the stream.
   if (defaultTip !== localDefault) {
@@ -444,6 +442,12 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
   return withLock(ctx.sidecarDir, async (): Promise<
     { newTip: string | null; carryConflicts: CarryConflict[] } | { conflictPaths: string[] }
   > => {
+    // Read the prior conflict record INSIDE the lock so a concurrent pull cannot
+    // hand us a stale snapshot while it is mid-materialization. captureAndClean
+    // reuses untouched prior sides, so this must be the truth at rebase time.
+    const priorConflicts = new Map<string, CarryConflict>(
+      readConflicts(ctx.sidecarDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
+    );
     const carried = captureAndClean(ctx, opened, priorConflicts);
     const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
     if (rb.status !== 0) {
@@ -468,6 +472,15 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // overlaps the rebased base is materialized as worktree conflict markers and
     // its path is reported; nothing is aborted or dropped.
     const carryConflicts = reapplyCarried(ctx, carried);
+    // Persist the conflict record HERE, inside the held SIDECAR lock, so the
+    // worktree markers written by reapplyCarried and the conflicts.json record
+    // become one atomic write. A concurrent submit/pack/shelve (which take the
+    // same SIDECAR lock for their gate) can never observe markers without the
+    // record and serialize raw marker text. writeConflictsDirect skips locking
+    // because we already hold SIDECAR; calling mutateConflicts would re-lock it
+    // and deadlock.
+    writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
+    await awaitConflictBarrier(ctx.sidecarDir);
     return { newTip, carryConflicts };
   }).then(async (outcome) => {
     if ("conflictPaths" in outcome) {
@@ -480,7 +493,9 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     }
     const newTip = outcome.newTip;
     // Sidecar updates run AFTER the outer lock releases (mutateStreams and
-    // mutateState take their own locks), mirroring submit's pattern.
+    // mutateState take their own locks), mirroring submit's pattern. The
+    // conflict record is NOT written here; it was persisted atomically with the
+    // worktree markers inside the SIDECAR critical section above.
     await mutateStreams(ctx.sidecarDir, (s) => {
       if (s.streams[stream]) {
         s.streams[stream].tip = newTip ?? undefined;
@@ -491,11 +506,6 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       s.lastReconcileAt = new Date().toISOString();
     });
     const ahead = newTip ? revListCount(defaultTip, newTip, ctx.repoRoot) : 0;
-    // Persist this run's structured carried conflicts (replacing any prior set):
-    // the store mirrors the conflicts currently live in the worktree.
-    await mutateConflicts(ctx.sidecarDir, ctx.wtName, (s) => {
-      s.conflicts = outcome.carryConflicts;
-    });
     if (outcome.carryConflicts.length > 0) {
       const paths = outcome.carryConflicts.map((c) => c.path);
       return streamCarriedConflictRecord(opts.label, stream, defaultBranch, newTip, ahead, paths);

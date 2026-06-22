@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
-import { readConflicts, mutateConflicts } from "../sidecar/conflicts.js";
+import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
+import { withLock } from "../sidecar/locks.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -16,25 +17,33 @@ export function registerResolve(globals: SdGlobalOpts) {
   return async (file: string) => {
     return runCommand("resolve", globals, async (ctx) => {
       const repoRel = repoRelative(resolveFileArg(file, ctx), ctx);
-      const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
-      if (!conflicts.some((c) => c.path === repoRel)) {
-        throw new SodaError({
-          sdMessage: `soda: no carried conflict at ${repoRel}.`,
-          hint: "Run 'sd conflicts' to list carried conflicts.",
-        });
-      }
-
       const abs = resolveFileArg(file, ctx);
-      const content = fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0);
-      if (hasConflictMarkers(content)) {
-        throw new SodaError({
-          sdMessage: `soda: ${repoRel} still contains conflict markers.`,
-          hint: "Edit the file to remove the <<<<<<< / ======= / >>>>>>> markers, then run 'sd resolve' again.",
-        });
-      }
 
-      await mutateConflicts(ctx.sidecarDir, ctx.wtName, (s) => {
-        s.conflicts = s.conflicts.filter((c) => c.path !== repoRel);
+      // Read the record, marker-check, and clear under ONE SIDECAR lock so the
+      // decision and the write are atomic against a concurrent pull that may be
+      // recording a fresh conflict for this path. writeConflictsDirect skips
+      // locking because we already hold SIDECAR; mutateConflicts would re-lock it.
+      await withLock(ctx.sidecarDir, async () => {
+        const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
+        if (!conflicts.some((c) => c.path === repoRel)) {
+          throw new SodaError({
+            sdMessage: `soda: no carried conflict at ${repoRel}.`,
+            hint: "Run 'sd conflicts' to list carried conflicts.",
+          });
+        }
+
+        const content = fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0);
+        if (hasConflictMarkers(content)) {
+          throw new SodaError({
+            sdMessage: `soda: ${repoRel} still contains conflict markers.`,
+            hint: "Edit the file to remove the <<<<<<< / ======= / >>>>>>> markers, then run 'sd resolve' again.",
+          });
+        }
+
+        writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+          version: 1,
+          conflicts: conflicts.filter((c) => c.path !== repoRel),
+        });
       });
 
       const rs = new ResultSet("resolve");

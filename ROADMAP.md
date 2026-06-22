@@ -130,6 +130,13 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   `sd resolve`. Lossless conflict-carrying pack (ship the `conflicts.json` sidecar so
   a conflicted CL travels structurally) is a tracked follow-up that will lift the pack
   gate.
+- **The gate is concurrency-safe**: `sd pull` writes the worktree markers and the
+  `conflicts.json` record as one atomic step under the per-repo SIDECAR lock, and the
+  submit/pack/shelve gate readers take that same lock across their record read and
+  their commit or archive write. A concurrent reader therefore observes the conflict
+  either fully recorded (and refuses) or not yet begun (clean), never markers without
+  a record. `conflicts.json` lives in the SIDECAR lock domain so reconcile and
+  `sd resolve` never race on it.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 

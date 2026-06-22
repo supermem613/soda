@@ -3,6 +3,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
+import { withLock } from "../sidecar/locks.js";
 import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
@@ -57,26 +58,34 @@ export function registerPack(globals: SdGlobalOpts) {
       const entries: DpkEntry[] = [];
       let manifestText: string;
 
-      if (submittedSha) {
-        await collectSubmittedRecords(submittedSha, ctx.repoRoot, records, entries);
-        if (records.length === 0) {
-          throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
+      // Hold the SIDECAR lock across the conflict read AND the archive write.
+      // buildPendingArchive returns file-backed entries whose bytes writeArchive
+      // streams later; if the lock were dropped between them, a concurrent pull
+      // could materialize markers into those files mid-stream. The submitted-SHA
+      // branch reads git history (no worktree bytes, no conflict possible) and is
+      // serialized here only incidentally; it takes no nested sidecar lock.
+      await withLock(ctx.sidecarDir, async () => {
+        if (submittedSha) {
+          await collectSubmittedRecords(submittedSha, ctx.repoRoot, records, entries);
+          if (records.length === 0) {
+            throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
+          }
+          const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
+          const meta = await buildMeta(ctx.repoRoot, description);
+          manifestText = encodeManifest(meta, records);
+        } else {
+          const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
+          if (built.records.length === 0) {
+            throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
+          }
+          records.push(...built.records);
+          entries.push(...built.entries);
+          manifestText = built.manifestText;
         }
-        const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
-        const meta = await buildMeta(ctx.repoRoot, description);
-        manifestText = encodeManifest(meta, records);
-      } else {
-        const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
-        if (built.records.length === 0) {
-          throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
-        }
-        records.push(...built.records);
-        entries.push(...built.entries);
-        manifestText = built.manifestText;
-      }
 
-      const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-      await writeArchive(outFile, [manifestEntry, ...entries]);
+        const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
+        await writeArchive(outFile, [manifestEntry, ...entries]);
+      });
 
       const rs = new ResultSet("pack");
       const lines: string[] = [`Packed change ${changeId} with ${records.length} file(s) to ${outFile}.`];

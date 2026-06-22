@@ -17,7 +17,7 @@ import {
 import type { DpkEntry } from "./zip.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import type { ChunkAssignment, OpenAction, OpenedFile } from "../domain/types.js";
+import type { ChunkAssignment, OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 
 /**
  * Shared pending-changelist -> DPK engine. Both `sd pack` (pending branch) and
@@ -47,6 +47,14 @@ export async function buildPendingArchive(
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
+  // Read pending ONCE and use the same snapshot for the conflict gate, the
+  // record collection, and the description. buildPendingArchive runs under the
+  // SIDECAR lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE
+  // lock, not SIDECAR, so it can mutate pending.json mid-pack. Re-reading pending
+  // between the gate and collection would let such a command move a conflicted
+  // path into the target CL after the gate passed, and we would stream its
+  // marker file. One snapshot makes the gate and the collection agree.
+  const pending = readPending(sidecarDir, wtName);
   // A carried conflict is unresolved work whose authoritative state lives in
   // conflicts.json, not the worktree. Serializing the worktree bytes alone would
   // ship a degraded marker-only artifact and silently drop the structured
@@ -56,8 +64,7 @@ export async function buildPendingArchive(
   const carried = readConflicts(sidecarDir, wtName).conflicts;
   if (carried.length > 0) {
     const conflictedPaths = new Set(carried.map((c) => c.path));
-    const pendingState = readPending(sidecarDir, wtName);
-    const clFiles = pendingState.changelists[cl]?.files ?? [];
+    const clFiles = pending.changelists[cl]?.files ?? [];
     const blocked = clFiles
       .map((f) => depotToRepoRel(f.depotPath))
       .filter((rel) => conflictedPaths.has(rel));
@@ -68,25 +75,22 @@ export async function buildPendingArchive(
       });
     }
   }
-  collectPendingRecords(sidecarDir, wtName, repoRoot, cl, records, entries);
+  collectPendingRecords(pending, repoRoot, cl, records, entries);
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [] };
   }
-  const pending = readPending(sidecarDir, wtName);
   const description = pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`;
   const meta = await buildMeta(repoRoot, description);
   return { manifestText: encodeManifest(meta, records), entries, records };
 }
 
 function collectPendingRecords(
-  sidecarDir: string,
-  wtName: string,
+  pending: PendingState,
   repoRoot: string,
   cl: string,
   records: PackRecord[],
   entries: DpkEntry[],
 ): void {
-  const pending = readPending(sidecarDir, wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
     return;

@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readConflicts, mutateConflicts } from "../../src/sidecar/conflicts.js";
+import { readConflicts, writeConflictsDirect } from "../../src/sidecar/conflicts.js";
 import { conflictsPath } from "../../src/sidecar/paths.js";
 
 function tmpSidecar(): string {
@@ -22,18 +22,21 @@ describe("conflicts sidecar store (versioned)", () => {
     }
   });
 
-  it("round-trips a structured carry conflict with all three sides", async () => {
+  it("round-trips a structured carry conflict with all three sides", () => {
     const dir = tmpSidecar();
     try {
-      await mutateConflicts(dir, "wt", (s) => {
-        s.conflicts.push({
-          path: "a.txt",
-          cls: ["default"],
-          base: "YmFzZQ==",
-          ours: "b3Vycw==",
-          theirs: "dGhlaXJz",
-          createdAt: "2026-01-01T00:00:00.000Z",
-        });
+      writeConflictsDirect(dir, "wt", {
+        version: 1,
+        conflicts: [
+          {
+            path: "a.txt",
+            cls: ["default"],
+            base: "YmFzZQ==",
+            ours: "b3Vycw==",
+            theirs: "dGhlaXJz",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
       });
       const read = readConflicts(dir, "wt");
       assert.equal(read.version, 1);
@@ -47,11 +50,12 @@ describe("conflicts sidecar store (versioned)", () => {
     }
   });
 
-  it("preserves a null side (add has no base; delete has no ours)", async () => {
+  it("preserves a null side (add has no base; delete has no ours)", () => {
     const dir = tmpSidecar();
     try {
-      await mutateConflicts(dir, "wt", (s) => {
-        s.conflicts.push({ path: "added.txt", cls: ["default"], base: null, ours: "bw==", theirs: "dA==", createdAt: "t" });
+      writeConflictsDirect(dir, "wt", {
+        version: 1,
+        conflicts: [{ path: "added.txt", cls: ["default"], base: null, ours: "bw==", theirs: "dA==", createdAt: "t" }],
       });
       const read = readConflicts(dir, "wt");
       assert.equal(read.conflicts[0].base, null);

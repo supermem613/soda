@@ -1,5 +1,4 @@
-import { withLock } from "./locks.js";
-import { conflictsPath, worktreeDir } from "./paths.js";
+import { conflictsPath } from "./paths.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
 import type { ConflictState } from "../domain/types.js";
 
@@ -26,15 +25,16 @@ export function readConflicts(sidecarDir: string, wtName: string): ConflictState
   return state;
 }
 
-export async function mutateConflicts(
-  sidecarDir: string,
-  wtName: string,
-  fn: (state: ConflictState) => ConflictState | void,
-): Promise<ConflictState> {
-  return withLock(worktreeDir(sidecarDir, wtName), async () => {
-    const cur = readConflicts(sidecarDir, wtName);
-    const next = fn(cur) ?? cur;
-    writeJsonAtomic(conflictsPath(sidecarDir, wtName), next);
-    return next;
-  });
+/**
+ * Persist conflicts.json. conflicts.json lives in the SIDECAR lock domain
+ * because reconcile materializes worktree markers under the SIDECAR lock and the
+ * record must be written atomically with them. Every writer (reconcile, resolve)
+ * and every gate reader (submit, pack, shelve) already holds the SIDECAR lock
+ * when it touches the store, so this writer is intentionally lock-free: taking
+ * the SIDECAR lock here would re-enter a lock the caller already holds and
+ * deadlock. Callers that are NOT already under the SIDECAR lock must wrap this
+ * in `withLock(sidecarDir, ...)`.
+ */
+export function writeConflictsDirect(sidecarDir: string, wtName: string, state: ConflictState): void {
+  writeJsonAtomic(conflictsPath(sidecarDir, wtName), state);
 }
