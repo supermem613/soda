@@ -300,7 +300,7 @@ two worktrees never edit the same region.
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
 | `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
-| `sd opened [-a] [-c <cl>] [-p]` | files by CL (+ chunk label, stale warnings) | `OpenedFile[]` |
+| `sd opened [-a] [-c <cl>]` | files by CL (+ chunk label, stale warnings) | `OpenedFile[]` |
 | `sd submit -c <cl> -d <msg>` | commit one CL's blobs | submit result |
 
 Run `sd schema` for the authoritative machine-readable catalog of every

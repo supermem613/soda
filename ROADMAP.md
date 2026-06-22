@@ -150,7 +150,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | --- | --- | --- |
 | (no mark-for-edit verb) | ✅ | No `sd edit` / `add` / `delete`. Edit files normally; auto-discovery tracks the change into `default`. A path is "opened" exactly when it differs from HEAD. |
 | `sd change [<name>] [-d <cl>]` | ✅ | Create or delete a named pending CL. The name is its identity; the description is the commit message, set at submit. |
-| `sd opened [-a] [-c <cl>] [-p]` | ✅ | Opened files grouped by pending CL, with per-file chunk ownership. |
+| `sd opened [-a] [-c <cl>]` | ✅ | Opened files grouped by pending CL, with per-file chunk ownership. |
 | `sd reopen -c <cl> <files...>` | ✅ | Move opened files between CLs; auto-creates the target. Globs (`*.ts`, `dir/...`) match the opened set. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ | Assign a file's changed lines to a CL so one dirty file submits / packs / shelves across CLs. `-d` unassigns. Content-anchored; survives line shifts. |
 | `sd chunks [<file>]` | ✅ | Structured read paired with `sd chunk`: every change chunk with worktree range, HEAD anchor, owning CL. See [`docs/DIFF.md`](./docs/DIFF.md). |
