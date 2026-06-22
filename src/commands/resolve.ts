@@ -3,6 +3,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
 import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
+import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
 import { withLock } from "../sidecar/locks.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { SodaError } from "../errors.js";
@@ -25,6 +26,9 @@ export function registerResolve(globals: SdGlobalOpts) {
       // recording a fresh conflict for this path. writeConflictsDirect skips
       // locking because we already hold SIDECAR; mutateConflicts would re-lock it.
       await withLock(ctx.sidecarDir, async () => {
+        // An interrupted pull may have left a durable carry journal: the conflict
+        // is not yet recorded, so refuse rather than clear nothing / accept base.
+        assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "resolving");
         // An interrupted reconcile may have left this conflict with no worktree
         // markers (the file sits at the rebased base). Re-materialize from the
         // record first so resolve refuses on the restored markers instead of

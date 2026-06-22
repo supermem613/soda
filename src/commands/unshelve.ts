@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, runCommand } from "../runtime.js";
+import { depotToRepoRel, runMutatingCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending } from "../sidecar/pending.js";
 import { readShelf, type ShelfFile } from "../sidecar/shelves.js";
 import { catBlob, lookupBlobAt } from "../git/plumbing.js";
@@ -25,7 +25,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  */
 export function registerUnshelve(globals: SdGlobalOpts) {
   return async (cmdOpts: { s?: string; c?: string }) => {
-    return runCommand("unshelve", globals, async (ctx) => {
+    return runMutatingCommand("unshelve", globals, "unshelving", async (ctx) => {
       if (!cmdOpts.s) {
         throw new SodaError({ sdMessage: "soda: -s <source-cl> is required." });
       }

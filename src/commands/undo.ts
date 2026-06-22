@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf, lookupBlobAt, resolveCommit } from "../git/plumbing.js";
@@ -66,7 +66,7 @@ interface InverseAction {
 
 export function registerUndo(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: { f?: boolean }) => {
-    return runCommand("undo", globals, async (ctx) => {
+    return runMutatingCommand("undo", globals, "undoing a change", async (ctx) => {
       if (!cl) {
         throw new SodaError({
           sdMessage: "Usage: sd undo <change> [-f]",

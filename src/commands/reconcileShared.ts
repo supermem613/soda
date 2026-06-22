@@ -17,6 +17,16 @@ import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
 import { awaitConflictBarrier } from "../sidecar/conflictBarrier.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
+import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
+import {
+  readCarryJournal,
+  writeCarryJournal,
+  deleteCarryJournal,
+  carryJournalExists,
+  withCarryGuard,
+  type CarryJournal,
+  type CarryJournalFile,
+} from "../sidecar/carryJournal.js";
 import type { CarryConflict } from "../domain/types.js";
 import {
   reconcileBranch,
@@ -43,6 +53,13 @@ export interface ReconcileRunOpts {
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
+  // The carry guard is the outermost lock for the whole reconcile: it is the only
+  // window the carry journal is live (written and deleted under it), so holding it
+  // here serializes pull against every guarded worktree/ref mutator.
+  return withCarryGuard(ctx.sidecarDir, ctx.wtName, () => runReconcileInner(ctx, opts));
+}
+
+async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
   const { label } = opts;
   const head = readHeadDirect(ctx.repoRoot);
 
@@ -51,6 +68,25 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
   // path below. The default stream and any attached branch keep the original
   // behavior untouched.
   const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+
+  // Recover from an interrupted prior reconcile FIRST, on BOTH the branch and
+  // stream paths, before any early return or fresh capture, so the carried edit
+  // is never dropped or stranded. Preview (-n) must never mutate the worktree,
+  // so it skips recovery.
+  //   - A durable carry journal means a crash BEFORE the conflict record existed
+  //     (ours lived only in memory): re-apply ours from the journal (case 1).
+  //   - viewFlushed:false on a record means a crash AFTER the record but before
+  //     the markers: re-materialize the view from the record (case 2).
+  // After recovering, re-run auto-discovery so a restored edit that buildContext's
+  // earlier pass pruned (it briefly looked clean at the rebased base) is re-opened
+  // and the reconcile carries it forward.
+  if (!opts.preview && head.ref) {
+    if (await recoverCarryJournal(ctx)) {
+      await autoDiscoverPending(ctx.sidecarDir, ctx.wtName, ctx.repoRoot);
+    }
+    healCarriedConflicts(ctx);
+  }
+
   if (!head.ref && stream !== DEFAULT_STREAM) {
     return streamReconcile(ctx, opts, stream);
   }
@@ -178,7 +214,7 @@ function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string;
  * (the jj model). Once the user resolves the markers, the live worktree is used
  * normally and the conflict clears.
  */
-function captureAndClean(
+function captureCarried(
   ctx: SdContext,
   opened: Array<{ repoRel: string; action: string; cls: string[] }>,
   prior: Map<string, CarryConflict>,
@@ -211,17 +247,46 @@ function captureAndClean(
       oldHead = liveHead;
     }
     carried.push({ repoRel, abs, cls, action, work, oldHead, liveWork });
-
-    // Clean the worktree path to the CURRENT HEAD so the rebase runs clean.
-    if (liveHead === null) {
-      if (fs.existsSync(abs)) {
-        fs.rmSync(abs);
-      }
-    } else {
-      git(["checkout", "HEAD", "--", repoRel], { cwd: ctx.repoRoot });
-    }
   }
   return carried;
+}
+
+/** Clean each carried path to the current HEAD so `git rebase` runs on a clean tree. */
+function cleanCarried(ctx: SdContext, carried: CarriedFile[]): void {
+  for (const c of carried) {
+    const liveHead = readHeadBlob(ctx.repoRoot, c.repoRel);
+    if (liveHead === null) {
+      if (fs.existsSync(c.abs)) {
+        fs.rmSync(c.abs);
+      }
+    } else {
+      git(["checkout", "HEAD", "--", c.repoRel], { cwd: ctx.repoRoot });
+    }
+  }
+}
+
+/** Serialize a captured carry to the durable journal shape. */
+function carryToJournalFiles(carried: CarriedFile[]): CarryJournalFile[] {
+  return carried.map((c) => ({
+    repoRel: c.repoRel,
+    cls: c.cls,
+    action: c.action,
+    base: c.oldHead === null ? null : c.oldHead.toString("base64"),
+    ours: c.work === null ? null : c.work.toString("base64"),
+  }));
+}
+
+/** Reconstruct the carried files from a journal so reapplyCarried can re-run. */
+function journalToCarried(ctx: SdContext, j: CarryJournal): CarriedFile[] {
+  return j.files.map((f) => ({
+    repoRel: f.repoRel,
+    abs: path.join(ctx.repoRoot, f.repoRel),
+    cls: f.cls,
+    action: f.action,
+    work: f.ours === null ? null : Buffer.from(f.ours, "base64"),
+    oldHead: f.base === null ? null : Buffer.from(f.base, "base64"),
+    liveWork: null,
+  }));
 }
 
 /** Restore the actual pre-pull worktree bytes (used when a rebase aborts). */
@@ -376,16 +441,61 @@ function threeWayMerge(
  * reported). Publishing a stream is Phase C and is refused here, not silently
  * skipped.
  */
+/**
+ * Recover an interrupted carry from the durable journal (case 1). The journal
+ * exists only when a prior reconcile crashed AFTER capturing `ours` but BEFORE
+ * the conflict record became durable, so `ours` survives only here. Abort any
+ * half-finished rebase to a definite HEAD, then re-apply `ours` from the journal
+ * onto the current tip exactly as a normal reconcile would: a re-apply that
+ * conflicts materializes the structured record plus markers, a clean one simply
+ * restores `ours` to the worktree. Either way `ours` is never lost. After this
+ * the caller falls through to the normal reconcile, which rebases the restored
+ * `ours` if the interrupted run had not yet done so.
+ */
+async function recoverCarryJournal(ctx: SdContext): Promise<boolean> {
+  if (!carryJournalExists(ctx.sidecarDir, ctx.wtName)) {
+    return false;
+  }
+  return withLock(ctx.sidecarDir, async () => {
+    const journal = readCarryJournal(ctx.sidecarDir, ctx.wtName);
+    if (!journal) {
+      return false;
+    }
+    // Drop any half-finished rebase so HEAD is a definite commit before re-apply.
+    git(["rebase", "--abort"], { cwd: ctx.repoRoot });
+    const carried = journalToCarried(ctx, journal);
+    const { conflicts, markerWrites } = reapplyCarried(ctx, carried);
+    writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts });
+    writeMarkers(markerWrites);
+    if (conflicts.length > 0) {
+      writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+        version: 1,
+        conflicts: conflicts.map((c) => ({ ...c, viewFlushed: true })),
+      });
+    }
+    deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
+    return true;
+  });
+}
+
 async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: string): Promise<ResultSet> {
   const state = readStreams(ctx.sidecarDir);
   const defaultBranch = state.defaultBranch ?? "main";
 
-  // Recover from an interrupted prior reconcile FIRST: if a carried conflict's
-  // worktree view was lost between the record write and the marker flush, restore
-  // it from the durable record before any early return or fresh capture, so the
-  // carried edit is never dropped. Runs even when the stream is up to date, but
-  // NOT in preview (-n) mode, which must never mutate the worktree.
+  // Recover from an interrupted prior reconcile FIRST, before any early return or
+  // fresh capture, so the carried edit is never dropped. Preview (-n) must never
+  // mutate the worktree, so it skips recovery.
+  //   - A durable carry journal means a crash BEFORE the conflict record existed
+  //     (ours lived only in memory): re-apply ours from the journal (case 1).
+  //   - viewFlushed:false on a record means a crash AFTER the record but before
+  //     the markers: re-materialize the view from the record (case 2).
   if (!opts.preview) {
+    // After recovering an interrupted carry, re-run auto-discovery so a restored
+    // edit that buildContext's earlier pass pruned (it briefly looked clean at the
+    // rebased base) is re-opened and the fall-through reconcile carries it.
+    if (await recoverCarryJournal(ctx)) {
+      await autoDiscoverPending(ctx.sidecarDir, ctx.wtName, ctx.repoRoot);
+    }
     healCarriedConflicts(ctx);
   }
 
@@ -477,7 +587,13 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     const priorConflicts = new Map<string, CarryConflict>(
       readConflicts(ctx.sidecarDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
     );
-    const carried = captureAndClean(ctx, opened, priorConflicts);
+    const carried = captureCarried(ctx, opened, priorConflicts);
+    // Persist the carry to the durable journal BEFORE cleaning the worktree, so a
+    // crash anywhere between here and the first conflict-record write can recover
+    // `ours` instead of finalizing the rebased base. The journal is deleted once
+    // the record is durable (case 2 / viewFlushed takes over from there).
+    writeCarryJournal(ctx.sidecarDir, ctx.wtName, carryToJournalFiles(carried));
+    cleanCarried(ctx, carried);
     const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
     if (rb.status !== 0) {
       // First-class conflict: capture the unmerged paths, then abort so git is
@@ -491,6 +607,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       git(["rebase", "--abort"], { cwd: ctx.repoRoot });
       // Put the carried pending edits back so an aborted rebase loses nothing.
       restoreCarried(carried);
+      deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
       return { conflictPaths };
     }
     const newTip = revParse("HEAD", ctx.repoRoot);
@@ -508,6 +625,9 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // marker text. writeConflictsDirect skips locking because we hold SIDECAR;
     // mutateConflicts would re-lock it and deadlock.
     writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
+    // The conflict record is durable now: `ours` is recoverable from it (case 2),
+    // so the pre-record journal has done its job and is dropped.
+    deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
     await awaitConflictBarrier(ctx.sidecarDir);
     writeMarkers(markerWrites);
     // Markers are now in the worktree: flip the durable viewFlushed flag so a

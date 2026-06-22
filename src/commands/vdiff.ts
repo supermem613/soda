@@ -95,7 +95,7 @@ function windowMessage(url: string, windowLaunch: VdiffWindowLaunch): string {
   return `sd vdiff serving ${url}\nCould not open an app window: ${windowLaunch.error ?? "unknown error"}\nOpen that URL manually. Press Ctrl+C to stop.`;
 }
 
-async function handleVdiffAction(
+export async function handleVdiffAction(
   ctx: SdContext,
   raw: unknown,
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,

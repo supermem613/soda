@@ -6,6 +6,7 @@ import { mutateState, readPending } from "../sidecar/pending.js";
 import { readStreams, currentStream } from "../sidecar/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { SodaError } from "../errors.js";
+import { guardedMutation, assertNoCarryJournal } from "../sidecar/carryJournal.js";
 import { revParse } from "../git/plumbing.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -41,6 +42,12 @@ export function registerGoto(globals: SdGlobalOpts) {
         return rs;
       }
 
+      // An interrupted pull's carried work must be recovered before anything
+      // else, so surface it ahead of the stream-position and opened-file checks.
+      // The guarded mutation below re-checks under the carry guard to close the
+      // race; this is the fast-fail for precedence and UX.
+      assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "moving the workspace");
+
       // goto detaches HEAD onto an arbitrary commit. On a named stream HEAD is
       // already detached at the stream tip; moving it elsewhere would break the
       // "HEAD == stream tip" invariant and desync submit. Refuse and tell the
@@ -61,16 +68,22 @@ export function registerGoto(globals: SdGlobalOpts) {
         });
       }
 
-      const co = git(["checkout", sha], { cwd: ctx.repoRoot });
-      if (co.status !== 0) {
-        throw new SodaError({ sdMessage: `soda: failed to goto ${rev}: ${co.stderr.trim()}` });
-      }
-      // goto intentionally moved HEAD; record it so the next command's D8 drift
-      // check does not flag this as an external rewrite.
-      const movedTo = revParse("HEAD", ctx.repoRoot);
-      await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
-        s.lastKnownHEAD = movedTo;
-        s.lastReconcileAt = new Date().toISOString();
+      // An interrupted pull left carried work not yet recorded. goto detaches
+      // HEAD, after which runReconcile matches neither recovery path and the
+      // journal is stranded. Hold the carry guard across the move so a concurrent
+      // pull cannot write the journal between the check and the checkout.
+      await guardedMutation(ctx.sidecarDir, ctx.wtName, "moving the workspace", async () => {
+        const co = git(["checkout", sha], { cwd: ctx.repoRoot });
+        if (co.status !== 0) {
+          throw new SodaError({ sdMessage: `soda: failed to goto ${rev}: ${co.stderr.trim()}` });
+        }
+        // goto intentionally moved HEAD; record it so the next command's D8 drift
+        // check does not flag this as an external rewrite.
+        const movedTo = revParse("HEAD", ctx.repoRoot);
+        await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+          s.lastKnownHEAD = movedTo;
+          s.lastReconcileAt = new Date().toISOString();
+        });
       });
       rs.addRecord(
         [{ tag: "status", value: "moved" }, { tag: "rev", value: token }, { tag: "commit", value: sha }],

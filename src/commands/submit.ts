@@ -5,6 +5,7 @@ import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
 import { readConflicts } from "../sidecar/conflicts.js";
+import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
@@ -52,6 +53,12 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   const cl = cmdOpts.c ?? DEFAULT_CL;
   const head = readHeadDirect(ctx.repoRoot);
 
+  // An interrupted pull may have left a durable carry journal: the carried edit
+  // was captured but not yet recorded, and the worktree may now look clean at the
+  // rebased base. Refuse before anything else (even the empty-CL check) so submit
+  // never finalizes the base over the user's in-flight work.
+  assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "submitting");
+
   // On a named stream, HEAD is intentionally detached at the stream tip,
   // and submit advances refs/sd/streams/<stream> rather than a branch. A
   // truly detached HEAD (default stream but no branch) is still refused.
@@ -90,6 +97,12 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
         sdMessage: `soda: changelist ${cl} has no files to submit.`,
       });
     }
+
+    // Re-check the carry journal INSIDE the lock. The pre-lock check above is a
+    // fast refusal, but a concurrent same-worktree pull could have written the
+    // journal in the gap before we took this lock. The journal is written and
+    // deleted under this same SIDECAR lock, so re-checking here cannot race it.
+    assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "submitting");
 
     // A carried conflict is unresolved work. Submitting a conflicted file would
     // either commit raw `<<<<<<<` marker text into history or, if the user hand

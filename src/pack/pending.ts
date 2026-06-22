@@ -3,6 +3,7 @@ import path from "node:path";
 import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
 import { readConflicts } from "../sidecar/conflicts.js";
+import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
 import { depotToRepoRel } from "../runtime.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import {
@@ -48,6 +49,10 @@ export async function buildPendingArchive(
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
+  // An interrupted pull may have left a durable carry journal with carried work
+  // not yet recorded; serializing now would ship the rebased base over the
+  // user's in-flight edit. Fail closed until `sd pull` recovers it.
+  assertNoCarryJournal(sidecarDir, wtName, opLabel === "shelve" ? "shelving" : "packing");
   // Read pending ONCE and use the same snapshot for the conflict gate, the
   // record collection, and the description. buildPendingArchive runs under the
   // SIDECAR lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE

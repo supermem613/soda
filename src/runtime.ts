@@ -7,6 +7,7 @@ import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
+import { guardedMutation } from "./sidecar/carryJournal.js";
 
 export { depotToRepoRel };
 
@@ -37,6 +38,24 @@ export async function runCommand(
   } catch (err) {
     return handleError(name, err);
   }
+}
+
+/**
+ * Command runner for verbs that move HEAD or overwrite worktree bytes. Wraps the
+ * command in the per-worktree carry guard and refuses atomically if an
+ * interrupted carry journal is present, so a concurrent same-worktree pull cannot
+ * write the journal in the gap between the gate and the mutation. Non-mutating
+ * read commands stay on plain runCommand.
+ */
+export async function runMutatingCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  action: string,
+  fn: (ctx: SdContext) => Promise<ResultSet>,
+): Promise<void> {
+  return runCommand(name, globals, (ctx) =>
+    guardedMutation(ctx.sidecarDir, ctx.wtName, action, () => fn(ctx)),
+  );
 }
 
 function handleError(name: string, err: unknown): void {

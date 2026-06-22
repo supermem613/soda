@@ -9,6 +9,8 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { TestRepo, distAvailable } from "../harness.js";
+import { buildContext } from "../../../src/context.js";
+import { handleVdiffAction } from "../../../src/commands/vdiff.js";
 
 const skipAll = !distAvailable();
 
@@ -28,7 +30,32 @@ function makeConflict(r: TestRepo): void {
 interface ConflictRecord {
   path: string;
   theirs: string | null;
+  base?: string | null;
+  ours?: string | null;
   materialized?: string;
+}
+
+/**
+ * Simulate a case-1 crash: a pull captured the carry into the durable journal,
+ * cleaned + rebased, but died BEFORE writing the conflict record. We reconstruct
+ * that state from a completed conflict: write the journal from the record's
+ * base/ours, then drop the record and set the worktree to the rebased base.
+ */
+function simulateUnrecordedCarry(r: TestRepo, p: string): void {
+  const cjPath = path.join(r.sidecarWorktreeDir(), "conflicts.json");
+  const rec = (JSON.parse(fs.readFileSync(cjPath, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
+    (c) => c.path === p,
+  )!;
+  fs.writeFileSync(
+    path.join(r.sidecarWorktreeDir(), "carry-journal.json"),
+    JSON.stringify({
+      version: 1,
+      files: [{ repoRel: p, cls: ["default"], action: "edit", base: rec.base, ours: rec.ours }],
+    }),
+  );
+  // Crash before the record: no record, worktree at the rebased base.
+  fs.writeFileSync(cjPath, JSON.stringify({ version: 1, conflicts: [] }));
+  fs.writeFileSync(path.join(r.cwd, p), Buffer.from(rec.theirs!, "base64"));
 }
 
 /** Simulate a crash after the record but before the markers: file == theirs and
@@ -137,6 +164,140 @@ describe("durable carry recovery re-materializes the conflict view", () => {
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
         before,
         "preview must not re-materialize markers",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("durable carry journal recovery (case 1)", () => {
+  it("sd pull recovers the carried edit from the journal when no record was written", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      simulateUnrecordedCarry(r, "conf.txt");
+      // Pre-recovery: no conflict is recorded (the crash lost it from disk).
+      assert.deepEqual((JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data, []);
+
+      assert.equal(r.runSdRaw(["pull"]).status, 0);
+
+      const live = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
+      assert.ok(live.includes("<<<<<<<"), "pull re-applied the carried edit as a conflict");
+      assert.ok(live.includes("PENDING"), "the carried edit (ours) is recovered, not the base");
+      assert.equal(
+        fs.existsSync(path.join(r.sidecarWorktreeDir(), "carry-journal.json")),
+        false,
+        "the journal is cleared after recovery",
+      );
+      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> };
+      assert.ok(conflicts.data.some((c) => c.path === "conf.txt"), "the conflict record is restored");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("submit refuses while an unrecorded carry journal is present", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      simulateUnrecordedCarry(r, "conf.txt");
+      // conf.txt now looks clean (== base) with no record, but the journal holds
+      // unrecorded work; submit must not finalize the base over it.
+      const res = r.runSdRaw(["submit", "-d", "should refuse"]);
+      assert.notEqual(res.status, 0, "submit must refuse while the carry journal is present");
+      assert.match(JSON.parse(res.stdout).error, /interrupted|pull|recover/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
+    try {
+      // Bootstrap the sidecar, then plant a pre-record crash journal for a
+      // default-CL edit the upstream never touched (no conflict on re-apply).
+      r.runSd(["opened"]);
+      fs.writeFileSync(
+        path.join(r.sidecarWorktreeDir(), "carry-journal.json"),
+        JSON.stringify({
+          version: 1,
+          files: [
+            {
+              repoRel: "conf.txt",
+              cls: ["default"],
+              action: "edit",
+              base: Buffer.from("orig\n").toString("base64"),
+              ours: Buffer.from("PENDING\n").toString("base64"),
+            },
+          ],
+        }),
+      );
+      // The crash cleaned the worktree before the rebase: file sits at HEAD.
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "orig\n");
+
+      assert.equal(r.runSdRaw(["pull"]).status, 0);
+
+      assert.equal(
+        fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
+        "PENDING\n",
+        "the carried edit is restored to the worktree",
+      );
+      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+        data: Array<{ kind?: string; path?: string }>;
+      };
+      assert.ok(
+        opened.data.some((e) => e.kind === "file" && e.path === "conf.txt"),
+        "the restored default-CL edit is re-opened after recovery, not stranded",
+      );
+      assert.equal(
+        fs.existsSync(path.join(r.sidecarWorktreeDir(), "carry-journal.json")),
+        false,
+        "the journal is cleared after recovery",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses every worktree/ref mutator while a carry journal is present", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      simulateUnrecordedCarry(r, "conf.txt");
+
+      const cmds: string[][] = [
+        ["switch", "other"],
+        ["stream", "default"],
+        ["unshelve", "-s", "x"],
+        ["goto", "HEAD"],
+        ["revert", "conf.txt"],
+        ["restore", "conf.txt@HEAD"],
+        ["apply", "x.dpk"],
+        ["undo", "HEAD"],
+      ];
+      for (const args of cmds) {
+        const res = r.runSdRaw(args);
+        assert.notEqual(res.status, 0, `${args[0]} must refuse while the carry journal is present`);
+        assert.match(JSON.parse(res.stdout).error, /interrupted|pull|recover/i, `${args[0]} hint`);
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff revertCl refuses while a carry journal is present (guard lives in revertOpenedFiles)", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      simulateUnrecordedCarry(r, "conf.txt");
+      // Drive the REAL vdiff action handler, not the CLI wrapper, so the gate is
+      // proven to live in revertOpenedFiles where every caller is covered.
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+      await assert.rejects(
+        () => handleVdiffAction(ctx, { action: "revertCl", cl: "default" }, () => []),
+        /interrupted|pull|recover/i,
+        "vdiff revertCl must refuse while the carry journal is present",
       );
     } finally {
       r.destroy();

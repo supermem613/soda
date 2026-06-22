@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { guardedMutation } from "../sidecar/carryJournal.js";
 import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
@@ -43,7 +44,20 @@ export function registerRevert(globals: SdGlobalOpts) {
   };
 }
 
+/**
+ * Revert opened files under the carry guard. The guard lives HERE, not at the
+ * CLI entrypoint, so every caller (the `sd revert` command and VDiff's revertCl
+ * action) is covered: an interrupted pull would otherwise let a revert clear the
+ * pending entry and restore base bytes, and the next pull would resurrect the
+ * reverted work from the stale journal.
+ */
 export async function revertOpenedFiles(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
+  return guardedMutation(ctx.sidecarDir, ctx.wtName, "reverting", () =>
+    revertOpenedFilesInner(ctx, files, cmdOpts),
+  );
+}
+
+async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
   const filterCl = cmdOpts.c;
   const all = !!cmdOpts.a;
 

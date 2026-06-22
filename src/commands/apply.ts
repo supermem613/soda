@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
 import { git, gitBuf } from "../git/plumbing.js";
@@ -33,7 +33,7 @@ import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOp
  */
 export function registerApply(globals: SdGlobalOpts) {
   return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string }) => {
-    return runCommand("apply", globals, async (ctx) => {
+    return runMutatingCommand("apply", globals, "applying a pack", async (ctx) => {
       if (!file) {
         throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>]" });
       }

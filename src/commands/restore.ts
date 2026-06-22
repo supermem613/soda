@@ -4,6 +4,7 @@ import { git } from "../git/plumbing.js";
 import { resolveRev, splitPathRev } from "../git/revspec.js";
 import { findOpenedFile, readPending } from "../sidecar/pending.js";
 import { SodaError } from "../errors.js";
+import { guardedMutation } from "../sidecar/carryJournal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -57,10 +58,15 @@ export function registerRestore(globals: SdGlobalOpts) {
         }
       }
 
-      const co = git(["checkout", sha, "--", rel], { cwd: ctx.repoRoot });
-      if (co.status !== 0) {
-        throw new SodaError({ sdMessage: `soda: failed to restore ${rel}@${rev}: ${co.stderr.trim()}` });
-      }
+      // An interrupted pull left carried work not yet recorded. restore
+      // overwrites the worktree path; hold the carry guard across the checkout so
+      // a concurrent pull cannot write the journal between the check and the write.
+      await guardedMutation(ctx.sidecarDir, ctx.wtName, "restoring a file", async () => {
+        const co = git(["checkout", sha, "--", rel], { cwd: ctx.repoRoot });
+        if (co.status !== 0) {
+          throw new SodaError({ sdMessage: `soda: failed to restore ${rel}@${rev}: ${co.stderr.trim()}` });
+        }
+      });
       rs.addRecord(
         [{ tag: "status", value: "restored" }, { tag: "path", value: rel }, { tag: "rev", value: rev }, { tag: "commit", value: sha }],
         `Restored ${rel} to ${sha} (@${rev}).`,

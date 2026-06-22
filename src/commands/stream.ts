@@ -6,6 +6,7 @@ import { readHeadDirect } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
+import { guardedMutation } from "../sidecar/carryJournal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -33,7 +34,12 @@ export function registerStream(globals: SdGlobalOpts) {
         if (!isValidPendingClName(name)) {
           throw invalidPendingClName(name);
         }
-        return switchStream(ctx, name);
+        // Hold the carry guard across the whole stream switch: an interrupted
+        // pull's journal would otherwise be stranded once HEAD moves. The guard
+        // is the outermost lock, so the inner mutateStreams (SIDECAR) is safe.
+        return guardedMutation(ctx.sidecarDir, ctx.wtName, "switching streams", () =>
+          switchStream(ctx, name),
+        );
       }
 
       const state = readStreams(ctx.sidecarDir);

@@ -71,6 +71,20 @@ export function conflictsPath(sidecarDir: string, wtName: string): string {
   return path.join(worktreeDir(sidecarDir, wtName), "conflicts.json");
 }
 
+export function carryJournalPath(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "carry-journal.json");
+}
+
+/**
+ * Directory whose `.lock` serializes a worktree's carry-journal gate against a
+ * concurrent pull. Distinct from the SIDECAR and WORKTREE lock dirs so a mutator
+ * can hold it as the OUTERMOST lock while its body re-enters those inner locks,
+ * without tripping proper-lockfile's non-reentrancy.
+ */
+export function carryGuardDir(sidecarDir: string, wtName: string): string {
+  return path.join(worktreeDir(sidecarDir, wtName), "carry-guard");
+}
+
 export function scratchIndexPath(sidecarDir: string, wtName: string): string {
   return path.join(worktreeDir(sidecarDir, wtName), "scratch.idx");
 }
