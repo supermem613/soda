@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { SodaError } from "../errors.js";
 import { readPending } from "../sidecar/pending.js";
+import { readConflicts } from "../sidecar/conflicts.js";
+import { depotToRepoRel } from "../runtime.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import {
   encodeManifest,
@@ -45,6 +47,27 @@ export async function buildPendingArchive(
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
+  // A carried conflict is unresolved work whose authoritative state lives in
+  // conflicts.json, not the worktree. Serializing the worktree bytes alone would
+  // ship a degraded marker-only artifact and silently drop the structured
+  // base/ours/theirs sides, so the receiver could never reconstruct the conflict.
+  // Refuse until `sd resolve` clears it. This is the single chokepoint both
+  // `sd pack` (pending branch) and `sd shelve` funnel through.
+  const carried = readConflicts(sidecarDir, wtName).conflicts;
+  if (carried.length > 0) {
+    const conflictedPaths = new Set(carried.map((c) => c.path));
+    const pendingState = readPending(sidecarDir, wtName);
+    const clFiles = pendingState.changelists[cl]?.files ?? [];
+    const blocked = clFiles
+      .map((f) => depotToRepoRel(f.depotPath))
+      .filter((rel) => conflictedPaths.has(rel));
+    if (blocked.length > 0) {
+      throw new SodaError({
+        sdMessage: `soda: cannot pack change ${cl}; unresolved carried conflict in ${blocked.join(", ")}.`,
+        hint: "Reconcile the file, then run 'sd resolve <path>' to clear the conflict before packing.",
+      });
+    }
+  }
   collectPendingRecords(sidecarDir, wtName, repoRoot, cl, records, entries);
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [] };

@@ -122,6 +122,14 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   `kind:"conflict"` record per carried conflict (path plus every owning CL), and
   `sd status`'s summary carries a `conflicts` count. A conflict is visible from the
   everyday views, not only via `sd conflicts` or the worktree markers.
+- **A conflict cannot silently escape unresolved**: `sd submit` refuses to commit a
+  CL that holds a carried conflict, so raw `<<<<<<<` marker text can never enter git
+  history. `sd pack` and `sd shelve` refuse the same case, since serializing only the
+  worktree bytes would ship a degraded marker-only artifact and drop the structured
+  sides. Both gates key on the conflict record, not a text scan, and clear with
+  `sd resolve`. Lossless conflict-carrying pack (ship the `conflicts.json` sidecar so
+  a conflicted CL travels structurally) is a tracked follow-up that will lift the pack
+  gate.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 

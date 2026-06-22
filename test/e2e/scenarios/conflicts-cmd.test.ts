@@ -263,6 +263,48 @@ describe("sd submit refuses carried conflicts", () => {
   });
 });
 
+describe("sd pack / sd shelve refuse carried conflicts", () => {
+  it("sd pack refuses a CL holding an unresolved carried conflict", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      const res = r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
+      assert.notEqual(res.status, 0, "pack must refuse while a carried conflict is unresolved");
+      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+      assert.equal(fs.existsSync(path.join(r.cwd, "out.dpk")), false, "no artifact was written");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd shelve refuses a CL holding an unresolved carried conflict", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      const res = r.runSdRaw(["shelve"]);
+      assert.notEqual(res.status, 0, "shelve must refuse while a carried conflict is unresolved");
+      assert.match(JSON.parse(res.stdout).error, /conflict|resolve/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd pack succeeds once sd resolve has cleared the conflict", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "RESOLVED\n");
+      assert.equal(r.runSdRaw(["resolve", "conf.txt"]).status, 0);
+      const out = path.join(r.cwd, "out.dpk");
+      const res = r.runSdRaw(["pack", "default", "-o", out]);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(fs.existsSync(out), true, "artifact written after resolve");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("sd resolve", () => {
   it("clears a conflict once the user has removed the markers", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
