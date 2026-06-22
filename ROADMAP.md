@@ -118,6 +118,10 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   reconciled (and refuses while conflict markers remain). A file whose chunks are
   split across changelists is carried once per path, and its named-CL chunk
   ownership re-binds by content signature after the rebase.
+- **Surfaced in the daily loop**: `sd status` and `sd opened` emit a
+  `kind:"conflict"` record per carried conflict (path plus every owning CL), and
+  `sd status`'s summary carries a `conflicts` count. A conflict is visible from the
+  everyday views, not only via `sd conflicts` or the worktree markers.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 

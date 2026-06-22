@@ -99,6 +99,97 @@ describe("sd conflicts", () => {
   });
 });
 
+describe("sd status / sd opened surface carried conflicts", () => {
+  it("sd status flags a carried conflict inline and counts it in the summary", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      const out = r.runSdRaw(["status"]);
+      assert.equal(out.status, 0, out.stderr);
+      const js = JSON.parse(out.stdout) as {
+        data: Array<{ kind?: string; path?: string; cl?: string; conflicts?: number }>;
+      };
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "branch summary present");
+      assert.equal(summary!.conflicts, 1, "summary counts the carried conflict");
+      const rec = js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      assert.ok(rec, "conf.txt surfaced as a conflict record in sd status");
+      assert.equal(rec!.cl, "default", "owning changelist reported");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd opened flags a carried conflict inline", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      const out = r.runSdRaw(["opened"]);
+      assert.equal(out.status, 0, out.stderr);
+      const js = JSON.parse(out.stdout) as {
+        data: Array<{ kind?: string; path?: string; cl?: string }>;
+      };
+      const rec = js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      assert.ok(rec, "conf.txt surfaced as a conflict record in sd opened");
+      assert.equal(rec!.cl, "default", "owning changelist reported");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd status is not clean while a carried conflict outlives its opened entry", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      // Resolve the file content back to HEAD by hand, but do NOT run `sd resolve`.
+      // Auto-discovery drops conf.txt from pending (it now matches HEAD), yet the
+      // carried conflict record remains until `sd resolve`.
+      const headContent = r.runGit(["show", "HEAD:conf.txt"]).stdout;
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), headContent);
+
+      const js = JSON.parse(r.runSdRaw(["status"]).stdout) as {
+        data: Array<{ kind?: string; path?: string; clean?: boolean; conflicts?: number }>;
+      };
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "branch summary present");
+      assert.equal(summary!.conflicts, 1, "carried conflict still recorded");
+      assert.equal(summary!.clean, false, "an unresolved carried conflict means the tree is not clean");
+      assert.ok(
+        js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt"),
+        "conf.txt still surfaced as a conflict",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd opened -c <cl> surfaces a conflict under the CL it was reopened into, not its stale owner", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      makeConflict(r);
+      // Move the conflicted file into a new changelist after the conflict was
+      // recorded. The stored owner (default) is now stale; the live owner is feat.
+      assert.equal(r.runSd(["change", "feat"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "feat", "conf.txt"]).status, 0);
+
+      const scoped = JSON.parse(r.runSdRaw(["opened", "-c", "feat"]).stdout) as {
+        data: Array<{ kind?: string; path?: string; cl?: string }>;
+      };
+      const rec = scoped.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      assert.ok(rec, "conflict surfaced under its live owning CL feat");
+
+      const status = JSON.parse(r.runSdRaw(["status"]).stdout) as {
+        data: Array<{ kind?: string; path?: string; cl?: string }>;
+      };
+      const srec = status.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      assert.ok(srec, "status surfaces the conflict");
+      assert.equal(srec!.cl, "feat", "status reports the live owning CL, not the stale one");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("sd resolve", () => {
   it("clears a conflict once the user has removed the markers", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });

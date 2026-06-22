@@ -3,6 +3,8 @@ import { runCommand, repoRelative } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { readPending } from "../sidecar/pending.js";
+import { readConflicts } from "../sidecar/conflicts.js";
+import { addConflictRecords } from "./conflictView.js";
 import { readStreams, currentStream } from "../sidecar/streams.js";
 import { ownedChunksLabel } from "../chunks/display.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -43,7 +45,8 @@ export function registerStatus(globals: SdGlobalOpts) {
           });
         }
       }
-      const clean = files.length === 0;
+      const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+      const clean = files.length === 0 && carried.length === 0;
 
       const rs = new ResultSet("status");
 
@@ -53,7 +56,15 @@ export function registerStatus(globals: SdGlobalOpts) {
       if (upstream) {
         summaryLines.push(`Upstream ${upstream}: ahead ${ahead}, behind ${behind}`);
       }
-      summaryLines.push(clean ? "Working tree clean." : `${files.length} file(s) opened.`);
+      if (files.length > 0) {
+        summaryLines.push(`${files.length} file(s) opened.`);
+      }
+      if (carried.length > 0) {
+        summaryLines.push(`${carried.length} carried conflict(s) — see 'sd conflicts'.`);
+      }
+      if (clean) {
+        summaryLines.push("Working tree clean.");
+      }
       rs.addRecord(
         [
           { tag: "kind", value: "branch" },
@@ -64,6 +75,7 @@ export function registerStatus(globals: SdGlobalOpts) {
           { tag: "ahead", value: ahead },
           { tag: "behind", value: behind },
           { tag: "clean", value: clean },
+          { tag: "conflicts", value: carried.length },
         ],
         summaryLines.join("\n"),
       );
@@ -84,6 +96,8 @@ export function registerStatus(globals: SdGlobalOpts) {
           `  ${f.action}\t${f.path}\t(${f.cl})${chunks ? ` [chunks ${chunks}]` : ""}`,
         );
       }
+
+      addConflictRecords(rs, carried, pending);
 
       return rs;
     });

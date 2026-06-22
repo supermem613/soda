@@ -1,6 +1,8 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { readPending } from "../sidecar/pending.js";
+import { readConflicts } from "../sidecar/conflicts.js";
+import { addConflictRecords, conflictOwners } from "./conflictView.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -85,6 +87,12 @@ export function registerOpened(globals: SdGlobalOpts) {
       for (const w of unresolvedChunkWarnings(pending.chunkOwnership, ctx.repoRoot)) {
         process.stderr.write(`${w}\n`);
       }
+
+      const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+      const scoped = cmdOpts.c
+        ? carried.filter((c) => conflictOwners(pending, c).includes(cmdOpts.c!))
+        : carried;
+      addConflictRecords(rs, scoped, pending);
 
       return rs;
     });
