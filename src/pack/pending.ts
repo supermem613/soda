@@ -133,18 +133,23 @@ function pushRecordFromOpenedFile(
         sdMessage: `${f.depotPath} - working file is missing; cannot pack changed facet.`,
       });
     }
-    let changed: Buffer = fs.readFileSync(f.workspacePath);
-    // For a text edit, the changed facet is the bytes THIS changelist
-    // contributes (HEAD + only its chunks). Whole-file ownership leaves this
-    // byte-identical to the worktree.
-    if (action === "edit" && type === "text") {
+    // The changed facet equals the worktree file on disk EXCEPT for a text edit
+    // that splits its changes across changelists: there the CL's facet is a
+    // synthesized blob (HEAD + only this CL's chunks). Stream the file-equal
+    // case straight from disk so a large add/edit never materializes as a full
+    // Buffer; only the synthesized case is buffered.
+    const synthesized = action === "edit" && type === "text" && assignments.length > 0;
+    if (synthesized) {
       const headBytes = readHeadBlobBuf(f.workspacePath, repoRoot);
-      if (headBytes !== null) {
-        const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
-        changed = materializeWithOwnership(headBytes, changed, assignments, cl, fallback);
-      }
+      const worktree = fs.readFileSync(f.workspacePath);
+      const changed =
+        headBytes !== null
+          ? materializeWithOwnership(headBytes, worktree, assignments, cl, DEFAULT_CL)
+          : worktree;
+      entries.push({ name: names.changed, data: changed });
+    } else {
+      entries.push({ name: names.changed, sourcePath: f.workspacePath });
     }
-    entries.push({ name: names.changed, data: changed });
   }
 }
 

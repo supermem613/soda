@@ -5,10 +5,9 @@ import { SodaError } from "../errors.js";
 
 /**
  * Thin async wrappers around yauzl (read) and yazl (write) for .dpk
- * archives. Buffers everything in memory because manifests are tiny
- * and facets cap out at the largest blob in a single changelist. A
- * streaming variant is a possible follow-up once we measure
- * 50MB+ pack sizes hurt latency.
+ * archives. Buffer-backed entries are held in memory (small/synthesized
+ * facets); file-backed entries stream from disk via yazl's addFile so a
+ * large facet never materializes as a full Buffer in this process.
  *
  * Invariants:
  *  - Entry names are returned exactly as stored. No path resolution,
@@ -19,10 +18,14 @@ import { SodaError } from "../errors.js";
  *    records produce a deterministic on-disk layout.
  */
 
-export interface DpkEntry {
-  name: string;
-  data: Buffer;
-}
+/**
+ * A DPK entry to write. Either buffer-backed (synthesized or small facets held
+ * in memory) or file-backed (`sourcePath` streamed from disk so a large facet
+ * never materializes as a full Buffer in memory).
+ */
+export type DpkEntry =
+  | { name: string; data: Buffer }
+  | { name: string; sourcePath: string };
 
 export async function readArchive(path: string): Promise<Map<string, Buffer>> {
   return new Promise((resolve, reject) => {
@@ -69,14 +72,25 @@ export async function writeArchive(path: string, entries: DpkEntry[]): Promise<v
     out.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: cannot write ${path}: ${err.message}` })));
     out.on("close", () => resolve());
     zip.outputStream.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: zip write error: ${err.message}` })));
+    // addFile failures (a streamed source file that is missing or unreadable)
+    // surface on the ZipFile itself, not the output stream, so reject through
+    // the same wrapper rather than letting them escape unhandled.
+    zip.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: cannot pack a streamed file into ${path}: ${err.message}` })));
     zip.outputStream.pipe(out);
 
     for (const e of entries) {
-      // Compress only when the payload is large enough to win against
-      // deflate overhead. 64 bytes is the conventional crossover point
-      // for short ASCII payloads.
-      const compress = e.data.length > 64;
-      zip.addBuffer(e.data, e.name, { compress });
+      if ("data" in e) {
+        // Compress only when the payload is large enough to win against
+        // deflate overhead. 64 bytes is the conventional crossover point
+        // for short ASCII payloads.
+        const compress = e.data.length > 64;
+        zip.addBuffer(e.data, e.name, { compress });
+      } else {
+        // File-backed: yazl streams the file from disk and computes the CRC
+        // incrementally, so a large facet never materializes as a full Buffer
+        // in this process. A larger-than-trivial file is always worth deflating.
+        zip.addFile(e.sourcePath, e.name, { compress: true });
+      }
     }
     zip.end();
   });

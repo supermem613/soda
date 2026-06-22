@@ -134,7 +134,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | Item | Status | Notes |
 | --- | --- | --- |
 | `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The `@<rev>` workspace navigation re-homed onto **`sd goto <rev>`** and the `<path>@<rev>` file restore onto **`sd restore <path>@<rev>`**. |
-| Streaming pack writer (50MB+) | ❌ | The one open pillar-4 item; in-memory buffering today. Matters once an agent packs a CL larger than comfortable memory. |
+| Streaming pack writer (50MB+) | ✅ | Done. `writeArchive` streams file-backed entries from disk via yazl `addFile`; the pack engine emits the worktree-content facets (whole-file adds, binary/whole-file edits) as file-backed so a large CL never materializes the new content as a full Buffer. Synthesized facets (chunk-split text edits) and the HEAD-side `orig` facet of an edit stay buffered; streaming `orig` from `git show` is a smaller follow-up. |
 
 ---
 
