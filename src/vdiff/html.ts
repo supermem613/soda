@@ -1,4 +1,4 @@
-type Scalar = string | number | boolean;
+type Scalar = string | number | boolean | null;
 
 export type VdiffRecord = Record<string, Scalar | Scalar[]>;
 

@@ -1,0 +1,128 @@
+import fs from "node:fs";
+import { ResultSet } from "../domain/ResultSet.js";
+import { resolveFileArg, repoRelative, runCommand, depotToRepoRel } from "../runtime.js";
+import { findOpenedFile, normalizePath, readPending } from "../sidecar/pending.js";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { materializeWithOwnership } from "../chunks/ownership.js";
+import { DEFAULT_CL } from "../domain/types.js";
+import { SodaError } from "../errors.js";
+import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
+
+/**
+ * The on-wire schema version of a materialize record. A client gates support by
+ * checking this; bump it when the record shape changes incompatibly.
+ */
+const MATERIALIZE_SCHEMA_VERSION = 1 as const;
+
+/**
+ * sd materialize <path> -c <cl> — return the two documents a native diff editor
+ * needs for one file in one changelist: the base (HEAD) content and the
+ * changelist-owned post-image, with split-file ownership already reconstructed.
+ *
+ * The point is that the client never reads .sd or reconstructs chunk ownership
+ * itself: soda owns that logic and hands back finished bytes. For a file whose
+ * chunks are split across changelists, `post` is HEAD plus ONLY this CL's
+ * chunks, so the diff shows that changelist's contribution and not a sibling's.
+ *
+ * Binary files carry no text content (`base`/`post` are null) and set
+ * `binary: true` so the client gates instead of rendering a text diff. `binary`
+ * is also set for a soda-text file whose bytes are not valid UTF-8, since
+ * returning corrupted text to a diff editor is worse than gating. An add has a
+ * null `base`; a delete has a null `post`.
+ */
+export function registerMaterialize(globals: SdGlobalOpts) {
+  return async (file: string, cmdOpts: { c?: string }) => {
+    return runCommand("materialize", globals, async (ctx) => {
+      const cl = cmdOpts.c ?? DEFAULT_CL;
+      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const ch = pending.changelists[cl];
+      if (!ch) {
+        throw new SodaError({
+          sdMessage: `soda: changelist ${cl} is unknown.`,
+          hint: "Run 'sd opened' to list pending changelists and their files.",
+        });
+      }
+
+      // Resolve against the CANONICAL opened entry, not the raw caller spelling:
+      // path comparison must fold case on Windows and NFC-normalize, exactly like
+      // findOpenedFile, or `Foo.txt` vs `foo.txt` would miss. Every downstream
+      // lookup (HEAD blob, chunk ownership, depot path) keys off the stored entry.
+      const abs = resolveFileArg(file, ctx);
+      const normalized = normalizePath(abs);
+      const opened = ch.files.find((f) => normalizePath(f.workspacePath) === normalized);
+      if (!opened) {
+        const elsewhere = findOpenedFile(pending, abs);
+        const shown = depotToRepoRel(elsewhere ? elsewhere.file.depotPath : abs);
+        throw new SodaError({
+          sdMessage: elsewhere
+            ? `soda: ${shown} is not opened in change ${cl}.`
+            : `soda: ${shown} is not opened.`,
+          hint: "Run 'sd opened' to see which changelist owns the file.",
+        });
+      }
+
+      const depot = opened.depotPath;
+      const rel = repoRelative(opened.workspacePath, ctx);
+      const headBytes = readHeadBlob(ctx.repoRoot, rel);
+      const postBytes = opened.action === "delete" ? null : clOwnedPostImage(opened, depot, cl, headBytes, pending);
+
+      // Renderability gate: binary-typed, or any present side is not valid UTF-8.
+      const baseStr = headBytes !== null ? decodeUtf8Strict(headBytes) : null;
+      const postStr = postBytes !== null ? decodeUtf8Strict(postBytes) : null;
+      const undecodable = (headBytes !== null && baseStr === null) || (postBytes !== null && postStr === null);
+      const binary = opened.type === "binary" || undecodable;
+
+      const rs = new ResultSet("materialize");
+      rs.addRecord(
+        [
+          { tag: "path", value: depotToRepoRel(depot) },
+          { tag: "cl", value: cl },
+          { tag: "action", value: opened.action },
+          { tag: "type", value: opened.type },
+          { tag: "binary", value: binary },
+          { tag: "schemaVersion", value: MATERIALIZE_SCHEMA_VERSION },
+          { tag: "base", value: binary ? null : baseStr },
+          { tag: "post", value: binary ? null : postStr },
+        ],
+        `${depotToRepoRel(depot)} @ ${cl} (${opened.action})`,
+      );
+      return rs;
+    });
+  };
+}
+
+/** Decode strict UTF-8, or null when the bytes are not valid UTF-8. */
+function decodeUtf8Strict(buf: Buffer): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The bytes changelist `cl` contributes for `opened`. For a split file (chunk
+ * ownership present) this is HEAD plus only this CL's chunks; for a whole-file
+ * change the worktree bytes are the CL's post-image. A non-delete file missing
+ * from the worktree is an error, not a silent empty post-image.
+ */
+function clOwnedPostImage(
+  opened: OpenedFile,
+  depot: string,
+  cl: string,
+  headBytes: Buffer | null,
+  pending: PendingState,
+): Buffer {
+  if (!fs.existsSync(opened.workspacePath)) {
+    throw new SodaError({
+      sdMessage: `soda: ${depotToRepoRel(depot)} is opened for ${opened.action} but missing from the worktree.`,
+      hint: "Restore the file or revert the change before requesting its materialized content.",
+    });
+  }
+  const workBytes = fs.readFileSync(opened.workspacePath);
+  const assignments = pending.chunkOwnership?.[depot] ?? [];
+  if (assignments.length > 0 && headBytes !== null) {
+    return materializeWithOwnership(headBytes, workBytes, assignments, cl, DEFAULT_CL);
+  }
+  return workBytes;
+}

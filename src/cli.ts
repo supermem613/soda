@@ -17,6 +17,7 @@ import { registerPush } from "./commands/push.js";
 import { registerChange } from "./commands/change.js";
 import { registerFiles } from "./commands/files.js";
 import { registerPrint } from "./commands/print.js";
+import { registerMaterialize } from "./commands/materialize.js";
 import { registerDescribe } from "./commands/describe.js";
 import { registerChanges } from "./commands/changes.js";
 import { registerLog } from "./commands/log.js";
@@ -208,6 +209,11 @@ program
   .description("Print contents of file(s) at a given revision (#have by default)")
   .option("-q", "quiet header")
   .action(registerPrint(globals));
+program
+  .command("materialize <path>")
+  .description("Return base (HEAD) and changelist-owned post-image content for one file")
+  .option("-c <cl>", "changelist that owns the file (default: default)")
+  .action(registerMaterialize(globals));
 program
   .command("describe <cls...>")
   .description("Describe one or more changelists (submitted = commit)")

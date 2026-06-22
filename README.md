@@ -145,7 +145,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-37 commands. Grouped by the primitive they serve. `sd schema` is the
+38 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -188,6 +188,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd files <pattern>[@<rev>]` | Lists tracked files matching a glob (`...`, `*`, `?`). `@<rev>` lists the tree at any revision instead of HEAD. |
 | `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
+| `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha (linear history). |
 | `sd filelog <path>` | Per-file revision history. |

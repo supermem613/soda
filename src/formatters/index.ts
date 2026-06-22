@@ -1,7 +1,7 @@
 import type { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 
-type JsonScalar = string | number | boolean;
+type JsonScalar = string | number | boolean | null;
 
 /**
  * soda is JSON-only. Every command result is a `{ ok, command, data }`
