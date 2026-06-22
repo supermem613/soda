@@ -113,10 +113,11 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   delete/modify, modify/delete. Worktree markers are only a materialized view. A
   repeated `sd pull` over an unresolved conflict re-merges from the **stored**
   sides against the newer base, so it stays single-level and never nests markers.
-- **Refinement (later)**: a first-class `sd conflicts` read and an explicit
-  `sd resolve`, plus re-anchoring named-CL chunk ownership through a conflicted
-  re-apply. Today a conflict clears implicitly when the markers are edited away
-  and the next pull re-applies cleanly.
+- **First-class surface**: `sd conflicts` lists the carried conflicts (path, owning
+  CL, which sides exist) as JSON; `sd resolve <file>` clears one once the file is
+  reconciled (and refuses while conflict markers remain). A file whose chunks are
+  split across changelists is carried once per path, and its named-CL chunk
+  ownership re-binds by content signature after the rebase.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 

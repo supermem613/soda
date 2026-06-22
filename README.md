@@ -145,7 +145,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-33 commands. Grouped by the primitive they serve. `sd schema` is the
+35 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -172,7 +172,9 @@ change auto-tracks into the `default` changelist.
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete a hidden branchless line of work (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 | `sd log` | Smartlog: your streams and their unpushed commit stacks. |
 | `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
-| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicts as data — never a hard abort. `-n` previews without mutating. |
+| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. `-n` previews without mutating. |
+| `sd conflicts` | List carried conflicts a stream pull recorded (path, owning CL, which sides exist). |
+| `sd resolve <file>` | Clear a carried conflict once you've reconciled the file (refuses while markers remain). |
 | `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
 | `sd sync [<rev>]` | Reconcile inbound and publish (pull + push) in one step on the default branch. Also supports `@<cl>`, `@<date>`, `<path>@<cl>` revspec checkouts. |
 | `sd branch [<name>] [-d <name>]` | List, create, or delete git branches (interop layer beneath streams). |

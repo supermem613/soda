@@ -303,4 +303,53 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       r.destroy();
     }
   });
+
+  it("keeps a named-CL chunk assignment across a clean carry", { skip: skipAll }, () => {
+    const r = new TestRepo({
+      seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"], ["other.txt", "x\n", "c2"]],
+    });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-chcarry-")));
+    try {
+      const remote = path.join(tmp, "remote.git");
+      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+
+      // Fork a stream with a disjoint commit.
+      r.runSd(["stream", "feature-x"]);
+      r.open("edit", ["other.txt"], { content: "x2\n" });
+      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+
+      // Pending: edit two separate regions of m.txt, then assign the second to a
+      // named CL.
+      fs.writeFileSync(path.join(r.cwd, "m.txt"), "A\nb\nc\nd\nE\n");
+      assert.equal(r.runSd(["change", "feat"]).status, 0);
+      assert.equal(r.runSd(["chunk", "-c", "feat", "m.txt:5-5"]).status, 0);
+      const before = JSON.parse(r.runSdRaw(["chunks", "m.txt"]).stdout) as {
+        data: Array<{ cl?: string }>;
+      };
+      assert.ok(before.data.some((d) => d.cl === "feat"), "the chunk is assigned to feat before the carry");
+
+      // Advance origin/main with a disjoint file and pull (clean carry).
+      const up = path.join(tmp, "up");
+      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
+      gitIn(up, ["config", "user.email", "u@t"]);
+      gitIn(up, ["config", "user.name", "u"]);
+      fs.writeFileSync(path.join(up, "z.txt"), "z\n");
+      gitIn(up, ["add", "z.txt"]);
+      gitIn(up, ["commit", "-qm", "origin work"]);
+      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+
+      assert.equal(r.runSdRaw(["pull"]).status, 0);
+
+      // The named-CL chunk ownership survives the rebase.
+      const after = JSON.parse(r.runSdRaw(["chunks", "m.txt"]).stdout) as {
+        data: Array<{ cl?: string }>;
+      };
+      assert.ok(after.data.some((d) => d.cl === "feat"), "the chunk is still assigned to feat after the carry");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

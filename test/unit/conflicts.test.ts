@@ -28,7 +28,7 @@ describe("conflicts sidecar store (versioned)", () => {
       await mutateConflicts(dir, "wt", (s) => {
         s.conflicts.push({
           path: "a.txt",
-          cl: "default",
+          cls: ["default"],
           base: "YmFzZQ==",
           ours: "b3Vycw==",
           theirs: "dGhlaXJz",
@@ -51,7 +51,7 @@ describe("conflicts sidecar store (versioned)", () => {
     const dir = tmpSidecar();
     try {
       await mutateConflicts(dir, "wt", (s) => {
-        s.conflicts.push({ path: "added.txt", cl: "default", base: null, ours: "bw==", theirs: "dA==", createdAt: "t" });
+        s.conflicts.push({ path: "added.txt", cls: ["default"], base: null, ours: "bw==", theirs: "dA==", createdAt: "t" });
       });
       const read = readConflicts(dir, "wt");
       assert.equal(read.conflicts[0].base, null);

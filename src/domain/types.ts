@@ -57,8 +57,8 @@ export type ChunkOwnership = Record<string, ChunkAssignment[]>;
 export interface CarryConflict {
   /** Repo-relative path of the conflicted file. */
   path: string;
-  /** Changelist that owns the conflicted edit. */
-  cl: string;
+  /** Every changelist that owns chunks of the file (a chunk-split file has more than one). */
+  cls: string[];
   /** Merge base: the pre-rebase HEAD blob. null = the file was added (no base). */
   base: string | null;
   /** Our side: the carried pending edit. null = we opened the file for delete. */

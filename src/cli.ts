@@ -28,6 +28,8 @@ import { registerHelp } from "./commands/help.js";
 import { registerReopen } from "./commands/reopen.js";
 import { registerChunk } from "./commands/chunk.js";
 import { registerChunks } from "./commands/chunks.js";
+import { registerConflicts } from "./commands/conflicts.js";
+import { registerResolve } from "./commands/resolve.js";
 import { registerStream } from "./commands/stream.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
@@ -105,6 +107,14 @@ program
   .command("chunks [file]")
   .description("List the per-chunk ownership of opened text files")
   .action(registerChunks(globals));
+program
+  .command("conflicts")
+  .description("List carried conflicts recorded by a stream pull")
+  .action(registerConflicts(globals));
+program
+  .command("resolve <file>")
+  .description("Clear a carried conflict after reconciling the file")
+  .action(registerResolve(globals));
 program
   .command("stream [name]")
   .description("List streams, or create/switch to a named stream (hidden line of work)")

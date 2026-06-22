@@ -12,6 +12,7 @@ import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
 import { withLock } from "../sidecar/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
+import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
 import { mutateConflicts, readConflicts } from "../sidecar/conflicts.js";
 import type { CarryConflict } from "../domain/types.js";
@@ -125,7 +126,7 @@ function countOpened(ctx: SdContext): number {
 interface CarriedFile {
   repoRel: string;
   abs: string;
-  cl: string;
+  cls: string[];
   action: string;
   /**
    * Merge "ours" input. For an unresolved carried conflict this is the stored
@@ -139,15 +140,29 @@ interface CarriedFile {
   liveWork: Buffer | null;
 }
 
-function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string; cl: string }> {
+function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string; cls: string[] }> {
   const pending = readPending(ctx.sidecarDir, ctx.wtName);
-  const out: Array<{ repoRel: string; action: string; cl: string }> = [];
+  // A file whose chunks are split across changelists appears under each of them.
+  // The carry operates per FILE (chunk ownership lives in pending.json and is
+  // preserved across the rebase), so capture each path exactly once, but keep
+  // EVERY owning changelist so conflict metadata is not decided by iteration
+  // order. Capturing a path twice would let the first clean step corrupt the
+  // second capture and drop the edit.
+  const seen = new Map<string, { repoRel: string; action: string; cls: string[] }>();
   for (const [cl, ch] of Object.entries(pending.changelists)) {
     for (const f of ch.files) {
-      out.push({ repoRel: depotToRepoRel(f.depotPath), action: f.action, cl });
+      const repoRel = depotToRepoRel(f.depotPath);
+      const existing = seen.get(repoRel);
+      if (existing) {
+        if (!existing.cls.includes(cl)) {
+          existing.cls.push(cl);
+        }
+      } else {
+        seen.set(repoRel, { repoRel, action: f.action, cls: [cl] });
+      }
     }
   }
-  return out;
+  return [...seen.values()];
 }
 
 /**
@@ -163,11 +178,11 @@ function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string;
  */
 function captureAndClean(
   ctx: SdContext,
-  opened: Array<{ repoRel: string; action: string; cl: string }>,
+  opened: Array<{ repoRel: string; action: string; cls: string[] }>,
   prior: Map<string, CarryConflict>,
 ): CarriedFile[] {
   const carried: CarriedFile[] = [];
-  for (const { repoRel, action, cl } of opened) {
+  for (const { repoRel, action, cls } of opened) {
     const abs = path.join(ctx.repoRoot, repoRel);
     const liveWork = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
     const liveHead = readHeadBlob(ctx.repoRoot, repoRel);
@@ -193,7 +208,7 @@ function captureAndClean(
       work = liveWork;
       oldHead = liveHead;
     }
-    carried.push({ repoRel, abs, cl, action, work, oldHead, liveWork });
+    carried.push({ repoRel, abs, cls, action, work, oldHead, liveWork });
 
     // Clean the worktree path to the CURRENT HEAD so the rebase runs clean.
     if (liveHead === null) {
@@ -205,12 +220,6 @@ function captureAndClean(
     }
   }
   return carried;
-}
-
-/** True when a blob still contains git-style conflict markers (unresolved). */
-function hasConflictMarkers(buf: Buffer): boolean {
-  const text = buf.toString("utf8");
-  return /^<{7}/m.test(text) && /^>{7}/m.test(text);
 }
 
 /** Restore the actual pre-pull worktree bytes (used when a rebase aborts). */
@@ -304,7 +313,7 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): CarryConflict[]
     fs.writeFileSync(c.abs, markers.bytes);
     conflicts.push({
       path: c.repoRel,
-      cl: c.cl,
+      cls: c.cls,
       base: toB64(base),
       ours: toB64(ours),
       theirs: toB64(theirs),

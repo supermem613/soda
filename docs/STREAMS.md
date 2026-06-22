@@ -185,7 +185,8 @@ change **where submitted commits go** and **how you move between lines of work.*
 | Pull carries uncommitted CLs across the rebase; overlaps become worktree conflict markers | ✅ |
 | Conflicts stored structurally (versioned `conflicts.json`), lossless for every conflict shape | ✅ |
 | Repeated pulls re-merge from the stored sides — single-level, no nested markers (jj model) | ✅ |
-| First-class `sd conflicts` read + explicit `sd resolve`; named-CL chunk re-anchoring | 🎯 |
+| `sd conflicts` lists carried conflicts; `sd resolve <file>` clears one after reconciling | ✅ |
+| Named-CL chunk ownership survives the carry (re-binds by content signature) | ✅ |
 | Stream → PR, push iteration (Scenario 4 / Phase C) | 🎯 |
 
 ---

@@ -20,6 +20,10 @@ Commands:
                                   (file:start-end)
   chunks [file]                   List the per-chunk ownership of opened text
                                   files
+  conflicts                       List carried conflicts recorded by a stream
+                                  pull
+  resolve <file>                  Clear a carried conflict after reconciling the
+                                  file
   stream [options] [name]         List streams, or create/switch to a named
                                   stream (hidden line of work)
   diff [options] [files...]       Diff opened files against have-revision

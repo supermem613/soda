@@ -1,0 +1,51 @@
+import fs from "node:fs";
+import { ResultSet } from "../domain/ResultSet.js";
+import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
+import { readConflicts, mutateConflicts } from "../sidecar/conflicts.js";
+import { hasConflictMarkers } from "../git/conflictMarkers.js";
+import { SodaError } from "../errors.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+
+/**
+ * sd resolve <file> — clear a carried conflict once the file has been
+ * reconciled. The current worktree content becomes the resolution and the file
+ * stays a normal opened edit. soda refuses to resolve a file that still holds
+ * conflict markers, so a half-resolved file is never silently marked done.
+ */
+export function registerResolve(globals: SdGlobalOpts) {
+  return async (file: string) => {
+    return runCommand("resolve", globals, async (ctx) => {
+      const repoRel = repoRelative(resolveFileArg(file, ctx), ctx);
+      const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
+      if (!conflicts.some((c) => c.path === repoRel)) {
+        throw new SodaError({
+          sdMessage: `soda: no carried conflict at ${repoRel}.`,
+          hint: "Run 'sd conflicts' to list carried conflicts.",
+        });
+      }
+
+      const abs = resolveFileArg(file, ctx);
+      const content = fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0);
+      if (hasConflictMarkers(content)) {
+        throw new SodaError({
+          sdMessage: `soda: ${repoRel} still contains conflict markers.`,
+          hint: "Edit the file to remove the <<<<<<< / ======= / >>>>>>> markers, then run 'sd resolve' again.",
+        });
+      }
+
+      await mutateConflicts(ctx.sidecarDir, ctx.wtName, (s) => {
+        s.conflicts = s.conflicts.filter((c) => c.path !== repoRel);
+      });
+
+      const rs = new ResultSet("resolve");
+      rs.addRecord(
+        [
+          { tag: "status", value: "resolved" },
+          { tag: "path", value: repoRel },
+        ],
+        `Resolved ${repoRel}.`,
+      );
+      return rs;
+    });
+  };
+}
