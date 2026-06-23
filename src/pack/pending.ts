@@ -5,7 +5,8 @@ import { readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { depotToRepoRel } from "../runtime.js";
-import { git, gitBuf } from "../git/plumbing.js";
+import { gitBuf } from "../git/plumbing.js";
+import { ConfigResolver } from "../config/resolver.js";
 import {
   encodeManifest,
   facetNames,
@@ -91,7 +92,7 @@ export async function buildPendingArchive(
     return { manifestText: "", entries: [], records: [] };
   }
   const description = pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`;
-  const meta = await buildMeta(repoRoot, description);
+  const meta = await buildMeta(repoRoot, description, workspaceDir);
   return { manifestText: encodeManifest(meta, records), entries, records };
 }
 
@@ -207,9 +208,10 @@ function readHeadBlobBuf(absPath: string, repoRoot: string): Buffer | null {
   return r.stdout;
 }
 
-export async function buildMeta(repoRoot: string, description: string): Promise<PackMeta> {
-  const user = readGitConfig(repoRoot, "user.name") || "soda";
-  const client = readGitConfig(repoRoot, "soda.client") || "SODA-CLIENT";
+export async function buildMeta(repoRoot: string, description: string, workspaceDir?: string): Promise<PackMeta> {
+  const resolver = new ConfigResolver({ repoRoot, workspaceDir });
+  const user = resolver.resolve("user.name")?.value ?? "soda";
+  const client = resolver.resolve("pack.client")?.value ?? "SODA-CLIENT";
   return {
     versionRead: SODA_WRITE_VERSION,
     port: "soda:0",
@@ -218,12 +220,4 @@ export async function buildMeta(repoRoot: string, description: string): Promise<
     datime: Math.floor(Date.now() / 1000),
     description,
   };
-}
-
-function readGitConfig(repoRoot: string, key: string): string {
-  const r = git(["config", "--get", key], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return "";
-  }
-  return r.stdout.trim();
 }

@@ -8,6 +8,7 @@ import { readConflicts } from "../workspace/conflicts.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
+import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
@@ -211,7 +212,8 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     }
     const tree = wt.stdout.trim();
 
-    const args = ["commit-tree", tree, "-m", description];
+    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir });
+    const args = [...resolver.gitConfigArgs(), "commit-tree", tree, "-m", description];
     if (head.sha) {
       args.push("-p", head.sha);
     }

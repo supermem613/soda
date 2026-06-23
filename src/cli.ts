@@ -40,6 +40,7 @@ import { registerPack } from "./commands/pack.js";
 import { registerApply } from "./commands/apply.js";
 import { registerStatus } from "./commands/status.js";
 import { registerPrompt } from "./commands/prompt.js";
+import { registerConfig } from "./commands/config.js";
 import { registerBranch } from "./commands/branch.js";
 import { registerSwitch } from "./commands/switch.js";
 import { registerVdiff } from "./commands/vdiff.js";
@@ -170,6 +171,15 @@ program
   .option("--refresh", "refresh the prompt cache before returning")
   .option("--no-cache", "bypass prompt cache reads and writes")
   .action(registerPrompt());
+program
+  .command("config [op] [args...]")
+  .description("Get, set, list, and import soda configuration")
+  .option("--profile", "use the user profile config (~/.sd/config.json)")
+  .option("--user", "alias for --profile")
+  .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")
+  .option("--repo", "alias for --workspace")
+  .option("--show-origin", "include the source scope and file for values")
+  .action(registerConfig(globals));
 program
   .command("branch [name]")
   .description("List, create, or delete branches")

@@ -25,8 +25,8 @@ tolerated on read.
 ```
 VerSDPak:<integer>            mandatory; soda writes 6, reads 1-6
 Port:<host>:<port>            v3+; soda writes a synthetic value
-User:<user>                   any text; soda emits git config user.name
-Client:<clientname>           any text; soda emits a synthetic value
+User:<user>                   any text; soda emits config user.name
+Client:<clientname>           any text; soda emits config pack.client
 Datime:<unix-seconds>         seconds since epoch
 Description:<text>            may appear multiple times for multi-line
 ```

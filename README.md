@@ -145,7 +145,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-39 commands. Grouped by the primitive they serve. `sd schema` is the
+40 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -195,6 +195,7 @@ change auto-tracks into the `default` changelist.
 | `sd filelog <path>` | Per-file revision history. |
 | `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
+| `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
 | `sd help [<command>]` / `sd schema` / `sd doctor` | Help text, machine-readable catalog, environment check. |
 
 ### Packs & shelves
@@ -231,6 +232,7 @@ the repo root, a sibling of `.git`:
 
 ```
 <repo>/.sd/
+  config.json            # workspace config: repo-local soda settings
   meta.json              # clonePrefix, originUrl, firstCommitSha, timestamps
   cl-counter             # monotonically incrementing pending CL number
   shelves/<cl>.dpk      # DPK archive per shelved CL (no git stash, no refs)
@@ -249,6 +251,12 @@ The git history itself is untouched: soda adds exactly one ignored `.sd/`
 directory and writes no commits, trailers, or hooks. Run `git` against the repo
 and it behaves exactly the way it always has. (Caveat: `git clean -fdx` / `-X`
 removes ignored files and would delete `.sd/`; plain `git clean -fd` is safe.)
+
+User-wide settings live separately in the profile at `~/.sd/config.json`.
+Effective config resolves as built-in defaults, profile, workspace, then any
+future command-line override. Missing identity values can bootstrap from Git
+config for compatibility, but soda config becomes authoritative once set. See
+[`docs/CONFIG.md`](./docs/CONFIG.md).
 
 ## Drift handling (D8)
 

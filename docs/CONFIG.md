@@ -1,0 +1,49 @@
+# Configuration
+
+`sd config` manages soda-owned settings in JSON files under the user's profile
+and the current repo workspace.
+
+## Scopes
+
+| Scope | File | Purpose |
+| --- | --- | --- |
+| Profile | `~/.sd/config.json` | User-wide identity and defaults. |
+| Workspace | `<repo>/.sd/config.json` | Repo-local identity and soda settings. |
+
+Effective values resolve in this order:
+
+```text
+built-in defaults < profile < workspace < command-line override
+```
+
+When soda has no value for `user.name`, `user.email`, or `pack.client`, it can
+bootstrap from Git's `user.name`, `user.email`, and legacy `soda.client` keys.
+That Git read is compatibility only; once a value exists in soda config, soda
+owns the setting.
+
+## Commands
+
+```bash
+sd config list --show-origin
+sd config get user.name
+sd config set user.email me@example.com --profile
+sd config set pack.client MY-CLIENT
+sd config unset pack.client
+sd config path
+sd config migrate --profile
+```
+
+Known keys:
+
+| Key | Meaning |
+| --- | --- |
+| `user.name` | User name for pack metadata and Git commit identity. |
+| `user.email` | User email passed to Git commit creation. |
+| `pack.client` | Client name written to the DPK manifest `Client` header. |
+
+Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
+to see whether a value came from built-in defaults, profile config, workspace
+config, or Git bootstrap.
+
+`sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
+`soda.client` values into soda config for the selected scope.

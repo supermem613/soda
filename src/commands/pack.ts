@@ -71,7 +71,7 @@ export function registerPack(globals: SdGlobalOpts) {
             throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
           }
           const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
-          const meta = await buildMeta(ctx.repoRoot, description);
+          const meta = await buildMeta(ctx.repoRoot, description, ctx.workspaceDir);
           manifestText = encodeManifest(meta, records);
         } else {
           const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cl);

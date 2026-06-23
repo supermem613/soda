@@ -89,7 +89,7 @@ describe("prompt / shell integration summary", () => {
     }
   });
 
-  it("preserves pending sidecar state while reading worktree changes", { skip: skipAll }, () => {
+  it("preserves pending workspace state while reading worktree changes", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal(r.runSd(["change", "kept"]).status, 0);
@@ -129,7 +129,7 @@ describe("prompt / shell integration summary", () => {
     }
   });
 
-  it("writes prompt cache under the worktree sidecar", { skip: skipAll }, () => {
+  it("writes prompt cache under the worktree workspace state", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);

@@ -33,7 +33,7 @@ The command emits the standard soda JSON envelope with one `PromptView` record:
 | `changed` | Opened files with edit or integrate action. |
 | `deleted` | Opened files with delete action. |
 | `conflicts` | Carried conflicts in the current worktree. |
-| `shelves` | Shelf archives in the sidecar. |
+| `shelves` | Shelf archives in the workspace. |
 | `cache` | Cache source for this response: `hit`, `miss`, `refresh`, or `bypass`. |
 
 Do not expose Git index words such as staged, unstaged, or stash in prompt UI.

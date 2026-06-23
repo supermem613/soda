@@ -1,0 +1,247 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import { SodaError } from "../errors.js";
+import { git } from "../git/plumbing.js";
+import { ensureDir } from "../workspace/paths.js";
+import { withLock } from "../workspace/locks.js";
+import {
+  CONFIG_DEFAULTS,
+  CONFIG_KEYS,
+  configValue,
+  emptyConfig,
+  isConfigKey,
+  parseConfigFile,
+  setConfigValue,
+  unsetConfigValue,
+  type ConfigEntry,
+  type ConfigKey,
+  type ConfigScope,
+  type SodaConfigFile,
+} from "./schema.js";
+import { profileDir, workspaceConfigPath } from "./paths.js";
+
+export interface ConfigResolverOptions {
+  repoRoot?: string;
+  workspaceDir?: string;
+  profileRoot?: string;
+  cliOverrides?: Partial<Record<ConfigKey, string>>;
+}
+
+export class ConfigResolver {
+  readonly repoRoot?: string;
+  readonly workspaceDir?: string;
+  readonly profileRoot: string;
+  readonly cliOverrides: Partial<Record<ConfigKey, string>>;
+
+  constructor(opts: ConfigResolverOptions = {}) {
+    this.repoRoot = opts.repoRoot;
+    this.workspaceDir = opts.workspaceDir;
+    this.profileRoot = opts.profileRoot ?? profileDir();
+    this.cliOverrides = opts.cliOverrides ?? {};
+  }
+
+  pathFor(scope: ConfigScope): string {
+    if (scope === "profile") {
+      return path.join(this.profileRoot, "config.json");
+    }
+    if (!this.workspaceDir) {
+      throw new SodaError({
+        sdMessage: "soda: workspace config requires a git repository.",
+        hint: "Run from inside a repo, or pass --profile for user-level config.",
+      });
+    }
+    return workspaceConfigPath(this.workspaceDir);
+  }
+
+  resolve(key: ConfigKey): ConfigEntry | null {
+    const override = this.cliOverrides[key];
+    if (override !== undefined) {
+      return { key, value: override, sourceType: "cli", sourcePath: "", scope: "cli" };
+    }
+
+    const workspace = this.valueFromScope("workspace", key);
+    if (workspace) {
+      return workspace;
+    }
+
+    const profile = this.valueFromScope("profile", key);
+    if (profile) {
+      return profile;
+    }
+
+    const bootstrapped = this.valueFromGit(key);
+    if (bootstrapped) {
+      return bootstrapped;
+    }
+
+    const def = CONFIG_DEFAULTS[key];
+    if (def !== undefined) {
+      return { key, value: def, sourceType: "default", sourcePath: "", scope: "default" };
+    }
+
+    return null;
+  }
+
+  listEffective(): ConfigEntry[] {
+    return CONFIG_KEYS.flatMap((key) => {
+      const entry = this.resolve(key);
+      return entry ? [entry] : [];
+    });
+  }
+
+  listScope(scope: ConfigScope): ConfigEntry[] {
+    const p = this.pathFor(scope);
+    const config = readConfigFile(p);
+    return CONFIG_KEYS.flatMap((key) => {
+      const value = configValue(config, key);
+      return value === undefined ? [] : [{ key, value, sourceType: scope, sourcePath: p, scope }];
+    });
+  }
+
+  getScope(scope: ConfigScope, key: ConfigKey): ConfigEntry | null {
+    return this.valueFromScope(scope, key);
+  }
+
+  async set(scope: ConfigScope, key: ConfigKey, value: string): Promise<ConfigEntry> {
+    if (value.trim().length === 0) {
+      throw new SodaError({ sdMessage: `soda: config key ${key} cannot be empty.` });
+    }
+    await this.mutate(scope, (config) => setConfigValue(config, key, value));
+    return { key, value, sourceType: scope, sourcePath: this.pathFor(scope), scope };
+  }
+
+  async unset(scope: ConfigScope, key: ConfigKey): Promise<void> {
+    await this.mutate(scope, (config) => unsetConfigValue(config, key));
+  }
+
+  async migrateGit(scope: ConfigScope): Promise<ConfigEntry[]> {
+    const imports: Array<[ConfigKey, string]> = [];
+    for (const key of CONFIG_KEYS) {
+      const value = this.gitBootstrapValue(key);
+      if (value) {
+        imports.push([key, value]);
+      }
+    }
+    await this.mutate(scope, (config) => {
+      let next = config;
+      for (const [key, value] of imports) {
+        next = setConfigValue(next, key, value);
+      }
+      return next;
+    });
+    const sourcePath = this.pathFor(scope);
+    return imports.map(([key, value]) => ({ key, value, sourceType: scope, sourcePath, scope }));
+  }
+
+  gitConfigArgs(): string[] {
+    const args: string[] = [];
+    for (const key of ["user.name", "user.email"] as const) {
+      const entry = this.resolve(key);
+      if (entry && entry.sourceType !== "default") {
+        args.push("-c", `${key}=${entry.value}`);
+      }
+    }
+    return args;
+  }
+
+  private async mutate(scope: ConfigScope, fn: (config: SodaConfigFile) => SodaConfigFile): Promise<void> {
+    const dir = scope === "profile" ? this.profileRoot : this.workspaceDir;
+    if (!dir) {
+      throw new SodaError({
+        sdMessage: "soda: workspace config requires a git repository.",
+        hint: "Run from inside a repo, or pass --profile for user-level config.",
+      });
+    }
+    await withLock(dir, async () => {
+      const p = this.pathFor(scope);
+      const cur = readConfigFile(p);
+      writeConfigFile(p, fn(cur));
+    });
+  }
+
+  private valueFromScope(scope: ConfigScope, key: ConfigKey): ConfigEntry | null {
+    if (scope === "workspace" && !this.workspaceDir) {
+      return null;
+    }
+    const p = this.pathFor(scope);
+    const value = configValue(readConfigFile(p), key);
+    if (value === undefined) {
+      return null;
+    }
+    return { key, value, sourceType: scope, sourcePath: p, scope };
+  }
+
+  private valueFromGit(key: ConfigKey): ConfigEntry | null {
+    const bootstrapped = this.gitBootstrap(key);
+    if (!bootstrapped) {
+      return null;
+    }
+    return { key, value: bootstrapped.value, sourceType: "git", sourcePath: bootstrapped.sourcePath, scope: "git" };
+  }
+
+  private gitBootstrapValue(key: ConfigKey): string {
+    return this.gitBootstrap(key)?.value ?? "";
+  }
+
+  private gitBootstrap(key: ConfigKey): { value: string; sourcePath: string } | null {
+    if (!this.repoRoot) {
+      return null;
+    }
+    const gitKey = key === "pack.client" ? "soda.client" : key;
+    const r = git(["config", "--show-origin", "--get", gitKey], { cwd: this.repoRoot });
+    if (r.status !== 0) {
+      return null;
+    }
+    const line = r.stdout.replace(/\r?\n$/, "");
+    const tab = line.indexOf("\t");
+    if (tab < 0) {
+      return null;
+    }
+    const value = line.slice(tab + 1);
+    if (value.trim().length === 0) {
+      return null;
+    }
+    return { sourcePath: line.slice(0, tab).replace(/^file:/, ""), value };
+  }
+}
+
+export function parseConfigKey(raw: string): ConfigKey {
+  if (isConfigKey(raw)) {
+    return raw;
+  }
+  throw new SodaError({
+    sdMessage: `soda: unknown config key "${raw}".`,
+    hint: `Known keys: ${CONFIG_KEYS.join(", ")}.`,
+  });
+}
+
+export function readConfigFile(p: string): SodaConfigFile {
+  if (!fs.existsSync(p)) {
+    return emptyConfig();
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(p, "utf8");
+  } catch (err) {
+    throw new SodaError({
+      sdMessage: `soda: config file ${p} could not be read: ${(err as Error).message}.`,
+      hint: "Fix the file permissions and retry.",
+    });
+  }
+  try {
+    return parseConfigFile(JSON.parse(raw), p);
+  } catch (err) {
+    throw new SodaError({
+      sdMessage: `soda: config file ${p} is invalid: ${(err as Error).message}`,
+      hint: "Fix the JSON config before re-running soda.",
+    });
+  }
+}
+
+function writeConfigFile(p: string, config: SodaConfigFile): void {
+  ensureDir(path.dirname(p));
+  const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, p);
+}
