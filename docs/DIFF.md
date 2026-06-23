@@ -166,7 +166,7 @@ Structured `sd diff` is **always** the complete bundle — there is no flag. The
 two reads plus the write cover the **live, local** visualizer; the bundle also
 makes `sd diff` self-contained for the **offline** case: capture once, render
 elsewhere. For example `ssh host 'cd repo && sd diff' > bundle.json`,
-then open `bundle.json` on a machine with **no checkout and no sidecar**.
+then open `bundle.json` on a machine with **no checkout and no workspace**.
 
 Offline rendering is **read-only**: reassignment still requires the live
 `sd chunk` write against the source.
@@ -218,7 +218,7 @@ same chunk model (e.g. `sd chunks <file>`); the bundle simply folds it into
 6. Re-GET sd diff (or sd chunks for just ownership) to repaint; diff text is unchanged
 ```
 
-Only step 5 mutates state, and it mutates only the sidecar (no git, no
+Only step 5 mutates state, and it mutates only the workspace (no git, no
 workspace bytes). Steps 1, 2, 6 are pure reads. The structured `sd diff` bundle
 returns the diff and the chunk ownership together, so the live loop needs a
 single read; `sd chunks` is there when only ownership needs repainting.
@@ -278,7 +278,7 @@ These hold by construction; build on them rather than re-deriving them.
 ## Parallel development note
 
 The visualizer is built in its own git worktree on its own branch. soda's
-sidecar is keyed by `sha1(realpath)` of the working directory, so a worktree at
+workspace is keyed by `sha1(realpath)` of the working directory, so a worktree at
 a different path gets an isolated set of pending changelists — the two checkouts
 cannot stomp each other's CLs. They share only the git object store and the
 branch ref; concurrent `sd submit` is handled by soda's compare-and-swap HEAD

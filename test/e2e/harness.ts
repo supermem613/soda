@@ -3,7 +3,7 @@
 // Each `TestRepo` instance owns:
 //   1. A fresh tmp git repo (cwd for the sd binary).
 //   2. A fresh tmp HOME used as ~/.sd/ root for the spawned sd process so
-//      scenarios cannot bleed sidecar state into each other.
+//      scenarios cannot bleed workspace state into each other.
 //
 // `runSd(args)` spawns the built CLI under node. `runGit(args)` mutates the
 // underlying git repo directly. Use runGit to simulate external git activity
@@ -234,54 +234,54 @@ export class TestRepo {
   }
 
   /**
-   * Return the on-disk path to soda's sidecar dir for THIS repo: `<repo>/.sd`,
+   * Return the on-disk path to soda's workspace dir for THIS repo: `<repo>/.sd`,
    * a sibling of `.git`. Assumes the spawned sd binary has run at least once so
    * the layout exists.
    */
-  sidecarRepoDir(): string {
+  workspaceRepoDir(): string {
     const dir = path.join(this.cwd, ".sd");
     if (!fs.existsSync(dir)) {
-      throw new Error(`sidecar layout not yet created at ${dir}; run an sd command first`);
+      throw new Error(`workspace layout not yet created at ${dir}; run an sd command first`);
     }
     return dir;
   }
 
   /** Path of the worktree subdir; assumes the default single-worktree. */
-  sidecarWorktreeDir(): string {
-    const wts = path.join(this.sidecarRepoDir(), "worktrees");
+  workspaceWorktreeDir(): string {
+    const wts = path.join(this.workspaceRepoDir(), "worktrees");
     const entries = fs.readdirSync(wts);
     if (entries.length !== 1) {
-      throw new Error(`expected exactly one sidecar worktree dir, found ${entries.length}`);
+      throw new Error(`expected exactly one workspace worktree dir, found ${entries.length}`);
     }
     return path.join(wts, entries[0]);
   }
 
-  sidecarPendingPath(): string {
-    return path.join(this.sidecarWorktreeDir(), "pending.json");
+  workspacePendingPath(): string {
+    return path.join(this.workspaceWorktreeDir(), "pending.json");
   }
 
-  sidecarStatePath(): string {
-    return path.join(this.sidecarWorktreeDir(), "state.json");
+  workspaceStatePath(): string {
+    return path.join(this.workspaceWorktreeDir(), "state.json");
   }
 
   /**
    * Read pending.json directly (bypasses locks). For inspection only.
    */
   readPending(): { version: 1; changelists: Record<string, { description: string; files: Array<{ workspacePath: string; depotPath: string; action: string; type: string; haveRev: string; openedAt: string }>; createdAt: string; updatedAt: string }> } {
-    return JSON.parse(fs.readFileSync(this.sidecarPendingPath(), "utf8"));
+    return JSON.parse(fs.readFileSync(this.workspacePendingPath(), "utf8"));
   }
 
   /**
-   * Overwrite pending.json directly. For sidecar-corruption + bookkeeping tests.
+   * Overwrite pending.json directly. For workspace-corruption + bookkeeping tests.
    * Bypasses sd's locks — only call when no sd process is running.
    */
   writePendingRaw(content: string): void {
-    fs.writeFileSync(this.sidecarPendingPath(), content);
+    fs.writeFileSync(this.workspacePendingPath(), content);
   }
 
   /** Overwrite state.json directly. */
   writeStateRaw(content: string): void {
-    fs.writeFileSync(this.sidecarStatePath(), content);
+    fs.writeFileSync(this.workspaceStatePath(), content);
   }
 
   /**

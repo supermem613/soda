@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SodaError } from "../errors.js";
-import { readPending } from "../sidecar/pending.js";
-import { readConflicts } from "../sidecar/conflicts.js";
-import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
+import { readPending } from "../workspace/pending.js";
+import { readConflicts } from "../workspace/conflicts.js";
+import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { depotToRepoRel } from "../runtime.js";
 import { git, gitBuf } from "../git/plumbing.js";
 import {
@@ -25,7 +25,7 @@ import type { ChunkAssignment, OpenAction, OpenedFile, PendingState } from "../d
  * `sd shelve` serialize an opened CL into the same archive format here so there
  * is one encoder, one facet layout, and one round-trip contract across the two
  * front doors. The submitted-CL branch of pack stays in pack.ts because it
- * reads from git history rather than the pending sidecar.
+ * reads from git history rather than the pending workspace.
  */
 
 export interface BuiltArchive {
@@ -38,10 +38,10 @@ export interface BuiltArchive {
  * Build the DPK manifest text and facet entries for a pending CL. Returns an
  * empty record set when the CL owns no files so callers decide whether an empty
  * CL is an error. Reads HEAD blobs and working-tree bytes only; never mutates
- * the worktree or the sidecar.
+ * the worktree or the workspace.
  */
 export async function buildPendingArchive(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   repoRoot: string,
   cl: string,
@@ -52,15 +52,15 @@ export async function buildPendingArchive(
   // An interrupted pull may have left a durable carry journal with carried work
   // not yet recorded; serializing now would ship the rebased base over the
   // user's in-flight edit. Fail closed until `sd pull` recovers it.
-  assertNoCarryJournal(sidecarDir, wtName, opLabel === "shelve" ? "shelving" : "packing");
+  assertNoCarryJournal(workspaceDir, wtName, opLabel === "shelve" ? "shelving" : "packing");
   // Read pending ONCE and use the same snapshot for the conflict gate, the
   // record collection, and the description. buildPendingArchive runs under the
-  // SIDECAR lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE
-  // lock, not SIDECAR, so it can mutate pending.json mid-pack. Re-reading pending
+  // WORKSPACE lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE
+  // lock, not WORKSPACE, so it can mutate pending.json mid-pack. Re-reading pending
   // between the gate and collection would let such a command move a conflicted
   // path into the target CL after the gate passed, and we would stream its
   // marker file. One snapshot makes the gate and the collection agree.
-  const pending = readPending(sidecarDir, wtName);
+  const pending = readPending(workspaceDir, wtName);
   // A carried conflict is unresolved work whose authoritative state lives in
   // conflicts.json, not the worktree. Serializing the worktree bytes alone would
   // ship a degraded marker-only artifact and silently drop the structured
@@ -68,7 +68,7 @@ export async function buildPendingArchive(
   // Refuse until the conflict is resolved. By design soda never packs or shelves
   // an unresolved conflict; resolve it where it arose. This is the single
   // chokepoint both `sd pack` (pending branch) and `sd shelve` funnel through.
-  const carried = readConflicts(sidecarDir, wtName).conflicts;
+  const carried = readConflicts(workspaceDir, wtName).conflicts;
   if (carried.length > 0) {
     const conflictedPaths = new Set(carried.map((c) => c.path));
     const clFiles = pending.changelists[cl]?.files ?? [];

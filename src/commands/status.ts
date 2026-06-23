@@ -2,10 +2,10 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand, repoRelative } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { readPending } from "../sidecar/pending.js";
-import { readConflicts } from "../sidecar/conflicts.js";
+import { readPending } from "../workspace/pending.js";
+import { readConflicts } from "../workspace/conflicts.js";
 import { addConflictRecords } from "./conflictView.js";
-import { readStreams, currentStream } from "../sidecar/streams.js";
+import { readStreams, currentStream } from "../workspace/streams.js";
 import { ownedChunksLabel } from "../chunks/display.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -13,7 +13,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd status — the agentic daily-loop centerpiece. One unified view of the
  * working tree: current branch, divergence from upstream, and every opened
- * file grouped by the changelist that owns it. The sidecar is kept in sync
+ * file grouped by the changelist that owns it. The workspace is kept in sync
  * with the git working tree by auto-discovery (run in buildContext before
  * this command), so status reads existing state and never mutates anything.
  *
@@ -26,12 +26,18 @@ export function registerStatus(globals: SdGlobalOpts) {
     return runCommand("status", globals, async (ctx) => {
       const head = readHeadDirect(ctx.repoRoot);
       const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
-      const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+      const streamsState = readStreams(ctx.workspaceDir);
+      const stream = currentStream(streamsState, ctx.wtName);
       const onStream = stream !== DEFAULT_STREAM;
-      const upstream = detectUpstream(ctx.repoRoot);
+      // On a bound stream the upstream IS its remote branch (HEAD is detached, so
+      // git's @{upstream} does not apply); show that binding and measure against it.
+      const binding = onStream ? streamsState.streams[stream] : undefined;
+      const upstream = binding?.remoteBranch
+        ? `${binding.remote ?? "origin"}/${binding.remoteBranch}`
+        : detectUpstream(ctx.repoRoot);
       const { ahead, behind } = upstream ? aheadBehind(ctx.repoRoot, upstream) : { ahead: 0, behind: 0 };
 
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const files: Array<{ cl: string; action: string; path: string; depotPath: string; workspacePath: string; type: string }> = [];
       for (const [cl, ch] of Object.entries(pending.changelists)) {
         for (const f of ch.files) {
@@ -45,7 +51,7 @@ export function registerStatus(globals: SdGlobalOpts) {
           });
         }
       }
-      const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+      const carried = readConflicts(ctx.workspaceDir, ctx.wtName).conflicts;
       const clean = files.length === 0 && carried.length === 0;
 
       const rs = new ResultSet("status");
@@ -70,6 +76,7 @@ export function registerStatus(globals: SdGlobalOpts) {
           { tag: "kind", value: "branch" },
           { tag: "branch", value: branch },
           { tag: "stream", value: stream },
+          { tag: "remoteBranch", value: binding?.remoteBranch ?? "" },
           { tag: "head", value: head.sha ?? "" },
           { tag: "upstream", value: upstream ?? "" },
           { tag: "ahead", value: ahead },

@@ -1,7 +1,7 @@
-import { findRepoRoot, repoSidecarDir, ensureSdExcluded } from "./sidecar/paths.js";
+import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect } from "./git/head.js";
 import { firstCommit, originUrl } from "./git/plumbing.js";
-import { ensureRepoBootstrapped } from "./sidecar/repoMeta.js";
+import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
@@ -9,7 +9,7 @@ import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 /**
  * Per-invocation runtime context. Built once at the top of every command:
  *  1. find repo root via pure fs walk
- *  2. resolve the in-repo sidecar dir (`<root>/.sd`)
+ *  2. resolve the in-repo workspace dir (`<root>/.sd`)
  *  3. bootstrap `<root>/.sd/` on first run and exclude it from git
  *  4. run lazy D8 reconciliation
  *
@@ -18,7 +18,7 @@ import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
  */
 export interface SdContext {
   repoRoot: string;
-  sidecarDir: string;
+  workspaceDir: string;
   wtName: string;
   meta: RepoMeta;
   globals: SdGlobalOpts;
@@ -32,10 +32,10 @@ export interface BuildContextOpts {
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   const repoRoot = findRepoRoot(opts.globals.workingDir ?? opts.cwd);
-  const sidecarDir = repoSidecarDir(repoRoot);
+  const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
 
-  // Keep the in-repo sidecar out of git from the very first command.
+  // Keep the in-repo workspace out of git from the very first command.
   ensureSdExcluded(repoRoot);
 
   // First-run cost: one git rev-list to capture firstCommitSha; one git config
@@ -45,19 +45,19 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
 
   const meta = await ensureRepoBootstrapped({
     repoRoot,
-    sidecarDir,
+    workspaceDir,
     wtName,
     firstCommitSha,
     originUrl: url,
   });
 
-  const reconcileReport = await reconcile(sidecarDir, wtName, repoRoot);
+  const reconcileReport = await reconcile(workspaceDir, wtName, repoRoot);
 
   // Auto-discovery: walk git status and mirror working-tree changes into
-  // the sidecar's default changelist. This is the ONLY mode — there is no
+  // the workspace's default changelist. This is the ONLY mode — there is no
   // opt-out flag. Explicit user-promised entries (auto !== true, or in any
   // numbered CL) are preserved across reconciles.
-  await autoDiscoverPending(sidecarDir, wtName, repoRoot);
+  await autoDiscoverPending(workspaceDir, wtName, repoRoot);
 
   // Touch readHeadDirect once early so any malformed HEAD blows up here with
   // a clean error rather than mid-command.
@@ -65,7 +65,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
 
   return {
     repoRoot,
-    sidecarDir,
+    workspaceDir,
     wtName,
     meta,
     globals: opts.globals,

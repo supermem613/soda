@@ -11,7 +11,7 @@ import { spawnSync, spawn } from "node:child_process";
  * publish half.
  *
  * Each clone runs the built sd binary against a shared bare remote with its
- * OWN isolated HOME so ~/.sd sidecar state and the per-repo lock do not
+ * OWN isolated HOME so ~/.sd workspace state and the per-repo lock do not
  * coordinate across clones. The only cross-clone coordinator is the remote
  * ref fast-forward compare-and-swap, which is exactly the mechanism under
  * test. These tests prove:

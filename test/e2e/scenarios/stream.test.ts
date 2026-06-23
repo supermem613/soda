@@ -1,6 +1,6 @@
 // E2E scenarios for `sd stream` — Phase A, slice 1. Streams are hidden,
 // auto-named lines of work (jj bookmarks / Sapling stacks). This slice is
-// sidecar-only: it manages the .sd/streams.json registry and the current
+// workspace-only: it manages the .sd/streams.json registry and the current
 // stream pointer. It does NOT yet move HEAD or rewire submit (slice 2).
 
 import { describe, it } from "node:test";

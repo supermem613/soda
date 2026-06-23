@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { guardedMutation } from "../sidecar/carryJournal.js";
-import { findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { guardedMutation } from "../workspace/carryJournal.js";
+import { findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob } from "../git/plumbing.js";
@@ -22,7 +22,7 @@ import type { SdContext } from "../context.js";
  *             when HEAD has moved since edit).
  *   add     → workspace file is unlinked.
  *   delete  → workspace file is restored from haveRev.
- *   branch/integrate → not yet supported; explicit error, sidecar entry
+ *   branch/integrate → not yet supported; explicit error, workspace entry
  *             is left in place so user can recover.
  *
  * Failure classification (recovery matters more than blind progress):
@@ -52,7 +52,7 @@ export function registerRevert(globals: SdGlobalOpts) {
  * reverted work from the stale journal.
  */
 export async function revertOpenedFiles(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
-  return guardedMutation(ctx.sidecarDir, ctx.wtName, "reverting", () =>
+  return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
     revertOpenedFilesInner(ctx, files, cmdOpts),
   );
 }
@@ -70,7 +70,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
 
   const rs = new ResultSet("revert");
 
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const targets: { cl: string; file: OpenedFile }[] = [];
 
     if (all) {
@@ -258,7 +258,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       } catch (err) {
         return {
           removeFromPending: true,
-          warning: `restore wrote sidecar but could not update workspace: ${(err as Error).message}`,
+          warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
         };
       }
     }

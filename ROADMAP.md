@@ -46,7 +46,7 @@ Measured against the four north-star scenarios:
 | # | Scenario | Shipped today | Gap to close | Status |
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
-| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (sidecar) conflict storage for carrying a conflict across repeated rebases without nesting | **shipped** |
+| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (workspace) conflict storage for carrying a conflict across repeated rebases without nesting | **shipped** |
 | 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
@@ -132,16 +132,16 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   carry an unresolved conflict across a pack because a carried conflict is a per-machine
   rebase against that machine's remote and is not meaningful to a receiver.
 - **The gate is concurrency-safe**: `sd pull` writes the worktree markers and the
-  `conflicts.json` record as one atomic step under the per-repo SIDECAR lock, and the
+  `conflicts.json` record as one atomic step under the per-repo WORKSPACE lock, and the
   submit/pack/shelve gate readers take that same lock across their record read and
   their commit or archive write. A concurrent reader therefore observes the conflict
   either fully recorded (and refuses) or not yet begun (clean), never markers without
-  a record. `conflicts.json` lives in the SIDECAR lock domain so reconcile and
+  a record. `conflicts.json` lives in the WORKSPACE lock domain so reconcile and
   `sd resolve` never race on it.
 
 ### Phase C — Stream → PR → iterate (Scenario 4)
 
-- Sidecar **stream ↔ remote-branch ↔ PR#** mapping.
+- Workspace **stream ↔ remote-branch ↔ PR#** mapping.
 - `sd push`: first push creates the remote branch and opens the PR (via `gh`);
   later pushes update the **same** PR, choosing fast-forward vs
   **`--force-with-lease`** automatically (lease keyed to the recorded remote
@@ -226,7 +226,7 @@ edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PA
 
 | Behavior | Status | Notes |
 | --- | --- | --- |
-| Sidecar storage in `<repo>/.sd/` (sibling of `.git`, git-excluded) | ✅ | Per-repo state lives in `.sd/` next to the common `.git`; soda adds `/.sd/` to `.git/info/exclude` (per-clone, not the shared `.gitignore`). Moving/renaming the repo moves its state with it. **Phase A will add soda-owned `refs/sd/streams/*`** — a deliberate, scoped relaxation of the no-new-refs rule. GC stays explicit-only. |
+| Workspace storage in `<repo>/.sd/` (sibling of `.git`, git-excluded) | ✅ | Per-repo state lives in `.sd/` next to the common `.git`; soda adds `/.sd/` to `.git/info/exclude` (per-clone, not the shared `.gitignore`). Moving/renaming the repo moves its state with it. **Phase A will add soda-owned `refs/sd/streams/*`** — a deliberate, scoped relaxation of the no-new-refs rule. GC stays explicit-only. |
 | Lazy reconciliation when HEAD moves outside soda (D8) | ✅ | Silent on benign fast-forwards; one-line warning on risky rewinds / divergence. |
 | Auto-discovery of working-tree edits at command start | ✅ | New edits sink into `default`; existing CLs preserved. |
 | CAS HEAD advance on submit | ✅ | No force-push, no overwrite of concurrent commits. |
@@ -314,5 +314,5 @@ The git host owns identity, access, issues, and review.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Sidecar garbage collection (`sd gc`, `--dry-run`, `sd doctor --gc`) | ⛔ | Explicit-only by policy. soda never deletes sidecar data opportunistically; pending CLs, shelves, stream tips, and workspace metadata are always preserved. |
+| Workspace garbage collection (`sd gc`, `--dry-run`, `sd doctor --gc`) | ⛔ | Explicit-only by policy. soda never deletes workspace data opportunistically; pending CLs, shelves, stream tips, and workspace metadata are always preserved. |
 | Byte-exact stdout parity with a real `sd.exe` | ⛔ | soda is JSON-first, asserted on structural shape. DPK archives stay byte-compatible; console text does not. |

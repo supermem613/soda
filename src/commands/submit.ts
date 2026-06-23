@@ -3,10 +3,10 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { mutatePending, mutateState, readPending } from "../sidecar/pending.js";
-import { readConflicts } from "../sidecar/conflicts.js";
-import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
-import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
+import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
+import { readConflicts } from "../workspace/conflicts.js";
+import { assertNoCarryJournal } from "../workspace/carryJournal.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -14,9 +14,9 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
-import { withLock } from "../sidecar/locks.js";
-import { awaitBarrier } from "../sidecar/testBarrier.js";
+import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
+import { withLock } from "../workspace/locks.js";
+import { awaitBarrier } from "../workspace/testBarrier.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 
@@ -57,12 +57,12 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   // was captured but not yet recorded, and the worktree may now look clean at the
   // rebased base. Refuse before anything else (even the empty-CL check) so submit
   // never finalizes the base over the user's in-flight work.
-  assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "submitting");
+  assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "submitting");
 
   // On a named stream, HEAD is intentionally detached at the stream tip,
   // and submit advances refs/sd/streams/<stream> rather than a branch. A
   // truly detached HEAD (default stream but no branch) is still refused.
-  const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
   const onStream = stream !== DEFAULT_STREAM;
 
   if (!head.ref && !onStream) {
@@ -74,7 +74,7 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
   const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
 
-  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
     throw new SodaError({
@@ -84,13 +84,13 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
 
   const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
 
-  const result = await withLock(ctx.sidecarDir, async () => {
+  const result = await withLock(ctx.workspaceDir, async () => {
     // Re-read pending INSIDE the lock and derive the submit fileset from this
     // snapshot, not the pre-lock `ch` read above. The pre-lock read can be stale
     // if another command mutated pending while we waited for the lock. The
     // authoritative set of files this submit commits is whatever the CL holds at
     // lock time.
-    const lockedPending = readPending(ctx.sidecarDir, ctx.wtName);
+    const lockedPending = readPending(ctx.workspaceDir, ctx.wtName);
     const lockedCh = lockedPending.changelists[cl];
     if (!lockedCh || lockedCh.files.length === 0) {
       throw new SodaError({
@@ -101,19 +101,19 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     // Re-check the carry journal INSIDE the lock. The pre-lock check above is a
     // fast refusal, but a concurrent same-worktree pull could have written the
     // journal in the gap before we took this lock. The journal is written and
-    // deleted under this same SIDECAR lock, so re-checking here cannot race it.
-    assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "submitting");
+    // deleted under this same WORKSPACE lock, so re-checking here cannot race it.
+    assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "submitting");
 
     // A carried conflict is unresolved work. Submitting a conflicted file would
     // either commit raw `<<<<<<<` marker text into history or, if the user hand
     // removed the markers without `sd resolve`, finalize the file while leaving
     // an orphaned conflict record behind. The conflict record (not the worktree
     // bytes) is the source of truth for "resolved", so refuse until `sd resolve`
-    // clears it. The read MUST be inside this SIDECAR lock and before the worktree
+    // clears it. The read MUST be inside this WORKSPACE lock and before the worktree
     // byte reads below, so a concurrent pull cannot materialize markers between
     // the gate check and the commit. This is the one gate that keeps marker text
     // out of history.
-    const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+    const carried = readConflicts(ctx.workspaceDir, ctx.wtName).conflicts;
     if (carried.length > 0) {
       const conflictedPaths = new Set(carried.map((c) => c.path));
       const blocked = lockedCh.files
@@ -131,8 +131,8 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
       }
     }
 
-    ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
-    const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
+    ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+    const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
     if (fs.existsSync(idxPath)) {
       fs.rmSync(idxPath, { force: true });
     }
@@ -273,9 +273,9 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
     return { newSha, files: submittedDepotFiles };
   });
 
-  // Sidecar updates happen AFTER the outer repoDir lock is released to
+  // Workspace updates happen AFTER the outer repoDir lock is released to
   // avoid nested locking. The git commit is already durable; if a
-  // sidecar update fails the user can re-run with a manual fix.
+  // workspace update fails the user can re-run with a manual fix.
   // The submitted change's identity is its commit sha — no CL number is
   // minted or recorded. Submitting the default CL therefore reports the
   // new commit sha directly, matching git semantics.
@@ -284,7 +284,7 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   // commit and the pending cleanup, to drive a concurrent `sd reopen` and prove
   // the cleanup prunes the submitted file from wherever it now lives. Inert in
   // normal use (no sentinel).
-  await awaitBarrier(ctx.sidecarDir, "submit-barrier");
+  await awaitBarrier(ctx.workspaceDir, "submit-barrier");
   // Path-specific cleanup. The submitted entries are removed from the source CL.
   // For every OTHER changelist, a submitted path is pruned only if it is now
   // STALE — its worktree content equals HEAD, i.e. the submit fully consumed it
@@ -294,7 +294,7 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   // what keeps a concurrent `sd reopen` from leaving the file ghost-opened while
   // never deleting genuinely-new work. Never `c.files = []`.
   const submittedSet = new Set(result.files);
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
     for (const [clName, c] of Object.entries(state.changelists)) {
       const before = c.files.length;
@@ -320,14 +320,14 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   });
   // Update lastKnownHEAD so the next sd invocation doesn't flag our own
   // submit as drift.
-  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = result.newSha;
     s.lastReconcileAt = new Date().toISOString();
   });
   // Mirror the new tip into the stream registry (the ref is the source of
   // truth; this keeps the cached tip in sync).
   if (onStream) {
-    await mutateStreams(ctx.sidecarDir, (s) => {
+    await mutateStreams(ctx.workspaceDir, (s) => {
       if (s.streams[stream]) {
         s.streams[stream].tip = result.newSha;
       }

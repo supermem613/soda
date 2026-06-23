@@ -4,7 +4,7 @@ import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
 import { DEFAULT_CL, looksLikeCommitSha } from "../domain/types.js";
 import { invalidPendingClName } from "../errors.js";
-import type { OpenedFile, PendingChangelist, PendingState, SidecarState } from "../domain/types.js";
+import type { OpenedFile, PendingChangelist, PendingState, WorkspaceState } from "../domain/types.js";
 
 const EMPTY_PENDING: PendingState = {
   version: 1,
@@ -18,7 +18,7 @@ const EMPTY_PENDING: PendingState = {
   },
 };
 
-const EMPTY_STATE: SidecarState = {
+const EMPTY_STATE: WorkspaceState = {
   version: 1,
   lastKnownHEAD: null,
   lastReconcileAt: null,
@@ -33,7 +33,7 @@ export function readJsonStrict<T>(p: string, fallback: T): T {
     text = fs.readFileSync(p, "utf8");
   } catch (err) {
     throw new Error(
-      `sidecar file ${p} could not be read: ${(err as Error).message}. ` +
+      `workspace file ${p} could not be read: ${(err as Error).message}. ` +
         `Investigate before re-running; soda will not silently reset your pending state.`,
     );
   }
@@ -41,7 +41,7 @@ export function readJsonStrict<T>(p: string, fallback: T): T {
     return JSON.parse(text) as T;
   } catch (err) {
     throw new Error(
-      `sidecar file ${p} is corrupt (${(err as Error).message}). ` +
+      `workspace file ${p} is corrupt (${(err as Error).message}). ` +
         `Restore from backup or delete the file manually to reset; ` +
         `soda will not silently overwrite it.`,
     );
@@ -49,7 +49,7 @@ export function readJsonStrict<T>(p: string, fallback: T): T {
 }
 
 /**
- * Lenient read used for sidecar files that are bookkeeping caches (e.g.
+ * Lenient read used for workspace files that are bookkeeping caches (e.g.
  * state.json's lastKnownHEAD). If the file is corrupt we WARN to stderr and
  * fall back to the empty default — losing one reconcile bookmark is a small
  * cost compared to a user-facing crash on a derivable cache.
@@ -65,7 +65,7 @@ function readJsonLenient<T>(p: string, fallback: T): T {
     return JSON.parse(fs.readFileSync(p, "utf8")) as T;
   } catch (err) {
     process.stderr.write(
-      `warning: sidecar cache ${p} unreadable (${(err as Error).message}); rebuilding.\n`,
+      `warning: workspace cache ${p} unreadable (${(err as Error).message}); rebuilding.\n`,
     );
     return fallback;
   }
@@ -78,23 +78,23 @@ export function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
-export function readPending(sidecarDir: string, wtName: string): PendingState {
-  return readJsonStrict<PendingState>(pendingPath(sidecarDir, wtName), structuredClone(EMPTY_PENDING));
+export function readPending(workspaceDir: string, wtName: string): PendingState {
+  return readJsonStrict<PendingState>(pendingPath(workspaceDir, wtName), structuredClone(EMPTY_PENDING));
 }
 
-export function readState(sidecarDir: string, wtName: string): SidecarState {
-  return readJsonLenient<SidecarState>(statePath(sidecarDir, wtName), structuredClone(EMPTY_STATE));
+export function readState(workspaceDir: string, wtName: string): WorkspaceState {
+  return readJsonLenient<WorkspaceState>(statePath(workspaceDir, wtName), structuredClone(EMPTY_STATE));
 }
 
 export async function mutatePending(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   fn: (state: PendingState) => PendingState | void,
 ): Promise<PendingState> {
-  return withLock(worktreeDir(sidecarDir, wtName), async () => {
-    const cur = readPending(sidecarDir, wtName);
+  return withLock(worktreeDir(workspaceDir, wtName), async () => {
+    const cur = readPending(workspaceDir, wtName);
     const next = fn(cur) ?? cur;
-    writeJsonAtomic(pendingPath(sidecarDir, wtName), next);
+    writeJsonAtomic(pendingPath(workspaceDir, wtName), next);
     return next;
   });
 }
@@ -105,29 +105,29 @@ export async function mutatePending(
  * no detected drift costs zero IO.
  */
 export async function mutatePendingIfChanged(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   fn: (state: PendingState) => boolean,
 ): Promise<PendingState> {
-  return withLock(worktreeDir(sidecarDir, wtName), async () => {
-    const cur = readPending(sidecarDir, wtName);
+  return withLock(worktreeDir(workspaceDir, wtName), async () => {
+    const cur = readPending(workspaceDir, wtName);
     const changed = fn(cur);
     if (changed) {
-      writeJsonAtomic(pendingPath(sidecarDir, wtName), cur);
+      writeJsonAtomic(pendingPath(workspaceDir, wtName), cur);
     }
     return cur;
   });
 }
 
 export async function mutateState(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
-  fn: (state: SidecarState) => SidecarState | void,
-): Promise<SidecarState> {
-  return withLock(worktreeDir(sidecarDir, wtName), async () => {
-    const cur = readState(sidecarDir, wtName);
+  fn: (state: WorkspaceState) => WorkspaceState | void,
+): Promise<WorkspaceState> {
+  return withLock(worktreeDir(workspaceDir, wtName), async () => {
+    const cur = readState(workspaceDir, wtName);
     const next = fn(cur) ?? cur;
-    writeJsonAtomic(statePath(sidecarDir, wtName), next);
+    writeJsonAtomic(statePath(workspaceDir, wtName), next);
     return next;
   });
 }

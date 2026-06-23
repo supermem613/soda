@@ -1,4 +1,4 @@
-// E2E scenarios for sidecar location: per-repo state lives in <repo>/.sd
+// E2E scenarios for workspace location: per-repo state lives in <repo>/.sd
 // (sibling of .git), not in ~/.sd. soda writes /.sd/ to .git/info/exclude so
 // the directory never shows up as untracked. No backwards-compat with the old
 // ~/.sd/repos layout is intended.
@@ -11,7 +11,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-describe("sidecar location / in-repo .sd", () => {
+describe("workspace location / in-repo .sd", () => {
   it("stores pending state under <repo>/.sd, not ~/.sd", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
@@ -49,7 +49,7 @@ describe("sidecar location / in-repo .sd", () => {
   it("adds /.sd/ to .git/info/exclude so it is never untracked", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["opened"]); // any command bootstraps the sidecar
+      r.runSd(["opened"]); // any command bootstraps the workspace
 
       const excludePath = path.join(r.cwd, ".git", "info", "exclude");
       assert.ok(fs.existsSync(excludePath), "git info/exclude exists");

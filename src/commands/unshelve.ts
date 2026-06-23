@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runMutatingCommand } from "../runtime.js";
-import { ensureChangelist, mutatePending } from "../sidecar/pending.js";
-import { readShelf, type ShelfFile } from "../sidecar/shelves.js";
+import { ensureChangelist, mutatePending } from "../workspace/pending.js";
+import { readShelf, type ShelfFile } from "../workspace/shelves.js";
 import { catBlob, lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
@@ -34,14 +34,14 @@ export function registerUnshelve(globals: SdGlobalOpts) {
       if (!isValidPendingClName(dst)) {
         throw invalidPendingClName(dst);
       }
-      const shelf = await readShelf(ctx.sidecarDir, src);
+      const shelf = await readShelf(ctx.workspaceDir, src);
       if (!shelf) {
         throw new SodaError({ sdMessage: `soda: no shelf for change ${src}.` });
       }
       const head = readHeadDirect(ctx.repoRoot);
 
       // Pass 1: validate every file against the three-way overwrite guard
-      // before touching disk or the sidecar. A late conflict must not leave
+      // before touching disk or the workspace. A late conflict must not leave
       // earlier files half-applied, so all refusals fire before any write.
       const steps: { f: ShelfFile; abs: string }[] = [];
       for (const f of shelf.files) {
@@ -69,9 +69,9 @@ export function registerUnshelve(globals: SdGlobalOpts) {
       }
 
       // Pass 2: every file passed the guard. Restore content and record the
-      // sidecar entries under the target CL.
+      // workspace entries under the target CL.
       const rs = new ResultSet("unshelve");
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+      await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
         ensureChangelist(state, dst);
         const now = new Date().toISOString();
         for (const { f, abs } of steps) {

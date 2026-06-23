@@ -10,44 +10,44 @@ import type { OpenAction } from "../domain/types.js";
 /**
  * Shelves are DPK archives under ~/.sd/repos/<id>/shelves/<cl>.dpk. soda uses
  * the same archive format for pack/apply and shelve/unshelve so there is one
- * encoder and one round-trip contract. shelve is a local, sidecar-backed
+ * encoder and one round-trip contract. shelve is a local, workspace-backed
  * backup that never touches git stash: refs/stash collides with the user's own
- * stash stack, and git GC can silently drop orphaned stash commits. A sidecar
+ * stash stack, and git GC can silently drop orphaned stash commits. A workspace
  * DPK side-steps both and survives any repo wipe.
  */
 
-export function shelfPath(sidecarDir: string, cl: string): string {
-  return path.join(shelvesRoot(sidecarDir), `${cl}.dpk`);
+export function shelfPath(workspaceDir: string, cl: string): string {
+  return path.join(shelvesRoot(workspaceDir), `${cl}.dpk`);
 }
 
-export function shelfExists(sidecarDir: string, cl: string): boolean {
-  return fs.existsSync(shelfPath(sidecarDir, cl));
+export function shelfExists(workspaceDir: string, cl: string): boolean {
+  return fs.existsSync(shelfPath(workspaceDir, cl));
 }
 
 export async function writeShelfArchive(
-  sidecarDir: string,
+  workspaceDir: string,
   cl: string,
   manifestText: string,
   entries: DpkEntry[],
 ): Promise<void> {
-  return withLock(shelvesRoot(sidecarDir), async () => {
-    ensureDir(shelvesRoot(sidecarDir));
+  return withLock(shelvesRoot(workspaceDir), async () => {
+    ensureDir(shelvesRoot(workspaceDir));
     const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-    await writeArchive(shelfPath(sidecarDir, cl), [manifestEntry, ...entries]);
+    await writeArchive(shelfPath(workspaceDir, cl), [manifestEntry, ...entries]);
   });
 }
 
-export async function deleteShelf(sidecarDir: string, cl: string): Promise<void> {
-  return withLock(shelvesRoot(sidecarDir), async () => {
-    const p = shelfPath(sidecarDir, cl);
+export async function deleteShelf(workspaceDir: string, cl: string): Promise<void> {
+  return withLock(shelvesRoot(workspaceDir), async () => {
+    const p = shelfPath(workspaceDir, cl);
     if (fs.existsSync(p)) {
       fs.rmSync(p, { force: true });
     }
   });
 }
 
-export function listShelves(sidecarDir: string): string[] {
-  const root = shelvesRoot(sidecarDir);
+export function listShelves(workspaceDir: string): string[] {
+  const root = shelvesRoot(workspaceDir);
   if (!fs.existsSync(root)) {
     return [];
   }
@@ -76,8 +76,8 @@ export interface ShelfView {
  * exists for the CL. The content buffer is the same WIP snapshot the old
  * plain-copy store kept, so unshelve's three-way overwrite guard is unchanged.
  */
-export async function readShelf(sidecarDir: string, cl: string): Promise<ShelfView | null> {
-  const p = shelfPath(sidecarDir, cl);
+export async function readShelf(workspaceDir: string, cl: string): Promise<ShelfView | null> {
+  const p = shelfPath(workspaceDir, cl);
   if (!fs.existsSync(p)) {
     return null;
   }

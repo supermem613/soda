@@ -5,17 +5,17 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
-import { git, gitBuf, originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
-import { mutateState, readPending } from "../sidecar/pending.js";
-import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
-import { scratchIndexPath, ensureRepoLayout } from "../sidecar/paths.js";
-import { withLock } from "../sidecar/locks.js";
+import { git, gitBuf, originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { mutateState, readPending } from "../workspace/pending.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
+import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
-import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
-import { awaitConflictBarrier } from "../sidecar/conflictBarrier.js";
+import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
+import { awaitConflictBarrier } from "../workspace/conflictBarrier.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import {
@@ -26,7 +26,7 @@ import {
   withCarryGuard,
   type CarryJournal,
   type CarryJournalFile,
-} from "../sidecar/carryJournal.js";
+} from "../workspace/carryJournal.js";
 import type { CarryConflict } from "../domain/types.js";
 import {
   reconcileBranch,
@@ -50,13 +50,15 @@ export interface ReconcileRunOpts {
   remote: string;
   /** Command name for messages and the ResultSet ("pull" or "sync"). */
   label: string;
+  /** `sd pull <branch>`: the remote branch to adopt/integrate + bind a stream to. */
+  streamBranch?: string;
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
   // The carry guard is the outermost lock for the whole reconcile: it is the only
   // window the carry journal is live (written and deleted under it), so holding it
   // here serializes pull against every guarded worktree/ref mutator.
-  return withCarryGuard(ctx.sidecarDir, ctx.wtName, () => runReconcileInner(ctx, opts));
+  return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => runReconcileInner(ctx, opts));
 }
 
 async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
@@ -67,7 +69,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   // "rebase my stream onto the advanced base", not the branch fast-forward
   // path below. The default stream and any attached branch keep the original
   // behavior untouched.
-  const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
 
   // Recover from an interrupted prior reconcile FIRST, on BOTH the branch and
   // stream paths, before any early return or fresh capture, so the carried edit
@@ -82,13 +84,33 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   // and the reconcile carries it forward.
   if (!opts.preview && head.ref) {
     if (await recoverCarryJournal(ctx)) {
-      await autoDiscoverPending(ctx.sidecarDir, ctx.wtName, ctx.repoRoot);
+      await autoDiscoverPending(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
     }
     healCarriedConflicts(ctx);
   }
 
   if (!head.ref && stream !== DEFAULT_STREAM) {
+    // A stream BOUND to a remote branch (or `sd pull <branch>` naming one)
+    // integrates that branch into the stream, instead of the Phase-B rebase onto
+    // the default base. An unbound stream with no branch arg keeps rebasing.
+    if (!opts.publish) {
+      const binding = readStreams(ctx.workspaceDir).streams[stream];
+      const target = opts.streamBranch ?? binding?.remoteBranch;
+      if (target) {
+        return integrateStreamBranch(ctx, opts, stream, target);
+      }
+    }
     return streamReconcile(ctx, opts, stream);
+  }
+
+  // A branch positional adopts/integrates a remote branch INTO a named stream;
+  // it has no meaning on the default/attached branch. Reject rather than discard
+  // the user's explicit input, mirroring `sd push <branch>`.
+  if (opts.streamBranch) {
+    throw new SodaError({
+      sdMessage: `soda: 'sd ${label} <branch>' adopts a remote branch into a named stream; you are on the default stream.`,
+      hint: `Start a stream with 'sd stream <name>' first, or run 'sd ${label}' to reconcile the current branch.`,
+    });
   }
 
   if (!head.ref) {
@@ -122,9 +144,9 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     }
   };
 
-  const result = await withLock(ctx.sidecarDir, async () => {
-    ensureRepoLayout(ctx.sidecarDir, ctx.wtName);
-    const idxPath = scratchIndexPath(ctx.sidecarDir, ctx.wtName);
+  const result = await withLock(ctx.workspaceDir, async () => {
+    ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+    const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
     if (fs.existsSync(idxPath)) {
       fs.rmSync(idxPath, { force: true });
     }
@@ -147,7 +169,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
 
   // Keep the drift detector aligned with the advanced branch ref so the next
   // sd invocation does not flag this reconcile as external drift.
-  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = result.newSha;
     s.lastReconcileAt = new Date().toISOString();
   });
@@ -156,8 +178,159 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
 }
 
 function countOpened(ctx: SdContext): number {
-  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
+}
+
+/**
+ * `sd pull [<branch>]` on a stream bound to a remote branch: integrate that
+ * branch into the stream. Reuses the inbound half of the reconcile contract but
+ * against the BOUND branch (not the default base): fast-forward the stream to the
+ * remote tip when it advanced, report up-to-date / ahead otherwise, and refuse a
+ * true divergence (pointing back to push/pull) rather than entering a stream
+ * working-tree merge. `<branch>` adopts/retargets by recording the binding.
+ */
+async function integrateStreamBranch(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  stream: string,
+  target: string,
+): Promise<ResultSet> {
+  const remote = opts.remote;
+  const upstream = `${remote}/${target}`;
+  if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+    throw new SodaError({
+      sdMessage: "soda: no remote 'origin' configured.",
+      hint: "Add a remote, or pass -r <remote> to name one.",
+    });
+  }
+
+  const ours = revParse("HEAD", ctx.repoRoot);
+  if (!ours) {
+    throw new SodaError({ sdMessage: `soda: stream ${stream} has no commits.` });
+  }
+
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label}: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+  if (fr.kind === "missing" || fr.tip === null) {
+    // Adopting a branch that does not exist remotely is a user error; a bare
+    // pull against a vanished branch simply has nothing to integrate.
+    if (opts.streamBranch) {
+      const pushFlag = remote === "origin" ? "" : `-r ${remote} `;
+      throw new SodaError({
+        sdMessage: `soda: ${upstream} does not exist.`,
+        hint: `Publish it first with 'sd push ${pushFlag}${target}', or name an existing branch.`,
+      });
+    }
+    return streamIntegrateRecord(opts.label, stream, target, remote, ours, "up-to-date", false);
+  }
+  const theirs = fr.tip;
+
+  // Classify against the bound branch tip.
+  let action: "up-to-date" | "ahead" | "fast-forward" | "refuse";
+  if (theirs === ours) {
+    action = "up-to-date";
+  } else if (isAncestor(theirs, ours, ctx.repoRoot)) {
+    action = "ahead";
+  } else if (isAncestor(ours, theirs, ctx.repoRoot)) {
+    action = "fast-forward";
+  } else {
+    action = "refuse";
+  }
+
+  if (opts.preview) {
+    return streamIntegrateRecord(opts.label, stream, target, remote, theirs, action, false);
+  }
+
+  if (action === "refuse") {
+    throw new SodaError({
+      sdMessage: `soda: stream ${stream} and ${upstream} have diverged.`,
+      hint: `Stream/branch divergence integration is not built yet; rebase the stream manually or push a fast-forwardable tip.`,
+    });
+  }
+
+  // Only the fast-forward path moves the worktree. Refuse to strand opened files
+  // unless forced, mirroring the stream-switch guard.
+  let worktreeUpdated = false;
+  if (action === "fast-forward") {
+    if (countOpened(ctx) > 0 && !opts.force) {
+      throw new SodaError({
+        sdMessage: `soda: cannot ${opts.label} stream ${stream} with opened files.`,
+        hint: "Run 'sd revert' first, or pass -f to force.",
+      });
+    }
+    const ff = opts.force
+      ? git(["reset", "--hard", theirs], { cwd: ctx.repoRoot })
+      : git(["merge", "--ff-only", theirs], { cwd: ctx.repoRoot });
+    if (ff.status !== 0) {
+      throw new SodaError({
+        sdMessage: `soda: sd ${opts.label}: cannot fast-forward stream ${stream} to ${upstream}: ${ff.stderr.trim()}`,
+      });
+    }
+    git(["update-ref", `refs/sd/streams/${stream}`, theirs], { cwd: ctx.repoRoot });
+    worktreeUpdated = true;
+  }
+
+  // Bind/retarget. Do NOT touch lastPushedTip here: that anchor authorizes a
+  // later --force-with-lease and must mean "the tip WE published", never a tip we
+  // merely pulled. After a fast-forward the stream tip already descends the remote
+  // tip, so a later push is a clean fast-forward without the lease.
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+    st.remote = remote;
+    st.remoteBranch = target;
+    if (action === "fast-forward") {
+      st.tip = theirs;
+    }
+    s.streams[stream] = st;
+  });
+  if (worktreeUpdated) {
+    await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
+      st.lastKnownHEAD = theirs;
+      st.lastReconcileAt = new Date().toISOString();
+    });
+  }
+
+  return streamIntegrateRecord(opts.label, stream, target, remote, theirs, action, worktreeUpdated);
+}
+
+function streamIntegrateRecord(
+  label: string,
+  stream: string,
+  target: string,
+  remote: string,
+  tip: string,
+  action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
+  worktreeUpdated: boolean,
+): ResultSet {
+  const upstream = `${remote}/${target}`;
+  const text =
+    action === "up-to-date"
+      ? `stream ${stream} is up to date with ${upstream}.`
+      : action === "ahead"
+        ? `stream ${stream} is ahead of ${upstream}; nothing to integrate.`
+        : action === "fast-forward"
+          ? `Integrated ${upstream} into stream ${stream} at ${tip}.`
+          : `stream ${stream} and ${upstream} have diverged.`;
+  const rs = new ResultSet(label);
+  rs.addRecord(
+    [
+      { tag: "status", value: action },
+      { tag: "stream", value: stream },
+      { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: upstream },
+      { tag: "tip", value: tip },
+      { tag: "worktreeUpdated", value: worktreeUpdated },
+    ],
+    text,
+  );
+  return rs;
 }
 
 /** A pending worktree edit set aside across a stream rebase and re-applied after. */
@@ -179,7 +352,7 @@ interface CarriedFile {
 }
 
 function openedEntries(ctx: SdContext): Array<{ repoRel: string; action: string; cls: string[] }> {
-  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
   // A file whose chunks are split across changelists appears under each of them.
   // The carry operates per FILE (chunk ownership lives in pending.json and is
   // preserved across the rebase), so capture each path exactly once, but keep
@@ -453,11 +626,11 @@ function threeWayMerge(
  * `ours` if the interrupted run had not yet done so.
  */
 async function recoverCarryJournal(ctx: SdContext): Promise<boolean> {
-  if (!carryJournalExists(ctx.sidecarDir, ctx.wtName)) {
+  if (!carryJournalExists(ctx.workspaceDir, ctx.wtName)) {
     return false;
   }
-  return withLock(ctx.sidecarDir, async () => {
-    const journal = readCarryJournal(ctx.sidecarDir, ctx.wtName);
+  return withLock(ctx.workspaceDir, async () => {
+    const journal = readCarryJournal(ctx.workspaceDir, ctx.wtName);
     if (!journal) {
       return false;
     }
@@ -465,21 +638,21 @@ async function recoverCarryJournal(ctx: SdContext): Promise<boolean> {
     git(["rebase", "--abort"], { cwd: ctx.repoRoot });
     const carried = journalToCarried(ctx, journal);
     const { conflicts, markerWrites } = reapplyCarried(ctx, carried);
-    writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts });
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 1, conflicts });
     writeMarkers(markerWrites);
     if (conflicts.length > 0) {
-      writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
         version: 1,
         conflicts: conflicts.map((c) => ({ ...c, viewFlushed: true })),
       });
     }
-    deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
+    deleteCarryJournal(ctx.workspaceDir, ctx.wtName);
     return true;
   });
 }
 
 async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: string): Promise<ResultSet> {
-  const state = readStreams(ctx.sidecarDir);
+  const state = readStreams(ctx.workspaceDir);
   const defaultBranch = state.defaultBranch ?? "main";
 
   // Recover from an interrupted prior reconcile FIRST, before any early return or
@@ -494,7 +667,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // edit that buildContext's earlier pass pruned (it briefly looked clean at the
     // rebased base) is re-opened and the fall-through reconcile carries it.
     if (await recoverCarryJournal(ctx)) {
-      await autoDiscoverPending(ctx.sidecarDir, ctx.wtName, ctx.repoRoot);
+      await autoDiscoverPending(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
     }
     healCarriedConflicts(ctx);
   }
@@ -578,21 +751,21 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     git(["update-ref", `refs/heads/${defaultBranch}`, defaultTip], { cwd: ctx.repoRoot });
   }
 
-  return withLock(ctx.sidecarDir, async (): Promise<
+  return withLock(ctx.workspaceDir, async (): Promise<
     { newTip: string | null; carryConflicts: CarryConflict[] } | { conflictPaths: string[] }
   > => {
     // Read the prior conflict record INSIDE the lock so a concurrent pull cannot
     // hand us a stale snapshot while it is mid-materialization. captureAndClean
     // reuses untouched prior sides, so this must be the truth at rebase time.
     const priorConflicts = new Map<string, CarryConflict>(
-      readConflicts(ctx.sidecarDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
+      readConflicts(ctx.workspaceDir, ctx.wtName).conflicts.map((c) => [c.path, c]),
     );
     const carried = captureCarried(ctx, opened, priorConflicts);
     // Persist the carry to the durable journal BEFORE cleaning the worktree, so a
     // crash anywhere between here and the first conflict-record write can recover
     // `ours` instead of finalizing the rebased base. The journal is deleted once
     // the record is durable (case 2 / viewFlushed takes over from there).
-    writeCarryJournal(ctx.sidecarDir, ctx.wtName, carryToJournalFiles(carried));
+    writeCarryJournal(ctx.workspaceDir, ctx.wtName, carryToJournalFiles(carried));
     cleanCarried(ctx, carried);
     const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
     if (rb.status !== 0) {
@@ -607,7 +780,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       git(["rebase", "--abort"], { cwd: ctx.repoRoot });
       // Put the carried pending edits back so an aborted rebase loses nothing.
       restoreCarried(carried);
-      deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
+      deleteCarryJournal(ctx.workspaceDir, ctx.wtName);
       return { conflictPaths };
     }
     const newTip = revParse("HEAD", ctx.repoRoot);
@@ -619,16 +792,16 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // DEFERRED worktree marker write; nothing is aborted or dropped.
     const { conflicts: carryConflicts, markerWrites } = reapplyCarried(ctx, carried);
     // Persist the conflict record BEFORE the worktree markers, both inside the
-    // held SIDECAR lock. The ordering is the crash-atomicity guarantee: a crash
+    // held WORKSPACE lock. The ordering is the crash-atomicity guarantee: a crash
     // between the two leaves a record with no markers, which submit/pack/shelve
     // already refuse, instead of markers with no record, which would leak raw
-    // marker text. writeConflictsDirect skips locking because we hold SIDECAR;
+    // marker text. writeConflictsDirect skips locking because we hold WORKSPACE;
     // mutateConflicts would re-lock it and deadlock.
-    writeConflictsDirect(ctx.sidecarDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 1, conflicts: carryConflicts });
     // The conflict record is durable now: `ours` is recoverable from it (case 2),
     // so the pre-record journal has done its job and is dropped.
-    deleteCarryJournal(ctx.sidecarDir, ctx.wtName);
-    await awaitConflictBarrier(ctx.sidecarDir);
+    deleteCarryJournal(ctx.workspaceDir, ctx.wtName);
+    await awaitConflictBarrier(ctx.workspaceDir);
     writeMarkers(markerWrites);
     // Markers are now in the worktree: flip the durable viewFlushed flag so a
     // later resolve to the base is treated as a real user resolution, not crash
@@ -636,7 +809,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // viewFlushed:false with markers present, which heal treats as a no-op (it
     // only re-materializes when markers are absent).
     if (carryConflicts.length > 0) {
-      writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
         version: 1,
         conflicts: carryConflicts.map((c) => ({ ...c, viewFlushed: true })),
       });
@@ -646,22 +819,22 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     if ("conflictPaths" in outcome) {
       // Persist the conflict so a follow-up sd command can surface it; the stream
       // tip is intentionally left untouched.
-      await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+      await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
         s.lastReconcileAt = new Date().toISOString();
       });
       return streamConflictRecord(opts.label, stream, defaultBranch, outcome.conflictPaths);
     }
     const newTip = outcome.newTip;
-    // Sidecar updates run AFTER the outer lock releases (mutateStreams and
+    // Workspace updates run AFTER the outer lock releases (mutateStreams and
     // mutateState take their own locks), mirroring submit's pattern. The
     // conflict record is NOT written here; it was persisted atomically with the
-    // worktree markers inside the SIDECAR critical section above.
-    await mutateStreams(ctx.sidecarDir, (s) => {
+    // worktree markers inside the WORKSPACE critical section above.
+    await mutateStreams(ctx.workspaceDir, (s) => {
       if (s.streams[stream]) {
         s.streams[stream].tip = newTip ?? undefined;
       }
     });
-    await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+    await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
       s.lastKnownHEAD = newTip;
       s.lastReconcileAt = new Date().toISOString();
     });

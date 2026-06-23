@@ -208,7 +208,7 @@ describe("paths / windows-specific", () => {
   );
 
   it(
-    "handles a very long path (>260 chars) without producing partial sidecar entries",
+    "handles a very long path (>260 chars) without producing partial workspace entries",
     { skip: skipAll || process.platform !== "win32" },
     () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -272,7 +272,7 @@ describe("paths / unicode", () => {
         const second = r.runSd(["reopen", "-c", "u", nfd]);
         // On NFC-normalizing filesystems the second call is a no-op or a
         // success that points at the same depot path. We require no
-        // duplicate sidecar entry.
+        // duplicate workspace entry.
         assert.equal(second.status, 0, second.stderr);
         const ents = r.readPending().changelists["u"].files.filter((f) => /caf/.test(f.depotPath));
         assert.ok(ents.length <= 1, `duplicate NFC/NFD entries: ${JSON.stringify(ents.map((e) => e.depotPath))}`);

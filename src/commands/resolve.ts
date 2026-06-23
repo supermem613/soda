@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
-import { readConflicts, writeConflictsDirect } from "../sidecar/conflicts.js";
+import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
-import { assertNoCarryJournal } from "../sidecar/carryJournal.js";
-import { withLock } from "../sidecar/locks.js";
+import { assertNoCarryJournal } from "../workspace/carryJournal.js";
+import { withLock } from "../workspace/locks.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -21,20 +21,20 @@ export function registerResolve(globals: SdGlobalOpts) {
       const repoRel = repoRelative(resolveFileArg(file, ctx), ctx);
       const abs = resolveFileArg(file, ctx);
 
-      // Read the record, marker-check, and clear under ONE SIDECAR lock so the
+      // Read the record, marker-check, and clear under ONE WORKSPACE lock so the
       // decision and the write are atomic against a concurrent pull that may be
       // recording a fresh conflict for this path. writeConflictsDirect skips
-      // locking because we already hold SIDECAR; mutateConflicts would re-lock it.
-      await withLock(ctx.sidecarDir, async () => {
+      // locking because we already hold WORKSPACE; mutateConflicts would re-lock it.
+      await withLock(ctx.workspaceDir, async () => {
         // An interrupted pull may have left a durable carry journal: the conflict
         // is not yet recorded, so refuse rather than clear nothing / accept base.
-        assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "resolving");
+        assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "resolving");
         // An interrupted reconcile may have left this conflict with no worktree
         // markers (the file sits at the rebased base). Re-materialize from the
         // record first so resolve refuses on the restored markers instead of
         // silently clearing the conflict and accepting the base bytes.
         healCarriedConflicts(ctx);
-        const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
+        const { conflicts } = readConflicts(ctx.workspaceDir, ctx.wtName);
         if (!conflicts.some((c) => c.path === repoRel)) {
           throw new SodaError({
             sdMessage: `soda: no carried conflict at ${repoRel}.`,
@@ -50,7 +50,7 @@ export function registerResolve(globals: SdGlobalOpts) {
           });
         }
 
-        writeConflictsDirect(ctx.sidecarDir, ctx.wtName, {
+        writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
           version: 1,
           conflicts: conflicts.filter((c) => c.path !== repoRel),
         });

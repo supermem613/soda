@@ -3,9 +3,9 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
-import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../sidecar/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
 import { git, gitBuf } from "../git/plumbing.js";
-import { nextCl } from "../sidecar/counter.js";
+import { nextCl } from "../workspace/counter.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
@@ -26,10 +26,10 @@ import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOp
  *
  * Failure handling: preflight all records first. If any refusal
  * fires, exit non-zero and touch nothing on disk and nothing in the
- * sidecar. If preflight passes, mint a new pending CL, then write
+ * workspace. If preflight passes, mint a new pending CL, then write
  * files. A mid-apply failure rolls back the disk changes from in
  * memory backups before surfacing the error; the pending CL entries
- * are removed so the sidecar reflects reality.
+ * are removed so the workspace reflects reality.
  */
 export function registerApply(globals: SdGlobalOpts) {
   return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string }) => {
@@ -56,7 +56,7 @@ export function registerApply(globals: SdGlobalOpts) {
       }
 
       // Preflight every record before any disk mutation.
-      const plan = preflightAll(decoded.records, entries, ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cmdOpts.f === true);
+      const plan = preflightAll(decoded.records, entries, ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cmdOpts.f === true);
 
       // Target CL: explicit -c selects a pending CL (default or
       // numbered, existing or to-be-created). Default behaviour
@@ -69,7 +69,7 @@ export function registerApply(globals: SdGlobalOpts) {
         cl = targetCl;
         mintedNew = false;
       } else {
-        cl = await nextCl(ctx.sidecarDir, ctx.meta.clonePrefix);
+        cl = await nextCl(ctx.workspaceDir, ctx.meta.clonePrefix);
         mintedNew = true;
       }
 
@@ -96,11 +96,11 @@ export function registerApply(globals: SdGlobalOpts) {
         });
       }
 
-      // Record sidecar entries under the target CL. For minted CLs
+      // Record workspace entries under the target CL. For minted CLs
       // and CLs created on demand we set the description from the
       // pack; for pre-existing CLs we preserve the user's existing
       // description so apply does not overwrite intent.
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+      await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
         const alreadyExisted = Object.prototype.hasOwnProperty.call(state.changelists, cl);
         ensureChangelist(state, cl);
         if (!alreadyExisted) {
@@ -172,12 +172,12 @@ function validateTargetCl(cl: string): void {
 function preflightAll(
   records: PackRecord[],
   entries: Map<string, Buffer>,
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   repoRoot: string,
   force: boolean,
 ): ApplyStep[] {
-  const pending = readPendingSafe(sidecarDir, wtName);
+  const pending = readPendingSafe(workspaceDir, wtName);
   const plan: ApplyStep[] = [];
 
   for (const r of records) {
@@ -315,9 +315,9 @@ function rollback(backups: Map<string, Buffer | null>): void {
   }
 }
 
-function readPendingSafe(sidecarDir: string, wtName: string) {
+function readPendingSafe(workspaceDir: string, wtName: string) {
   try {
-    return readPending(sidecarDir, wtName);
+    return readPending(workspaceDir, wtName);
   } catch (err) {
     throw new SodaError({ sdMessage: `soda: cannot read pending state: ${(err as Error).message}` });
   }

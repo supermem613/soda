@@ -9,9 +9,9 @@ import { counterPath, ensureDir } from "./paths.js";
  * "default" is the special un-numbered CL and does not consume from this seq.
  */
 
-export async function nextCl(sidecarDir: string, clonePrefix: string): Promise<string> {
-  return withLock(sidecarDir, async () => {
-    const p = counterPath(sidecarDir);
+export async function nextCl(workspaceDir: string, clonePrefix: string): Promise<string> {
+  return withLock(workspaceDir, async () => {
+    const p = counterPath(workspaceDir);
     ensureDir(path.dirname(p));
     let seq = 1;
     if (fs.existsSync(p)) {

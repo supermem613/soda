@@ -1,12 +1,12 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { readStreams, currentStream, mutateStreams } from "../sidecar/streams.js";
-import { readPending, mutateState } from "../sidecar/pending.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { readPending, mutateState } from "../workspace/pending.js";
 import { readHeadDirect } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
-import { guardedMutation } from "../sidecar/carryJournal.js";
+import { guardedMutation } from "../workspace/carryJournal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -36,13 +36,13 @@ export function registerStream(globals: SdGlobalOpts) {
         }
         // Hold the carry guard across the whole stream switch: an interrupted
         // pull's journal would otherwise be stranded once HEAD moves. The guard
-        // is the outermost lock, so the inner mutateStreams (SIDECAR) is safe.
-        return guardedMutation(ctx.sidecarDir, ctx.wtName, "switching streams", () =>
+        // is the outermost lock, so the inner mutateStreams (WORKSPACE) is safe.
+        return guardedMutation(ctx.workspaceDir, ctx.wtName, "switching streams", () =>
           switchStream(ctx, name),
         );
       }
 
-      const state = readStreams(ctx.sidecarDir);
+      const state = readStreams(ctx.workspaceDir);
       const current = currentStream(state, ctx.wtName);
       const rs = new ResultSet("stream");
       const names = Object.keys(state.streams).sort((a, b) =>
@@ -50,13 +50,17 @@ export function registerStream(globals: SdGlobalOpts) {
       );
       for (const streamName of names) {
         const isCurrent = streamName === current;
-        rs.addRecord(
-          [
-            { tag: "name", value: streamName },
-            { tag: "current", value: isCurrent },
-          ],
-          `${isCurrent ? "* " : "  "}${streamName}`,
-        );
+        const binding = state.streams[streamName];
+        const tags = [
+          { tag: "name", value: streamName },
+          { tag: "current", value: isCurrent },
+        ];
+        if (binding?.remoteBranch) {
+          tags.push({ tag: "remote", value: binding.remote ?? "origin" });
+          tags.push({ tag: "remoteBranch", value: binding.remoteBranch });
+        }
+        const bound = binding?.remoteBranch ? ` -> ${binding.remote ?? "origin"}/${binding.remoteBranch}` : "";
+        rs.addRecord(tags, `${isCurrent ? "* " : "  "}${streamName}${bound}`);
       }
       return rs;
     });
@@ -64,13 +68,13 @@ export function registerStream(globals: SdGlobalOpts) {
 }
 
 async function deleteStream(
-  ctx: { repoRoot: string; sidecarDir: string; wtName: string },
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
   name: string,
 ): Promise<ResultSet> {
   if (name === DEFAULT_STREAM) {
     throw new SodaError({ sdMessage: "soda: the default stream cannot be deleted." });
   }
-  const state = readStreams(ctx.sidecarDir);
+  const state = readStreams(ctx.workspaceDir);
   if (name === currentStream(state, ctx.wtName)) {
     throw new SodaError({
       sdMessage: `soda: cannot delete the current stream ${name}.`,
@@ -84,7 +88,7 @@ async function deleteStream(
   // Remove the anchoring ref (best-effort: a missing ref is fine).
   git(["update-ref", "-d", `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
 
-  await mutateStreams(ctx.sidecarDir, (s) => {
+  await mutateStreams(ctx.workspaceDir, (s) => {
     delete s.streams[name];
   });
 
@@ -100,11 +104,11 @@ async function deleteStream(
 }
 
 async function switchStream(
-  ctx: { repoRoot: string; sidecarDir: string; wtName: string },
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
   name: string,
 ): Promise<ResultSet> {
   const head = readHeadDirect(ctx.repoRoot);
-  const state = readStreams(ctx.sidecarDir);
+  const state = readStreams(ctx.workspaceDir);
   // Capture the real branch the default stream maps to, the first time this
   // worktree leaves it while still attached.
   const baseBranch = state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : undefined);
@@ -117,10 +121,10 @@ async function switchStream(
       : (state.streams[name]?.tip ?? head.sha);
 
   // Guard: a worktree-moving switch with opened files would strand pending
-  // work and desync the sidecar's have-revisions. Refuse loudly. Starting a
+  // work and desync the workspace's have-revisions. Refuse loudly. Starting a
   // new stream (targetCommit === head.sha) is always allowed.
   if (targetCommit && head.sha && targetCommit !== head.sha) {
-    const pending = readPending(ctx.sidecarDir, ctx.wtName);
+    const pending = readPending(ctx.workspaceDir, ctx.wtName);
     const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
     if (openedTotal > 0) {
       throw new SodaError({
@@ -156,7 +160,7 @@ async function switchStream(
     }
   }
 
-  await mutateStreams(ctx.sidecarDir, (s) => {
+  await mutateStreams(ctx.workspaceDir, (s) => {
     if (baseBranch && !s.defaultBranch) {
       s.defaultBranch = baseBranch;
     }
@@ -168,7 +172,7 @@ async function switchStream(
   // The switch intentionally moved HEAD; record it so the next command's D8
   // drift check does not flag this as an external rewrite.
   const movedTo = revParse("HEAD", ctx.repoRoot);
-  await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = movedTo;
     s.lastReconcileAt = new Date().toISOString();
   });

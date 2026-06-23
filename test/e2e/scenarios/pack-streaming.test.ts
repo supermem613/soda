@@ -13,7 +13,7 @@ import { buildPendingArchive } from "../../../src/pack/pending.js";
 const skipAll = !distAvailable();
 
 function wtNameOf(r: TestRepo): string {
-  return path.basename(r.sidecarWorktreeDir());
+  return path.basename(r.workspaceWorktreeDir());
 }
 
 describe("pack engine streams worktree facets", () => {
@@ -21,7 +21,7 @@ describe("pack engine streams worktree facets", () => {
     const r = new TestRepo({ seed: [["seed.txt", "x\n", "c1"]] });
     try {
       r.open("add", ["big.txt"], { content: "A".repeat(4096) + "\n" });
-      const built = await buildPendingArchive(r.sidecarRepoDir(), wtNameOf(r), r.cwd, "default");
+      const built = await buildPendingArchive(r.workspaceRepoDir(), wtNameOf(r), r.cwd, "default");
       const changed = built.entries.find((e) => e.name.endsWith("_changed") && e.name.includes("big.txt"));
       assert.ok(changed, `expected a changed facet for big.txt: ${JSON.stringify(built.entries.map((e) => e.name))}`);
       assert.ok("sourcePath" in changed!, "the add's changed facet must be file-backed (streamed from disk)");
@@ -39,7 +39,7 @@ describe("pack engine streams worktree facets", () => {
       assert.equal(r.runSd(["change", "feat"]).status, 0);
       assert.equal(r.runSd(["chunk", "-c", "feat", "m.txt:5-5"]).status, 0);
 
-      const built = await buildPendingArchive(r.sidecarRepoDir(), wtNameOf(r), r.cwd, "default");
+      const built = await buildPendingArchive(r.workspaceRepoDir(), wtNameOf(r), r.cwd, "default");
       const changed = built.entries.find((e) => e.name.endsWith("_changed") && e.name.includes("m.txt"));
       assert.ok(changed, "expected a changed facet for m.txt");
       assert.ok("data" in changed!, "a chunk-split text edit must keep its changed facet buffer-backed");

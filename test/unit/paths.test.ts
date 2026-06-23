@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { repoSidecarDir, clonePrefixFor, findRepoRoot, ensureSdExcluded } from "../../src/sidecar/paths.js";
+import { repoWorkspaceDir, clonePrefixFor, findRepoRoot, ensureSdExcluded } from "../../src/workspace/paths.js";
 
 function tmpRepo(): string {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-paths-")));
@@ -12,10 +12,10 @@ function tmpRepo(): string {
 }
 
 describe("paths", () => {
-  it("repoSidecarDir is <root>/.sd for a primary repo", () => {
+  it("repoWorkspaceDir is <root>/.sd for a primary repo", () => {
     const tmp = tmpRepo();
     try {
-      assert.equal(repoSidecarDir(tmp), path.join(tmp, ".sd"));
+      assert.equal(repoWorkspaceDir(tmp), path.join(tmp, ".sd"));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

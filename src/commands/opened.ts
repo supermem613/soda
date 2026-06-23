@@ -1,7 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
-import { readPending } from "../sidecar/pending.js";
-import { readConflicts } from "../sidecar/conflicts.js";
+import { readPending } from "../workspace/pending.js";
+import { readConflicts } from "../workspace/conflicts.js";
 import { addConflictRecords, conflictOwners } from "./conflictView.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
@@ -26,7 +26,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerOpened(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; a?: boolean }) => {
     return runCommand("opened", globals, async (ctx) => {
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const rs = new ResultSet("opened");
 
       const cls: string[] = cmdOpts.c
@@ -88,7 +88,7 @@ export function registerOpened(globals: SdGlobalOpts) {
         process.stderr.write(`${w}\n`);
       }
 
-      const carried = readConflicts(ctx.sidecarDir, ctx.wtName).conflicts;
+      const carried = readConflicts(ctx.workspaceDir, ctx.wtName).conflicts;
       const scoped = cmdOpts.c
         ? carried.filter((c) => conflictOwners(pending, c).includes(cmdOpts.c!))
         : carried;

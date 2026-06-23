@@ -2,9 +2,9 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { resolveRev, splitPathRev } from "../git/revspec.js";
-import { findOpenedFile, readPending } from "../sidecar/pending.js";
+import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { SodaError } from "../errors.js";
-import { guardedMutation } from "../sidecar/carryJournal.js";
+import { guardedMutation } from "../workspace/carryJournal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -49,7 +49,7 @@ export function registerRestore(globals: SdGlobalOpts) {
       }
 
       if (!cmdOpts.f) {
-        const pending = readPending(ctx.sidecarDir, ctx.wtName);
+        const pending = readPending(ctx.workspaceDir, ctx.wtName);
         if (findOpenedFile(pending, abs)) {
           throw new SodaError({
             sdMessage: `soda: ${rel} is opened.`,
@@ -61,7 +61,7 @@ export function registerRestore(globals: SdGlobalOpts) {
       // An interrupted pull left carried work not yet recorded. restore
       // overwrites the worktree path; hold the carry guard across the checkout so
       // a concurrent pull cannot write the journal between the check and the write.
-      await guardedMutation(ctx.sidecarDir, ctx.wtName, "restoring a file", async () => {
+      await guardedMutation(ctx.workspaceDir, ctx.wtName, "restoring a file", async () => {
         const co = git(["checkout", sha, "--", rel], { cwd: ctx.repoRoot });
         if (co.status !== 0) {
           throw new SodaError({ sdMessage: `soda: failed to restore ${rel}@${rev}: ${co.stderr.trim()}` });

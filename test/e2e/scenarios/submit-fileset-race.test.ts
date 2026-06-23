@@ -38,7 +38,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.equal(r.runSd(["reopen", "-c", "cl1", "m.txt"]).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const barrier = path.join(r.sidecarRepoDir(), ".submit-barrier");
+      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
       fs.writeFileSync(barrier, "");
       release = () => {
         if (fs.existsSync(barrier)) {
@@ -92,7 +92,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.equal(r.runSd(["chunk", "-c", "cl1", "m.txt:1-3"]).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const barrier = path.join(r.sidecarRepoDir(), ".submit-barrier");
+      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
       fs.writeFileSync(barrier, "");
       release = () => {
         if (fs.existsSync(barrier)) {
@@ -135,7 +135,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.equal(r.runSd(["reopen", "-c", "cl1", "m.txt"]).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const barrier = path.join(r.sidecarRepoDir(), ".submit-barrier");
+      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
       fs.writeFileSync(barrier, "");
       release = () => {
         if (fs.existsSync(barrier)) {

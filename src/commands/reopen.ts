@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
@@ -9,7 +9,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd reopen -c <cl> <files...> — move opened files between pending CLs.
  *
- * Pure sidecar mutation; never touches workspace, git index, or refs.
+ * Pure workspace mutation; never touches workspace, git index, or refs.
  * Each file must already be opened. Moving a file to its current CL is a
  * no-op (still exits 0). The target CL is created if it doesn't exist
  * (matches SD behavior — sd creates the CL on reopen).
@@ -34,7 +34,7 @@ export function registerReopen(globals: SdGlobalOpts) {
 
       const rs = new ResultSet("reopen");
 
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+      await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
         ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
 
         // Expand wildcard args (*.ts, dir/...) against the opened-file set so

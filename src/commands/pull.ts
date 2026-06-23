@@ -21,7 +21,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   -f  force. Discards conflicting local working-tree changes.
  */
 export function registerPull(globals: SdGlobalOpts) {
-  return async (cmdOpts: { r?: string; n?: boolean; f?: boolean }) => {
+  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean }) => {
     return runCommand("pull", globals, async (ctx) =>
       runReconcile(ctx, {
         publish: false,
@@ -29,6 +29,7 @@ export function registerPull(globals: SdGlobalOpts) {
         preview: !!cmdOpts.n,
         remote: cmdOpts.r ?? "origin",
         label: "pull",
+        streamBranch: branch,
       }),
     );
   };

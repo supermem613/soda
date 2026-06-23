@@ -65,7 +65,7 @@ export function depotToWorkspace(depotPath: string, repoRoot: string): string {
 
 /**
  * Project an internal depot path to its repo-relative POSIX form for output.
- * The //depot/ string still exists internally for sidecar storage and SDPack
+ * The //depot/ string still exists internally for workspace storage and SDPack
  * serialization. This one-way projection is what the agentic output surface
  * emits so the depot prefix never reaches a user or an agent.
  */

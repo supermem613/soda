@@ -12,7 +12,7 @@
 //   - Preflight refuses: already-opened files, staged-index changes, conflicting
 //     working-tree state, non-//depot/ prefixes, branch/integrate actions,
 //     apple/symlink types, missing changed facets.
-//   - On preflight failure no disk or sidecar state changes.
+//   - On preflight failure no disk or workspace state changes.
 //   - On mid-apply failure working tree rolls back from in-memory backups.
 //   - `-f` bypasses the base-rev mismatch check on edit records.
 //

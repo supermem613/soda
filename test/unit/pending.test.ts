@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { normalizePath, findOpenedFile, ensureChangelist } from "../../src/sidecar/pending.js";
+import { normalizePath, findOpenedFile, ensureChangelist } from "../../src/workspace/pending.js";
 import type { PendingState } from "../../src/domain/types.js";
 
-describe("sidecar/pending", () => {
+describe("workspace/pending", () => {
   it("normalizePath converts backslashes to slashes", () => {
     assert.equal(normalizePath("C:\\foo\\bar").includes("/"), true);
   });

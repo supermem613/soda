@@ -86,7 +86,7 @@ export interface CarryConflict {
 }
 
 /**
- * Versioned sidecar store for carried conflicts. `version` gates forward
+ * Versioned workspace store for carried conflicts. `version` gates forward
  * evolution: a store written by a newer soda is refused rather than misread.
  */
 export interface ConflictState {
@@ -101,7 +101,7 @@ export interface PendingState {
   chunkOwnership?: ChunkOwnership;
 }
 
-export interface SidecarState {
+export interface WorkspaceState {
   version: 1;
   lastKnownHEAD: string | null;
   lastReconcileAt: string | null;
@@ -113,6 +113,12 @@ export interface Stream {
   createdAt: string;
   /** Commit the stream tip points at; mirrors refs/sd/streams/<name>. */
   tip?: string;
+  /** Remote the stream publishes to once bound (Phase C). Default "origin". */
+  remote?: string;
+  /** Remote branch this stream is bound to (Phase C); user-chosen, never auto. */
+  remoteBranch?: string;
+  /** Stream tip soda last published to remoteBranch; the CAS / lease anchor. */
+  lastPushedTip?: string;
 }
 
 /**
@@ -123,7 +129,7 @@ export interface Stream {
  * leaves the default stream).
  */
 export interface StreamsState {
-  version: 1;
+  version: 2;
   streams: Record<string, Stream>;
   current: Record<string, string>;
   defaultBranch?: string;

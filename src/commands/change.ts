@@ -1,7 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { ensureChangelist, mutatePending, readPending } from "../sidecar/pending.js";
-import { shelfExists } from "../sidecar/shelves.js";
+import { ensureChangelist, mutatePending, readPending } from "../workspace/pending.js";
+import { shelfExists } from "../workspace/shelves.js";
 import { dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
@@ -25,7 +25,7 @@ export function registerChange(globals: SdGlobalOpts) {
     return runCommand("change", globals, async (ctx) => {
       // -d <cl>: delete the named changelist.
       if (cmdOpts.d !== undefined) {
-        return deleteChange(ctx.sidecarDir, ctx.wtName, cmdOpts.d);
+        return deleteChange(ctx.workspaceDir, ctx.wtName, cmdOpts.d);
       }
 
       // Bareword `sd change <name>`: create the named CL if absent, else
@@ -33,7 +33,7 @@ export function registerChange(globals: SdGlobalOpts) {
       // Idempotent so an agent can call it at the start of every step
       // regardless of whether the CL already exists.
       if (cl !== undefined) {
-        return createNamedChange(ctx.sidecarDir, ctx.wtName, cl);
+        return createNamedChange(ctx.workspaceDir, ctx.wtName, cl);
       }
 
       // No CL name and no flags: there is nothing to do.
@@ -44,14 +44,14 @@ export function registerChange(globals: SdGlobalOpts) {
   };
 }
 
-async function createNamedChange(sidecarDir: string, wtName: string, cl: string): Promise<ResultSet> {
+async function createNamedChange(workspaceDir: string, wtName: string, cl: string): Promise<ResultSet> {
   if (!isValidPendingClName(cl)) {
     throw invalidPendingClName(cl);
   }
-  const pending = readPending(sidecarDir, wtName);
+  const pending = readPending(workspaceDir, wtName);
   const exists = !!pending.changelists[cl];
   if (!exists) {
-    await mutatePending(sidecarDir, wtName, (state) => {
+    await mutatePending(workspaceDir, wtName, (state) => {
       ensureChangelist(state, cl);
     });
   }
@@ -68,11 +68,11 @@ async function createNamedChange(sidecarDir: string, wtName: string, cl: string)
   return rs;
 }
 
-async function deleteChange(sidecarDir: string, wtName: string, cl: string): Promise<ResultSet> {
+async function deleteChange(workspaceDir: string, wtName: string, cl: string): Promise<ResultSet> {
   if (cl === DEFAULT_CL) {
     throw new SodaError({ sdMessage: "Default change can't be deleted." });
   }
-  const pending = readPending(sidecarDir, wtName);
+  const pending = readPending(workspaceDir, wtName);
   const target = pending.changelists[cl];
   if (!target) {
     throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
@@ -84,13 +84,13 @@ async function deleteChange(sidecarDir: string, wtName: string, cl: string): Pro
       hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
     });
   }
-  if (shelfExists(sidecarDir, cl)) {
+  if (shelfExists(workspaceDir, cl)) {
     throw new SodaError({
       sdMessage: `Change ${cl} has shelved files associated with it and can't be deleted.`,
       hint: `Run 'sd shelve -d -c ${cl}' to remove the shelf first.`,
     });
   }
-  await mutatePending(sidecarDir, wtName, (state) => {
+  await mutatePending(workspaceDir, wtName, (state) => {
     delete state.changelists[cl];
     // Defensive: clear any chunk assignments naming this CL so deletion can
     // never leave ownership pointing at a gone changelist.

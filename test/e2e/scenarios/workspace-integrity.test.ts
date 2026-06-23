@@ -1,4 +1,4 @@
-// E2E scenarios for sidecar integrity.
+// E2E scenarios for workspace integrity.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -40,12 +40,12 @@ function openedFiles(res: SdResult): OpenedFile[] {
   return j.data.filter(isOpenedFile);
 }
 
-describe("sidecar / pending corruption", () => {
+describe("workspace / pending corruption", () => {
   it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.open("edit", ["a.txt"]); // create pending.json with real data
-      const p = r.sidecarPendingPath();
+      const p = r.workspacePendingPath();
       // Verify it exists and has the opened file.
       const before = JSON.parse(fs.readFileSync(p, "utf8"));
       assert.ok(before.changelists.default.files.length >= 1, "pre-state missing opened file");
@@ -84,7 +84,7 @@ describe("sidecar / pending corruption", () => {
       for (let i = 0; i < 5; i++) {
         r.open("edit", [`f${i}.txt`]);
       }
-      const wt = r.sidecarWorktreeDir();
+      const wt = r.workspaceWorktreeDir();
       const tmps = fs.readdirSync(wt).filter((e) => /\.tmp\./.test(e));
       assert.deepEqual(tmps, [], `temp files leaked: ${tmps.join(", ")}`);
     } finally {
@@ -114,7 +114,7 @@ describe("sidecar / pending corruption", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.open("edit", ["a.txt"]);
-      const wt = r.sidecarWorktreeDir();
+      const wt = r.workspaceWorktreeDir();
       const lockTarget = path.join(wt, ".lock");
       assert.ok(fs.existsSync(lockTarget), `.lock target missing under ${wt}`);
     } finally {
@@ -153,7 +153,7 @@ describe("sidecar / pending corruption", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["opened"]);
-      const repoDir = r.sidecarRepoDir();
+      const repoDir = r.workspaceRepoDir();
       const metaPath = path.join(repoDir, "meta.json");
       assert.ok(fs.existsSync(metaPath), `meta.json missing at ${metaPath}`);
       const first = JSON.parse(fs.readFileSync(metaPath, "utf8"));

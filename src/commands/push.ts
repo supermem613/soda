@@ -2,8 +2,10 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
-import { originUrl, revParse, revListCount, countCommits } from "../git/plumbing.js";
-import { pushFf, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
+import { pushFf, pushForceWithLease, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
+import { originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -21,16 +23,33 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   -n  preview. Reports how many commits would be pushed without pushing.
  */
 export function registerPush(globals: SdGlobalOpts) {
-  return async (cmdOpts: { r?: string; n?: boolean }) => {
+  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean }) => {
     return runCommand("push", globals, async (ctx) => {
+      // On a named stream (detached HEAD at refs/sd/streams/<name>), push
+      // publishes the stream tip to a bound remote BRANCH, not the current git
+      // branch. The default stream is the real branch and keeps the plain path.
+      const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+      if (stream !== DEFAULT_STREAM) {
+        return publishStream(ctx, stream, branch, cmdOpts);
+      }
+
       const head = readHeadDirect(ctx.repoRoot);
+      // The default stream is the real branch. A branch positional only means a
+      // remote-branch binding, which is a named-stream concept; reject it here
+      // rather than silently ignore the user's explicit input.
+      if (branch !== undefined) {
+        throw new SodaError({
+          sdMessage: `soda: 'sd push <branch>' publishes a named stream to a remote branch; you are on the default stream.`,
+          hint: "Start a stream with 'sd stream <name>' first, or run 'sd push' to publish the current branch.",
+        });
+      }
       if (!head.ref) {
         throw new SodaError({
           sdMessage: "soda: cannot push on detached HEAD.",
           hint: "Check out a branch with 'sd switch <branch>' first.",
         });
       }
-      const branch = head.ref.replace(/^refs\/heads\//, "");
+      const branchName = head.ref.replace(/^refs\/heads\//, "");
       const remote = cmdOpts.r ?? "origin";
 
       if (remote === "origin" && !originUrl(ctx.repoRoot)) {
@@ -42,38 +61,208 @@ export function registerPush(globals: SdGlobalOpts) {
 
       const ours = revParse("HEAD", ctx.repoRoot);
       if (!ours) {
-        throw new SodaError({ sdMessage: `soda: branch ${branch} has no commits to push.` });
+        throw new SodaError({ sdMessage: `soda: branch ${branchName} has no commits to push.` });
       }
 
       if (cmdOpts.n) {
-        return previewPush(ctx, branch, remote, ours);
+        return previewPush(ctx, branchName, remote, ours);
       }
 
-      const pr = pushFf(remote, ours, branch, ctx.repoRoot);
+      const pr = pushFf(remote, ours, branchName, ctx.repoRoot);
       if (pr.kind === "retry") {
         throw new SodaError({
-          sdMessage: `soda: push to ${remote}/${branch} was rejected: the remote has advanced.`,
+          sdMessage: `soda: push to ${remote}/${branchName} was rejected: the remote has advanced.`,
           hint: "Run sd pull (to keep your commits) or sd sync (to reconcile and publish) first.",
         });
       }
       if (pr.kind !== "ok") {
-        throw new SodaError({ sdMessage: pushFailedMessage("push", remote, branch, pr.stderr) });
+        throw new SodaError({ sdMessage: pushFailedMessage("push", remote, branchName, pr.stderr) });
       }
 
       const rs = new ResultSet("push");
       rs.addRecord(
         [
           { tag: "status", value: "published" },
-          { tag: "branch", value: branch },
+          { tag: "branch", value: branchName },
           { tag: "remote", value: remote },
-          { tag: "upstream", value: `${remote}/${branch}` },
+          { tag: "upstream", value: `${remote}/${branchName}` },
           { tag: "commit", value: ours },
         ],
-        `Pushed ${branch} to ${remote}/${branch} at ${ours}.`,
+        `Pushed ${branchName} to ${remote}/${branchName} at ${ours}.`,
       );
       return rs;
     });
   };
+}
+
+/**
+ * Publish a named stream to its bound remote branch (Phase C). `sd push <branch>`
+ * binds the stream to `<branch>` and publishes the stream tip there; bare
+ * `sd push` publishes to the already-bound branch. Push never reconciles: it
+ * creates the branch or fast-forwards, and refuses a diverged branch by pointing
+ * at `sd pull` to adopt/integrate first.
+ */
+async function publishStream(
+  ctx: SdContext,
+  stream: string,
+  branchArg: string | undefined,
+  cmdOpts: { r?: string; n?: boolean },
+): Promise<ResultSet> {
+  const streams = readStreams(ctx.workspaceDir);
+  const binding = streams.streams[stream];
+  const remote = cmdOpts.r ?? binding?.remote ?? "origin";
+
+  if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+    throw new SodaError({
+      sdMessage: "soda: no remote 'origin' configured.",
+      hint: "Add a remote, or pass -r <remote> to name one.",
+    });
+  }
+
+  const target = branchArg ?? binding?.remoteBranch;
+  if (!target) {
+    throw new SodaError({
+      sdMessage: `soda: stream ${stream} is not bound to a remote branch.`,
+      hint: "Name a branch to publish to: sd push <branch>.",
+    });
+  }
+
+  const ours = revParse("HEAD", ctx.repoRoot);
+  if (!ours) {
+    throw new SodaError({ sdMessage: `soda: stream ${stream} has no commits to push.` });
+  }
+
+  // Learn the remote branch tip. Push never reconciles: it creates the branch,
+  // fast-forwards, or force-with-leases a purely local rewrite. Any other
+  // divergence is the remote moving under us, which only `sd pull` resolves.
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd push: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+  const remoteTip = fr.kind === "ok" ? fr.tip : null;
+
+  // The lease is only safe for the SAME bound target: a different remote/branch
+  // could coincidentally sit at the old anchor SHA. Retargets and first publishes
+  // to an existing branch never take the lease path.
+  const sameTarget = binding?.remote === remote && binding?.remoteBranch === target;
+
+  let action: StreamPushAction;
+  if (remoteTip === null) {
+    action = "create";
+  } else if (remoteTip === ours) {
+    action = "up-to-date";
+  } else if (isAncestor(remoteTip, ours, ctx.repoRoot)) {
+    action = "fast-forward";
+  } else if (sameTarget && binding?.lastPushedTip && remoteTip === binding.lastPushedTip) {
+    action = "lease";
+  } else {
+    // The remote has work our stream does not have: never clobber.
+    action = "refuse";
+  }
+
+  if (cmdOpts.n) {
+    return streamPreview(stream, remote, target, ours, action);
+  }
+
+  if (action === "refuse") {
+    throw new SodaError({
+      sdMessage: `soda: ${remote}/${target} has work your stream does not have.`,
+      hint: `${pullCmd(remote, target)} to adopt/integrate it first, then push.`,
+    });
+  }
+
+  let pushed: { kind: "ok" | "retry" | "fatal"; stderr: string };
+  if (action === "up-to-date") {
+    pushed = { kind: "ok", stderr: "" };
+  } else if (action === "lease") {
+    pushed = pushForceWithLease(remote, ours, target, remoteTip as string, ctx.repoRoot);
+    if (pushed.kind === "retry") {
+      throw new SodaError({
+        sdMessage: `soda: ${remote}/${target} moved since you last pushed; the lease refused the force.`,
+        hint: `${pullCmd(remote, target)} to integrate the remote change first, then push.`,
+      });
+    }
+  } else {
+    pushed = pushFf(remote, ours, target, ctx.repoRoot);
+  }
+
+  if (pushed.kind === "retry") {
+    throw new SodaError({
+      sdMessage: `soda: push to ${remote}/${target} was rejected: the remote advanced.`,
+      hint: `${pullCmd(remote, target)} to integrate it first, then push.`,
+    });
+  }
+  if (pushed.kind !== "ok") {
+    throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pushed.stderr) });
+  }
+
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+    st.remote = remote;
+    st.remoteBranch = target;
+    st.lastPushedTip = ours;
+    s.streams[stream] = st;
+  });
+
+  const rs = new ResultSet("push");
+  rs.addRecord(
+    [
+      { tag: "status", value: "published" },
+      { tag: "stream", value: stream },
+      { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: `${remote}/${target}` },
+      { tag: "commit", value: ours },
+    ],
+    `Published stream ${stream} to ${remote}/${target} at ${ours}.`,
+  );
+  return rs;
+}
+
+/** Plan for a stream push, classified once and consumed by preview and execute. */
+type StreamPushAction = "create" | "up-to-date" | "fast-forward" | "lease" | "refuse";
+
+/** The `sd pull` command string to recover, carrying a non-default remote. */
+function pullCmd(remote: string, target: string): string {
+  const flag = remote === "origin" ? "" : `-r ${remote} `;
+  return `Run 'sd pull ${flag}${target}'`;
+}
+
+/** Preview record for `sd push -n` on a named stream. Mutates nothing. */
+function streamPreview(
+  stream: string,
+  remote: string,
+  target: string,
+  ours: string,
+  action: StreamPushAction,
+): ResultSet {
+  const upstream = `${remote}/${target}`;
+  const text =
+    action === "up-to-date"
+      ? `stream ${stream} is already published to ${upstream}.`
+      : action === "create"
+        ? `sd push would create ${upstream} from stream ${stream} at ${ours}.`
+        : action === "lease"
+          ? `sd push would force-with-lease ${upstream} to the rewritten stream ${stream} tip ${ours}.`
+          : action === "refuse"
+            ? `sd push would be rejected: ${upstream} has work stream ${stream} does not have; ${pullCmd(remote, target).replace(/^Run '/, "run '")} first.`
+            : `sd push would fast-forward ${upstream} to stream ${stream} tip ${ours}.`;
+  const rs = new ResultSet("push");
+  rs.addRecord(
+    [
+      { tag: "status", value: "preview" },
+      { tag: "stream", value: stream },
+      { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: upstream },
+      { tag: "action", value: action },
+    ],
+    text,
+  );
+  return rs;
 }
 
 function previewPush(ctx: SdContext, branch: string, remote: string, ours: string): ResultSet {

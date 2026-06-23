@@ -3,9 +3,9 @@ import path from "node:path";
 
 /**
  * Deterministic test barriers for proving lock-ordering invariants without flaky
- * timing races. A barrier is a named sentinel file under the sidecar dir. When a
- * test drops `barrierPath(sidecarDir, name)`, the production code that calls
- * `awaitBarrier(sidecarDir, name)` at a chosen point pauses and polls until the
+ * timing races. A barrier is a named sentinel file under the workspace dir. When a
+ * test drops `barrierPath(workspaceDir, name)`, the production code that calls
+ * `awaitBarrier(workspaceDir, name)` at a chosen point pauses and polls until the
  * test removes the sentinel, letting the test inspect on-disk state mid-flight
  * and control the interleaving precisely.
  *
@@ -17,12 +17,12 @@ import path from "node:path";
 const POLL_INTERVAL_MS = 50;
 const MAX_WAIT_MS = 30_000;
 
-export function barrierPath(sidecarDir: string, name: string): string {
-  return path.join(sidecarDir, `.${name}`);
+export function barrierPath(workspaceDir: string, name: string): string {
+  return path.join(workspaceDir, `.${name}`);
 }
 
-export async function awaitBarrier(sidecarDir: string, name: string): Promise<void> {
-  const sentinel = barrierPath(sidecarDir, name);
+export async function awaitBarrier(workspaceDir: string, name: string): Promise<void> {
+  const sentinel = barrierPath(workspaceDir, name);
   if (!fs.existsSync(sentinel)) {
     return;
   }

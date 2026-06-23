@@ -143,15 +143,15 @@ program
   .option("-d <description>", "override changelist description")
   .action(registerSubmit(globals));
 program
-  .command("pull")
-  .description("Reconcile the current branch inbound (union append-only, fast-forward the workspace; no push)")
+  .command("pull [branch]")
+  .description("Reconcile inbound: the current branch, or adopt/integrate a remote branch into the current stream")
   .option("-r <remote>", "remote to reconcile against (default: 'origin')")
   .option("-n", "preview without applying")
   .option("-f", "force overwrite of local changes")
   .action(registerPull(globals));
 program
-  .command("push")
-  .description("Publish the current branch with a plain fast-forward push")
+  .command("push [branch]")
+  .description("Publish the current branch, or publish/bind the current stream to a remote branch")
   .option("-r <remote>", "remote to publish to (default: 'origin')")
   .option("-n", "preview without pushing")
   .action(registerPush(globals));

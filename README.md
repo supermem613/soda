@@ -16,7 +16,7 @@ PRs on the remote).
 `soda` is an independent, clean-room project written from scratch in TypeScript
 and released under MIT. It is **not** derived from, built on, or distributing
 any Microsoft-owned source. The working tree is a normal git repo: `soda` adds
-exactly one ignored `.sd/` sidecar directory and writes no commits, trailers, or
+exactly one ignored `.sd/` workspace directory and writes no commits, trailers, or
 hooks of its own.
 
 ## What makes it different
@@ -202,7 +202,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd pack <cl> -o <out.dpk>` | Builds a portable `.dpk` archive of a pending or submitted CL. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
-| `sd shelve [-c <cl>] [-d]` | Backs a pending CL up to a `.dpk` in the `.sd/` sidecar (non-destructive; never touches git stash). `-d` deletes the shelf. |
+| `sd shelve [-c <cl>] [-d]` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash). `-d` deletes the shelf. |
 | `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
 
 The DPK format is validated against 5598 real archives (100% parse rate,
@@ -217,7 +217,7 @@ Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few
 commands you still run with raw `git`.
 
-## Sidecar storage
+## Workspace storage
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
 the repo root, a sibling of `.git`:
@@ -252,7 +252,7 @@ move HEAD at any time without telling `soda`. Every `sd` invocation does a
 reconciliation against the new HEAD and update `state.lastKnownHEAD` in place.
 Cost in the common case (nothing moved) is one file read.
 
-Reconciliation is silent on benign fast-forward advances. The sidecar is
+Reconciliation is silent on benign fast-forward advances. The workspace is
 auto-refreshed and opened files keep applying. A drift warning is written to
 stderr only when HEAD did something risky: rewound to an earlier commit,
 jumped sideways onto a divergent branch, or went unborn. Those are the
@@ -302,7 +302,7 @@ src/
   formatters/           # text / ztag / json (marshal deferred)
   git/                  # head, plumbing, refs (CAS update-ref)
   reconcile/            # D8 lazy reconciliation
-  sidecar/              # paths, repoMeta, pending, shelves, locks
+  workspace/              # paths, repoMeta, pending, shelves, locks
   commands/             # one file per `sd` command
 test/
   run.mjs               # HOME-sandboxed cross-platform test runner

@@ -30,11 +30,11 @@ Commands:
   vdiff [options]                 Serve or write the standalone visual diff
                                   surface
   submit [options]                Submit a pending changelist as a git commit
-  pull [options]                  Reconcile the current branch inbound (union
-                                  append-only, fast-forward the workspace; no
-                                  push)
-  push [options]                  Publish the current branch with a plain
-                                  fast-forward push
+  pull [options] [branch]         Reconcile inbound: the current branch, or
+                                  adopt/integrate a remote branch into the
+                                  current stream
+  push [options] [branch]         Publish the current branch, or publish/bind
+                                  the current stream to a remote branch
   status                          Unified working-tree view: branch, upstream
                                   divergence, and opened files by changelist
   branch [options] [name]         List, create, or delete branches

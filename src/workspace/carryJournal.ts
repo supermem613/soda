@@ -35,31 +35,31 @@ export interface CarryJournal {
   files: CarryJournalFile[];
 }
 
-export function readCarryJournal(sidecarDir: string, wtName: string): CarryJournal | null {
-  const p = carryJournalPath(sidecarDir, wtName);
+export function readCarryJournal(workspaceDir: string, wtName: string): CarryJournal | null {
+  const p = carryJournalPath(workspaceDir, wtName);
   if (!fs.existsSync(p)) {
     return null;
   }
   const journal = JSON.parse(fs.readFileSync(p, "utf8")) as CarryJournal;
   if (journal.version !== CARRY_JOURNAL_VERSION) {
     throw new Error(
-      `sidecar carry-journal.json is version ${journal.version}, but this soda speaks version ${CARRY_JOURNAL_VERSION}. ` +
+      `workspace carry-journal.json is version ${journal.version}, but this soda speaks version ${CARRY_JOURNAL_VERSION}. ` +
         `Upgrade soda; it will not silently drop an in-flight carry.`,
     );
   }
   return journal;
 }
 
-export function writeCarryJournal(sidecarDir: string, wtName: string, files: CarryJournalFile[]): void {
-  writeJsonAtomic(carryJournalPath(sidecarDir, wtName), { version: CARRY_JOURNAL_VERSION, files });
+export function writeCarryJournal(workspaceDir: string, wtName: string, files: CarryJournalFile[]): void {
+  writeJsonAtomic(carryJournalPath(workspaceDir, wtName), { version: CARRY_JOURNAL_VERSION, files });
 }
 
-export function deleteCarryJournal(sidecarDir: string, wtName: string): void {
-  fs.rmSync(carryJournalPath(sidecarDir, wtName), { force: true });
+export function deleteCarryJournal(workspaceDir: string, wtName: string): void {
+  fs.rmSync(carryJournalPath(workspaceDir, wtName), { force: true });
 }
 
-export function carryJournalExists(sidecarDir: string, wtName: string): boolean {
-  return fs.existsSync(carryJournalPath(sidecarDir, wtName));
+export function carryJournalExists(workspaceDir: string, wtName: string): boolean {
+  return fs.existsSync(carryJournalPath(workspaceDir, wtName));
 }
 
 /**
@@ -75,8 +75,8 @@ export function carryJournalExists(sidecarDir: string, wtName: string): boolean 
  *
  * @param action the present-tense verb phrase for the hint, e.g. "submitting".
  */
-export function assertNoCarryJournal(sidecarDir: string, wtName: string, action: string): void {
-  if (carryJournalExists(sidecarDir, wtName)) {
+export function assertNoCarryJournal(workspaceDir: string, wtName: string, action: string): void {
+  if (carryJournalExists(workspaceDir, wtName)) {
     throw new SodaError({
       sdMessage: "soda: a previous pull was interrupted with carried work not yet recorded.",
       hint: `Run 'sd pull' to recover the in-flight edit before ${action}.`,
@@ -88,12 +88,12 @@ export function assertNoCarryJournal(sidecarDir: string, wtName: string, action:
  * Hold the per-worktree carry guard while `fn` runs. The guard is the OUTERMOST
  * lock: pull holds it across its whole reconcile (the only window the journal is
  * live, written and deleted under it), and every worktree/ref mutator holds it
- * across its whole body. Because it is a dedicated lock distinct from the SIDECAR
+ * across its whole body. Because it is a dedicated lock distinct from the WORKSPACE
  * and WORKTREE locks, a mutator can re-enter those inner locks (nextCl,
  * mutateStreams, mutatePending) without proper-lockfile's non-reentrancy biting.
  */
-export function withCarryGuard<T>(sidecarDir: string, wtName: string, fn: () => Promise<T>): Promise<T> {
-  return withLock(carryGuardDir(sidecarDir, wtName), fn);
+export function withCarryGuard<T>(workspaceDir: string, wtName: string, fn: () => Promise<T>): Promise<T> {
+  return withLock(carryGuardDir(workspaceDir, wtName), fn);
 }
 
 /**
@@ -103,13 +103,13 @@ export function withCarryGuard<T>(sidecarDir: string, wtName: string, fn: () => 
  * gap between the gate and the mutation.
  */
 export function guardedMutation<T>(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   action: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return withCarryGuard(sidecarDir, wtName, async () => {
-    assertNoCarryJournal(sidecarDir, wtName, action);
+  return withCarryGuard(workspaceDir, wtName, async () => {
+    assertNoCarryJournal(workspaceDir, wtName, action);
     return fn();
   });
 }

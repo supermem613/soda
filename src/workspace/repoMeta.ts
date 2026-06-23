@@ -25,35 +25,35 @@ function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
-export function readMeta(sidecarDir: string): RepoMeta | null {
-  return readJsonSafe<RepoMeta | null>(metaPath(sidecarDir), null);
+export function readMeta(workspaceDir: string): RepoMeta | null {
+  return readJsonSafe<RepoMeta | null>(metaPath(workspaceDir), null);
 }
 
-export function writeMeta(sidecarDir: string, meta: RepoMeta): void {
-  ensureDir(sidecarDir);
-  writeJsonAtomic(metaPath(sidecarDir), meta);
+export function writeMeta(workspaceDir: string, meta: RepoMeta): void {
+  ensureDir(workspaceDir);
+  writeJsonAtomic(metaPath(workspaceDir), meta);
 }
 
 /**
  * Ensure `<repo>/.sd/` exists with a `meta.json`, created on first use. The
- * sidecar lives in the repo (sibling of `.git`), so there is no path-move
+ * workspace lives in the repo (sibling of `.git`), so there is no path-move
  * recovery: moving or renaming the repo moves its state with it. Called eagerly
  * at the start of every command after the worktree name is known.
  */
 export async function ensureRepoBootstrapped(opts: {
   repoRoot: string;
-  sidecarDir: string;
+  workspaceDir: string;
   wtName: string;
   firstCommitSha: string | null;
   originUrl: string | null;
 }): Promise<RepoMeta> {
-  const { repoRoot, sidecarDir, wtName, firstCommitSha, originUrl } = opts;
+  const { repoRoot, workspaceDir, wtName, firstCommitSha, originUrl } = opts;
 
-  return withLock(sidecarDir, async () => {
-    ensureRepoLayout(sidecarDir, wtName);
+  return withLock(workspaceDir, async () => {
+    ensureRepoLayout(workspaceDir, wtName);
 
     const prefix = clonePrefixFor(firstCommitSha, repoRoot);
-    let meta = readMeta(sidecarDir);
+    let meta = readMeta(workspaceDir);
     const now = new Date().toISOString();
     if (!meta) {
       meta = {
@@ -76,7 +76,7 @@ export async function ensureRepoBootstrapped(opts: {
         lastUsed: now,
       };
     }
-    writeMeta(sidecarDir, meta);
+    writeMeta(workspaceDir, meta);
     return meta;
   });
 }

@@ -1,7 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { readConflicts } from "../sidecar/conflicts.js";
-import { readPending } from "../sidecar/pending.js";
+import { readConflicts } from "../workspace/conflicts.js";
+import { readPending } from "../workspace/pending.js";
 import { conflictOwners } from "./conflictView.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -20,8 +20,8 @@ export function registerConflicts(globals: SdGlobalOpts) {
   return async () => {
     return runCommand("conflicts", globals, async (ctx) => {
       const rs = new ResultSet("conflicts");
-      const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const { conflicts } = readConflicts(ctx.workspaceDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       for (const c of conflicts) {
         const owners = conflictOwners(pending, c);
         const fields = [

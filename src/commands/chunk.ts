@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { ensureChangelist, findOpenedFile, mutatePending } from "../sidecar/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending } from "../workspace/pending.js";
 import { invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
@@ -96,7 +96,7 @@ export function registerChunk(globals: SdGlobalOpts) {
         sig: chunkSignature(s.headLines, s.newLines),
       }));
 
-      await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+      await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
         const ownership = state.chunkOwnership ?? {};
         const existing = ownership[depot] ?? [];
         // Reassign: drop any prior owner of the same anchors, then record ours.
@@ -145,13 +145,13 @@ export function registerChunk(globals: SdGlobalOpts) {
  * longer owns any of its chunks.
  */
 async function unassignChunks(
-  ctx: { sidecarDir: string; wtName: string },
+  ctx: { workspaceDir: string; wtName: string },
   depot: string,
   selected: Array<{ headStart: number; headLines: Buffer[]; newLines: Buffer[] }>,
   _workBytes: Buffer,
 ): Promise<ResultSet> {
   let removed = 0;
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const ownership = state.chunkOwnership;
     if (!ownership?.[depot]) {
       return;

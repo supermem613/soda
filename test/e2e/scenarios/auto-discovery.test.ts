@@ -476,9 +476,9 @@ describe("auto-discovery / no spurious writes", () => {
   it("clean workspace: sd opened does not modify pending.json mtime", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
-      // Prime the sidecar (first run creates pending.json).
+      // Prime the workspace (first run creates pending.json).
       r.runSd(["opened"]);
-      const pendingPath = r.sidecarPendingPath();
+      const pendingPath = r.workspacePendingPath();
       const before = fs.existsSync(pendingPath) ? fs.statSync(pendingPath).mtimeMs : 0;
 
       // Wait a tick so mtime resolution can distinguish.

@@ -11,7 +11,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   sd switch -c <name>    create <name> at HEAD and check it out
  *
  * This is a working-tree operation: git carries or refuses uncommitted changes
- * exactly as `git switch` would. The sidecar re-syncs to the new tree on the
+ * exactly as `git switch` would. The workspace re-syncs to the new tree on the
  * next sd command via auto-discovery, so opened files always reflect reality.
  */
 export function registerSwitch(globals: SdGlobalOpts) {

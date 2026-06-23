@@ -31,7 +31,7 @@ describe("drift / ff-rewound", () => {
       ],
     });
     try {
-      // Prime sidecar with current HEAD.
+      // Prime workspace with current HEAD.
       r.runSd(["opened"]);
       // Reset hard back to c1.
       const firstSha = r.runGit(["rev-list", "--max-parents=0", "HEAD"]).stdout.trim();
@@ -172,7 +172,7 @@ describe("drift / corrupt state.json", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.runSd(["opened"]); // creates state.json
-      const statePath = r.sidecarStatePath();
+      const statePath = r.workspaceStatePath();
       // Inject corruption.
       fs.writeFileSync(statePath, "{this is not json", "utf8");
       const out = r.runSd(["opened"]);

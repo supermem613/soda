@@ -375,7 +375,7 @@ describe("submit / recovery", () => {
     // (revParse current ref vs head.sha snapshot) fails.
     //
     // To trigger this we directly overwrite refs/heads/main to a different
-    // commit AFTER sd has been primed (so its sidecar state.lastKnownHEAD
+    // commit AFTER sd has been primed (so its workspace state.lastKnownHEAD
     // matches the original HEAD). Then sd's own readHeadDirect at submit
     // time will pick up the new HEAD, but its pre-CAS revParse will match,
     // and CAS will succeed. We can't race CAS without instrumentation.

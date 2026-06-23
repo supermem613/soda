@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { readStreams, currentStream } from "../sidecar/streams.js";
+import { readStreams, currentStream } from "../workspace/streams.js";
 import { readHeadDirect } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -16,7 +16,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerLog(globals: SdGlobalOpts) {
   return async () => {
     return runCommand("log", globals, async (ctx) => {
-      const state = readStreams(ctx.sidecarDir);
+      const state = readStreams(ctx.workspaceDir);
       const current = currentStream(state, ctx.wtName);
       const head = readHeadDirect(ctx.repoRoot);
       const defaultBranch =
@@ -29,6 +29,7 @@ export function registerLog(globals: SdGlobalOpts) {
       );
       for (const name of names) {
         const isCurrent = name === current;
+        const binding = name === DEFAULT_STREAM ? undefined : state.streams[name];
         let base: string | null;
         let tip: string | null;
         if (name === DEFAULT_STREAM) {
@@ -36,19 +37,32 @@ export function registerLog(globals: SdGlobalOpts) {
           base = revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot);
         } else {
           tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
-          base = mergeBase(ctx.repoRoot, defaultTip, tip);
+          // For a bound stream, the unpushed stack is what is NOT yet on its
+          // remote branch, so measure against that ref (0 after a full publish).
+          // The fork-point from default is the fallback when the remote-tracking
+          // ref is not present yet.
+          const remoteRef = binding?.remoteBranch
+            ? revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot)
+            : null;
+          base = remoteRef ?? mergeBase(ctx.repoRoot, defaultTip, tip);
         }
         const stack = stackCommits(ctx.repoRoot, base, tip);
         const ahead = stack.length;
 
+        const tags = [
+          { tag: "kind", value: "stream" },
+          { tag: "name", value: name },
+          { tag: "current", value: isCurrent },
+          { tag: "ahead", value: ahead },
+        ];
+        if (binding?.remoteBranch) {
+          tags.push({ tag: "remote", value: binding.remote ?? "origin" });
+          tags.push({ tag: "remoteBranch", value: binding.remoteBranch });
+        }
+        const bound = binding?.remoteBranch ? ` -> ${binding.remote ?? "origin"}/${binding.remoteBranch}` : "";
         rs.addRecord(
-          [
-            { tag: "kind", value: "stream" },
-            { tag: "name", value: name },
-            { tag: "current", value: isCurrent },
-            { tag: "ahead", value: ahead },
-          ],
-          `${isCurrent ? "@ " : "  "}${name}${ahead > 0 ? ` (${ahead} ahead)` : ""}`,
+          tags,
+          `${isCurrent ? "@ " : "  "}${name}${ahead > 0 ? ` (${ahead} ahead)` : ""}${bound}`,
         );
         for (const c of stack) {
           rs.addRecord(

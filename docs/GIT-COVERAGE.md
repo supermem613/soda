@@ -188,7 +188,7 @@ the wrapper:
 review, or server administration. These belong to the git host (GitHub, ADO,
 etc.). The roadmap enumerates the specific host-level verbs (`user`, `group`,
 `protect`, `login`, `job`, `review`, `lock`, `counter`, `triggers`, `verify`,
-`obliterate`, `export`, client views, sidecar GC) under its ⛔ sections.
+`obliterate`, `export`, client views, workspace GC) under its ⛔ sections.
 
 ## The raw-git bypass list
 

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { git, lookupBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { mutatePendingIfChanged, normalizePath } from "../sidecar/pending.js";
+import { mutatePendingIfChanged, normalizePath } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { detectFileType } from "../domain/fileType.js";
 import { DEFAULT_CL } from "../domain/types.js";
@@ -20,7 +20,7 @@ interface DiscoveredEntry {
 /**
  * Auto-discovery is THE source of "what's opened in default CL". Every
  * runCommand path calls this through buildContext so `sd opened`, `sd
- * status`, `sd submit`, etc. all see a sidecar that mirrors git working
+ * status`, `sd submit`, etc. all see a workspace that mirrors git working
  * tree state without requiring explicit `sd edit/add/delete` calls.
  *
  * Invariants:
@@ -45,7 +45,7 @@ interface DiscoveredEntry {
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
 export async function autoDiscoverPending(
-  sidecarDir: string,
+  workspaceDir: string,
   wtName: string,
   repoRoot: string,
 ): Promise<void> {
@@ -109,7 +109,7 @@ export async function autoDiscoverPending(
   }
 
   let addedCount = 0;
-  await mutatePendingIfChanged(sidecarDir, wtName, (state) => {
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
     const explicit = new Set<string>();
     for (const [cl, ch] of Object.entries(state.changelists)) {
       for (const f of ch.files) {

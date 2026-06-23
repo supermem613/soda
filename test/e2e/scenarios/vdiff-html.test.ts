@@ -116,7 +116,7 @@ describe("vdiff / standalone HTML", () => {
     assert.doesNotMatch(out.stdout, /--no-open/);
   });
 
-  it("renders captured sd diff JSON without a checkout or sidecar", { skip: skipAll }, () => {
+  it("renders captured sd diff JSON without a checkout or workspace", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
     try {

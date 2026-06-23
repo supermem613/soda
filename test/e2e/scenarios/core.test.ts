@@ -1,6 +1,6 @@
 // E2E scenarios for opened, revert, diff, submit. Each test owns a fresh
 // TestRepo and asserts both stdout/stderr shape and observable side effects
-// (git state, sidecar). Files are opened via auto-discovery (the `r.open`
+// (git state, workspace). Files are opened via auto-discovery (the `r.open`
 // harness helper makes a real working-tree change); there are no
 // mark-for-edit verbs.
 

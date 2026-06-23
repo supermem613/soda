@@ -30,63 +30,63 @@ export function findRepoRoot(start: string): string {
  * `.sd` (per-worktree state still separates under `worktrees/<wt>/`). The
  * directory is kept out of git via `.git/info/exclude` (see `ensureSdExcluded`).
  */
-export function repoSidecarDir(repoRoot: string): string {
+export function repoWorkspaceDir(repoRoot: string): string {
   const commonGitDir = mainGitDir(repoRoot);
   return path.join(path.dirname(commonGitDir), ".sd");
 }
 
-export function metaPath(sidecarDir: string): string {
-  return path.join(sidecarDir, "meta.json");
+export function metaPath(workspaceDir: string): string {
+  return path.join(workspaceDir, "meta.json");
 }
 
-export function counterPath(sidecarDir: string): string {
-  return path.join(sidecarDir, "cl-counter");
+export function counterPath(workspaceDir: string): string {
+  return path.join(workspaceDir, "cl-counter");
 }
 
-export function streamsPath(sidecarDir: string): string {
-  return path.join(sidecarDir, "streams.json");
+export function streamsPath(workspaceDir: string): string {
+  return path.join(workspaceDir, "streams.json");
 }
 
-export function worktreesRoot(sidecarDir: string): string {
-  return path.join(sidecarDir, "worktrees");
+export function worktreesRoot(workspaceDir: string): string {
+  return path.join(workspaceDir, "worktrees");
 }
 
-export function shelvesRoot(sidecarDir: string): string {
-  return path.join(sidecarDir, "shelves");
+export function shelvesRoot(workspaceDir: string): string {
+  return path.join(workspaceDir, "shelves");
 }
 
-export function worktreeDir(sidecarDir: string, wtName: string): string {
-  return path.join(worktreesRoot(sidecarDir), wtName);
+export function worktreeDir(workspaceDir: string, wtName: string): string {
+  return path.join(worktreesRoot(workspaceDir), wtName);
 }
 
-export function pendingPath(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "pending.json");
+export function pendingPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "pending.json");
 }
 
-export function statePath(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "state.json");
+export function statePath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "state.json");
 }
 
-export function conflictsPath(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "conflicts.json");
+export function conflictsPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "conflicts.json");
 }
 
-export function carryJournalPath(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "carry-journal.json");
+export function carryJournalPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "carry-journal.json");
 }
 
 /**
  * Directory whose `.lock` serializes a worktree's carry-journal gate against a
- * concurrent pull. Distinct from the SIDECAR and WORKTREE lock dirs so a mutator
+ * concurrent pull. Distinct from the WORKSPACE and WORKTREE lock dirs so a mutator
  * can hold it as the OUTERMOST lock while its body re-enters those inner locks,
  * without tripping proper-lockfile's non-reentrancy.
  */
-export function carryGuardDir(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "carry-guard");
+export function carryGuardDir(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "carry-guard");
 }
 
-export function scratchIndexPath(sidecarDir: string, wtName: string): string {
-  return path.join(worktreeDir(sidecarDir, wtName), "scratch.idx");
+export function scratchIndexPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "scratch.idx");
 }
 
 /**
@@ -109,14 +109,14 @@ export function ensureDir(dir: string): void {
 /**
  * Lazily ensure `<repo>/.sd/worktrees/<wt>/` and the shelves dir exist.
  */
-export function ensureRepoLayout(sidecarDir: string, wtName: string): void {
-  ensureDir(worktreeDir(sidecarDir, wtName));
-  ensureDir(shelvesRoot(sidecarDir));
+export function ensureRepoLayout(workspaceDir: string, wtName: string): void {
+  ensureDir(worktreeDir(workspaceDir, wtName));
+  ensureDir(shelvesRoot(workspaceDir));
 }
 
 /**
  * Ensure `/.sd/` is listed in the repo's `.git/info/exclude` so the in-repo
- * sidecar never shows up as an untracked path. Per-clone and uncommitted: it
+ * workspace never shows up as an untracked path. Per-clone and uncommitted: it
  * does not touch the shared `.gitignore`, so soda imposes nothing on
  * collaborators. Idempotent.
  */

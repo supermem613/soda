@@ -1,4 +1,4 @@
-// E2E scenarios for sidecar concurrency.
+// E2E scenarios for workspace concurrency.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -50,7 +50,7 @@ function openedFiles(res: SdResult): OpenedFile[] {
   return j.data.filter(isOpenedFile);
 }
 
-describe("concurrency / parallel sidecar writers, different files", () => {
+describe("concurrency / parallel workspace writers, different files", () => {
   it("two parallel reopen on different files both succeed and persist", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
@@ -76,7 +76,7 @@ describe("concurrency / parallel sidecar writers, different files", () => {
   });
 });
 
-describe("concurrency / parallel sidecar writers, same file", () => {
+describe("concurrency / parallel workspace writers, same file", () => {
   it("two parallel auto-discovery runs leave exactly one opened entry", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -134,12 +134,12 @@ describe("concurrency / stale lock", () => {
   it("recovers from a lock left over by a crashed prior sd process", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      // Prime sidecar layout.
+      // Prime workspace layout.
       r.runSd(["opened"]);
       // proper-lockfile uses mkdir of "<target>.lock" as the atomic primitive,
       // and detects staleness via the dir's mtime. Create such a dir with an
       // old mtime to simulate a crashed prior sd.
-      const repoDir = r.sidecarRepoDir();
+      const repoDir = r.workspaceRepoDir();
       const wtDir = path.join(repoDir, "worktrees", "main");
       fs.mkdirSync(wtDir, { recursive: true });
       const lockTargetFile = path.join(wtDir, ".lock");
@@ -172,8 +172,8 @@ describe("concurrency / atomic write", () => {
     try {
       // Prime pending.
       r.open("edit", ["f0.txt"]);
-      const pendingPath = r.sidecarPendingPath();
-      // Run many parallel sidecar writers (each reopen triggers an
+      const pendingPath = r.workspacePendingPath();
+      // Run many parallel workspace writers (each reopen triggers an
       // auto-discovery write plus a CL-move write) while continuously
       // reading pending.json.
       for (let i = 1; i < 5; i++) {

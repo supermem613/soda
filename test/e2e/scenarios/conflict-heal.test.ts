@@ -42,12 +42,12 @@ interface ConflictRecord {
  * base/ours, then drop the record and set the worktree to the rebased base.
  */
 function simulateUnrecordedCarry(r: TestRepo, p: string): void {
-  const cjPath = path.join(r.sidecarWorktreeDir(), "conflicts.json");
+  const cjPath = path.join(r.workspaceWorktreeDir(), "conflicts.json");
   const rec = (JSON.parse(fs.readFileSync(cjPath, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
     (c) => c.path === p,
   )!;
   fs.writeFileSync(
-    path.join(r.sidecarWorktreeDir(), "carry-journal.json"),
+    path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
     JSON.stringify({
       version: 1,
       files: [{ repoRel: p, cls: ["default"], action: "edit", base: rec.base, ours: rec.ours }],
@@ -61,7 +61,7 @@ function simulateUnrecordedCarry(r: TestRepo, p: string): void {
 /** Simulate a crash after the record but before the markers: file == theirs and
  * the record's viewFlushed is false (markers never flushed). */
 function dropMarkersToTheirs(r: TestRepo, p: string): void {
-  const cj = path.join(r.sidecarWorktreeDir(), "conflicts.json");
+  const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
   const state = JSON.parse(fs.readFileSync(cj, "utf8")) as {
     version: number;
     conflicts: Array<ConflictRecord & { viewFlushed?: boolean }>;
@@ -133,7 +133,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     try {
       makeConflict(r); // viewFlushed:true after a completed pull
       // The user resolves by accepting the incoming base bytes verbatim.
-      const cj = path.join(r.sidecarWorktreeDir(), "conflicts.json");
+      const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
       const rec = (JSON.parse(fs.readFileSync(cj, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
         (c) => c.path === "conf.txt",
       )!;
@@ -186,7 +186,7 @@ describe("durable carry journal recovery (case 1)", () => {
       assert.ok(live.includes("<<<<<<<"), "pull re-applied the carried edit as a conflict");
       assert.ok(live.includes("PENDING"), "the carried edit (ours) is recovered, not the base");
       assert.equal(
-        fs.existsSync(path.join(r.sidecarWorktreeDir(), "carry-journal.json")),
+        fs.existsSync(path.join(r.workspaceWorktreeDir(), "carry-journal.json")),
         false,
         "the journal is cleared after recovery",
       );
@@ -215,11 +215,11 @@ describe("durable carry journal recovery (case 1)", () => {
   it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
-      // Bootstrap the sidecar, then plant a pre-record crash journal for a
+      // Bootstrap the workspace, then plant a pre-record crash journal for a
       // default-CL edit the upstream never touched (no conflict on re-apply).
       r.runSd(["opened"]);
       fs.writeFileSync(
-        path.join(r.sidecarWorktreeDir(), "carry-journal.json"),
+        path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
         JSON.stringify({
           version: 1,
           files: [
@@ -251,7 +251,7 @@ describe("durable carry journal recovery (case 1)", () => {
         "the restored default-CL edit is re-opened after recovery, not stranded",
       );
       assert.equal(
-        fs.existsSync(path.join(r.sidecarWorktreeDir(), "carry-journal.json")),
+        fs.existsSync(path.join(r.workspaceWorktreeDir(), "carry-journal.json")),
         false,
         "the journal is cleared after recovery",
       );

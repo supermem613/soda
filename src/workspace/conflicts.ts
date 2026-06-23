@@ -14,11 +14,11 @@ const EMPTY: ConflictState = { version: 1, conflicts: [] };
  * corrupt or future-versioned store raises rather than resetting, because a
  * conflict is unresolved user work and must never be dropped silently.
  */
-export function readConflicts(sidecarDir: string, wtName: string): ConflictState {
-  const state = readJsonStrict<ConflictState>(conflictsPath(sidecarDir, wtName), structuredClone(EMPTY));
+export function readConflicts(workspaceDir: string, wtName: string): ConflictState {
+  const state = readJsonStrict<ConflictState>(conflictsPath(workspaceDir, wtName), structuredClone(EMPTY));
   if (state.version !== CONFLICTS_VERSION) {
     throw new Error(
-      `sidecar conflicts.json is version ${state.version}, but this soda speaks version ${CONFLICTS_VERSION}. ` +
+      `workspace conflicts.json is version ${state.version}, but this soda speaks version ${CONFLICTS_VERSION}. ` +
         `Upgrade soda; it will not silently misread a newer conflict store.`,
     );
   }
@@ -26,15 +26,15 @@ export function readConflicts(sidecarDir: string, wtName: string): ConflictState
 }
 
 /**
- * Persist conflicts.json. conflicts.json lives in the SIDECAR lock domain
- * because reconcile materializes worktree markers under the SIDECAR lock and the
+ * Persist conflicts.json. conflicts.json lives in the WORKSPACE lock domain
+ * because reconcile materializes worktree markers under the WORKSPACE lock and the
  * record must be written atomically with them. Every writer (reconcile, resolve)
- * and every gate reader (submit, pack, shelve) already holds the SIDECAR lock
+ * and every gate reader (submit, pack, shelve) already holds the WORKSPACE lock
  * when it touches the store, so this writer is intentionally lock-free: taking
- * the SIDECAR lock here would re-enter a lock the caller already holds and
- * deadlock. Callers that are NOT already under the SIDECAR lock must wrap this
- * in `withLock(sidecarDir, ...)`.
+ * the WORKSPACE lock here would re-enter a lock the caller already holds and
+ * deadlock. Callers that are NOT already under the WORKSPACE lock must wrap this
+ * in `withLock(workspaceDir, ...)`.
  */
-export function writeConflictsDirect(sidecarDir: string, wtName: string, state: ConflictState): void {
-  writeJsonAtomic(conflictsPath(sidecarDir, wtName), state);
+export function writeConflictsDirect(workspaceDir: string, wtName: string, state: ConflictState): void {
+  writeJsonAtomic(conflictsPath(workspaceDir, wtName), state);
 }

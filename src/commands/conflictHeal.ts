@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readConflicts } from "../sidecar/conflicts.js";
+import { readConflicts } from "../workspace/conflicts.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import type { SdContext } from "../context.js";
 
@@ -24,7 +24,7 @@ import type { SdContext } from "../context.js";
  * repo-relative paths whose view was restored.
  */
 export function healCarriedConflicts(ctx: SdContext): string[] {
-  const { conflicts } = readConflicts(ctx.sidecarDir, ctx.wtName);
+  const { conflicts } = readConflicts(ctx.workspaceDir, ctx.wtName);
   const healed: string[] = [];
   for (const c of conflicts) {
     if (c.viewFlushed !== false || c.materialized == null) {

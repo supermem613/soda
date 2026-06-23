@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { readPending } from "../sidecar/pending.js";
+import { readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";
 import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
@@ -20,7 +20,7 @@ import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 export function registerChunks(globals: SdGlobalOpts) {
   return async (file: string | undefined) => {
     return runCommand("chunks", globals, async (ctx) => {
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const rs = new ResultSet("chunks");
 
       const filterDepot = file ? toDepotPath(resolveFileArg(file, ctx), ctx) : undefined;

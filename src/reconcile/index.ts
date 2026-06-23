@@ -1,6 +1,6 @@
 import { readHeadDirect } from "../git/head.js";
 import { isAncestor } from "../git/plumbing.js";
-import { mutateState, readState } from "../sidecar/pending.js";
+import { mutateState, readState } from "../workspace/pending.js";
 
 export type DriftKind =
   | "none"
@@ -20,28 +20,28 @@ export interface ReconcileReport {
 
 /**
  * D8: lazy reconciliation at the start of every command. Happy path is
- * zero-spawn — read .git/HEAD via fs and compare to sidecar.state.lastKnownHEAD.
+ * zero-spawn — read .git/HEAD via fs and compare to workspace.state.lastKnownHEAD.
  * If equal we're done. Anything else triggers one or two git spawns to
  * classify the drift and update state.
  *
  * Auto-refresh policy: every drift kind updates lastKnownHEAD in place,
- * so the sidecar is always current after this call. Benign fast-forward
+ * so the workspace is always current after this call. Benign fast-forward
  * advances (ff-advanced, initial) return a null message because the user
  * has nothing to act on. Risky drifts (ff-rewound, rewrite, unborn HEAD)
  * return a message that callers log on stderr so the user notices before
  * submitting pending edits against the wrong line of history.
  */
-export async function reconcile(sidecarDir: string, wtName: string, repoRoot: string): Promise<ReconcileReport> {
+export async function reconcile(workspaceDir: string, wtName: string, repoRoot: string): Promise<ReconcileReport> {
   const head = readHeadDirect(repoRoot);
   const headSha = head.sha;
-  const state = readState(sidecarDir, wtName);
+  const state = readState(workspaceDir, wtName);
   const before = state.lastKnownHEAD;
 
   if (before === headSha) {
     // Happy path: zero git spawn. Touch lastReconcileAt only if it's the
     // first call (avoid an extra disk write on every invocation).
     if (!state.lastReconcileAt) {
-      await mutateState(sidecarDir, wtName, (s) => {
+      await mutateState(workspaceDir, wtName, (s) => {
         s.lastReconcileAt = new Date().toISOString();
       });
     }
@@ -74,10 +74,10 @@ export async function reconcile(sidecarDir: string, wtName: string, repoRoot: st
     }
   } else if (before && !headSha) {
     drift = "rewrite";
-    message = `soda: HEAD is now unborn (was ${before.substring(0, 7)}). Sidecar opened files are stale.`;
+    message = `soda: HEAD is now unborn (was ${before.substring(0, 7)}). Workspace opened files are stale.`;
   }
 
-  await mutateState(sidecarDir, wtName, (s) => {
+  await mutateState(workspaceDir, wtName, (s) => {
     s.lastKnownHEAD = headSha;
     s.lastReconcileAt = new Date().toISOString();
   });

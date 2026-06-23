@@ -3,16 +3,16 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readConflicts, writeConflictsDirect } from "../../src/sidecar/conflicts.js";
-import { conflictsPath } from "../../src/sidecar/paths.js";
+import { readConflicts, writeConflictsDirect } from "../../src/workspace/conflicts.js";
+import { conflictsPath } from "../../src/workspace/paths.js";
 
-function tmpSidecar(): string {
+function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-conf-")));
 }
 
-describe("conflicts sidecar store (versioned)", () => {
+describe("conflicts workspace store (versioned)", () => {
   it("defaults to an empty, version-stamped store when absent", () => {
-    const dir = tmpSidecar();
+    const dir = tmpWorkspace();
     try {
       const s = readConflicts(dir, "wt");
       assert.equal(s.version, 1);
@@ -23,7 +23,7 @@ describe("conflicts sidecar store (versioned)", () => {
   });
 
   it("round-trips a structured carry conflict with all three sides", () => {
-    const dir = tmpSidecar();
+    const dir = tmpWorkspace();
     try {
       writeConflictsDirect(dir, "wt", {
         version: 1,
@@ -51,7 +51,7 @@ describe("conflicts sidecar store (versioned)", () => {
   });
 
   it("preserves a null side (add has no base; delete has no ours)", () => {
-    const dir = tmpSidecar();
+    const dir = tmpWorkspace();
     try {
       writeConflictsDirect(dir, "wt", {
         version: 1,
@@ -66,7 +66,7 @@ describe("conflicts sidecar store (versioned)", () => {
   });
 
   it("refuses a store written by a newer version instead of misreading it", () => {
-    const dir = tmpSidecar();
+    const dir = tmpWorkspace();
     try {
       const p = conflictsPath(dir, "wt");
       fs.mkdirSync(path.dirname(p), { recursive: true });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand, depotToRepoRel } from "../runtime.js";
-import { findOpenedFile, normalizePath, readPending } from "../sidecar/pending.js";
+import { findOpenedFile, normalizePath, readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { hashObjectNoWrite } from "../git/plumbing.js";
@@ -37,7 +37,7 @@ export function registerMaterialize(globals: SdGlobalOpts) {
   return async (file: string, cmdOpts: { c?: string }) => {
     return runCommand("materialize", globals, async (ctx) => {
       const cl = cmdOpts.c ?? DEFAULT_CL;
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const ch = pending.changelists[cl];
       if (!ch) {
         throw new SodaError({

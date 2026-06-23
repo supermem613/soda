@@ -8,10 +8,10 @@ import { awaitBarrier, barrierPath as genericBarrierPath } from "./testBarrier.j
  */
 const CONFLICT_BARRIER = "conflict-barrier";
 
-export function barrierPath(sidecarDir: string): string {
-  return genericBarrierPath(sidecarDir, CONFLICT_BARRIER);
+export function barrierPath(workspaceDir: string): string {
+  return genericBarrierPath(workspaceDir, CONFLICT_BARRIER);
 }
 
-export async function awaitConflictBarrier(sidecarDir: string): Promise<void> {
-  return awaitBarrier(sidecarDir, CONFLICT_BARRIER);
+export async function awaitConflictBarrier(workspaceDir: string): Promise<void> {
+  return awaitBarrier(workspaceDir, CONFLICT_BARRIER);
 }

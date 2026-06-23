@@ -2,8 +2,8 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { readPending } from "../sidecar/pending.js";
-import { withLock } from "../sidecar/locks.js";
+import { readPending } from "../workspace/pending.js";
+import { withLock } from "../workspace/locks.js";
 import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
@@ -45,7 +45,7 @@ export function registerPack(globals: SdGlobalOpts) {
       // those names are never valid git revs so the namespaces are disjoint.
       // Anything else is resolved as a git commit. The canonical change id we
       // print and name the archive with is the full sha for submitted CLs.
-      const pending = readPending(ctx.sidecarDir, ctx.wtName);
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const isPending = cl === DEFAULT_CL || !!pending.changelists[cl];
       const submittedSha = isPending ? null : resolveCommit(cl, ctx.repoRoot);
       if (!isPending && !submittedSha) {
@@ -58,13 +58,13 @@ export function registerPack(globals: SdGlobalOpts) {
       const entries: DpkEntry[] = [];
       let manifestText: string;
 
-      // Hold the SIDECAR lock across the conflict read AND the archive write.
+      // Hold the WORKSPACE lock across the conflict read AND the archive write.
       // buildPendingArchive returns file-backed entries whose bytes writeArchive
       // streams later; if the lock were dropped between them, a concurrent pull
       // could materialize markers into those files mid-stream. The submitted-SHA
       // branch reads git history (no worktree bytes, no conflict possible) and is
-      // serialized here only incidentally; it takes no nested sidecar lock.
-      await withLock(ctx.sidecarDir, async () => {
+      // serialized here only incidentally; it takes no nested workspace lock.
+      await withLock(ctx.workspaceDir, async () => {
         if (submittedSha) {
           await collectSubmittedRecords(submittedSha, ctx.repoRoot, records, entries);
           if (records.length === 0) {
@@ -74,7 +74,7 @@ export function registerPack(globals: SdGlobalOpts) {
           const meta = await buildMeta(ctx.repoRoot, description);
           manifestText = encodeManifest(meta, records);
         } else {
-          const built = await buildPendingArchive(ctx.sidecarDir, ctx.wtName, ctx.repoRoot, cl);
+          const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cl);
           if (built.records.length === 0) {
             throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
           }

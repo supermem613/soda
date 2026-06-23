@@ -150,7 +150,7 @@ which remote branch and PR, fast-forward vs. force-push after rebase, and not
 clobbering a teammate's push.
 
 **soda's promise.** A stream maps **1:1 to a remote branch = a PR**, remembered
-in soda's sidecar (jj's tracked-bookmark idea).
+in soda's workspace (jj's tracked-bookmark idea).
 - First `sd push` creates the remote branch and opens the PR; records
   `stream ↔ remote-branch ↔ PR#`.
 - Later `sd push` updates the *same* PR. soda picks the mode automatically:
@@ -178,7 +178,7 @@ sd push                 # updates the SAME PR (ff or force-with-lease, chosen fo
 - **Agent pack-per-step rewind** — snapshot every step as a portable `.dpk`,
   rewind/replay/ship without rewriting git history. See [`AGENTIC.md`](./AGENTIC.md).
 - **Visual + offline diff (vdiff)** — render and operate on chunks live, or from
-  a captured self-contained `sd diff` stream with no checkout/sidecar. See
+  a captured self-contained `sd diff` stream with no checkout/workspace. See
   [`DIFF.md`](./DIFF.md).
 
 ---

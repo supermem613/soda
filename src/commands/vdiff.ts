@@ -10,7 +10,7 @@ import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../sidecar/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
@@ -130,7 +130,7 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
     throw new SodaError({ sdMessage: "soda: vdiff reopen action needs at least one file." });
   }
 
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
     const seen = new Set<string>();
     for (const file of files) {
@@ -203,7 +203,7 @@ async function moveChunkToChangelist(ctx: SdContext, target: string, file: strin
     sig: chunkSignature(segment.headLines, segment.newLines),
   }));
 
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const ownership = state.chunkOwnership ?? {};
     const existing = ownership[depot] ?? [];
     const keep = existing.filter(
@@ -235,7 +235,7 @@ async function moveChunkToDefaultChangelist(
   depot: string,
   selected: Array<{ headStart: number; headLines: Buffer[]; newLines: Buffer[] }>,
 ): Promise<void> {
-  await mutatePending(ctx.sidecarDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const ownership = state.chunkOwnership;
     if (!ownership?.[depot]) {
       return;

@@ -7,7 +7,7 @@ import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
-import { guardedMutation } from "./sidecar/carryJournal.js";
+import { guardedMutation } from "./workspace/carryJournal.js";
 
 export { depotToRepoRel };
 
@@ -54,7 +54,7 @@ export async function runMutatingCommand(
   fn: (ctx: SdContext) => Promise<ResultSet>,
 ): Promise<void> {
   return runCommand(name, globals, (ctx) =>
-    guardedMutation(ctx.sidecarDir, ctx.wtName, action, () => fn(ctx)),
+    guardedMutation(ctx.workspaceDir, ctx.wtName, action, () => fn(ctx)),
   );
 }
 

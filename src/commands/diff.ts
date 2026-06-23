@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { findOpenedFile, readPending } from "../sidecar/pending.js";
+import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { catBlob, git, resolveCommit } from "../git/plumbing.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
@@ -35,7 +35,7 @@ export function buildDiffResultSet(
   cmdOpts: { c?: string },
   bundle: boolean,
 ): ResultSet {
-  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
 
   const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
@@ -135,7 +135,7 @@ export function buildDiffResultSet(
   });
 
   // Offline bundle: prepend a base anchor so a viewer with no checkout or
-  // sidecar still knows the HEAD the diff is against.
+  // workspace still knows the HEAD the diff is against.
   if (bundle) {
     const head = readHeadDirect(ctx.repoRoot);
     rs.addRecord(

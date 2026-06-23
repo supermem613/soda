@@ -385,6 +385,35 @@ export function pushFf(remote: string, sha: string, branch: string, cwd: string)
   return { kind: "fatal", stderr: r.stderr };
 }
 
+/**
+ * A `--force-with-lease` push for a stream tip that a local rebase rewrote. The
+ * lease is pinned to `expectedOld` (the tip soda last published), so the push
+ * lands only if the remote branch is still exactly there. If the remote moved
+ * past it (someone else committed or tagged on the branch), git refuses with a
+ * stale-info error, surfaced as "retry" so the caller can tell the user to pull
+ * first. This never blindly clobbers remote work.
+ */
+export function pushForceWithLease(
+  remote: string,
+  sha: string,
+  branch: string,
+  expectedOld: string,
+  cwd: string,
+): PushAttempt {
+  const r = git(
+    ["push", `--force-with-lease=refs/heads/${branch}:${expectedOld}`, remote, `${sha}:refs/heads/${branch}`],
+    { cwd },
+  );
+  if (r.status === 0) {
+    return { kind: "ok", stderr: "" };
+  }
+  const s = r.stderr.toLowerCase();
+  if (/stale info|fetch first|non-fast-forward|cannot lock ref|failed to lock/.test(s)) {
+    return { kind: "retry", stderr: r.stderr };
+  }
+  return { kind: "fatal", stderr: r.stderr };
+}
+
 export function pushFailedMessage(label: string, remote: string, branch: string, stderr: string): string {
   const detail = stderr.trim();
   const base = `sd ${label}: push to ${remote}/${branch} was rejected`;

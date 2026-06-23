@@ -2,11 +2,11 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { resolveRev } from "../git/revspec.js";
-import { mutateState, readPending } from "../sidecar/pending.js";
-import { readStreams, currentStream } from "../sidecar/streams.js";
+import { mutateState, readPending } from "../workspace/pending.js";
+import { readStreams, currentStream } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { SodaError } from "../errors.js";
-import { guardedMutation, assertNoCarryJournal } from "../sidecar/carryJournal.js";
+import { guardedMutation, assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { revParse } from "../git/plumbing.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -46,14 +46,14 @@ export function registerGoto(globals: SdGlobalOpts) {
       // else, so surface it ahead of the stream-position and opened-file checks.
       // The guarded mutation below re-checks under the carry guard to close the
       // race; this is the fast-fail for precedence and UX.
-      assertNoCarryJournal(ctx.sidecarDir, ctx.wtName, "moving the workspace");
+      assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "moving the workspace");
 
       // goto detaches HEAD onto an arbitrary commit. On a named stream HEAD is
       // already detached at the stream tip; moving it elsewhere would break the
       // "HEAD == stream tip" invariant and desync submit. Refuse and tell the
       // user to leave the stream first, mirroring how time-travel never worked
       // on a stream under the old `sd sync @<rev>`.
-      const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+      const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
       if (stream !== DEFAULT_STREAM) {
         throw new SodaError({
           sdMessage: `soda: cannot goto a revision while on stream ${stream}.`,
@@ -72,7 +72,7 @@ export function registerGoto(globals: SdGlobalOpts) {
       // HEAD, after which runReconcile matches neither recovery path and the
       // journal is stranded. Hold the carry guard across the move so a concurrent
       // pull cannot write the journal between the check and the checkout.
-      await guardedMutation(ctx.sidecarDir, ctx.wtName, "moving the workspace", async () => {
+      await guardedMutation(ctx.workspaceDir, ctx.wtName, "moving the workspace", async () => {
         const co = git(["checkout", sha], { cwd: ctx.repoRoot });
         if (co.status !== 0) {
           throw new SodaError({ sdMessage: `soda: failed to goto ${rev}: ${co.stderr.trim()}` });
@@ -80,7 +80,7 @@ export function registerGoto(globals: SdGlobalOpts) {
         // goto intentionally moved HEAD; record it so the next command's D8 drift
         // check does not flag this as an external rewrite.
         const movedTo = revParse("HEAD", ctx.repoRoot);
-        await mutateState(ctx.sidecarDir, ctx.wtName, (s) => {
+        await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
           s.lastKnownHEAD = movedTo;
           s.lastReconcileAt = new Date().toISOString();
         });
@@ -95,6 +95,6 @@ export function registerGoto(globals: SdGlobalOpts) {
 }
 
 function countOpened(ctx: SdContext): number {
-  const pending = readPending(ctx.sidecarDir, ctx.wtName);
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
 }

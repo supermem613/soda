@@ -1,7 +1,7 @@
 import { runCommand } from "../runtime.js";
 import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
-import { readStreams, currentStream } from "../sidecar/streams.js";
+import { readStreams, currentStream } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -53,7 +53,7 @@ export function registerSync(globals: SdGlobalOpts) {
         // On a named stream HEAD is detached at the stream tip. Publishing a
         // stream maps to the stream-to-PR flow (Phase C), which is not built;
         // refuse with that reason rather than the generic detached-HEAD message.
-        const stream = currentStream(readStreams(ctx.sidecarDir), ctx.wtName);
+        const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
         if (stream !== DEFAULT_STREAM) {
           throw new SodaError({
             sdMessage: `soda: sd sync cannot publish stream ${stream} yet (stream publishing is Phase C).`,
