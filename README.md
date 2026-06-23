@@ -145,7 +145,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-38 commands. Grouped by the primitive they serve. `sd schema` is the
+39 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -172,6 +172,7 @@ change auto-tracks into the `default` changelist.
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete a hidden branchless line of work (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 | `sd log` | Smartlog: your streams and their unpushed commit stacks. |
 | `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
+| `sd prompt [--refresh] [--no-cache]` | Prompt-safe cached repository summary for shell integrations (see [`docs/PROMPT.md`](./docs/PROMPT.md)). |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. `-n` previews without mutating. |
 | `sd conflicts` | List carried conflicts a stream pull recorded (path, owning CL, which sides exist). |
 | `sd resolve <file>` | Clear a carried conflict once you've reconciled the file (refuses while markers remain). |
@@ -218,6 +219,12 @@ workflow to its `sd` form, marks how complete the coverage is, and lists the few
 commands you still run with raw `git`.
 
 ## Workspace storage
+
+Shell prompts should consume [`sd prompt`](./docs/PROMPT.md), not `sd status`.
+The prompt contract is soda-native: streams, changelists, opened add/change/delete
+counts, conflicts, shelves, and sync divergence.
+The reusable oh-my-posh integration lives in
+[`extensions/oh-my-posh`](./extensions/oh-my-posh/).
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
 the repo root, a sibling of `.git`:
