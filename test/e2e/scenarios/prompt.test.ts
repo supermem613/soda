@@ -93,11 +93,11 @@ describe("prompt / shell integration summary", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal(r.runSd(["change", "kept"]).status, 0);
-      const pendingBefore = fs.readFileSync(r.sidecarPendingPath(), "utf8");
+      const pendingBefore = fs.readFileSync(r.workspacePendingPath(), "utf8");
 
       r.writeFile("a.txt", "a2\n");
       const rec = parsePrompt(r.runSdRaw(["prompt", "--no-cache"]).stdout);
-      const pendingAfter = fs.readFileSync(r.sidecarPendingPath(), "utf8");
+      const pendingAfter = fs.readFileSync(r.workspacePendingPath(), "utf8");
 
       assert.equal(rec.cache, "bypass");
       assert.equal(rec.opened, 1);
@@ -133,7 +133,7 @@ describe("prompt / shell integration summary", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);
-      const cachePath = path.join(r.sidecarWorktreeDir(), "prompt-cache.json");
+      const cachePath = path.join(r.workspaceWorktreeDir(), "prompt-cache.json");
       const cache = JSON.parse(fs.readFileSync(cachePath, "utf8")) as {
         version: number;
         view: { kind: string; schemaVersion: number };
