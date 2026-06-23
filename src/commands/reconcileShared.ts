@@ -1,11 +1,11 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
-import { git, gitBuf, originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { git, originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
@@ -17,6 +17,10 @@ import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { awaitConflictBarrier } from "../workspace/conflictBarrier.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
+import { mergeTips } from "../merge/mergeTips.js";
+import { mergeCommits } from "../merge/mergeCommits.js";
+import { applyFileMode } from "../merge/fileMode.js";
+import { writeMergeTransactionDirect, mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import {
   readCarryJournal,
@@ -27,7 +31,7 @@ import {
   type CarryJournal,
   type CarryJournalFile,
 } from "../workspace/carryJournal.js";
-import type { CarryConflict } from "../domain/types.js";
+import type { CarryConflict, SideRef, MergeTransaction } from "../domain/types.js";
 import {
   reconcileBranch,
   fetchUpstream,
@@ -87,6 +91,17 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
       await autoDiscoverPending(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
     }
     healCarriedConflicts(ctx);
+  }
+
+  // A pending merge transaction is unfinished work: re-running reconcile would
+  // overwrite its conflict records and rebuild the merge from new tips, blowing
+  // away any partial resolutions. Refuse until the merge is finalized. Preview is
+  // read-only, so it is allowed to report.
+  if (!opts.preview && mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
+    throw new SodaError({
+      sdMessage: `soda: a stream merge is in progress; finalize it before reconciling again.`,
+      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+    });
   }
 
   if (!head.ref && stream !== DEFAULT_STREAM) {
@@ -248,10 +263,10 @@ async function integrateStreamBranch(
   }
 
   if (action === "refuse") {
-    throw new SodaError({
-      sdMessage: `soda: stream ${stream} and ${upstream} have diverged.`,
-      hint: `Stream/branch divergence integration is not built yet; rebase the stream manually or push a fast-forwardable tip.`,
-    });
+    // True divergence: record the merge of the two tips instead of refusing.
+    // Conflicts become structured records, the merge becomes a durable
+    // transaction, and submit later finalizes the correct 2-parent commit.
+    return recordBranchDivergence(ctx, opts, stream, target, remote, ours, theirs);
   }
 
   // Only the fast-forward path moves the worktree. Refuse to strand opened files
@@ -297,6 +312,182 @@ async function integrateStreamBranch(
   }
 
   return streamIntegrateRecord(opts.label, stream, target, remote, theirs, action, worktreeUpdated);
+}
+
+/**
+ * Record a true stream<->remote-branch divergence as a pending merge instead of
+ * refusing. The two tips are merged with the shared engine: clean paths land in
+ * the worktree, real overlaps become structured conflict records, and the whole
+ * merge becomes a durable `MergeTransaction` so a later `sd submit` finalizes the
+ * correct 2-parent commit (never a 1-parent commit that drops the merged parent).
+ *
+ * The record/marker ordering mirrors the carry path: write the conflict records
+ * and the transaction first, flush the worktree markers second, flip viewFlushed
+ * third, all under the WORKSPACE lock. A crash between the record and the markers
+ * leaves records with no markers, which submit already refuses.
+ */
+async function recordBranchDivergence(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  stream: string,
+  target: string,
+  remote: string,
+  ours: string,
+  theirs: string,
+): Promise<ResultSet> {
+  const upstream = `${remote}/${target}`;
+
+  // The merge writes the worktree, so refuse to clobber opened files unless
+  // forced, mirroring the fast-forward guard above.
+  if (countOpened(ctx) > 0 && !opts.force) {
+    throw new SodaError({
+      sdMessage: `soda: cannot ${opts.label} stream ${stream} into a merge with opened files.`,
+      hint: "Run 'sd revert' first, or pass -f to force.",
+    });
+  }
+
+  const base = mergeBaseOf(ctx.repoRoot, ours, theirs);
+  if (!base) {
+    throw new SodaError({
+      sdMessage: `soda: stream ${stream} and ${upstream} have no common ancestor.`,
+      hint: "These histories are unrelated; soda cannot merge them.",
+    });
+  }
+
+  ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+  const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+
+  const records = await withLock(ctx.workspaceDir, async (): Promise<CarryConflict[]> => {
+    const merge = mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
+
+    // Name each side by its IDENTITY: the current side is the stream the worktree
+    // is on; the other side is the remote branch being merged in.
+    const currentRef: SideRef = {
+      ref: stream,
+      name: `stream ${stream}`,
+      kind: "stream",
+      location: "local",
+      current: true,
+      commit: ours,
+    };
+    const otherRef: SideRef = {
+      ref: upstream,
+      name: upstream,
+      kind: "remote-branch",
+      location: "remote",
+      current: false,
+      commit: theirs,
+    };
+
+    const now = new Date().toISOString();
+    const conflicts: CarryConflict[] = merge.conflicts.map((c) => ({
+      path: c.path,
+      cls: ["default"],
+      base: c.base,
+      ours: c.ours,
+      theirs: c.theirs,
+      baseMode: c.baseMode,
+      oursMode: c.oursMode,
+      theirsMode: c.theirsMode,
+      materialized: c.markerBytes.toString("base64"),
+      viewFlushed: false,
+      createdAt: now,
+      origin: "branch-divergence",
+      currentRef,
+      otherRef,
+      tripleHash: c.tripleHash,
+    }));
+
+    // Records + transaction BEFORE the markers, under the held WORKSPACE lock.
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts });
+    const txn: MergeTransaction = {
+      version: 2,
+      id: crypto.randomUUID(),
+      origin: "branch-divergence",
+      currentCommit: ours,
+      incomingCommit: theirs,
+      base,
+      partialTree: merge.tree,
+      conflictPaths: merge.conflicts.map((c) => c.path),
+      targetRef: `refs/sd/streams/${stream}`,
+      remote: { name: remote, branch: target, observedTip: theirs },
+      createdAt: now,
+    };
+    writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, txn);
+
+    // Flush the clean merged paths into the worktree (it sits at `ours`), then the
+    // conflict markers, then flip viewFlushed. Each write also carries its file
+    // mode so an exec bit survives the merge.
+    for (const w of merge.cleanWrites) {
+      const abs = path.join(ctx.repoRoot, w.path);
+      if (w.bytes === null) {
+        if (fs.existsSync(abs)) {
+          fs.rmSync(abs);
+        }
+      } else {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, w.bytes);
+        applyFileMode(abs, w.mode);
+      }
+    }
+    await awaitConflictBarrier(ctx.workspaceDir);
+    for (const c of merge.conflicts) {
+      const abs = path.join(ctx.repoRoot, c.path);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, c.markerBytes);
+      // The markered file takes the current side's mode by default; resolving by
+      // ref later restores the chosen side's mode.
+      applyFileMode(abs, c.oursMode ?? c.theirsMode);
+    }
+    if (conflicts.length > 0) {
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
+        version: 2,
+        conflicts: conflicts.map((c) => ({ ...c, viewFlushed: true })),
+      });
+    }
+    return conflicts;
+  });
+
+  await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
+    st.lastReconcileAt = new Date().toISOString();
+  });
+
+  // Bind the stream to the remote branch it diverged from (idempotent when the
+  // stream was already bound). Do NOT touch lastPushedTip: that anchor authorizes
+  // a later --force-with-lease and must mean "the tip WE published", never a tip
+  // we merely merged against.
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+    st.remote = remote;
+    st.remoteBranch = target;
+    s.streams[stream] = st;
+  });
+
+  const rs = new ResultSet(opts.label);
+  rs.addRecord(
+    [
+      { tag: "status", value: "conflicted" },
+      { tag: "stream", value: stream },
+      { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: upstream },
+      { tag: "current", value: ours },
+      { tag: "incoming", value: theirs },
+      { tag: "conflicts", value: records.length },
+    ],
+    `stream ${stream} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
+      `Resolve each file, then 'sd submit' to finalize the merge.`,
+  );
+  for (const c of records) {
+    rs.addRecord(
+      [
+        { tag: "path", value: c.path },
+        { tag: "status", value: "unresolved" },
+      ],
+      c.path,
+    );
+  }
+  return rs;
 }
 
 function streamIntegrateRecord(
@@ -476,13 +667,6 @@ function restoreCarried(carried: CarriedFile[]): void {
   }
 }
 
-function buffersEqual(a: Buffer | null, b: Buffer | null): boolean {
-  if (a === null || b === null) {
-    return a === b;
-  }
-  return a.equals(b);
-}
-
 function toB64(b: Buffer | null): string | null {
   return b === null ? null : b.toString("base64");
 }
@@ -520,54 +704,30 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
     const ours = c.work;
     const theirs = newHead;
 
-    let conflicted: boolean;
-    if (ours === null) {
-      // We opened the file for delete. Clean when the rebased base did not also
-      // change it; otherwise it is a delete/modify (or delete/delete is clean).
-      conflicted = theirs !== null && !buffersEqual(theirs, base);
-      if (!conflicted) {
-        if (fs.existsSync(c.abs)) {
-          fs.rmSync(c.abs);
-        }
-        continue;
+    const outcome = mergeTips(ctx.repoRoot, { base, ours, theirs });
+    if (outcome.kind === "clean-delete") {
+      if (fs.existsSync(c.abs)) {
+        fs.rmSync(c.abs);
       }
-    } else if (base === null) {
-      // We added the file. Clean when the rebased base did not also add it, or
-      // added byte-identical content.
-      conflicted = theirs !== null && !buffersEqual(ours, theirs);
-      if (!conflicted) {
-        fs.mkdirSync(path.dirname(c.abs), { recursive: true });
-        fs.writeFileSync(c.abs, ours);
-        continue;
-      }
-    } else {
-      // We edited a tracked file: 3-way merge against the rebased base.
-      const merged = threeWayMerge(ctx.repoRoot, ours, base, theirs ?? Buffer.alloc(0));
-      if (merged.clean) {
-        fs.mkdirSync(path.dirname(c.abs), { recursive: true });
-        fs.writeFileSync(c.abs, merged.bytes);
-        continue;
-      }
-      conflicted = true;
+      continue;
+    }
+    if (outcome.kind === "clean-write") {
+      fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+      fs.writeFileSync(c.abs, outcome.bytes);
+      continue;
     }
 
     // Conflict: record the structured conflict (including the exact bytes that
     // WILL be materialized so a later pull can tell an untouched conflict from
     // one the user has started editing) and defer the worktree marker write.
-    const markers = threeWayMerge(
-      ctx.repoRoot,
-      ours ?? Buffer.alloc(0),
-      base ?? Buffer.alloc(0),
-      theirs ?? Buffer.alloc(0),
-    );
-    markerWrites.push({ abs: c.abs, bytes: markers.bytes });
+    markerWrites.push({ abs: c.abs, bytes: outcome.markerBytes });
     conflicts.push({
       path: c.repoRel,
       cls: c.cls,
       base: toB64(base),
       ours: toB64(ours),
       theirs: toB64(theirs),
-      materialized: markers.bytes.toString("base64"),
+      materialized: outcome.markerBytes.toString("base64"),
       viewFlushed: false,
       createdAt: now,
     });
@@ -580,29 +740,6 @@ function writeMarkers(markerWrites: Array<{ abs: string; bytes: Buffer }>): void
   for (const m of markerWrites) {
     fs.mkdirSync(path.dirname(m.abs), { recursive: true });
     fs.writeFileSync(m.abs, m.bytes);
-  }
-}
-
-/** 3-way merge of `ours` and `theirs` over `base`, via `git merge-file`. */
-function threeWayMerge(
-  repoRoot: string,
-  ours: Buffer,
-  base: Buffer,
-  theirs: Buffer,
-): { clean: boolean; bytes: Buffer } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-carry-"));
-  try {
-    const ourPath = path.join(dir, "ours");
-    const basePath = path.join(dir, "base");
-    const theirPath = path.join(dir, "theirs");
-    fs.writeFileSync(ourPath, ours);
-    fs.writeFileSync(basePath, base);
-    fs.writeFileSync(theirPath, theirs);
-    // git merge-file exit code: 0 clean, >0 number of conflicts, <0 error.
-    const r = gitBuf(["merge-file", "-p", ourPath, basePath, theirPath], { cwd: repoRoot });
-    return { clean: r.status === 0, bytes: r.stdout };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -119,6 +119,7 @@ program
 program
   .command("resolve <file>")
   .description("Clear a carried conflict after reconciling the file")
+  .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
   .action(registerResolve(globals));
 program
   .command("stream [name]")

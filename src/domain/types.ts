@@ -54,6 +54,33 @@ export type ChunkOwnership = Record<string, ChunkAssignment[]>;
  * base64 of its bytes, or null when that side does not exist (an add has no
  * `base`; a delete has no `ours`; a delete on the other side has no `theirs`).
  */
+/**
+ * Who produced a carried conflict. Names the merge path so a surface can explain
+ * the conflict and so finalize knows whether a merge transaction must be built.
+ */
+export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge";
+
+/**
+ * Identity of one side of a merge: a ref name (`origin/main`, a stream name, or a
+ * short sha), the commit it resolves to, and where it lives. `current` marks the
+ * single side the worktree is on. Naming is by IDENTITY, never positional
+ * ours/theirs, so a side never flips meaning between operations.
+ */
+export interface SideRef {
+  /** The ref the side is named by: `origin/main`, `feature-a`, or a short sha. */
+  ref: string;
+  /** Human label for the side, e.g. `stream feature-a` or `origin/main`. */
+  name: string;
+  /** What kind of ref this is. */
+  kind: "stream" | "remote-branch" | "branch" | "commit";
+  /** Where the side lives relative to this repo. */
+  location: "local" | "remote";
+  /** True for exactly one side: the side the worktree is currently on. */
+  current: boolean;
+  /** Commit the side resolves to. */
+  commit: string;
+}
+
 export interface CarryConflict {
   /** Repo-relative path of the conflicted file. */
   path: string;
@@ -83,15 +110,67 @@ export interface CarryConflict {
    */
   viewFlushed?: boolean;
   createdAt: string;
+  // v2 (additive). Absent on a v1 record written by an older soda.
+  /** Which merge path produced this conflict. */
+  origin?: ConflictOrigin;
+  /** The side the worktree is on ("ours" in git terms), named by identity. */
+  currentRef?: SideRef;
+  /** The side being merged in ("theirs" in git terms), named by identity. */
+  otherRef?: SideRef;
+  /** sha256(base | ours | theirs) — the resolution-cache key. */
+  tripleHash?: string;
+  // File modes of each side (e.g. "100644" / "100755"), so accepting a side by
+  // ref restores that side's exec bit rather than whatever the worktree defaults
+  // to. Absent on a v1 record.
+  baseMode?: string | null;
+  oursMode?: string | null;
+  theirsMode?: string | null;
 }
 
 /**
  * Versioned workspace store for carried conflicts. `version` gates forward
- * evolution: a store written by a newer soda is refused rather than misread.
+ * evolution: a store written by a newer soda is refused rather than misread. v2
+ * is additive over v1 (only optional fields were added), so a v1 store reads as
+ * v2 and is upgraded in place on the next write.
  */
 export interface ConflictState {
-  version: 1;
+  version: 1 | 2;
   conflicts: CarryConflict[];
+}
+
+/**
+ * A conflicted merge is a durable TRANSACTION, not just per-file conflicts.
+ * Without it a resolved merge would finalize as a 1-parent commit and silently
+ * drop the merged parent. The sidecar stores exactly what finalize needs to
+ * build the correct 2-parent commit and to compare-and-swap a moved remote.
+ */
+export interface MergeTransaction {
+  version: 2;
+  id: string;
+  origin: ConflictOrigin;
+  /** The "ours" tip being merged: the side the worktree is on. */
+  currentCommit: string;
+  /** The "theirs" tip being merged in. */
+  incomingCommit: string;
+  /** Merge base of the two tips. null = unrelated histories (refused upstream). */
+  base: string | null;
+  /**
+   * The merged tree built at record time: clean paths combined, conflict paths
+   * held at the incoming side as placeholders. Finalize seeds from this DURABLE
+   * tree and overlays only the resolved bytes for `conflictPaths`, so a crash
+   * between the transaction write and the worktree flush, or a mode-only change,
+   * can never finalize the wrong content.
+   */
+  partialTree: string;
+  /** Repo-relative paths that conflicted; finalize overlays their resolved bytes. */
+  conflictPaths: string[];
+  /** Ref the finalized merge commit advances: refs/sd/streams/<name> or refs/heads/<branch>. */
+  targetRef: string;
+  /** Remote anchor for the #2 merge. `observedTip` is diagnostic only: finalize
+   *  is offline and merges over `incomingCommit`; `sd push` validates the live
+   *  remote at publish time. */
+  remote?: { name: string; branch: string; observedTip: string };
+  createdAt: string;
 }
 
 export interface PendingState {

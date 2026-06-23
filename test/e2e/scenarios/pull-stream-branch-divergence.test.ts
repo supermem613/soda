@@ -1,0 +1,375 @@
+// Gap #2 — stream<->remote-branch true divergence (the gating spec for Phase 1).
+//
+// Today `sd pull` on a bound stream REFUSES when both the stream and
+// `origin/<remoteBranch>` have diverging commits (reconcileShared.ts throws
+// "Stream/branch divergence integration is not built yet"). This file is the
+// executable spec for the pending-merge finalize path that closes that gap:
+//
+//   true divergence -> records exactly one conflict + a durable MergeTransaction
+//   -> markers materialize -> submit refuses -> `sd resolve <file> --accept <ref>`
+//   clears -> submit yields a CORRECT 2-parent merge commit (never a 1-parent
+//   commit that drops the merged parent) -> crash-safe across a kill between the
+//   record write and the marker flush.
+//
+// It is written before any engine change and stays RED until the merge engine +
+// MergeTransaction land. The 2-parent assertion is the load-free proof that the
+// transaction recorded BOTH merging tips: a missing or wrong transaction would
+// finalize as a 1-parent commit and silently drop the merged parent.
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { TestRepo, distAvailable } from "../harness.js";
+
+const skipAll = !distAvailable();
+
+function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
+      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+    },
+  });
+  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+interface ConflictRecord {
+  path: string;
+  base?: string | null;
+  ours?: string | null;
+  theirs?: string | null;
+  viewFlushed?: boolean;
+}
+
+/**
+ * Drive the worktree + a bound stream into a TRUE stream<->origin/branch
+ * divergence: a common base, then the stream advances `conf.txt`'s only line one
+ * way while `origin/<branch>` advances the SAME line the other way, so neither
+ * tip is an ancestor of the other. Returns the two diverging tip shas, which are
+ * the parents the finalized merge commit must carry.
+ */
+function makeDivergence(r: TestRepo, tmp: string): { streamTip: string; remoteTip: string; remote: string; up: string } {
+  const remote = path.join(tmp, "remote.git");
+  assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+  assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+  assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+
+  // Fork a stream and publish it to a fresh remote branch `shared`. The push
+  // binds feature-x -> origin/shared at the common base (conf.txt == "orig").
+  r.runSd(["stream", "feature-x"]);
+  assert.equal(r.runSd(["push", "shared"]).status, 0);
+
+  // The stream diverges: change conf.txt's only line and submit, advancing the
+  // stream tip past the published base.
+  r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+  assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+  const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+
+  // A separate clone advances origin/shared by changing the SAME line, so the
+  // two tips truly diverge.
+  const up = path.join(tmp, "up");
+  assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
+  gitIn(up, ["config", "user.email", "u@t"]);
+  gitIn(up, ["config", "user.name", "u"]);
+  assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "origin/shared"]).status, 0);
+  fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
+  gitIn(up, ["add", "conf.txt"]);
+  gitIn(up, ["commit", "-qm", "remote edit"]);
+  assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+  const remoteTip = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+
+  return { streamTip, remoteTip, remote, up };
+}
+
+/** Read the bound remote branch of a stream from the workspace registry. */
+function boundBranch(r: TestRepo, stream: string): string | undefined {
+  const streamsPath = path.join(r.workspaceRepoDir(), "streams.json");
+  const reg = JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+    streams: Record<string, { remoteBranch?: string }>;
+  };
+  return reg.streams[stream]?.remoteBranch;
+}
+
+describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", () => {
+  it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-")));
+    try {
+      const { streamTip, remoteTip } = makeDivergence(r, tmp);
+
+      // Pull must RECORD the divergence as a conflict, not refuse.
+      const pull = r.runSdRaw(["pull"]);
+      assert.equal(
+        pull.status,
+        0,
+        `divergence must record a pending merge, not refuse: ${pull.stderr || pull.stdout}`,
+      );
+      const pullJson = JSON.stringify(JSON.parse(pull.stdout));
+      assert.match(pullJson, /conflicted/, "pull reports the divergence as conflicted");
+      assert.match(pullJson, /conf\.txt/, "the conflicted path is named");
+
+      // Exactly one carried conflict, on conf.txt.
+      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> };
+      assert.equal(
+        conflicts.data.filter((c) => c.path === "conf.txt").length,
+        1,
+        "exactly one conflict is recorded for the diverging line",
+      );
+      assert.equal(conflicts.data.length, 1, "no other spurious conflicts are recorded");
+
+      // The markers materialize in the worktree, single-level, with both sides.
+      const markered = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
+      assert.equal((markered.match(/<{7}/g) ?? []).length, 1, "single-level conflict markers");
+      assert.match(markered, /STREAM/, "the stream side is preserved");
+      assert.match(markered, /REMOTE/, "the remote-branch side is preserved");
+
+      // The pending merge transaction is durable and names the bound branch.
+      // Its correctness (both merging tips recorded) is proven by the 2-parent
+      // finalize below; a wrong transaction would drop a parent.
+      assert.match(pullJson, /shared/, "the pull surfaces the bound remote branch in the merge state");
+
+      // Submit must REFUSE while the merge conflict is unresolved.
+      const blocked = r.runSdRaw(["submit", "-d", "premature"]);
+      assert.notEqual(blocked.status, 0, "submit refuses while the merge conflict is unresolved");
+      assert.match(JSON.parse(blocked.stdout).error, /conflict|unresolved|resolve/i, "submit explains the conflict gate");
+
+      // Resolve BY REF: accept the remote-branch side. The funnel writes that
+      // side's exact bytes and clears the record.
+      const resolved = r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
+      assert.equal(
+        resolved.status,
+        0,
+        `resolve --accept <ref> must clear the merge conflict: ${resolved.stderr || resolved.stdout}`,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
+        "REMOTE\n",
+        "accept origin/shared writes that side's exact bytes, markers gone",
+      );
+      assert.deepEqual(
+        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data,
+        [],
+        "the conflict record is cleared after resolve-by-ref",
+      );
+
+      // Finalize: submit yields a CORRECT 2-parent merge commit.
+      const submit = r.runSdRaw(["submit", "-d", "merge origin/shared"]);
+      assert.equal(submit.status, 0, `finalize submit must succeed: ${submit.stderr || submit.stdout}`);
+
+      const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      const parents = r
+        .runGit(["rev-list", "--parents", "-n", "1", newTip])
+        .stdout.trim()
+        .split(/\s+/)
+        .slice(1);
+      assert.equal(
+        parents.length,
+        2,
+        "finalize builds a 2-parent merge commit, never a 1-parent commit that drops the merged parent",
+      );
+      assert.ok(parents.includes(streamTip), "the stream tip is a parent of the merge commit");
+      assert.ok(parents.includes(remoteTip), "the diverged remote tip is the second parent of the merge commit");
+
+      // The merge tree carries the resolved bytes.
+      const mergedConf = r.runGit(["show", `${newTip}:conf.txt`]).stdout;
+      assert.equal(mergedConf, "REMOTE\n", "the merge commit's conf.txt is the resolved (accepted) side");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-crash-")));
+    try {
+      makeDivergence(r, tmp);
+      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence pull records the conflict");
+
+      // Reproduce the crash signature: the record exists with viewFlushed:false
+      // and the worktree sits at the incoming side (markers never flushed).
+      const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
+      const state = JSON.parse(fs.readFileSync(cj, "utf8")) as { version: number; conflicts: ConflictRecord[] };
+      const rec = state.conflicts.find((c) => c.path === "conf.txt");
+      assert.ok(rec, "the divergence recorded a durable conflict record");
+      assert.ok(rec!.theirs != null, "the incoming (theirs) side is stored");
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), Buffer.from(rec!.theirs!, "base64"));
+      assert.ok(
+        !fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8").includes("<<<<<<<"),
+        "precondition: the markers are gone, mimicking the unflushed crash",
+      );
+      rec!.viewFlushed = false;
+      fs.writeFileSync(cj, JSON.stringify(state));
+
+      // Heal must re-materialize the markers from the record and refuse to clear
+      // the conflict over the bare incoming bytes.
+      const res = r.runSdRaw(["resolve", "conf.txt"]);
+      assert.notEqual(res.status, 0, "resolve must not silently accept the incoming side after a crash");
+      const healed = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
+      assert.equal((healed.match(/<{7}/g) ?? []).length, 1, "heal re-materializes single-level markers, never nested");
+      assert.match(healed, /STREAM/, "the stream side is restored by the heal");
+      assert.match(healed, /REMOTE/, "the remote-branch side is restored by the heal");
+      assert.notEqual(
+        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data.length,
+        0,
+        "the conflict record survives the crash and heal",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("binds an unbound stream when 'sd pull <branch>' diverges, then finalizes the 2-parent merge", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-bind-")));
+    try {
+      const remote = path.join(tmp, "remote.git");
+      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+
+      // origin/shared exists independently, forked from main and advanced, but the
+      // stream was NEVER pushed to it: the stream is unbound.
+      const up = path.join(tmp, "up");
+      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
+      gitIn(up, ["config", "user.email", "u@t"]);
+      gitIn(up, ["config", "user.name", "u"]);
+      assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "main"]).status, 0);
+      fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
+      gitIn(up, ["add", "conf.txt"]);
+      gitIn(up, ["commit", "-qm", "remote edit"]);
+      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+      const remoteTip = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+
+      // The stream forks from main and diverges on the same line, unbound.
+      r.runSd(["stream", "feature-x"]);
+      r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      assert.equal(boundBranch(r, "feature-x"), undefined, "precondition: the stream is unbound");
+
+      // `sd pull shared` adopts the branch into the unbound stream and diverges.
+      const pull = r.runSdRaw(["pull", "shared"]);
+      assert.equal(pull.status, 0, `unbound divergent pull must record, not refuse: ${pull.stderr || pull.stdout}`);
+      assert.match(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "the divergence is recorded");
+
+      // The stream is now BOUND to the branch it diverged from.
+      assert.equal(boundBranch(r, "feature-x"), "shared", "the divergent pull binds the unbound stream");
+
+      // Resolve and finalize: still a correct 2-parent merge.
+      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]).status, 0);
+      assert.equal(r.runSdRaw(["submit", "-d", "merge"]).status, 0);
+      const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
+      assert.equal(parents.length, 2, "finalize builds a 2-parent merge");
+      assert.ok(parents.includes(streamTip) && parents.includes(remoteTip), "both tips are parents");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("finalizes over the recorded incoming tip even if the remote advances mid-resolve; push then refuses the moved remote", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-cas-")));
+    try {
+      const { streamTip, remoteTip, up } = makeDivergence(r, tmp);
+      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence is recorded");
+
+      // The remote advances AGAIN while the merge is mid-resolution, and the repo
+      // fetches it, so the local remote-tracking ref moves past the recorded tip.
+      fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE2\n");
+      gitIn(up, ["add", "conf.txt"]);
+      gitIn(up, ["commit", "-qm", "remote edit 2"]);
+      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+      const remoteTip2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(r.runGit(["fetch", "-q", "origin"]).status, 0);
+      assert.notEqual(remoteTip2, remoteTip, "precondition: the remote moved");
+
+      // Finalize stays offline: it merges over the tip recorded at pull time, so
+      // submit succeeds rather than trapping the user with a refusal.
+      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]).status, 0);
+      const submit = r.runSdRaw(["submit", "-d", "merge"]);
+      assert.equal(submit.status, 0, `finalize must not be blocked by a moved remote: ${submit.stderr || submit.stdout}`);
+
+      const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
+      assert.ok(parents.includes(streamTip), "the stream tip is a parent");
+      assert.ok(parents.includes(remoteTip), "the merge is over the tip recorded at pull time");
+      assert.ok(!parents.includes(remoteTip2), "the merge did not silently absorb the newer remote tip");
+
+      // The real-remote safety is at push: publishing now refuses because origin
+      // has work the merge does not contain.
+      const push = r.runSdRaw(["push"]);
+      assert.notEqual(push.status, 0, "push refuses to publish over the moved remote");
+      assert.match(JSON.stringify(JSON.parse(push.stdout)), /work|moved|diverg/i, "push explains the moved remote");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // POSIX only: git tracks no exec bit on Windows, so this asserts nothing there.
+  it("preserves the accepted side's exec bit through the merge (POSIX)", { skip: skipAll || process.platform === "win32" }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-mode-")));
+    try {
+      const remote = path.join(tmp, "remote.git");
+      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+
+      // The stream edits conf.txt AND makes it executable, then submits.
+      r.runSd(["stream", "feature-x"]);
+      assert.equal(r.runSd(["push", "shared"]).status, 0);
+      r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+      fs.chmodSync(path.join(r.cwd, "conf.txt"), 0o755);
+      assert.equal(r.runSd(["submit", "-d", "stream exec edit"]).status, 0);
+      const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      assert.match(
+        r.runGit(["ls-tree", streamTip, "--", "conf.txt"]).stdout,
+        /^100755/,
+        "precondition: the stream side recorded the exec bit",
+      );
+
+      // The remote advances the same line with a non-executable file.
+      const up = path.join(tmp, "up");
+      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
+      gitIn(up, ["config", "user.email", "u@t"]);
+      gitIn(up, ["config", "user.name", "u"]);
+      assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "origin/shared"]).status, 0);
+      fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
+      gitIn(up, ["add", "conf.txt"]);
+      gitIn(up, ["commit", "-qm", "remote edit"]);
+      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+
+      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence is recorded");
+
+      // Accept the executable stream side by ref; the worktree exec bit is restored.
+      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-x"]).status, 0);
+      assert.notEqual(
+        fs.statSync(path.join(r.cwd, "conf.txt")).mode & 0o111,
+        0,
+        "accepting the exec side restores the worktree exec bit",
+      );
+
+      assert.equal(r.runSdRaw(["submit", "-d", "merge"]).status, 0);
+      const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
+      assert.match(
+        r.runGit(["ls-tree", newTip, "--", "conf.txt"]).stdout,
+        /^100755/,
+        "the finalized merge commit keeps the accepted side's exec bit",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

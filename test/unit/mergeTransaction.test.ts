@@ -1,0 +1,97 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  readMergeTransaction,
+  writeMergeTransactionDirect,
+  deleteMergeTransaction,
+  mergeTransactionExists,
+} from "../../src/workspace/mergeTransaction.js";
+import { mergeTransactionPath } from "../../src/workspace/paths.js";
+import type { MergeTransaction } from "../../src/domain/types.js";
+
+function tmpWorkspace(): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-txn-")));
+}
+
+function sample(): MergeTransaction {
+  return {
+    version: 2,
+    id: "abc",
+    origin: "branch-divergence",
+    currentCommit: "1111111111111111111111111111111111111111",
+    incomingCommit: "2222222222222222222222222222222222222222",
+    base: "0000000000000000000000000000000000000000",
+    partialTree: "3333333333333333333333333333333333333333",
+    conflictPaths: ["src/a.ts"],
+    targetRef: "refs/sd/streams/feature-x",
+    remote: { name: "origin", branch: "shared", observedTip: "2222222222222222222222222222222222222222" },
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+describe("merge transaction sidecar (versioned)", () => {
+  it("returns null when absent and reports existence", () => {
+    const dir = tmpWorkspace();
+    try {
+      assert.equal(readMergeTransaction(dir, "wt"), null);
+      assert.equal(mergeTransactionExists(dir, "wt"), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips a transaction including the durable partial tree and conflict paths", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeMergeTransactionDirect(dir, "wt", sample());
+      assert.equal(mergeTransactionExists(dir, "wt"), true);
+      const read = readMergeTransaction(dir, "wt");
+      assert.ok(read);
+      assert.equal(read!.partialTree, "3333333333333333333333333333333333333333");
+      assert.deepEqual(read!.conflictPaths, ["src/a.ts"]);
+      assert.equal(read!.remote?.observedTip, "2222222222222222222222222222222222222222");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes the transaction", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeMergeTransactionDirect(dir, "wt", sample());
+      deleteMergeTransaction(dir, "wt");
+      assert.equal(mergeTransactionExists(dir, "wt"), false);
+      assert.equal(readMergeTransaction(dir, "wt"), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an incompatible (older v1, no partial tree) transaction instead of mis-finalizing it", () => {
+    const dir = tmpWorkspace();
+    try {
+      const p = mergeTransactionPath(dir, "wt");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      // A v1 transaction lacks partialTree/conflictPaths and cannot finalize correctly.
+      fs.writeFileSync(p, JSON.stringify({ version: 1, id: "old", origin: "branch-divergence" }));
+      assert.throws(() => readMergeTransaction(dir, "wt"), /version 1/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a newer-versioned transaction", () => {
+    const dir = tmpWorkspace();
+    try {
+      const p = mergeTransactionPath(dir, "wt");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify({ version: 3 }));
+      assert.throws(() => readMergeTransaction(dir, "wt"), /version 3/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

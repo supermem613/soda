@@ -5,6 +5,8 @@ import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
+import { readMergeTransaction, deleteMergeTransaction } from "../workspace/mergeTransaction.js";
+import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
@@ -20,6 +22,7 @@ import { withLock } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import type { MergeTransaction } from "../domain/types.js";
 
 /**
  * sd submit [-c <cl>] [-d <description>] — commit opened files to git.
@@ -59,6 +62,14 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
   // rebased base. Refuse before anything else (even the empty-CL check) so submit
   // never finalizes the base over the user's in-flight work.
   assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "submitting");
+
+  // An open merge transaction means a stream<->remote-branch divergence is
+  // mid-resolution. Submit finalizes it as a 2-parent merge commit rather than
+  // committing the changelist normally, so the merged parent is never dropped.
+  // This takes precedence over the changelist flow below.
+  if (readMergeTransaction(ctx.workspaceDir, ctx.wtName)) {
+    return finalizeMerge(ctx, cmdOpts);
+  }
 
   // On a named stream, HEAD is intentionally detached at the stream tip,
   // and submit advances refs/sd/streams/<stream> rather than a branch. A
@@ -245,32 +256,10 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
 
     // Refresh .git/index for the submitted paths ONLY, so that the user's
     // independently staged changes survive. `git read-tree --reset newSha`
-    // (the old approach) overwrites the whole index and would clobber
-    // anything the user staged via `git add` outside soda's view.
-    //
-    // For each committed entry, target only its path in the user's index:
-    //   - edit/add → update-index --add --cacheinfo mode,blob,rel
-    //   - delete   → update-index --force-remove rel
-    for (const e of committedEntries) {
-      if (e.action === "delete") {
-        const r = git(["update-index", "--force-remove", e.rel], { cwd: ctx.repoRoot });
-        if (r.status !== 0) {
-          process.stderr.write(
-            `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
-          );
-        }
-      } else {
-        const r = git(
-          ["update-index", "--add", "--cacheinfo", `${e.mode},${e.blob},${e.rel}`],
-          { cwd: ctx.repoRoot },
-        );
-        if (r.status !== 0) {
-          process.stderr.write(
-            `soda: warning: failed to update user index for ${e.rel}: ${r.stderr.trim()}\n`,
-          );
-        }
-      }
-    }
+    // (the old approach) overwrites the whole index and would clobber anything
+    // the user staged via `git add` outside soda's view. The same helper backs
+    // merge finalize, so the two paths cannot drift.
+    refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
 
     return { newSha, files: submittedDepotFiles };
   });
@@ -380,4 +369,203 @@ function currentFileMode(absPath: string): string {
     // fall through
   }
   return "100644";
+}
+
+function mergeDescription(t: MergeTransaction): string {
+  if (t.remote) {
+    return `Merge ${t.remote.name}/${t.remote.branch} into stream`;
+  }
+  return `Merge ${t.incomingCommit} into stream`;
+}
+
+/**
+ * Refresh the user's real .git/index to match a commit for a specific set of
+ * paths, without resetting the whole index (which would clobber work the user
+ * staged outside soda). Mirrors normal submit's path-by-path index refresh.
+ */
+function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: string[]): void {
+  for (const rel of paths) {
+    const ls = git(["ls-tree", commit, "--", rel], { cwd: repoRoot });
+    const line = ls.stdout.trim();
+    if (!line) {
+      const r = git(["update-index", "--force-remove", rel], { cwd: repoRoot });
+      if (r.status !== 0) {
+        process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
+      }
+      continue;
+    }
+    const m = line.match(/^(\d+) \w+ ([0-9a-f]+)\t/);
+    if (!m) {
+      continue;
+    }
+    const r = git(["update-index", "--add", "--cacheinfo", `${m[1]},${m[2]},${rel}`], { cwd: repoRoot });
+    if (r.status !== 0) {
+      process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
+    }
+  }
+}
+
+/**
+ * Finalize a pending merge transaction as a correct 2-parent commit. Refuses
+ * while any conflict record remains, compare-and-swaps the local target ref so a
+ * concurrent submit can never silently clobber, then builds the merge tree from
+ * the durable recorded partial tree, overlaying the resolved bytes for the paths
+ * that conflicted.
+ *
+ * The merge commit carries BOTH merging tips as parents (current + incoming), so
+ * the merged parent is never dropped. The transaction is deleted only after the
+ * commit is durable.
+ *
+ * Finalize stays offline: the merge is built over the incoming tip recorded at
+ * pull time, so it is always a valid 2-parent commit. Validation against the live
+ * remote is the job of `sd push` at publish time, which already refuses to
+ * publish over a moved remote.
+ */
+async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+  const result = await withLock(ctx.workspaceDir, async () => {
+    // Re-read inside the lock: a concurrent same-worktree submit could have
+    // finalized first.
+    const t = readMergeTransaction(ctx.workspaceDir, ctx.wtName);
+    if (!t) {
+      throw new SodaError({ sdMessage: "soda: the pending merge was already finalized." });
+    }
+
+    // Resolve-before-submit: a single unresolved conflict blocks the whole merge.
+    const carried = readConflicts(ctx.workspaceDir, ctx.wtName).conflicts;
+    if (carried.length > 0) {
+      const paths = carried.map((c) => c.path).join(", ");
+      throw new SodaError({
+        sdMessage: `soda: cannot submit; ${carried.length} unresolved conflict(s) in the pending merge: ${paths}.`,
+        hint:
+          `Resolve each with 'sd resolve <file> --accept <ref>' (or edit it and run 'sd resolve <file>'), ` +
+          `then submit. 'sd conflicts' lists every unresolved path.`,
+      });
+    }
+
+    // The merge is built over the incoming tip recorded at pull time, so it is a
+    // valid 2-parent commit regardless of where the remote has since moved. The
+    // remote compare-and-swap belongs to `sd push` (it already refuses to publish
+    // over a moved remote); finalize stays offline and never traps the user with a
+    // refusal they cannot clear without re-pulling.
+
+    // CAS the local target: the stream tip must still be the side we merged, so a
+    // concurrent submit on the same stream can never be silently clobbered.
+    const curTip = revParse(t.targetRef, ctx.repoRoot);
+    if (curTip !== t.currentCommit) {
+      throw new SodaError({
+        sdMessage: `soda: ${t.targetRef} moved during the merge (now ${curTip ?? "missing"}; was ${t.currentCommit}).`,
+        hint: "Re-run 'sd pull' to rebuild the merge, then submit.",
+      });
+    }
+
+    // Build the merged tree from the DURABLE partial tree recorded at merge time
+    // (clean paths already combined), then overlay only the resolved bytes for the
+    // paths that conflicted. Seeding from the recorded tree rather than rebuilding
+    // from the worktree means a crash between the transaction write and the
+    // worktree flush, or a mode-only change, can never finalize the wrong content.
+    ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+    const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+    if (fs.existsSync(idxPath)) {
+      fs.rmSync(idxPath, { force: true });
+    }
+    const env = { ...process.env, GIT_INDEX_FILE: idxPath };
+    const rt = git(["read-tree", t.partialTree], { cwd: ctx.repoRoot, env });
+    if (rt.status !== 0) {
+      throw new Error(`read-tree failed: ${rt.stderr}`);
+    }
+
+    const mergedPaths: string[] = [];
+    for (const rel of t.conflictPaths) {
+      const abs = path.join(ctx.repoRoot, rel);
+      mergedPaths.push(rel);
+      if (!fs.existsSync(abs)) {
+        const r = git(["update-index", "--force-remove", "--", rel], { cwd: ctx.repoRoot, env });
+        if (r.status !== 0) {
+          throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
+        }
+        continue;
+      }
+      assertNotSymlink(abs, rel);
+      const blob = hashObjectStdin(fs.readFileSync(abs), ctx.repoRoot);
+      const mode = currentFileMode(abs);
+      const r = git(["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`], { cwd: ctx.repoRoot, env });
+      if (r.status !== 0) {
+        throw new Error(`update-index --add ${rel}: ${r.stderr}`);
+      }
+    }
+    // The full set of paths the merge touched, for pending cleanup and the user
+    // index refresh below.
+    const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
+
+    const wt = git(["write-tree"], { cwd: ctx.repoRoot, env });
+    if (wt.status !== 0) {
+      throw new Error(`write-tree: ${wt.stderr}`);
+    }
+    const tree = wt.stdout.trim();
+
+    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir });
+    const description = cmdOpts.d ?? mergeDescription(t);
+    const ct = git(
+      [...resolver.gitConfigArgs(), "commit-tree", tree, "-p", t.currentCommit, "-p", t.incomingCommit, "-m", description],
+      { cwd: ctx.repoRoot },
+    );
+    if (ct.status !== 0) {
+      throw new Error(`commit-tree: ${ct.stderr}`);
+    }
+    const newSha = ct.stdout.trim();
+
+    updateRefCas(t.targetRef, newSha, t.currentCommit, ctx.repoRoot);
+    // The stream HEAD is detached at the tip; repoint it at the merge commit.
+    const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+    if (mv.status !== 0) {
+      throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+    }
+
+    // The merge is durable; drop the transaction.
+    deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
+
+    // Refresh the user's real .git/index for the merged paths so `git status` is
+    // clean after the merge, mirroring normal submit. Only the merged paths are
+    // touched, so independently staged work outside the merge survives.
+    refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
+    return { newSha, union, txn: t };
+  });
+
+  // The merged paths are now in HEAD: prune them from every pending changelist so
+  // they do not ghost as opened drift, and sync the cached state.
+  const unionSet = new Set(result.union);
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+    const now = new Date().toISOString();
+    for (const c of Object.values(state.changelists)) {
+      const before = c.files.length;
+      c.files = c.files.filter((f) => !unionSet.has(depotToRepoRel(f.depotPath)));
+      if (c.files.length !== before) {
+        c.updatedAt = now;
+      }
+    }
+  });
+  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
+    s.lastKnownHEAD = result.newSha;
+    s.lastReconcileAt = new Date().toISOString();
+  });
+  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+  if (stream !== DEFAULT_STREAM) {
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.streams[stream]) {
+        s.streams[stream].tip = result.newSha;
+      }
+    });
+  }
+
+  const rs = new ResultSet("submit");
+  rs.addRecord(
+    [
+      { tag: "status", value: "merged" },
+      { tag: "commit", value: result.newSha },
+      { tag: "parents", value: `${result.txn.currentCommit},${result.txn.incomingCommit}` },
+      { tag: "target", value: result.txn.targetRef },
+    ],
+    `Finalized merge as a 2-parent commit ${result.newSha}.`,
+  );
+  return rs;
 }

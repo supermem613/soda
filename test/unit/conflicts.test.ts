@@ -15,7 +15,7 @@ describe("conflicts workspace store (versioned)", () => {
     const dir = tmpWorkspace();
     try {
       const s = readConflicts(dir, "wt");
-      assert.equal(s.version, 1);
+      assert.equal(s.version, 2);
       assert.deepEqual(s.conflicts, []);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -26,7 +26,7 @@ describe("conflicts workspace store (versioned)", () => {
     const dir = tmpWorkspace();
     try {
       writeConflictsDirect(dir, "wt", {
-        version: 1,
+        version: 2,
         conflicts: [
           {
             path: "a.txt",
@@ -39,7 +39,7 @@ describe("conflicts workspace store (versioned)", () => {
         ],
       });
       const read = readConflicts(dir, "wt");
-      assert.equal(read.version, 1);
+      assert.equal(read.version, 2);
       assert.equal(read.conflicts.length, 1);
       assert.equal(read.conflicts[0].path, "a.txt");
       assert.equal(read.conflicts[0].base, "YmFzZQ==");
@@ -50,11 +50,67 @@ describe("conflicts workspace store (versioned)", () => {
     }
   });
 
+  it("round-trips the additive v2 fields (origin, side refs, tripleHash)", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeConflictsDirect(dir, "wt", {
+        version: 2,
+        conflicts: [
+          {
+            path: "a.txt",
+            cls: ["default"],
+            base: "YmFzZQ==",
+            ours: "b3Vycw==",
+            theirs: "dGhlaXJz",
+            createdAt: "t",
+            origin: "branch-divergence",
+            currentRef: { ref: "feature-a", name: "stream feature-a", kind: "stream", location: "local", current: true, commit: "aaa" },
+            otherRef: { ref: "origin/main", name: "origin/main", kind: "remote-branch", location: "remote", current: false, commit: "bbb" },
+            tripleHash: "deadbeef",
+          },
+        ],
+      });
+      const read = readConflicts(dir, "wt");
+      assert.equal(read.conflicts[0].origin, "branch-divergence");
+      assert.equal(read.conflicts[0].currentRef?.ref, "feature-a");
+      assert.equal(read.conflicts[0].otherRef?.ref, "origin/main");
+      assert.equal(read.conflicts[0].tripleHash, "deadbeef");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("upgrades a legacy v1 store in place to v2, preserving its records", () => {
+    const dir = tmpWorkspace();
+    try {
+      const p = conflictsPath(dir, "wt");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      // A store written by a pre-v2 soda: version 1, records lack the additive fields.
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          version: 1,
+          conflicts: [{ path: "legacy.txt", cls: ["default"], base: "Yg==", ours: "bw==", theirs: "dA==", createdAt: "t" }],
+        }),
+      );
+      const read = readConflicts(dir, "wt");
+      assert.equal(read.version, 2);
+      assert.equal(read.conflicts.length, 1);
+      assert.equal(read.conflicts[0].path, "legacy.txt");
+      // A write persists the upgrade: the on-disk version is now 2.
+      writeConflictsDirect(dir, "wt", read);
+      const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
+      assert.equal(onDisk.version, 2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("preserves a null side (add has no base; delete has no ours)", () => {
     const dir = tmpWorkspace();
     try {
       writeConflictsDirect(dir, "wt", {
-        version: 1,
+        version: 2,
         conflicts: [{ path: "added.txt", cls: ["default"], base: null, ours: "bw==", theirs: "dA==", createdAt: "t" }],
       });
       const read = readConflicts(dir, "wt");
@@ -70,8 +126,8 @@ describe("conflicts workspace store (versioned)", () => {
     try {
       const p = conflictsPath(dir, "wt");
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify({ version: 2, conflicts: [] }));
-      assert.throws(() => readConflicts(dir, "wt"), /version 2/);
+      fs.writeFileSync(p, JSON.stringify({ version: 3, conflicts: [] }));
+      assert.throws(() => readConflicts(dir, "wt"), /version 3/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -3,70 +3,75 @@ Usage: sd [options] [command]
 Agent-first version control for ordinary git repos
 
 Options:
-  -V, --version                   output the version number
-  -h, --help                      display help for command
+  -V, --version                    output the version number
+  -h, --help                       display help for command
 
 Commands:
-  doctor                          Health check: verify environment and
-                                  configuration
-  schema [options] [path...]      Emit the machine-readable command catalog
-  update                          Self-update: git pull, npm install, and
-                                  rebuild sd
-  opened [options]                List opened files grouped by pending
-                                  changelist
-  revert [options] [files...]     Discard pending changes for file(s)
-  reopen [options] <files...>     Move opened files between pending changelists
-  chunk [options] <spec>          Assign changed lines of a file to a changelist
-                                  (file:start-end)
-  chunks [file]                   List the per-chunk ownership of opened text
-                                  files
-  conflicts                       List carried conflicts recorded by a stream
-                                  pull
-  resolve <file>                  Clear a carried conflict after reconciling the
-                                  file
-  stream [options] [name]         List streams, or create/switch to a named
-                                  stream (hidden line of work)
-  diff [options] [files...]       Diff opened files against have-revision
-  vdiff [options]                 Serve or write the standalone visual diff
-                                  surface
-  submit [options]                Submit a pending changelist as a git commit
-  pull [options] [branch]         Reconcile inbound: the current branch, or
-                                  adopt/integrate a remote branch into the
-                                  current stream
-  push [options] [branch]         Publish the current branch, or publish/bind
-                                  the current stream to a remote branch
-  status                          Unified working-tree view: branch, upstream
-                                  divergence, and opened files by changelist
-  branch [options] [name]         List, create, or delete branches
-  switch [options] <name>         Switch to another branch (use -c to create it
-                                  first)
-  sync [options]                  Reconcile inbound and publish the current
-                                  branch (pull + push)
-  goto [options] <rev>            Move the whole workspace to a revision
-                                  (detaches HEAD)
-  restore [options] <path@rev>    Rewind a single file to a past revision (HEAD
-                                  unmoved)
-  change [options] [cl]           Create or delete a named pending changelist
-  files <pattern...>              List files in the depot matching pattern(s)
-  print [options] <files...>      Print contents of file(s) at a given revision
-                                  (#have by default)
-  materialize [options] <path>    Return base (HEAD) and changelist-owned
-                                  post-image content for one file
-  describe [options] <cls...>     Describe one or more changelists (submitted =
-                                  commit)
-  changes [options] [pattern...]  List submitted changelists matching pattern(s)
-  log                             Smartlog: your streams and their unpushed
-                                  stacks
-  filelog [options] <files...>    Show revision history for file(s)
-  shelve [options]                Shelve files in a pending changelist
-  unshelve [options]              Restore shelved changes into a pending
-                                  changelist
-  help [topic]                    Show help for a command or topic
-  label [options] <name>          Create, annotate, or delete a label (git tag)
-  labels [pattern]                List labels (git tags) matching optional
-                                  substring pattern
-  undo [options] <change>         Undo a previously submitted changelist into a
-                                  new pending CL
-  pack [options] <change>         Pack a changelist into a portable .dpk archive
-  apply [options] <file>          Apply a .dpk archive into a new pending
-                                  changelist
+  doctor                           Health check: verify environment and
+                                   configuration
+  schema [options] [path...]       Emit the machine-readable command catalog
+  update                           Self-update: git pull, npm install, and
+                                   rebuild sd
+  opened [options]                 List opened files grouped by pending
+                                   changelist
+  revert [options] [files...]      Discard pending changes for file(s)
+  reopen [options] <files...>      Move opened files between pending changelists
+  chunk [options] <spec>           Assign changed lines of a file to a
+                                   changelist (file:start-end)
+  chunks [file]                    List the per-chunk ownership of opened text
+                                   files
+  conflicts                        List carried conflicts recorded by a stream
+                                   pull
+  resolve [options] <file>         Clear a carried conflict after reconciling
+                                   the file
+  stream [options] [name]          List streams, or create/switch to a named
+                                   stream (hidden line of work)
+  diff [options] [files...]        Diff opened files against have-revision
+  vdiff [options]                  Serve or write the standalone visual diff
+                                   surface
+  submit [options]                 Submit a pending changelist as a git commit
+  pull [options] [branch]          Reconcile inbound: the current branch, or
+                                   adopt/integrate a remote branch into the
+                                   current stream
+  push [options] [branch]          Publish the current branch, or publish/bind
+                                   the current stream to a remote branch
+  status                           Unified working-tree view: branch, upstream
+                                   divergence, and opened files by changelist
+  prompt [options]                 Prompt-safe soda-native summary for shell
+                                   integrations
+  config [options] [op] [args...]  Get, set, list, and import soda configuration
+  branch [options] [name]          List, create, or delete branches
+  switch [options] <name>          Switch to another branch (use -c to create it
+                                   first)
+  sync [options]                   Reconcile inbound and publish the current
+                                   branch (pull + push)
+  goto [options] <rev>             Move the whole workspace to a revision
+                                   (detaches HEAD)
+  restore [options] <path@rev>     Rewind a single file to a past revision (HEAD
+                                   unmoved)
+  change [options] [cl]            Create or delete a named pending changelist
+  files <pattern...>               List files in the depot matching pattern(s)
+  print [options] <files...>       Print contents of file(s) at a given revision
+                                   (#have by default)
+  materialize [options] <path>     Return base (HEAD) and changelist-owned
+                                   post-image content for one file
+  describe [options] <cls...>      Describe one or more changelists (submitted =
+                                   commit)
+  changes [options] [pattern...]   List submitted changelists matching
+                                   pattern(s)
+  log                              Smartlog: your streams and their unpushed
+                                   stacks
+  filelog [options] <files...>     Show revision history for file(s)
+  shelve [options]                 Shelve files in a pending changelist
+  unshelve [options]               Restore shelved changes into a pending
+                                   changelist
+  help [topic]                     Show help for a command or topic
+  label [options] <name>           Create, annotate, or delete a label (git tag)
+  labels [pattern]                 List labels (git tags) matching optional
+                                   substring pattern
+  undo [options] <change>          Undo a previously submitted changelist into a
+                                   new pending CL
+  pack [options] <change>          Pack a changelist into a portable .dpk
+                                   archive
+  apply [options] <file>           Apply a .dpk archive into a new pending
+                                   changelist

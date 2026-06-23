@@ -1,0 +1,270 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { git, catBlob, hashObjectStdin } from "../git/plumbing.js";
+import { mergeTips } from "./mergeTips.js";
+
+/** A blob entry in a commit tree: its mode and sha. */
+interface TreeEntry {
+  mode: string;
+  sha: string;
+}
+
+/** The two commit tips to merge over their base, all as commit/tree shas. */
+export interface MergeCommitsTips {
+  base: string | null;
+  ours: string;
+  theirs: string;
+}
+
+/** One conflicted path: the three sides as base64 (null when a side is absent),
+ *  their file modes, the marker bytes to materialize, and the cache key. */
+export interface MergeConflictRecord {
+  path: string;
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  baseMode: string | null;
+  oursMode: string | null;
+  theirsMode: string | null;
+  markerBytes: Buffer;
+  tripleHash: string;
+}
+
+/** A worktree write the caller must flush: bytes to write (or null to delete)
+ *  and the file mode to apply (null for a delete). */
+export interface CleanWrite {
+  path: string;
+  bytes: Buffer | null;
+  mode: string | null;
+}
+
+/**
+ * The result of merging two commit tips. The engine NEVER writes the worktree:
+ * it returns the merged `tree` (conflict paths hold the incoming side as a
+ * placeholder, overwritten at finalize from the resolved bytes), the structured
+ * conflicts, and the clean worktree writes the caller flushes. `conflicts` empty
+ * means the merge is clean and `tree` is the final 2-parent tree.
+ */
+export interface MergeCommitsResult {
+  tree: string;
+  conflicts: MergeConflictRecord[];
+  cleanWrites: CleanWrite[];
+}
+
+function lsTree(ref: string, repoRoot: string): Map<string, TreeEntry> {
+  const r = git(["ls-tree", "-r", "-z", ref], { cwd: repoRoot });
+  if (r.status !== 0) {
+    throw new Error(`git ls-tree ${ref} failed: ${r.stderr.trim()}`);
+  }
+  const out = new Map<string, TreeEntry>();
+  for (const record of r.stdout.split("\0")) {
+    if (!record) {
+      continue;
+    }
+    const tab = record.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    const meta = record.slice(0, tab);
+    const p = record.slice(tab + 1);
+    const m = meta.match(/^(\d+) (\w+) ([0-9a-f]+)$/);
+    if (!m || m[2] !== "blob") {
+      // Skip submodules and trees: only blobs participate in the merge.
+      continue;
+    }
+    out.set(p, { mode: m[1], sha: m[3] });
+  }
+  return out;
+}
+
+function blobBytes(entry: TreeEntry | null, repoRoot: string): Buffer | null {
+  return entry === null ? null : catBlob(entry.sha, repoRoot);
+}
+
+/** Full tree-entry identity: mode AND sha, or null when the path is absent. A
+ *  mode-only change (same bytes, different exec bit) is a real change here. */
+function entryId(entry: TreeEntry | null): string | null {
+  return entry === null ? null : `${entry.mode}:${entry.sha}`;
+}
+
+function toB64(b: Buffer | null): string | null {
+  return b === null ? null : b.toString("base64");
+}
+
+/** sha256(base | ours | theirs) over the side bytes; a null side is a distinct
+ *  marker so add/add and edit/edit never collide. The resolution-cache key. */
+export function tripleHash(base: Buffer | null, ours: Buffer | null, theirs: Buffer | null): string {
+  const h = crypto.createHash("sha256");
+  for (const side of [base, ours, theirs]) {
+    if (side === null) {
+      h.update("\x00null\x00");
+    } else {
+      h.update(Buffer.from(`${side.length}:`, "utf8"));
+      h.update(side);
+    }
+  }
+  return h.digest("hex");
+}
+
+/**
+ * Merge `ours` and `theirs` over `base` at the tree level, reusing the per-file
+ * `mergeTips` blob engine for every changed path. Clean paths are combined into
+ * the returned `tree` (built over `theirs` so an incoming-only change is already
+ * present); a real overlap is recorded as a structured conflict with marker bytes
+ * the caller materializes after the records are durable.
+ *
+ * `scratchIndex` is a caller-owned GIT_INDEX_FILE so the tree is built without
+ * ever touching the user's index or entering a working-tree merge.
+ */
+export function mergeCommits(
+  repoRoot: string,
+  tips: MergeCommitsTips,
+  scratchIndex: string,
+): MergeCommitsResult {
+  const { base, ours, theirs } = tips;
+  const baseMap = base ? lsTree(base, repoRoot) : new Map<string, TreeEntry>();
+  const oursMap = lsTree(ours, repoRoot);
+  const theirsMap = lsTree(theirs, repoRoot);
+
+  const allPaths = new Set<string>([...baseMap.keys(), ...oursMap.keys(), ...theirsMap.keys()]);
+
+  const conflicts: MergeConflictRecord[] = [];
+  const cleanWrites: CleanWrite[] = [];
+  // Index edits to apply over `theirs` to build the merged tree. A conflict path
+  // is left at `theirs` (placeholder) and overwritten at finalize.
+  const indexEdits: Array<{ path: string; entry: TreeEntry | null } | { path: string; mode: string; bytes: Buffer }> = [];
+
+  for (const p of allPaths) {
+    const b = baseMap.get(p) ?? null;
+    const o = oursMap.get(p) ?? null;
+    const t = theirsMap.get(p) ?? null;
+
+    const changedOurs = entryId(o) !== entryId(b);
+    const changedTheirs = entryId(t) !== entryId(b);
+
+    // An incoming-only change is already in `theirs` (the tree seed) and matches
+    // the merged result, but the worktree sits at `ours`, so it still needs a
+    // worktree write. A path neither side changed needs nothing.
+    if (!changedOurs) {
+      if (changedTheirs) {
+        cleanWrites.push({ path: p, bytes: blobBytes(t, repoRoot), mode: t?.mode ?? null });
+      }
+      continue;
+    }
+    if (!changedTheirs) {
+      // Ours-only change: apply ours to the tree and the worktree.
+      indexEdits.push({ path: p, entry: o });
+      cleanWrites.push({ path: p, bytes: blobBytes(o, repoRoot), mode: o?.mode ?? null });
+      continue;
+    }
+
+    // Both sides changed this path. Defer to the blob engine.
+    const baseBuf = blobBytes(b, repoRoot);
+    const oursBuf = blobBytes(o, repoRoot);
+    const theirsBuf = blobBytes(t, repoRoot);
+    const outcome = mergeTips(repoRoot, { base: baseBuf, ours: oursBuf, theirs: theirsBuf });
+
+    if (outcome.kind === "clean-delete") {
+      indexEdits.push({ path: p, entry: null });
+      cleanWrites.push({ path: p, bytes: null, mode: null });
+      continue;
+    }
+    if (outcome.kind === "clean-write") {
+      const mode = (o ?? t)?.mode ?? "100644";
+      indexEdits.push({ path: p, mode, bytes: outcome.bytes });
+      cleanWrites.push({ path: p, bytes: outcome.bytes, mode });
+      continue;
+    }
+
+    // Conflict: record the structured sides + marker bytes; leave the tree at
+    // `theirs` as a placeholder the finalize overwrites with resolved bytes.
+    conflicts.push({
+      path: p,
+      base: toB64(baseBuf),
+      ours: toB64(oursBuf),
+      theirs: toB64(theirsBuf),
+      baseMode: b?.mode ?? null,
+      oursMode: o?.mode ?? null,
+      theirsMode: t?.mode ?? null,
+      markerBytes: outcome.markerBytes,
+      tripleHash: tripleHash(baseBuf, oursBuf, theirsBuf),
+    });
+  }
+
+  const tree = buildTree(repoRoot, theirs, indexEdits, scratchIndex);
+  return { tree, conflicts, cleanWrites };
+}
+
+function buildTree(
+  repoRoot: string,
+  seedRef: string,
+  edits: Array<{ path: string; entry: TreeEntry | null } | { path: string; mode: string; bytes: Buffer }>,
+  scratchIndex: string,
+): string {
+  if (fs.existsSync(scratchIndex)) {
+    fs.rmSync(scratchIndex, { force: true });
+  }
+  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
+
+  const rt = git(["read-tree", seedRef], { cwd: repoRoot, env });
+  if (rt.status !== 0) {
+    throw new Error(`git read-tree ${seedRef} failed: ${rt.stderr.trim()}`);
+  }
+
+  for (const e of edits) {
+    if ("bytes" in e) {
+      const blob = hashObjectStdin(e.bytes, repoRoot);
+      const u = git(["update-index", "--add", "--cacheinfo", `${e.mode},${blob},${e.path}`], { cwd: repoRoot, env });
+      if (u.status !== 0) {
+        throw new Error(`git update-index failed for ${e.path}: ${u.stderr.trim()}`);
+      }
+    } else if (e.entry === null) {
+      const u = git(["update-index", "--force-remove", "--", e.path], { cwd: repoRoot, env });
+      if (u.status !== 0) {
+        throw new Error(`git update-index --force-remove failed for ${e.path}: ${u.stderr.trim()}`);
+      }
+    } else {
+      const u = git(
+        ["update-index", "--add", "--cacheinfo", `${e.entry.mode},${e.entry.sha},${e.path}`],
+        { cwd: repoRoot, env },
+      );
+      if (u.status !== 0) {
+        throw new Error(`git update-index failed for ${e.path}: ${u.stderr.trim()}`);
+      }
+    }
+  }
+
+  const wt = git(["write-tree"], { cwd: repoRoot, env });
+  if (wt.status !== 0) {
+    throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
+  }
+  return wt.stdout.trim();
+}
+
+/**
+ * The set of paths that differ between `base` and EITHER tip: the paths the merge
+ * touched. Finalize rebuilds the merged tree by overlaying the resolved worktree
+ * bytes for exactly these paths onto `ours`, so a side that did not change a path
+ * never has its bytes re-derived.
+ */
+export function unionChangedPaths(
+  repoRoot: string,
+  base: string | null,
+  ours: string,
+  theirs: string,
+): string[] {
+  const baseMap = base ? lsTree(base, repoRoot) : new Map<string, TreeEntry>();
+  const oursMap = lsTree(ours, repoRoot);
+  const theirsMap = lsTree(theirs, repoRoot);
+  const all = new Set<string>([...baseMap.keys(), ...oursMap.keys(), ...theirsMap.keys()]);
+  const changed: string[] = [];
+  for (const p of all) {
+    const b = entryId(baseMap.get(p) ?? null);
+    const o = entryId(oursMap.get(p) ?? null);
+    const t = entryId(theirsMap.get(p) ?? null);
+    if (o !== b || t !== b) {
+      changed.push(p);
+    }
+  }
+  return changed;
+}

@@ -71,6 +71,10 @@ export function conflictsPath(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "conflicts.json");
 }
 
+export function mergeTransactionPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "merge-transaction.json");
+}
+
 export function promptCachePath(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "prompt-cache.json");
 }
