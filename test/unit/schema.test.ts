@@ -15,6 +15,7 @@ const REQUIRED_PATHS: string[] = [
   "pull",
   "push",
   "status",
+  "prompt",
   "branch",
   "switch",
   // Workspace / metadata surface.

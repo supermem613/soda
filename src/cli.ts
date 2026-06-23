@@ -39,6 +39,7 @@ import { registerUndo } from "./commands/undo.js";
 import { registerPack } from "./commands/pack.js";
 import { registerApply } from "./commands/apply.js";
 import { registerStatus } from "./commands/status.js";
+import { registerPrompt } from "./commands/prompt.js";
 import { registerBranch } from "./commands/branch.js";
 import { registerSwitch } from "./commands/switch.js";
 import { registerVdiff } from "./commands/vdiff.js";
@@ -163,6 +164,12 @@ program
   .command("status")
   .description("Unified working-tree view: branch, upstream divergence, and opened files by changelist")
   .action(registerStatus(globals));
+program
+  .command("prompt")
+  .description("Prompt-safe soda-native summary for shell integrations")
+  .option("--refresh", "refresh the prompt cache before returning")
+  .option("--no-cache", "bypass prompt cache reads and writes")
+  .action(registerPrompt());
 program
   .command("branch [name]")
   .description("List, create, or delete branches")
