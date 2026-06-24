@@ -443,7 +443,7 @@ function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: str
  * remote is the job of `sd push` at publish time, which already refuses to
  * publish over a moved remote.
  */
-async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
   const result = await withLock(ctx.workspaceDir, async () => {
     // Re-read inside the lock: a concurrent same-worktree submit could have
     // finalized first.

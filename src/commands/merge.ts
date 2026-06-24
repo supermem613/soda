@@ -1,11 +1,21 @@
 import { ResultSet } from "../domain/ResultSet.js";
+import fs from "node:fs";
+import path from "node:path";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { revParse, isAncestor } from "../git/plumbing.js";
+import { git, catBlob, revParse, isAncestor } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { withCarryGuard, assertNoCarryJournal } from "../workspace/carryJournal.js";
-import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
+import { withLock } from "../workspace/locks.js";
+import { mutatePending } from "../workspace/pending.js";
+import { writeConflictsDirect } from "../workspace/conflicts.js";
+import { readMergeTransaction, deleteMergeTransaction, mergeTransactionExists } from "../workspace/mergeTransaction.js";
+import { unionChangedPaths } from "../merge/mergeCommits.js";
+import { applyFileMode } from "../merge/fileMode.js";
+import { depotToRepoRel } from "../domain/depotPath.js";
+import { dropAssignments } from "../chunks/ownership.js";
 import { recordMerge } from "./reconcileShared.js";
+import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts, SideRef } from "../domain/types.js";
 import type { SdContext } from "../context.js";
@@ -17,13 +27,127 @@ import type { SdContext } from "../context.js";
  * blocked until resolved, and finalize builds a correct 2-parent merge commit on
  * the current stream. A fast-forward or disjoint merge records cleanly and
  * finalizes with no conflicts to resolve.
+ *
+ * sd merge --abort backs out of an in-flight merge, restoring the pre-merge
+ * worktree and dropping the transaction. sd merge --continue finalizes it,
+ * identical to `sd submit`.
  */
 export function registerMerge(globals: SdGlobalOpts) {
-  return async (source: string, cmdOpts: { f?: boolean }) => {
-    return runCommand("merge", globals, async (ctx) =>
-      withCarryGuard(ctx.workspaceDir, ctx.wtName, () => mergeStream(ctx, source, Boolean(cmdOpts.f))),
-    );
+  return async (source: string | undefined, cmdOpts: { f?: boolean; abort?: boolean; continue?: boolean }) => {
+    return runCommand("merge", globals, async (ctx) => {
+      // The three modes are mutually exclusive: a stream to merge, --abort, or
+      // --continue. Reject conflicting combinations rather than silently pick one.
+      const modes = [source ? "merge" : null, cmdOpts.abort ? "abort" : null, cmdOpts.continue ? "continue" : null].filter(
+        (m): m is string => m !== null,
+      );
+      if (modes.length > 1) {
+        throw new SodaError({
+          sdMessage: `soda: 'sd merge' takes exactly one of: <stream>, --abort, --continue (got ${modes.join(" + ")}).`,
+        });
+      }
+      if (cmdOpts.abort) {
+        return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => abortMerge(ctx));
+      }
+      if (cmdOpts.continue) {
+        return continueMerge(ctx);
+      }
+      if (!source) {
+        throw new SodaError({
+          sdMessage: "soda: 'sd merge' needs a stream to merge, or --abort / --continue.",
+          hint: "Run 'sd stream' to list streams.",
+        });
+      }
+      return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => mergeStream(ctx, source, Boolean(cmdOpts.f)));
+    });
   };
+}
+
+/** Restore one path's worktree content to a commit: write its bytes + mode, or
+ *  remove it when the commit does not have it. */
+function restorePathToCommit(repoRoot: string, commit: string, rel: string): void {
+  const abs = path.join(repoRoot, rel);
+  const m = git(["ls-tree", commit, "--", rel], { cwd: repoRoot }).stdout.trim().match(/^(\d+) \w+ ([0-9a-f]+)\t/);
+  if (!m) {
+    if (fs.existsSync(abs)) {
+      fs.rmSync(abs);
+    }
+    return;
+  }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, catBlob(m[2], repoRoot));
+  applyFileMode(abs, m[1]);
+}
+
+async function abortMerge(ctx: SdContext): Promise<ResultSet> {
+  // Take the WORKSPACE lock FIRST and re-read the transaction inside it: a
+  // concurrent `sd submit` / `sd merge --continue` (which do not take the carry
+  // guard) could finalize and delete the transaction between a pre-lock read and
+  // the lock, after which restoring to currentCommit would clobber the merge.
+  const restored = await withLock(ctx.workspaceDir, async (): Promise<{ union: string[]; targetRef: string }> => {
+    const t = readMergeTransaction(ctx.workspaceDir, ctx.wtName);
+    if (!t) {
+      throw new SodaError({
+        sdMessage: "soda: no merge in progress to abort.",
+        hint: "Run 'sd merge <stream>' to start one.",
+      });
+    }
+    const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
+    // Restore every merge-touched path to the current tip, dropping clean writes
+    // and conflict markers, then clear the records and the transaction.
+    for (const rel of union) {
+      restorePathToCommit(ctx.repoRoot, t.currentCommit, rel);
+    }
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts: [] });
+    deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
+    return { union, targetRef: t.targetRef };
+  });
+
+  // The restored paths match the current tip again; drop them from pending (and
+  // their chunk ownership) so the aborted merge leaves no ghost-opened files or
+  // stale assignments.
+  const unionSet = new Set(restored.union);
+  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+    const now = new Date().toISOString();
+    for (const [clName, c] of Object.entries(state.changelists)) {
+      const before = c.files.length;
+      const kept: typeof c.files = [];
+      for (const f of c.files) {
+        if (unionSet.has(depotToRepoRel(f.depotPath))) {
+          dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        } else {
+          kept.push(f);
+        }
+      }
+      c.files = kept;
+      if (c.files.length !== before) {
+        c.updatedAt = now;
+      }
+    }
+  });
+
+  const rs = new ResultSet("merge");
+  rs.addRecord(
+    [
+      { tag: "status", value: "aborted" },
+      { tag: "target", value: restored.targetRef },
+    ],
+    "Aborted the in-flight merge and restored the pre-merge state.",
+  );
+  return rs;
+}
+
+async function continueMerge(ctx: SdContext): Promise<ResultSet> {
+  if (!mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
+    throw new SodaError({
+      sdMessage: "soda: no merge in progress to continue.",
+      hint: "Run 'sd merge <stream>' to start one.",
+    });
+  }
+  // Call finalize DIRECTLY (not submitChangelist): finalize re-reads the
+  // transaction under the lock and errors if it vanished, so a concurrent abort
+  // or submit can never make --continue fall through to a normal changelist
+  // submit that commits unrelated pending work.
+  return finalizeMerge(ctx, {});
 }
 
 async function mergeStream(ctx: SdContext, source: string, force: boolean): Promise<ResultSet> {
