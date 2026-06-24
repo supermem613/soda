@@ -75,6 +75,17 @@ export function mergeTransactionPath(workspaceDir: string, wtName: string): stri
   return path.join(worktreeDir(workspaceDir, wtName), "merge-transaction.json");
 }
 
+/**
+ * The resolution cache lives at the WORKSPACE root, not under a worktree: a
+ * resolution is content-addressed by tripleHash and reusable across every stream
+ * and worktree of the repo. It shares the WORKSPACE lock domain with
+ * conflicts.json, so its read-modify-write is serialized by the lock the
+ * recorder and resolver already hold.
+ */
+export function resolutionCachePath(workspaceDir: string): string {
+  return path.join(workspaceDir, "resolution-cache.json");
+}
+
 export function carryJournalPath(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "carry-journal.json");
 }

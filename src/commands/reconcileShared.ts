@@ -18,9 +18,11 @@ import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { awaitConflictBarrier } from "../workspace/conflictBarrier.js";
 import { healCarriedConflicts } from "./conflictHeal.js";
 import { mergeTips } from "../merge/mergeTips.js";
-import { mergeCommits } from "../merge/mergeCommits.js";
+import { mergeCommits, buildTree } from "../merge/mergeCommits.js";
+import type { CleanWrite, MergeConflictRecord } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
 import { writeMergeTransactionDirect, mergeTransactionExists } from "../workspace/mergeTransaction.js";
+import { readResolutionCache } from "../workspace/resolutionCache.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import {
   readCarryJournal,
@@ -381,7 +383,41 @@ export async function recordMerge(
     const merge = mergeCommits(ctx.repoRoot, { base, ours: p.ours, theirs: p.theirs }, scratchIndex);
 
     const now = new Date().toISOString();
-    const records: CarryConflict[] = merge.conflicts.map((c) => ({
+
+    // rerere: split the overlapping paths into those a cached resolution
+    // pre-resolves and those that still need the user. The cache is
+    // content-addressed by tripleHash, so an identical triple resolved on ANY
+    // prior merge auto-applies here. Read the cache once under the lock, then hit
+    // the in-memory map per path.
+    const cache = readResolutionCache(ctx.workspaceDir);
+    const cachedWrites: CleanWrite[] = [];
+    // Edits that bake each auto-applied resolution into the durable merged tree
+    // (a write blob or a removal), so finalize never depends on the worktree
+    // flush for a cache-hit path: it has the SAME durability as a clean path.
+    const cacheTreeEdits: Array<{ path: string; entry: null } | { path: string; mode: string; bytes: Buffer }> = [];
+    const unresolved: MergeConflictRecord[] = [];
+    for (const c of merge.conflicts) {
+      const hit = c.tripleHash ? cache.entries[c.tripleHash] ?? null : null;
+      if (hit) {
+        const bytes = hit.resolution === null ? null : Buffer.from(hit.resolution, "base64");
+        cachedWrites.push({ path: c.path, bytes, mode: hit.mode });
+        if (bytes === null) {
+          cacheTreeEdits.push({ path: c.path, entry: null });
+        } else {
+          cacheTreeEdits.push({ path: c.path, mode: hit.mode ?? "100644", bytes });
+        }
+      } else {
+        unresolved.push(c);
+      }
+    }
+
+    // Bake the auto-applied resolutions into the merged tree. After this, a
+    // cache-hit path is part of partialTree (durable) and is NOT a conflictPath,
+    // so a crash before its worktree flush can never finalize stale bytes.
+    const partialTree =
+      cacheTreeEdits.length > 0 ? buildTree(ctx.repoRoot, merge.tree, cacheTreeEdits, scratchIndex) : merge.tree;
+
+    const records: CarryConflict[] = unresolved.map((c) => ({
       path: c.path,
       cls: ["default"],
       base: c.base,
@@ -408,8 +444,10 @@ export async function recordMerge(
       currentCommit: p.ours,
       incomingCommit: p.theirs,
       base,
-      partialTree: merge.tree,
-      conflictPaths: merge.conflicts.map((c) => c.path),
+      partialTree,
+      // Only the still-unresolved paths need a finalize overlay from the worktree;
+      // cache-hit paths are already baked into partialTree above.
+      conflictPaths: unresolved.map((c) => c.path),
       targetRef: p.targetRef,
       remote: p.remote,
       createdAt: now,
@@ -431,8 +469,23 @@ export async function recordMerge(
         applyFileMode(abs, w.mode);
       }
     }
+    // Sync the auto-applied cache-hit paths into the worktree too. The resolution
+    // is already durable in partialTree, so this write is a best-effort working-copy
+    // sync, not the source of truth for finalize.
+    for (const w of cachedWrites) {
+      const abs = path.join(ctx.repoRoot, w.path);
+      if (w.bytes === null) {
+        if (fs.existsSync(abs)) {
+          fs.rmSync(abs);
+        }
+      } else {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, w.bytes);
+        applyFileMode(abs, w.mode);
+      }
+    }
     await awaitConflictBarrier(ctx.workspaceDir);
-    for (const c of merge.conflicts) {
+    for (const c of unresolved) {
       const abs = path.join(ctx.repoRoot, c.path);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, c.markerBytes);

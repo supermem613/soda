@@ -91,17 +91,37 @@ function toB64(b: Buffer | null): string | null {
   return b === null ? null : b.toString("base64");
 }
 
-/** sha256(base | ours | theirs) over the side bytes; a null side is a distinct
- *  marker so add/add and edit/edit never collide. The resolution-cache key. */
-export function tripleHash(base: Buffer | null, ours: Buffer | null, theirs: Buffer | null): string {
+/**
+ * The resolution-cache key over the full conflict identity: each side's bytes AND
+ * its file mode. A null side is a distinct marker so add/add and edit/edit never
+ * collide. The mode is folded in so a byte-identical triple with a different exec
+ * bit is a DISTINCT key: a 100644 resolution must never auto-apply onto a 100755
+ * recurrence (or vice versa), which would break the accepted-side exec-bit
+ * contract. The side bytes remain recoverable from the conflict record, so this
+ * stays a perfect content key for an LLM or a portable rerere cache.
+ */
+export function tripleHash(
+  base: Buffer | null,
+  ours: Buffer | null,
+  theirs: Buffer | null,
+  baseMode: string | null,
+  oursMode: string | null,
+  theirsMode: string | null,
+): string {
   const h = crypto.createHash("sha256");
-  for (const side of [base, ours, theirs]) {
+  const sides: Array<[Buffer | null, string | null]> = [
+    [base, baseMode],
+    [ours, oursMode],
+    [theirs, theirsMode],
+  ];
+  for (const [side, mode] of sides) {
     if (side === null) {
       h.update("\x00null\x00");
     } else {
       h.update(Buffer.from(`${side.length}:`, "utf8"));
       h.update(side);
     }
+    h.update(Buffer.from(`m:${mode ?? "none"}\x00`, "utf8"));
   }
   return h.digest("hex");
 }
@@ -187,7 +207,7 @@ export function mergeCommits(
       oursMode: o?.mode ?? null,
       theirsMode: t?.mode ?? null,
       markerBytes: outcome.markerBytes,
-      tripleHash: tripleHash(baseBuf, oursBuf, theirsBuf),
+      tripleHash: tripleHash(baseBuf, oursBuf, theirsBuf, b?.mode ?? null, o?.mode ?? null, t?.mode ?? null),
     });
   }
 
@@ -195,7 +215,7 @@ export function mergeCommits(
   return { tree, conflicts, cleanWrites };
 }
 
-function buildTree(
+export function buildTree(
   repoRoot: string,
   seedRef: string,
   edits: Array<{ path: string; entry: TreeEntry | null } | { path: string; mode: string; bytes: Buffer }>,

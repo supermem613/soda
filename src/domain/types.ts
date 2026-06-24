@@ -117,7 +117,7 @@ export interface CarryConflict {
   currentRef?: SideRef;
   /** The side being merged in ("theirs" in git terms), named by identity. */
   otherRef?: SideRef;
-  /** sha256(base | ours | theirs) — the resolution-cache key. */
+  /** Resolution-cache key over each side's bytes AND file mode (see tripleHash). */
   tripleHash?: string;
   // File modes of each side (e.g. "100644" / "100755"), so accepting a side by
   // ref restores that side's exec bit rather than whatever the worktree defaults
@@ -136,6 +136,34 @@ export interface CarryConflict {
 export interface ConflictState {
   version: 1 | 2;
   conflicts: CarryConflict[];
+}
+
+/**
+ * One durable, content-addressed conflict resolution: the bytes (and mode) a
+ * prior resolve produced for a `tripleHash`. Storing the resolution as data is
+ * the moat: the same triple recurring on any later merge auto-applies this entry
+ * (rerere) without re-prompting, and the triple is also a portable LLM input and
+ * a shareable team cache.
+ */
+export interface ResolutionCacheEntry {
+  /** base64 of the resolved bytes; null = the resolution deletes the file. */
+  resolution: string | null;
+  /** File mode of the resolution ("100644"/"100755"); null for a delete. */
+  mode: string | null;
+  /** How the resolution was produced, for auditing: e.g. `take-ref:origin/main`. */
+  provenance: string;
+  recordedAt: string;
+}
+
+/**
+ * Versioned workspace store mapping `tripleHash` -> the resolution that cleared
+ * that exact triple. Shared across every worktree of the repo (it lives at the
+ * workspace root), so a resolution taught on one stream merge auto-applies on
+ * another. Fail-loud on an unknown version: a newer store is never misread.
+ */
+export interface ResolutionCache {
+  version: 1;
+  entries: Record<string, ResolutionCacheEntry>;
 }
 
 /**

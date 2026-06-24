@@ -22,3 +22,19 @@ export function applyFileMode(abs: string, mode: string | null | undefined): voi
     // best effort: a missing file or an unsupported fs simply keeps its mode.
   }
 }
+
+/**
+ * The git file mode of a worktree file as soda tracks it: "100755" when the
+ * executable bit is set on POSIX, "100644" otherwise. Mirrors git's own
+ * exec-bit-only tracking, so on Windows (no exec bit) it is always "100644".
+ */
+export function currentFileMode(abs: string): string {
+  try {
+    if (process.platform !== "win32" && (fs.statSync(abs).mode & 0o111) !== 0) {
+      return "100755";
+    }
+  } catch {
+    // fall through to the default
+  }
+  return "100644";
+}

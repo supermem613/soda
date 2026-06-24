@@ -3,7 +3,8 @@ import path from "node:path";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { healCarriedConflicts } from "../commands/conflictHeal.js";
-import { applyFileMode } from "./fileMode.js";
+import { applyFileMode, currentFileMode } from "./fileMode.js";
+import { recordResolution } from "../workspace/resolutionCache.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import type { CarryConflict } from "../domain/types.js";
@@ -82,6 +83,11 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
 
   const abs = path.join(ctx.repoRoot, repoRel);
 
+  // The resolution that ends up in the worktree, captured so it can be written
+  // into the content-addressed cache below. bytes === null means the resolution
+  // deletes the file.
+  let resolved: { bytes: Buffer | null; mode: string | null; provenance: string };
+
   if (input.kind === "take-ref") {
     // Accept the named side's bytes verbatim; this overwrites any markers, so no
     // marker-check is needed. Restore the side's file mode so an accepted exec
@@ -96,22 +102,42 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
       fs.writeFileSync(abs, side.bytes);
       applyFileMode(abs, side.mode);
     }
+    resolved = { bytes: side.bytes, mode: side.mode, provenance: `take-ref:${input.ref}` };
   } else {
     // take-worktree: the current worktree bytes are the resolution; refuse if the
     // file still holds conflict markers.
-    const content = fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0);
+    const exists = fs.existsSync(abs);
+    const content = exists ? fs.readFileSync(abs) : Buffer.alloc(0);
     if (hasConflictMarkers(content)) {
       throw new SodaError({
         sdMessage: `soda: ${repoRel} still contains conflict markers.`,
         hint: "Edit the file to remove the <<<<<<< / ======= / >>>>>>> markers, then run 'sd resolve' again.",
       });
     }
+    resolved = exists
+      ? { bytes: content, mode: currentFileMode(abs), provenance: "take-worktree" }
+      : { bytes: null, mode: null, provenance: "take-worktree" };
   }
+
+  // Record the resolution as durable, content-addressed data keyed by the triple
+  // that just cleared. The SAME triple recurring on a later merge auto-applies
+  // this resolution (rerere). A record without a tripleHash (legacy v1) is simply
+  // not cached. Write the cache BEFORE clearing the conflict record so a failed
+  // cache write leaves the record intact and the resolve is retryable, never
+  // dropping the record into a lost state. The WORKSPACE lock the caller holds
+  // serializes this write.
+  recordResolution(ctx.workspaceDir, rec.tripleHash, {
+    resolution: resolved.bytes === null ? null : resolved.bytes.toString("base64"),
+    mode: resolved.mode,
+    provenance: resolved.provenance,
+    recordedAt: new Date().toISOString(),
+  });
 
   const remaining = conflicts.filter((c) => c.path !== repoRel);
   writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
     version: 2,
     conflicts: remaining,
   });
+
   return { status: "resolved", remainingConflicts: remaining.length };
 }

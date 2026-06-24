@@ -1,0 +1,87 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  readResolutionCache,
+  lookupResolution,
+  recordResolution,
+} from "../../src/workspace/resolutionCache.js";
+import { resolutionCachePath } from "../../src/workspace/paths.js";
+
+function tmpWorkspace(): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-rcache-")));
+}
+
+describe("resolution cache (content-addressed, versioned)", () => {
+  it("reads empty when absent and misses an unknown triple", () => {
+    const dir = tmpWorkspace();
+    try {
+      assert.deepEqual(readResolutionCache(dir), { version: 1, entries: {} });
+      assert.equal(lookupResolution(dir, "deadbeef"), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips a recorded resolution keyed by tripleHash", () => {
+    const dir = tmpWorkspace();
+    try {
+      recordResolution(dir, "triple-1", {
+        resolution: Buffer.from("AAA\n").toString("base64"),
+        mode: "100644",
+        provenance: "take-ref:feature-a",
+        recordedAt: "2026-01-01T00:00:00.000Z",
+      });
+      const hit = lookupResolution(dir, "triple-1");
+      assert.ok(hit);
+      assert.equal(Buffer.from(hit!.resolution!, "base64").toString("utf8"), "AAA\n");
+      assert.equal(hit!.mode, "100644");
+      assert.equal(hit!.provenance, "take-ref:feature-a");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stores a delete resolution as a null body and the latest write wins", () => {
+    const dir = tmpWorkspace();
+    try {
+      recordResolution(dir, "t", {
+        resolution: Buffer.from("first\n").toString("base64"),
+        mode: "100644",
+        provenance: "take-worktree",
+        recordedAt: "2026-01-01T00:00:00.000Z",
+      });
+      recordResolution(dir, "t", { resolution: null, mode: null, provenance: "take-ref:base", recordedAt: "2026-01-02T00:00:00.000Z" });
+      const hit = lookupResolution(dir, "t");
+      assert.ok(hit);
+      assert.equal(hit!.resolution, null, "the latest (delete) resolution wins");
+      assert.equal(hit!.mode, null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never caches a missing/empty triple key", () => {
+    const dir = tmpWorkspace();
+    try {
+      recordResolution(dir, undefined, { resolution: "x", mode: "100644", provenance: "take-worktree", recordedAt: "now" });
+      recordResolution(dir, "", { resolution: "x", mode: "100644", provenance: "take-worktree", recordedAt: "now" });
+      assert.deepEqual(readResolutionCache(dir).entries, {});
+      assert.equal(lookupResolution(dir, undefined), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a newer-versioned cache instead of misreading it", () => {
+    const dir = tmpWorkspace();
+    try {
+      fs.writeFileSync(resolutionCachePath(dir), JSON.stringify({ version: 2, entries: {} }));
+      assert.throws(() => readResolutionCache(dir), /version 2/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
