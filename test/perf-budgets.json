@@ -1,0 +1,11 @@
+{
+  "defaultTestMs": 120000,
+  "slowThresholdMs": 10000,
+  "tests": [
+    {
+      "file": "test/integration/sync-reconcile.test.ts",
+      "nameIncludes": "concurrent cross-clone contention",
+      "maxMs": 120000
+    }
+  ]
+}
