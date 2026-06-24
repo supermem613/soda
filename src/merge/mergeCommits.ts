@@ -233,6 +233,7 @@ export function buildTree(
 
   for (const e of edits) {
     if ("bytes" in e) {
+      // Merge bytes are composed from stored blobs, so they are already in Git's clean form.
       const blob = hashObjectStdin(e.bytes, repoRoot);
       const u = git(["update-index", "--add", "--cacheinfo", `${e.mode},${blob},${e.path}`], { cwd: repoRoot, env });
       if (u.status !== 0) {

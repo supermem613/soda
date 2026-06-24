@@ -21,7 +21,10 @@ function Format-SdPromptText {
         $View
     )
 
-    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { "⎇ $($View.branch)" }
+    $branchGlyph = [char]0x2387
+    $aheadGlyph = [char]0x2191
+    $behindGlyph = [char]0x2193
+    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { "$branchGlyph $($View.branch)" }
     $parts = @($name)
     if ($View.added -gt 0) {
         $parts += "+$($View.added)"
@@ -44,6 +47,12 @@ function Format-SdPromptText {
     if ($View.shelves -gt 0) {
         $parts += "shelf:$($View.shelves)"
     }
+    if ($View.ahead -gt 0) {
+        $parts += "$aheadGlyph$($View.ahead)"
+    }
+    if ($View.behind -gt 0) {
+        $parts += "$behindGlyph$($View.behind)"
+    }
 
     return $parts -join ' '
 }
@@ -52,6 +61,7 @@ function Clear-SdPromptEnv {
     $env:SD_PROMPT_TEXT = ''
     $env:SD_PROMPT_HAS_CONFLICTS = ''
     $env:SD_PROMPT_HAS_LOCAL_CHANGES = ''
+    $env:SD_PROMPT_COLOR_STATUS = ''
     $env:SD_PROMPT_SYNC_STATUS = ''
 }
 
@@ -61,19 +71,26 @@ function Set-SdPromptViewEnv {
         $View
     )
 
+    Clear-SdPromptEnv
     $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View
+    $hasLocalChanges = $View.added -gt 0 -or $View.changed -gt 0 -or $View.deleted -gt 0
+    $syncStatus = ''
+    if ($View.ahead -gt 0 -and $View.behind -gt 0) {
+        $syncStatus = 'diverged'
+    } elseif ($View.ahead -gt 0) {
+        $syncStatus = 'ahead'
+    } elseif ($View.behind -gt 0) {
+        $syncStatus = 'behind'
+    }
+    $env:SD_PROMPT_SYNC_STATUS = $syncStatus
     if ($View.conflicts -gt 0) {
         $env:SD_PROMPT_HAS_CONFLICTS = '1'
-    }
-    if ($View.added -gt 0 -or $View.changed -gt 0 -or $View.deleted -gt 0) {
+        $env:SD_PROMPT_COLOR_STATUS = 'conflicts'
+    } elseif ($hasLocalChanges) {
         $env:SD_PROMPT_HAS_LOCAL_CHANGES = '1'
-    }
-    if ($View.ahead -gt 0 -and $View.behind -gt 0) {
-        $env:SD_PROMPT_SYNC_STATUS = 'diverged'
-    } elseif ($View.ahead -gt 0) {
-        $env:SD_PROMPT_SYNC_STATUS = 'ahead'
-    } elseif ($View.behind -gt 0) {
-        $env:SD_PROMPT_SYNC_STATUS = 'behind'
+        $env:SD_PROMPT_COLOR_STATUS = 'changes'
+    } elseif (-not [string]::IsNullOrEmpty($syncStatus)) {
+        $env:SD_PROMPT_COLOR_STATUS = $syncStatus
     }
 }
 

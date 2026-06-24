@@ -79,7 +79,8 @@ export function writeJsonAtomic(p: string, value: unknown): void {
 }
 
 export function readPending(workspaceDir: string, wtName: string): PendingState {
-  return readJsonStrict<PendingState>(pendingPath(workspaceDir, wtName), structuredClone(EMPTY_PENDING));
+  const p = pendingPath(workspaceDir, wtName);
+  return readJsonStrict<PendingState>(p, structuredClone(EMPTY_PENDING));
 }
 
 export function readState(workspaceDir: string, wtName: string): WorkspaceState {

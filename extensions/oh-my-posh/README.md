@@ -16,7 +16,7 @@ Common clean case:
 Dirty case:
 
 ```text
-<stream-or-branch> +<added> ~<changed> -<deleted> cl:<active> ?<default> !<conflicts> shelf:<shelves>
+<stream-or-branch> +<added> ~<changed> -<deleted> cl:<active> ?<default> !<conflicts> shelf:<shelves> ↑<ahead> ↓<behind>
 ```
 
 Rules:
@@ -29,8 +29,12 @@ Rules:
   named changelist. This flags uncategorized work.
 - Show `shelf:<n>` only when shelves exist.
 - Show `!<n>` only for conflicts.
-- Use the segment background color for sync state instead of showing ahead and
-  behind counts.
+- Show `↑<n>` and `↓<n>` for pending push and pull counts.
+- Use `SD_PROMPT_COLOR_STATUS` for color. Conflicts and local changes take
+  precedence over sync state, so pending push or pull counts do not hide the
+  local-change color.
+- `SD_PROMPT_SYNC_STATUS` still reports `diverged`, `ahead`, or `behind` for
+  themes that need sync-specific templates.
 
 ## PowerShell usage
 

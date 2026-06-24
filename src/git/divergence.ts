@@ -577,6 +577,7 @@ function buildMerged(plan: ReconcilePlan, args: BuildMergedArgs): string {
   }
 
   for (const un of plan.unioned) {
+    // Union bytes are composed from stored blobs, so they are already in Git's clean form.
     const blob = hashObjectStdin(un.content, cwd);
     const u = git(["update-index", "--add", "--cacheinfo", `${un.mode},${blob},${un.path}`], {
       cwd,

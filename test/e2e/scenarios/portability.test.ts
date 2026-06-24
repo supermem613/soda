@@ -8,24 +8,35 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+function expectedGitAddBlob(r: TestRepo, rel: string): string {
+  const scratchIndex = path.join(r.cwd, ".git", "soda-test-expected.index");
+  try {
+    fs.rmSync(scratchIndex, { force: true });
+    let out = r.runGit(["read-tree", "HEAD"], { extraEnv: { GIT_INDEX_FILE: scratchIndex } });
+    assert.equal(out.status, 0, out.stderr);
+    out = r.runGit(["add", "--", rel], { extraEnv: { GIT_INDEX_FILE: scratchIndex } });
+    assert.equal(out.status, 0, out.stderr);
+    out = r.runGit(["rev-parse", `:${rel}`], { extraEnv: { GIT_INDEX_FILE: scratchIndex } });
+    assert.equal(out.status, 0, out.stderr);
+    return out.stdout.trim();
+  } finally {
+    fs.rmSync(scratchIndex, { force: true });
+  }
+}
+
 describe("portability / autocrlf", () => {
-  it("with core.autocrlf=true, submit preserves the worktree CRLF bytes", { skip: skipAll }, () => {
+  it("with core.autocrlf=true, submit stores the same blob git add would store", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("core.autocrlf", "true");
       // Write CRLF bytes to the worktree (what a Windows editor would do).
       // Auto-discovery opens the changed file; submit promotes it.
       r.writeBytes("a.txt", Buffer.from("hello\r\nworld\r\n", "utf8"));
+      const expectedBlob = expectedGitAddBlob(r, "a.txt");
       const sub = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(sub.status, 0, `submit failed under autocrlf=true: ${sub.stderr}`);
-      // Inspect the committed blob: git's behavior under autocrlf=true is to
-      // strip CRs going in. We document the EFFECTIVE behavior so we notice
-      // if soda's hash-object call accidentally bypasses the filter.
-      const blob = r.runGit(["show", "HEAD:a.txt"]).stdout;
-      // The blob should either be CRLF-stripped (LF only) or be CRLF passthrough.
-      // We pin: it must be ONE of those two — never garbled.
-      assert.ok(blob === "hello\nworld\n" || blob === "hello\r\nworld\r\n",
-        `unexpected committed bytes under autocrlf: ${JSON.stringify(blob)}`);
+      const actualBlob = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
+      assert.equal(actualBlob, expectedBlob);
     } finally {
       r.destroy();
     }
@@ -33,31 +44,27 @@ describe("portability / autocrlf", () => {
 });
 
 describe("portability / clean filter", () => {
-  it("with a clean filter configured, submit either applies the filter or warns", { skip: skipAll }, () => {
+  it("with a clean filter configured, submit stores the same blob git add would store", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      // Configure a filter that uppercases content on the "clean" side
-      // (worktree -> index). Use platform-portable commands.
-      const filterCmd = process.platform === "win32"
-        ? "powershell -NoProfile -Command \"$input | ForEach-Object { $_.ToUpper() }\""
-        : "tr a-z A-Z";
+      const filterScript = "upper-filter.cjs";
+      r.writeFile(
+        filterScript,
+        "process.stdin.on('data', c => process.stdout.write(c.toString().toUpperCase()));\n",
+      );
+      r.appendGitignore(filterScript);
+      const filterCmd = `node ${filterScript}`;
       r.setGitConfig("filter.upper.clean", filterCmd);
-      r.appendGitignore(""); // ensure file exists
       // Apply attribute to a.txt.
       fs.writeFileSync(path.join(r.cwd, ".gitattributes"), "a.txt filter=upper\n");
       r.runGit(["add", ".gitattributes"]);
       r.runGit(["commit", "-qm", "gitattrs"]);
       r.writeFile("a.txt", "lowercase\n");
+      const expectedBlob = expectedGitAddBlob(r, "a.txt");
       const sub = r.runSd(["submit", "-d", "filter-test"]);
-      // Either the filter was applied (blob is "LOWERCASE\n") or soda
-      // bypassed it (blob is "lowercase\n"). Both are observable outcomes;
-      // crash is not.
-      assert.notEqual(sub.status, 2, `internal error with clean filter: ${sub.stderr}`);
-      if (sub.status === 0) {
-        const blob = r.runGit(["show", "HEAD:a.txt"]).stdout;
-        assert.ok(blob === "LOWERCASE\n" || blob === "lowercase\n",
-          `clean filter produced unexpected blob: ${JSON.stringify(blob)}`);
-      }
+      assert.equal(sub.status, 0, sub.stderr);
+      const actualBlob = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
+      assert.equal(actualBlob, expectedBlob);
     } finally {
       r.destroy();
     }

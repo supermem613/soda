@@ -9,7 +9,7 @@ import { readMergeTransaction, deleteMergeTransaction } from "../workspace/merge
 import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { git, hashObjectStdin, revParse } from "../git/plumbing.js";
+import { git, hashObjectForPath, hashObjectForPathNoWrite, revParse } from "../git/plumbing.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -203,7 +203,7 @@ export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?
             content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
           }
         }
-        const blob = hashObjectStdin(content, ctx.repoRoot);
+        const blob = hashObjectForPath(content, ctx.repoRoot, rel);
         const mode = currentFileMode(f.workspacePath);
         const r = git(
           ["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`],
@@ -397,7 +397,7 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
   }
   // Full tree-entry identity: a mode-only (exec bit) change is new work too, so
   // it must not be treated as consumed and pruned.
-  return hashObjectStdin(fs.readFileSync(abs), repoRoot) === commitBlob && currentFileMode(abs) === commitMode;
+  return hashObjectForPathNoWrite(fs.readFileSync(abs), repoRoot, rel) === commitBlob && currentFileMode(abs) === commitMode;
 }
 
 /**
@@ -508,7 +508,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
         continue;
       }
       assertNotSymlink(abs, rel);
-      const blob = hashObjectStdin(fs.readFileSync(abs), ctx.repoRoot);
+      const blob = hashObjectForPath(fs.readFileSync(abs), ctx.repoRoot, rel);
       const mode = currentFileMode(abs);
       const r = git(["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`], { cwd: ctx.repoRoot, env });
       if (r.status !== 0) {

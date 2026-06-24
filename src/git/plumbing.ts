@@ -68,11 +68,34 @@ export function gitBuf(args: string[], opts: GitRunOptions): { status: number; s
  * git hash-object -w --stdin → blob sha. Writes blob to user's git object
  * store. (Note: per I2 this is allowed as a "normal git operation". The blob
  * becomes reachable only when we wire it into a tree → commit → ref update.)
+ *
+ * Use this only for synthetic content that is already in Git's stored form. For
+ * worktree bytes destined for a real repo path, use hashObjectForPath instead.
  */
 export function hashObjectStdin(content: Buffer, cwd: string): string {
   const r = gitBuf(["hash-object", "-w", "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed: ${r.stderr}`);
+  }
+  return r.stdout.toString("utf8").trim();
+}
+
+function assertRepoRelativePath(repoRelPath: string): void {
+  if (
+    repoRelPath === "" ||
+    path.isAbsolute(repoRelPath) ||
+    repoRelPath.includes("\\") ||
+    repoRelPath.includes("\0")
+  ) {
+    throw new Error(`invalid repo-relative git path: ${JSON.stringify(repoRelPath)}`);
+  }
+}
+
+export function hashObjectForPath(content: Buffer, cwd: string, repoRelPath: string): string {
+  assertRepoRelativePath(repoRelPath);
+  const r = gitBuf(["hash-object", "-w", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
 }
@@ -87,6 +110,15 @@ export function hashObjectNoWrite(content: Buffer, cwd: string): string {
   const r = gitBuf(["hash-object", "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed: ${r.stderr}`);
+  }
+  return r.stdout.toString("utf8").trim();
+}
+
+export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPath: string): string {
+  assertRepoRelativePath(repoRelPath);
+  const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
 }
