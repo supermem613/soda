@@ -75,12 +75,7 @@ describe("submit / index safety", () => {
 });
 
 describe("submit / filters", () => {
-  it("submits raw worktree bytes verbatim (autocrlf does not corrupt)", { skip: skipAll }, () => {
-    // We document current behavior: soda hashes raw bytes via hash-object,
-    // so autocrlf normalization that git would apply on `git add` is NOT
-    // applied. With autocrlf=input, git would store LF; soda stores
-    // whatever the worktree has. Lock this down so we notice if anyone
-    // changes it.
+  it("applies path filters when hashing submitted worktree bytes", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.setGitConfig("core.autocrlf", "input");
@@ -88,7 +83,7 @@ describe("submit / filters", () => {
       const submit = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(submit.status, 0, submit.stderr);
       const headBlob = r.runGit(["cat-file", "-p", "HEAD:a.txt"]).stdout;
-      assert.equal(headBlob, "line1\r\nline2\r\n", "soda must submit raw bytes (no autocrlf normalization)");
+      assert.equal(headBlob, "line1\nline2\n", "soda must honor git path filters when submitting");
     } finally {
       r.destroy();
     }

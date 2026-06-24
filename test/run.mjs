@@ -189,7 +189,7 @@ function budgetFor(test, budgets) {
 function runFile(file, opts, env) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
-    const args = ["--import", "tsx", "--test-reporter=tap", "--test-concurrency=true"];
+    const args = ["--import", "tsx", "--test-reporter=tap", nodeTestConcurrencyFlag(file)];
     if (opts.namePattern) {
       args.push("--test-name-pattern", opts.namePattern);
     }
@@ -219,6 +219,11 @@ function runFile(file, opts, env) {
       });
     });
   });
+}
+
+function nodeTestConcurrencyFlag(file) {
+  const normalized = file.split("\\").join("/");
+  return normalized.startsWith("test/e2e/") ? "--test-concurrency=false" : "--test-concurrency=true";
 }
 
 function writeReport(reportPath, report) {
