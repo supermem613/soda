@@ -131,6 +131,26 @@ describe("prompt / shell integration summary", () => {
     }
   });
 
+  it("ignores stale default auto entries without mutating pending state", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      assert.equal(r.open("edit", ["a.txt"], { content: "a2\n" }).status, 0);
+      const pendingBefore = fs.readFileSync(r.workspacePendingPath(), "utf8");
+
+      r.runGit(["checkout", "--", "a.txt"]);
+
+      const rec = parsePrompt(r.runSdRaw(["prompt"]).stdout);
+      const pendingAfter = fs.readFileSync(r.workspacePendingPath(), "utf8");
+
+      assert.equal(rec.clean, true);
+      assert.equal(rec.opened, 0);
+      assert.equal(rec.changed, 0);
+      assert.equal(pendingAfter, pendingBefore);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("reports compact soda file action counts and active changelists", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["edit.txt", "old\n", "first"], ["delete.txt", "old\n", "second"]] });
     try {

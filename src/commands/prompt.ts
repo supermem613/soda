@@ -3,7 +3,7 @@ import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { git } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
-import { readPending } from "../workspace/pending.js";
+import { readPending, normalizePath } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { listShelves } from "../workspace/shelves.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -63,10 +63,10 @@ function buildPromptView(
   const stream = currentStream(readStreams(workspaceDir), wtName);
   const pending = readPending(workspaceDir, wtName);
   const conflicts = readConflicts(workspaceDir, wtName).conflicts.length;
-  const pendingFiles = Object.values(pending.changelists).flatMap((ch) => ch.files);
   const gitStatus = readPromptGitStatus(repoRoot, pending);
+  const pendingFiles = currentPromptPendingFiles(pending, gitStatus.changedPaths);
   const discovered = gitStatus.discovered;
-  const defaultOpened = (pending.changelists.default?.files.length ?? 0) + discovered.length;
+  const defaultOpened = currentPromptDefaultOpened(pending, gitStatus.changedPaths) + discovered.length;
   const namedChangelists = Object.entries(pending.changelists).filter(([cl, ch]) => cl !== "default" && ch.files.length > 0).length;
   const changelists = namedChangelists + (defaultOpened > 0 ? 1 : 0);
   const opened = pendingFiles.length + discovered.length;
@@ -114,6 +114,7 @@ interface PromptGitStatus {
   upstream: string;
   ahead: number;
   behind: number;
+  changedPaths: Set<string> | null;
   discovered: Array<Pick<OpenedFile, "action"> & { path: string }>;
 }
 
@@ -136,12 +137,13 @@ function readPromptGitStatus(repoRoot: string, pending: PendingState): PromptGit
     { cwd: repoRoot },
   );
   if (r.status !== 0) {
-    return { upstream: "", ahead: 0, behind: 0, discovered: [] };
+    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [] };
   }
 
   let upstream = "";
   let ahead = 0;
   let behind = 0;
+  const changedPaths = new Set<string>();
   const discovered: Array<Pick<OpenedFile, "action"> & { path: string }> = [];
   for (const entry of r.stdout.split("\0")) {
     if (!entry) {
@@ -168,13 +170,38 @@ function readPromptGitStatus(repoRoot: string, pending: PendingState): PromptGit
     if (rel === ".sd" || rel.startsWith(".sd/")) {
       continue;
     }
-    const absKey = `${repoRoot.split("\\").join("/")}/${rel}`.toLowerCase();
+    const absKey = normalizePath(`${repoRoot}/${rel}`);
+    changedPaths.add(absKey);
     if (alreadyOpened.has(absKey)) {
       continue;
     }
     discovered.push({ action: classifyStatusAction(parsed.xy), path: rel });
   }
-  return { upstream, ahead, behind, discovered };
+  return { upstream, ahead, behind, changedPaths, discovered };
+}
+
+function currentPromptPendingFiles(pending: PendingState, changedPaths: Set<string> | null): OpenedFile[] {
+  const files: OpenedFile[] = [];
+  for (const [cl, ch] of Object.entries(pending.changelists)) {
+    for (const file of ch.files) {
+      if (changedPaths && cl === "default" && file.auto && !changedPaths.has(normalizePath(file.workspacePath))) {
+        continue;
+      }
+      files.push(file);
+    }
+  }
+  return files;
+}
+
+function currentPromptDefaultOpened(pending: PendingState, changedPaths: Set<string> | null): number {
+  let count = 0;
+  for (const file of pending.changelists.default?.files ?? []) {
+    if (changedPaths && file.auto && !changedPaths.has(normalizePath(file.workspacePath))) {
+      continue;
+    }
+    count += 1;
+  }
+  return count;
 }
 
 function parseStatusV2Entry(entry: string): { xy: string; path: string } | null {
