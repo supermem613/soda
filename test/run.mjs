@@ -13,6 +13,8 @@
 //     isolated by per-test tmpdir + tmp HOME, so concurrency is safe).
 //   - Files that show as "slow" are listed at the end so the worst offenders
 //     are easy to optimize.
+//   - The slowest individual tests are listed too, preserving coverage while
+//     making repeated setup hotspots visible.
 import { readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, cpus } from "node:os";
 import { join } from "node:path";
@@ -44,6 +46,38 @@ if (sandboxHome) {
 const defaultConcurrency = Math.min(cpus().length, 8);
 const fileConcurrency = parseInt(process.env.SODA_TEST_CONCURRENCY ?? String(defaultConcurrency), 10);
 
+function parseTapTestTimings(stdout, file) {
+  const testTimings = [];
+  let current = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    const result = line.match(/^\s*(?:ok|not ok)\s+\d+\s+-\s+(.+)$/);
+    if (result) {
+      current = { file, name: result[1].trim(), durationMs: Number.NaN, type: "" };
+      continue;
+    }
+
+    if (!current) {
+      continue;
+    }
+
+    const duration = line.match(/^\s*duration_ms:\s*([0-9.]+)/);
+    if (duration) {
+      current.durationMs = Number(duration[1]);
+      continue;
+    }
+
+    const type = line.match(/^\s*type:\s*'([^']+)'/);
+    if (type) {
+      current.type = type[1];
+      if (current.type === "test" && Number.isFinite(current.durationMs)) {
+        testTimings.push({ file: current.file, name: current.name, durationMs: current.durationMs });
+      }
+      current = null;
+    }
+  }
+  return testTimings;
+}
+
 /** Run one file as a child process; resolve with parsed totals. */
 function runFile(file) {
   return new Promise((resolve) => {
@@ -71,6 +105,7 @@ function runFile(file) {
         pass,
         fail,
         skipped,
+        testTimings: parseTapTestTimings(stdout, file),
         durationMs: Date.now() - startedAt,
       });
     });
@@ -130,6 +165,17 @@ try {
     console.log("# Slowest files:");
     for (const r of slow) {
       console.log(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`);
+    }
+  }
+
+  const slowTests = results
+    .flatMap((r) => r.testTimings)
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 10);
+  if (slowTests.length) {
+    console.log("# Slowest tests:");
+    for (const t of slowTests) {
+      console.log(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`);
     }
   }
 

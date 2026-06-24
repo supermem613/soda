@@ -39,7 +39,7 @@ Commands:
                                    the current stream to a remote branch
   status                           Unified working-tree view: branch, upstream
                                    divergence, and opened files by changelist
-  prompt [options]                 Prompt-safe soda-native summary for shell
+  prompt                           Prompt-safe soda-native summary for shell
                                    integrations
   config [options] [op] [args...]  Get, set, list, and import soda configuration
   branch [options] [name]          List, create, or delete branches
