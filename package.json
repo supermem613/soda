@@ -30,7 +30,6 @@
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
     "proper-lockfile": "^4.1.2",
-    "simple-git": "^3.36.0",
     "yauzl": "^3.3.2",
     "yazl": "^3.3.1",
     "zod": "^3.24.4"

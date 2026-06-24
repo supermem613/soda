@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import lockfile from "proper-lockfile";
 
 import { ensureDir } from "./paths.js";
 
@@ -11,6 +10,7 @@ import { ensureDir } from "./paths.js";
  * directory doesn't trip up the lock acquisition.
  */
 export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const { default: lockfile } = await import("proper-lockfile");
   ensureDir(dir);
   const lockTarget = path.join(dir, ".lock");
   if (!fs.existsSync(lockTarget)) {
