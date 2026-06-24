@@ -1,5 +1,3 @@
-import { ResultSet } from "../domain/ResultSet.js";
-import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { SodaError } from "../errors.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
@@ -34,29 +32,10 @@ export function registerPrompt() {
   return async () => {
     try {
       const view = runPrompt();
-      const rs = new ResultSet("prompt");
-      rs.addRecord([
-        { tag: "kind", value: view.kind },
-        { tag: "branch", value: view.branch },
-        { tag: "stream", value: view.stream },
-        { tag: "head", value: view.head },
-        { tag: "upstream", value: view.upstream },
-        { tag: "ahead", value: view.ahead },
-        { tag: "behind", value: view.behind },
-        { tag: "clean", value: view.clean },
-        { tag: "changelists", value: view.changelists },
-        { tag: "defaultOpened", value: view.defaultOpened },
-        { tag: "opened", value: view.opened },
-        { tag: "added", value: view.added },
-        { tag: "changed", value: view.changed },
-        { tag: "deleted", value: view.deleted },
-        { tag: "conflicts", value: view.conflicts },
-        { tag: "shelves", value: view.shelves },
-      ]);
-      process.stdout.write(formatResult(rs));
+      process.stdout.write(JSON.stringify({ ok: true, command: "prompt", data: [view] }) + "\n");
     } catch (err) {
       if (err instanceof SodaError) {
-        process.stdout.write(formatErrorJson("prompt", err));
+        process.stdout.write(JSON.stringify({ ok: false, command: "prompt", error: err.sdMessage, hint: err.hint }) + "\n");
         process.exitCode = err.exitCode;
         return;
       }
