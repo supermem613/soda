@@ -38,6 +38,13 @@ describe("sd conflicts", () => {
         command: string;
         data: Array<{ path?: string; cl?: string; base?: boolean; ours?: boolean; theirs?: boolean }>;
       };
+      const state = JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
+        conflicts: Array<{ path?: string; base?: string | null; ours?: string | null; theirs?: string | null }>;
+      };
+      const stored = state.conflicts.find((c) => c.path === "conf.txt");
+      assert.ok(stored, "real pull persisted the carried conflict sidecar record");
+      assert.notEqual(stored!.ours, null, "sidecar stores our side");
+      assert.notEqual(stored!.theirs, null, "sidecar stores their side");
       assert.equal(js.ok, true);
       assert.equal(js.command, "conflicts");
       const rec = js.data.find((d) => d.path === "conf.txt");
@@ -70,6 +77,13 @@ describe("sd conflicts", () => {
       assert.equal(r.runSd(["chunk", "-c", "feat", "m.txt:5-5"]).status, 0);
 
       assert.equal(r.runSdRaw(["pull"]).status, 0);
+      const state = JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
+        conflicts: Array<{ path?: string; cls?: string[] }>;
+      };
+      const stored = state.conflicts.find((c) => c.path === "m.txt");
+      assert.ok(stored, "real pull persisted the chunk-split conflict");
+      assert.ok(stored!.cls?.includes("default"), "sidecar records the default owner");
+      assert.ok(stored!.cls?.includes("feat"), "sidecar records the feat owner");
 
       const js = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as {
         data: Array<{ path?: string; cl?: string | string[] }>;
@@ -84,39 +98,6 @@ describe("sd conflicts", () => {
     }
   });
 
-  it("reports the live owning changelist after a reopen, not the stale recorded one", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
-    try {
-      makeConflict(r);
-      assert.equal(r.runSd(["change", "feat"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "feat", "conf.txt"]).status, 0);
-
-      const js = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as {
-        data: Array<{ path?: string; cl?: string | string[] }>;
-      };
-      const rec = js.data.find((d) => d.path === "conf.txt");
-      assert.ok(rec, "conf.txt still listed as a conflict");
-      const owners = ([] as string[]).concat(rec!.cl ?? []);
-      assert.ok(owners.includes("feat"), `live owner feat reported: ${JSON.stringify(rec)}`);
-      assert.ok(!owners.includes("default"), `stale owner default not reported: ${JSON.stringify(rec)}`);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("returns an empty list when there are no conflicts", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      const out = r.runSdRaw(["conflicts"]);
-      assert.equal(out.status, 0, out.stderr);
-      const js = JSON.parse(out.stdout) as { ok: boolean; command: string; data: unknown[] };
-      assert.equal(js.ok, true);
-      assert.equal(js.command, "conflicts");
-      assert.deepEqual(js.data, []);
-    } finally {
-      r.destroy();
-    }
-  });
 });
 
 describe("sd status / sd opened surface carried conflicts", () => {

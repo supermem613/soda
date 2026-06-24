@@ -16,24 +16,26 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * recorded when the conflict was carried, so a later `sd reopen` or chunk
  * re-assignment is reflected instead of reporting a stale owner.
  */
+export function buildConflictsResult(workspaceDir: string, wtName: string): ResultSet {
+  const rs = new ResultSet("conflicts");
+  const { conflicts } = readConflicts(workspaceDir, wtName);
+  const pending = readPending(workspaceDir, wtName);
+  for (const c of conflicts) {
+    const owners = conflictOwners(pending, c);
+    const fields = [
+      { tag: "path", value: c.path },
+      ...owners.map((cl) => ({ tag: "cl", value: cl })),
+      { tag: "base", value: c.base !== null },
+      { tag: "ours", value: c.ours !== null },
+      { tag: "theirs", value: c.theirs !== null },
+    ];
+    rs.addRecord(fields, `${c.path} (${owners.join(", ")})`);
+  }
+  return rs;
+}
+
 export function registerConflicts(globals: SdGlobalOpts) {
   return async () => {
-    return runCommand("conflicts", globals, async (ctx) => {
-      const rs = new ResultSet("conflicts");
-      const { conflicts } = readConflicts(ctx.workspaceDir, ctx.wtName);
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      for (const c of conflicts) {
-        const owners = conflictOwners(pending, c);
-        const fields = [
-          { tag: "path", value: c.path },
-          ...owners.map((cl) => ({ tag: "cl", value: cl })),
-          { tag: "base", value: c.base !== null },
-          { tag: "ours", value: c.ours !== null },
-          { tag: "theirs", value: c.theirs !== null },
-        ];
-        rs.addRecord(fields, `${c.path} (${owners.join(", ")})`);
-      }
-      return rs;
-    });
+    return runCommand("conflicts", globals, async (ctx) => buildConflictsResult(ctx.workspaceDir, ctx.wtName));
   };
 }
