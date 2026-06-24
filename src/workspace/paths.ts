@@ -75,10 +75,6 @@ export function mergeTransactionPath(workspaceDir: string, wtName: string): stri
   return path.join(worktreeDir(workspaceDir, wtName), "merge-transaction.json");
 }
 
-export function promptCachePath(workspaceDir: string, wtName: string): string {
-  return path.join(worktreeDir(workspaceDir, wtName), "prompt-cache.json");
-}
-
 export function carryJournalPath(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "carry-journal.json");
 }

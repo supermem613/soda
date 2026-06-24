@@ -31,8 +31,6 @@ Rules:
 - Show `!<n>` only for conflicts.
 - Use the segment background color for sync state instead of showing ahead and
   behind counts.
-- Use cached prompt data only while it is fresh. When the cache is missing or
-  stale, refresh it before rendering the segment.
 
 ## PowerShell usage
 

@@ -15,59 +15,6 @@ function Get-SdPromptRepoRoot {
     return $null
 }
 
-function Get-SdPromptGitDir {
-    param(
-        [Parameter(Mandatory)]
-        [string]$RepoRoot
-    )
-
-    $dotGit = Join-Path $RepoRoot '.git'
-    $item = Get-Item -LiteralPath $dotGit -Force -ErrorAction Stop
-    if ($item.PSIsContainer) {
-        return $item.FullName
-    }
-
-    $line = Get-Content -LiteralPath $item.FullName -TotalCount 1
-    if (-not $line.StartsWith('gitdir: ')) {
-        return $null
-    }
-
-    $gitDir = $line.Substring('gitdir: '.Length).Trim()
-    if ([System.IO.Path]::IsPathRooted($gitDir)) {
-        return $gitDir
-    }
-
-    return [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $gitDir))
-}
-
-function Get-SdPromptCachePath {
-    param(
-        [Parameter(Mandatory)]
-        [string]$RepoRoot
-    )
-
-    $gitDir = Get-SdPromptGitDir -RepoRoot $RepoRoot
-    if ([string]::IsNullOrWhiteSpace($gitDir)) {
-        return $null
-    }
-
-    $worktreeName = 'main'
-    $commonGitDir = $gitDir
-    $commonDirPath = Join-Path $gitDir 'commondir'
-    if (Test-Path -LiteralPath $commonDirPath) {
-        $worktreeName = Split-Path -Path $gitDir -Leaf
-        $commonDir = (Get-Content -LiteralPath $commonDirPath -TotalCount 1).Trim()
-        if ([System.IO.Path]::IsPathRooted($commonDir)) {
-            $commonGitDir = $commonDir
-        } else {
-            $commonGitDir = [System.IO.Path]::GetFullPath((Join-Path $gitDir $commonDir))
-        }
-    }
-
-    $sidecarDir = Join-Path (Split-Path -Path $commonGitDir -Parent) '.sd'
-    return Join-Path (Join-Path (Join-Path $sidecarDir 'worktrees') $worktreeName) 'prompt-cache.json'
-}
-
 function Format-SdPromptText {
     param(
         [Parameter(Mandatory)]
@@ -141,23 +88,6 @@ function Set-EnvVar {
         return
     }
 
-    $cachePath = Get-SdPromptCachePath -RepoRoot $repoRoot
-    $shouldRefresh = $true
-    if (-not [string]::IsNullOrWhiteSpace($cachePath) -and (Test-Path -LiteralPath $cachePath)) {
-        $cache = Get-Content -LiteralPath $cachePath -Raw | ConvertFrom-Json
-        if ($null -ne $cache.view) {
-            Set-SdPromptViewEnv -View $cache.view
-        }
-        if ($null -ne $cache.capturedAt) {
-            $capturedAt = [datetimeoffset]::Parse([string]$cache.capturedAt, [System.Globalization.CultureInfo]::InvariantCulture)
-            $shouldRefresh = ([datetimeoffset]::UtcNow - $capturedAt).TotalSeconds -gt 2
-        }
-    }
-
-    if (-not $shouldRefresh) {
-        return
-    }
-
     $sdCommand = $null
     foreach ($sdName in @('sd.cmd', 'sd')) {
         $sdCommand = Get-Command -Name $sdName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -169,7 +99,7 @@ function Set-EnvVar {
         return
     }
 
-    $raw = & $sdCommand.Source 'prompt' '--refresh'
+    $raw = & $sdCommand.Source 'prompt'
     if ($LASTEXITCODE -ne 0 -or -not $raw) {
         return
     }

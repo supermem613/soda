@@ -1,0 +1,448 @@
+import { Command } from "commander";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import type { SdGlobalOpts } from "./domain/types.js";
+
+const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
+
+type CommandAction = (...args: unknown[]) => unknown;
+type CommanderAction = Parameters<Command["action"]>[0];
+
+function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
+  return async (...args: unknown[]) => {
+    const action = await load();
+    await action(...args);
+  };
+}
+
+export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  const program = new Command();
+
+  // Lock commander's help to a fixed width so output is identical across TTY,
+  // piped, and CI invocations. Without this the golden corpus would flake on
+  // any line that is close to the terminal-width wrap boundary.
+  program.configureHelp({ helpWidth: 80 });
+
+  program
+    .name("sd")
+    .description("Agent-first version control for ordinary git repos")
+    .version(VERSION);
+
+  program
+    .command("doctor")
+    .description("Health check: verify environment and configuration")
+    .action(lazyAction(async () => {
+      const { doctorCommand } = await import("./commands/doctor.js");
+      return () => doctorCommand();
+    }));
+
+  program
+    .command("schema [path...]")
+    .description("Emit the machine-readable command catalog")
+    .option("--summary", "Return only version, command count, and command paths")
+    .action(lazyAction(async () => {
+      const { schemaCommand } = await import("./commands/schema.js");
+      return ((pathArgs: unknown, opts: unknown) =>
+        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION)) as CommandAction;
+    }));
+
+  program
+    .command("update")
+    .description("Self-update: git pull, npm install, and rebuild sd")
+    .action(lazyAction(async () => {
+      const { updateCommand } = await import("./commands/update.js");
+      return () => updateCommand();
+    }));
+
+  // Opened-files surface. Files are opened automatically by auto-discovery
+  // (any working-tree change is sunk into the default changelist); there are no
+  // mark-for-edit verbs. Use `reopen -c <cl>` to move opened files into a named
+  // changelist.
+  program
+    .command("opened")
+    .description("List opened files grouped by pending changelist")
+    .option("-c <cl>", "filter by changelist")
+    .option("-a", "list all changelists")
+    .action(lazyAction(async () => {
+      const { registerOpened } = await import("./commands/opened.js");
+      return registerOpened(globals) as CommandAction;
+    }));
+  program
+    .command("revert [files...]")
+    .description("Discard pending changes for file(s)")
+    .option("-c <cl>", "filter by changelist")
+    .option("-a", "revert all opened files (use with -c to limit to one CL)")
+    .action(lazyAction(async () => {
+      const { registerRevert } = await import("./commands/revert.js");
+      return registerRevert(globals) as CommandAction;
+    }));
+  program
+    .command("reopen <files...>")
+    .description("Move opened files between pending changelists")
+    .option("-c <cl>", "target changelist")
+    .action(lazyAction(async () => {
+      const { registerReopen } = await import("./commands/reopen.js");
+      return registerReopen(globals) as CommandAction;
+    }));
+  program
+    .command("chunk <spec>")
+    .description("Assign changed lines of a file to a changelist (file:start-end)")
+    .option("-c <cl>", "target changelist")
+    .option("-d", "unassign the chunk(s) back to default")
+    .action(lazyAction(async () => {
+      const { registerChunk } = await import("./commands/chunk.js");
+      return registerChunk(globals) as CommandAction;
+    }));
+  program
+    .command("chunks [file]")
+    .description("List the per-chunk ownership of opened text files")
+    .action(lazyAction(async () => {
+      const { registerChunks } = await import("./commands/chunks.js");
+      return registerChunks(globals) as CommandAction;
+    }));
+  program
+    .command("conflicts")
+    .description("List carried conflicts recorded by a stream pull")
+    .action(lazyAction(async () => {
+      const { registerConflicts } = await import("./commands/conflicts.js");
+      return registerConflicts(globals) as CommandAction;
+    }));
+  program
+    .command("resolve <file>")
+    .description("Clear a carried conflict after reconciling the file")
+    .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
+    .action(lazyAction(async () => {
+      const { registerResolve } = await import("./commands/resolve.js");
+      return registerResolve(globals) as CommandAction;
+    }));
+  program
+    .command("merge [stream]")
+    .description("Merge a local stream into the current stream, or --abort / --continue an in-flight merge")
+    .option("-f", "force the merge even with opened files")
+    .option("--abort", "abort an in-flight merge and restore the pre-merge state")
+    .option("--continue", "finalize an in-flight merge once its conflicts are resolved")
+    .action(lazyAction(async () => {
+      const { registerMerge } = await import("./commands/merge.js");
+      return registerMerge(globals) as CommandAction;
+    }));
+  program
+    .command("stream [name]")
+    .description("List streams, or create/switch to a named stream (hidden line of work)")
+    .option("-d", "delete the named stream")
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("./commands/stream.js");
+      return registerStream(globals) as CommandAction;
+    }));
+  program
+    .command("diff [files...]")
+    .description("Diff opened files against have-revision")
+    .option("-c <cl>", "filter by changelist")
+    .action(lazyAction(async () => {
+      const { registerDiff } = await import("./commands/diff.js");
+      return registerDiff(globals) as CommandAction;
+    }));
+  program
+    .command("vdiff")
+    .description("Serve or write the standalone visual diff surface")
+    .option("--from-diff <file>", "render captured sd diff JSON output")
+    .option("--stdin", "read captured sd diff JSON output from stdin")
+    .option("--bundle <file>", "deprecated alias for --from-diff")
+    .option("--html <file>", "write a self-contained HTML artifact and exit")
+    .action(lazyAction(async () => {
+      const { registerVdiff } = await import("./commands/vdiff.js");
+      return registerVdiff(globals) as CommandAction;
+    }));
+  program
+    .command("submit")
+    .description("Submit a pending changelist as a git commit")
+    .option("-c <cl>", "changelist to submit (default: 'default')")
+    .option("-d <description>", "override changelist description")
+    .action(lazyAction(async () => {
+      const { registerSubmit } = await import("./commands/submit.js");
+      return registerSubmit(globals) as CommandAction;
+    }));
+  program
+    .command("pull [branch]")
+    .description("Reconcile inbound: the current branch, or adopt/integrate a remote branch into the current stream")
+    .option("-r <remote>", "remote to reconcile against (default: 'origin')")
+    .option("-n", "preview without applying")
+    .option("-f", "force overwrite of local changes")
+    .action(lazyAction(async () => {
+      const { registerPull } = await import("./commands/pull.js");
+      return registerPull(globals) as CommandAction;
+    }));
+  program
+    .command("push [branch]")
+    .description("Publish the current branch, or publish/bind the current stream to a remote branch")
+    .option("-r <remote>", "remote to publish to (default: 'origin')")
+    .option("-n", "preview without pushing")
+    .action(lazyAction(async () => {
+      const { registerPush } = await import("./commands/push.js");
+      return registerPush(globals) as CommandAction;
+    }));
+
+  // Git-wrapper daily loop. These let sd be a full git wrapper for routine
+  // navigation so you never drop to raw `git`. Raw `git` stays available as the
+  // explicit bypass for advanced operations (merge/rebase/cherry-pick/remote).
+  program
+    .command("status")
+    .description("Unified working-tree view: branch, upstream divergence, and opened files by changelist")
+    .action(lazyAction(async () => {
+      const { registerStatus } = await import("./commands/status.js");
+      return registerStatus(globals) as CommandAction;
+    }));
+  program
+    .command("prompt")
+    .description("Prompt-safe soda-native summary for shell integrations")
+    .action(lazyAction(async () => {
+      const { registerPrompt } = await import("./commands/prompt.js");
+      return registerPrompt() as CommandAction;
+    }));
+  program
+    .command("config [op] [args...]")
+    .description("Get, set, list, and import soda configuration")
+    .option("--profile", "use the user profile config (~/.sd/config.json)")
+    .option("--user", "alias for --profile")
+    .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")
+    .option("--repo", "alias for --workspace")
+    .option("--show-origin", "include the source scope and file for values")
+    .action(lazyAction(async () => {
+      const { registerConfig } = await import("./commands/config.js");
+      return registerConfig(globals) as CommandAction;
+    }));
+  program
+    .command("branch [name]")
+    .description("List, create, or delete branches")
+    .option("-d <name>", "delete the named branch")
+    .action(lazyAction(async () => {
+      const { registerBranch } = await import("./commands/branch.js");
+      return registerBranch(globals) as CommandAction;
+    }));
+  program
+    .command("switch <name>")
+    .description("Switch to another branch (use -c to create it first)")
+    .option("-c", "create the branch at HEAD before switching")
+    .action(lazyAction(async () => {
+      const { registerSwitch } = await import("./commands/switch.js");
+      return registerSwitch(globals) as CommandAction;
+    }));
+
+  // Workspace / metadata surface.
+  program
+    .command("sync")
+    .description("Reconcile inbound and publish the current branch (pull + push)")
+    .option("-r <remote>", "remote to reconcile against (default: 'origin')")
+    .option("-f", "force overwrite of local changes")
+    .option("-n", "preview without applying")
+    .allowExcessArguments(true)
+    .action(lazyAction(async () => {
+      const { registerSync } = await import("./commands/sync.js");
+      return ((cmdOpts: unknown, command: unknown) =>
+        registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
+    }));
+  program
+    .command("goto <rev>")
+    .description("Move the whole workspace to a revision (detaches HEAD)")
+    .option("-n", "preview without moving")
+    .option("-f", "move even with opened files")
+    .action(lazyAction(async () => {
+      const { registerGoto } = await import("./commands/goto.js");
+      return registerGoto(globals) as CommandAction;
+    }));
+  program
+    .command("restore <path@rev>")
+    .description("Rewind a single file to a past revision (HEAD unmoved)")
+    .option("-n", "preview without restoring")
+    .option("-f", "restore even when the file is opened")
+    .action(lazyAction(async () => {
+      const { registerRestore } = await import("./commands/restore.js");
+      return registerRestore(globals) as CommandAction;
+    }));
+  program
+    .command("change [cl]")
+    .description("Create or delete a named pending changelist")
+    .option("-d <cl>", "delete the specified pending changelist")
+    .action(lazyAction(async () => {
+      const { registerChange } = await import("./commands/change.js");
+      return registerChange(globals) as CommandAction;
+    }));
+  program
+    .command("files <pattern...>")
+    .description("List files in the depot matching pattern(s)")
+    .action(lazyAction(async () => {
+      const { registerFiles } = await import("./commands/files.js");
+      return registerFiles(globals) as CommandAction;
+    }));
+  program
+    .command("print <files...>")
+    .description("Print contents of file(s) at a given revision (#have by default)")
+    .option("-q", "quiet header")
+    .action(lazyAction(async () => {
+      const { registerPrint } = await import("./commands/print.js");
+      return registerPrint(globals) as CommandAction;
+    }));
+  program
+    .command("materialize <path>")
+    .description("Return base (HEAD) and changelist-owned post-image content for one file")
+    .option("-c <cl>", "changelist that owns the file (default: default)")
+    .action(lazyAction(async () => {
+      const { registerMaterialize } = await import("./commands/materialize.js");
+      return registerMaterialize(globals) as CommandAction;
+    }));
+  program
+    .command("describe <cls...>")
+    .description("Describe one or more changelists (submitted = commit)")
+    .option("-s", "short (no diff)")
+    .action(lazyAction(async () => {
+      const { registerDescribe } = await import("./commands/describe.js");
+      return registerDescribe(globals) as CommandAction;
+    }));
+  program
+    .command("changes [pattern...]")
+    .description("List submitted changelists matching pattern(s)")
+    .option("-m <count>", "max number of changes to list")
+    .option("-u <user>", "filter by author (substring match against name or email)")
+    .action(lazyAction(async () => {
+      const { registerChanges } = await import("./commands/changes.js");
+      return registerChanges(globals) as CommandAction;
+    }));
+  program
+    .command("log")
+    .description("Smartlog: your streams and their unpushed stacks")
+    .action(lazyAction(async () => {
+      const { registerLog } = await import("./commands/log.js");
+      return registerLog(globals) as CommandAction;
+    }));
+  program
+    .command("filelog <files...>")
+    .description("Show revision history for file(s)")
+    .option("-m <count>", "max revisions per file")
+    .action(lazyAction(async () => {
+      const { registerFilelog } = await import("./commands/filelog.js");
+      return registerFilelog(globals) as CommandAction;
+    }));
+  program
+    .command("shelve")
+    .description("Shelve files in a pending changelist")
+    .option("-c <cl>", "shelve a specific changelist (default: 'default')")
+    .option("-d", "delete shelf instead of creating")
+    .action(lazyAction(async () => {
+      const { registerShelve } = await import("./commands/shelve.js");
+      return registerShelve(globals) as CommandAction;
+    }));
+  program
+    .command("unshelve")
+    .description("Restore shelved changes into a pending changelist")
+    .option("-s <cl>", "shelf changelist source")
+    .option("-c <cl>", "target changelist (default: 'default')")
+    .action(lazyAction(async () => {
+      const { registerUnshelve } = await import("./commands/unshelve.js");
+      return registerUnshelve(globals) as CommandAction;
+    }));
+  program.command("help [topic]").description("Show help for a command or topic").action(lazyAction(async () => {
+    const { registerHelp } = await import("./commands/help.js");
+    return registerHelp(globals, program) as CommandAction;
+  }));
+  program
+    .command("label <name>")
+    .description("Create, annotate, or delete a label (git tag)")
+    .option("-o", "delete the label instead of creating")
+    .option("-t <msg>", "create an annotated label with this message")
+    .action(lazyAction(async () => {
+      const { registerLabel } = await import("./commands/label.js");
+      return registerLabel(globals) as CommandAction;
+    }));
+  program
+    .command("labels [pattern]")
+    .description("List labels (git tags) matching optional substring pattern")
+    .action(lazyAction(async () => {
+      const { registerLabels } = await import("./commands/label.js");
+      return registerLabels(globals) as CommandAction;
+    }));
+
+  program
+    .command("undo <change>")
+    .description("Undo a previously submitted changelist into a new pending CL")
+    .option("-f", "overwrite later submitted changes to the affected files with parent content")
+    .action(lazyAction(async () => {
+      const { registerUndo } = await import("./commands/undo.js");
+      return registerUndo(globals) as CommandAction;
+    }));
+
+  program
+    .command("pack <change>")
+    .description("Pack a changelist into a portable .dpk archive")
+    .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
+    .action(lazyAction(async () => {
+      const { registerPack } = await import("./commands/pack.js");
+      return registerPack(globals) as CommandAction;
+    }));
+
+  program
+    .command("apply <file>")
+    .description("Apply a .dpk archive into a new pending changelist")
+    .option("-f", "bypass base-revision mismatch and overwrite working files")
+    .option("-c <cl>", "apply into existing/named pending CL (default: mint new)")
+    .action(lazyAction(async () => {
+      const { registerApply } = await import("./commands/apply.js");
+      return registerApply(globals) as CommandAction;
+    }));
+
+  if (remaining.length === 0) {
+  // Bare `sd` with no command prints the usage screen, which is the documented
+  // text exemption (same class as `--help`). It exits non-zero because SD treats
+  // a command-less invocation as an error, with the usage as the "what next".
+    process.stdout.write(`sd v${VERSION} (soda)\n\n`);
+    program.outputHelp();
+    process.exit(1);
+  }
+
+  // soda is JSON-only. Help and version are the text-exempt usage screens, so
+  // commander writes those to stdout. Every other parser failure (unknown option
+  // such as a removed `--text` / `-ztag`, missing argument, unknown command) must
+  // surface as the standard JSON error envelope, not commander's human text.
+  const TEXT_EXEMPT_CODES = new Set([
+    "commander.help",
+    "commander.helpDisplayed",
+    "commander.version",
+  ]);
+  const jsonOutput = {
+    writeOut: (str: string) => process.stdout.write(str),
+    // Suppress commander's human error text; the catch below emits JSON instead.
+    writeErr: () => {},
+  };
+  // exitOverride / configureOutput are per-command and are NOT inherited by
+  // subcommands, so apply them to the root and every subcommand. Otherwise a
+  // subcommand parse error (e.g. `sd doctor --text`) would exit silently instead
+  // of surfacing the JSON error envelope.
+  program.exitOverride();
+  program.configureOutput(jsonOutput);
+  for (const sub of program.commands) {
+    sub.exitOverride();
+    sub.configureOutput(jsonOutput);
+  }
+
+  // Splice the cleaned argv back together (node + script + remaining).
+  await program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
+    const e = err as { code?: string; exitCode?: number; message?: string };
+    const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
+    if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
+    // Help / version text was already written to stdout by commander.
+      process.exit(e.exitCode ?? 0);
+    }
+    if (isCommanderError) {
+      const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
+      process.stdout.write(
+        JSON.stringify({ ok: false, command: "sd", error: `soda: ${message}`, hint: "Run 'sd help' for usage." }) + "\n",
+      );
+      process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+    }
+    // A non-commander rejection is a genuine internal failure, not a usage error.
+    // Mirror runtime.ts: report it as an internal error on stderr, exit 2.
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`soda: internal error: ${msg}\n`);
+    process.exit(2);
+  });
+}

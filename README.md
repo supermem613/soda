@@ -172,7 +172,7 @@ change auto-tracks into the `default` changelist.
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete a hidden branchless line of work (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 | `sd log` | Smartlog: your streams and their unpushed commit stacks. |
 | `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
-| `sd prompt [--refresh] [--no-cache]` | Prompt-safe cached repository summary for shell integrations (see [`docs/PROMPT.md`](./docs/PROMPT.md)). |
+| `sd prompt` | Prompt-safe live repository summary for shell integrations (see [`docs/PROMPT.md`](./docs/PROMPT.md)). |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. `-n` previews without mutating. |
 | `sd conflicts` | List carried conflicts a stream pull recorded (path, owning CL, which sides exist). |
 | `sd resolve <file>` | Clear a carried conflict once you've reconciled the file (refuses while markers remain). |

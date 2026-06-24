@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import path from "node:path";
 
 import { TestRepo, distAvailable } from "../harness.js";
 
@@ -14,7 +13,6 @@ interface PromptEnvelope {
 }
 
 interface PromptRecord {
-  schemaVersion: number;
   kind: string;
   branch: string;
   stream: string;
@@ -31,7 +29,6 @@ interface PromptRecord {
   deleted: number;
   conflicts: number;
   shelves: number;
-  cache: string;
 }
 
 function parsePrompt(stdout: string): PromptRecord {
@@ -45,45 +42,73 @@ describe("prompt / shell integration summary", () => {
   it("reports a compact soda-native prompt schema", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const rec = parsePrompt(r.runSdRaw(["prompt", "--no-cache"]).stdout);
-      assert.equal(rec.schemaVersion, 1);
-      assert.equal(rec.kind, "prompt");
-      assert.equal(rec.branch, "main");
-      assert.equal(rec.stream, "default");
-      assert.equal(rec.clean, true);
-      assert.equal(rec.changelists, 0);
-      assert.equal(rec.defaultOpened, 0);
-      assert.equal(rec.opened, 0);
-      assert.equal(rec.added, 0);
-      assert.equal(rec.changed, 0);
-      assert.equal(rec.deleted, 0);
-      assert.equal(rec.conflicts, 0);
-      assert.equal(rec.shelves, 0);
-      assert.equal(rec.cache, "bypass");
+      const rec = parsePrompt(r.runSdRaw(["prompt"]).stdout);
+      assert.deepEqual(Object.keys(rec), [
+        "kind",
+        "branch",
+        "stream",
+        "head",
+        "upstream",
+        "ahead",
+        "behind",
+        "clean",
+        "changelists",
+        "defaultOpened",
+        "opened",
+        "added",
+        "changed",
+        "deleted",
+        "conflicts",
+        "shelves",
+      ]);
+      assert.deepEqual(
+        {
+          kind: rec.kind,
+          branch: rec.branch,
+          stream: rec.stream,
+          clean: rec.clean,
+          changelists: rec.changelists,
+          defaultOpened: rec.defaultOpened,
+          opened: rec.opened,
+          added: rec.added,
+          changed: rec.changed,
+          deleted: rec.deleted,
+          conflicts: rec.conflicts,
+          shelves: rec.shelves,
+        },
+        {
+          kind: "prompt",
+          branch: "main",
+          stream: "default",
+          clean: true,
+          changelists: 0,
+          defaultOpened: 0,
+          opened: 0,
+          added: 0,
+          changed: 0,
+          deleted: 0,
+          conflicts: 0,
+          shelves: 0,
+        },
+      );
       assert.match(rec.head, /^[0-9a-f]{40,64}$/);
     } finally {
       r.destroy();
     }
   });
 
-  it("serves cached prompt data until refresh updates it", { skip: skipAll }, () => {
+  it("recomputes prompt data on every invocation", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const refreshed = parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);
-      assert.equal(refreshed.cache, "refresh");
-      assert.equal(refreshed.clean, true);
+      const clean = parsePrompt(r.runSdRaw(["prompt"]).stdout);
+      assert.equal(clean.clean, true);
 
       r.writeFile("a.txt", "a2\n");
 
-      const cached = parsePrompt(r.runSdRaw(["prompt"]).stdout);
-      assert.equal(cached.cache, "hit");
-      assert.equal(cached.clean, true);
-
-      const current = parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);
-      assert.equal(current.cache, "refresh");
+      const current = parsePrompt(r.runSdRaw(["prompt"]).stdout);
       assert.equal(current.clean, false);
-      assert.ok(current.opened > 0, "refresh should surface opened files");
-      assert.ok(current.changed > 0, "refresh should surface changed files");
+      assert.ok(current.opened > 0, "prompt should surface opened files");
+      assert.ok(current.changed > 0, "prompt should surface changed files");
     } finally {
       r.destroy();
     }
@@ -94,12 +119,10 @@ describe("prompt / shell integration summary", () => {
     try {
       assert.equal(r.runSd(["change", "kept"]).status, 0);
       const pendingBefore = fs.readFileSync(r.workspacePendingPath(), "utf8");
-
       r.writeFile("a.txt", "a2\n");
-      const rec = parsePrompt(r.runSdRaw(["prompt", "--no-cache"]).stdout);
+      const rec = parsePrompt(r.runSdRaw(["prompt"]).stdout);
       const pendingAfter = fs.readFileSync(r.workspacePendingPath(), "utf8");
 
-      assert.equal(rec.cache, "bypass");
       assert.equal(rec.opened, 1);
       assert.equal(rec.changed, 1);
       assert.equal(pendingAfter, pendingBefore);
@@ -115,7 +138,7 @@ describe("prompt / shell integration summary", () => {
       r.writeFile("add.txt", "new\n");
       fs.rmSync(r.abs("delete.txt"), { force: true });
 
-      const rec = parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);
+      const rec = parsePrompt(r.runSdRaw(["prompt"]).stdout);
 
       assert.equal(rec.clean, false);
       assert.equal(rec.changelists, 1);
@@ -129,18 +152,14 @@ describe("prompt / shell integration summary", () => {
     }
   });
 
-  it("writes prompt cache under the worktree workspace state", { skip: skipAll }, () => {
+  it("rejects removed prompt cache flags", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      parsePrompt(r.runSdRaw(["prompt", "--refresh"]).stdout);
-      const cachePath = path.join(r.workspaceWorktreeDir(), "prompt-cache.json");
-      const cache = JSON.parse(fs.readFileSync(cachePath, "utf8")) as {
-        version: number;
-        view: { kind: string; schemaVersion: number };
-      };
-      assert.equal(cache.version, 1);
-      assert.equal(cache.view.schemaVersion, 1);
-      assert.equal(cache.view.kind, "prompt");
+      for (const flag of ["--refresh", "--no-cache"]) {
+        const out = r.runSdRaw(["prompt", flag]);
+        assert.notEqual(out.status, 0, `${flag} should be rejected`);
+        assert.match(out.stdout + out.stderr, new RegExp(flag.replace("-", "\\-")));
+      }
     } finally {
       r.destroy();
     }

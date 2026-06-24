@@ -1,20 +1,17 @@
-import fs from "node:fs";
-
 import { ResultSet } from "../domain/ResultSet.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { SodaError } from "../errors.js";
-import { ensureSdExcluded, findRepoRoot, promptCachePath, repoWorkspaceDir } from "../workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { git } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
-import { readPending, writeJsonAtomic } from "../workspace/pending.js";
+import { readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { listShelves } from "../workspace/shelves.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
 
 interface PromptView {
-  schemaVersion: 1;
   kind: "prompt";
   branch: string;
   stream: string;
@@ -31,29 +28,14 @@ interface PromptView {
   deleted: number;
   conflicts: number;
   shelves: number;
-  cache: "hit" | "miss" | "refresh" | "bypass";
-}
-
-interface PromptCache {
-  version: 1;
-  capturedAt: string;
-  repoRoot: string;
-  wtName: string;
-  view: Omit<PromptView, "cache">;
-}
-
-interface PromptOptions {
-  refresh?: boolean;
-  cache?: boolean;
 }
 
 export function registerPrompt() {
-  return async (cmdOpts: PromptOptions) => {
+  return async () => {
     try {
-      const view = runPrompt(cmdOpts);
+      const view = runPrompt();
       const rs = new ResultSet("prompt");
       rs.addRecord([
-        { tag: "schemaVersion", value: view.schemaVersion },
         { tag: "kind", value: view.kind },
         { tag: "branch", value: view.branch },
         { tag: "stream", value: view.stream },
@@ -70,7 +52,6 @@ export function registerPrompt() {
         { tag: "deleted", value: view.deleted },
         { tag: "conflicts", value: view.conflicts },
         { tag: "shelves", value: view.shelves },
-        { tag: "cache", value: view.cache },
       ]);
       process.stdout.write(formatResult(rs));
     } catch (err) {
@@ -86,50 +67,26 @@ export function registerPrompt() {
   };
 }
 
-function runPrompt(opts: PromptOptions): PromptView {
+function runPrompt(): PromptView {
   const repoRoot = findRepoRoot(process.cwd());
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
-  const cachePath = promptCachePath(workspaceDir, wtName);
-
-  const noCache = opts.cache === false;
-
-  if (!opts.refresh && !noCache) {
-    const cached = readPromptCache(cachePath, repoRoot, wtName);
-    if (cached) {
-      return { ...cached.view, cache: "hit" };
-    }
-  }
-
-  const view = buildPromptView(repoRoot, workspaceDir, wtName, noCache ? "bypass" : opts.refresh ? "refresh" : "miss");
-  if (!noCache) {
-    ensureSdExcluded(repoRoot);
-    writeJsonAtomic(cachePath, {
-      version: 1,
-      capturedAt: new Date().toISOString(),
-      repoRoot,
-      wtName,
-      view: withoutCacheField(view),
-    } satisfies PromptCache);
-  }
-  return view;
+  return buildPromptView(repoRoot, workspaceDir, wtName);
 }
 
 function buildPromptView(
   repoRoot: string,
   workspaceDir: string,
   wtName: string,
-  cache: PromptView["cache"],
 ): PromptView {
   const head = readHeadDirect(repoRoot);
   const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
   const stream = currentStream(readStreams(workspaceDir), wtName);
-  const upstream = detectUpstream(repoRoot);
-  const { ahead, behind } = upstream ? aheadBehind(repoRoot, upstream) : { ahead: 0, behind: 0 };
   const pending = readPending(workspaceDir, wtName);
   const conflicts = readConflicts(workspaceDir, wtName).conflicts.length;
   const pendingFiles = Object.values(pending.changelists).flatMap((ch) => ch.files);
-  const discovered = readOnlyDiscover(repoRoot, pending);
+  const gitStatus = readPromptGitStatus(repoRoot, pending);
+  const discovered = gitStatus.discovered;
   const defaultOpened = (pending.changelists.default?.files.length ?? 0) + discovered.length;
   const namedChangelists = Object.entries(pending.changelists).filter(([cl, ch]) => cl !== "default" && ch.files.length > 0).length;
   const changelists = namedChangelists + (defaultOpened > 0 ? 1 : 0);
@@ -139,14 +96,13 @@ function buildPromptView(
   const clean = opened === 0 && conflicts === 0;
 
   return {
-    schemaVersion: 1,
     kind: "prompt",
     branch,
     stream: stream === DEFAULT_STREAM ? "default" : stream,
     head: head.sha ?? "",
-    upstream: upstream ?? "",
-    ahead,
-    behind,
+    upstream: gitStatus.upstream,
+    ahead: gitStatus.ahead,
+    behind: gitStatus.behind,
     clean,
     changelists,
     defaultOpened,
@@ -156,45 +112,6 @@ function buildPromptView(
     deleted: actions.deleted,
     conflicts,
     shelves,
-    cache,
-  };
-}
-
-function readPromptCache(path: string, repoRoot: string, wtName: string): PromptCache | null {
-  if (!fs.existsSync(path)) {
-    return null;
-  }
-  try {
-    const cache = JSON.parse(fs.readFileSync(path, "utf8")) as PromptCache;
-    if (cache.version !== 1 || cache.repoRoot !== repoRoot || cache.wtName !== wtName) {
-      return null;
-    }
-    return cache;
-  } catch (err) {
-    process.stderr.write(`warning: prompt cache ${path} unreadable (${(err as Error).message}); refreshing.\n`);
-    return null;
-  }
-}
-
-function withoutCacheField(view: PromptView): Omit<PromptView, "cache"> {
-  return {
-    schemaVersion: view.schemaVersion,
-    kind: view.kind,
-    branch: view.branch,
-    stream: view.stream,
-    head: view.head,
-    upstream: view.upstream,
-    ahead: view.ahead,
-    behind: view.behind,
-    clean: view.clean,
-    changelists: view.changelists,
-    defaultOpened: view.defaultOpened,
-    opened: view.opened,
-    added: view.added,
-    changed: view.changed,
-    deleted: view.deleted,
-    conflicts: view.conflicts,
-    shelves: view.shelves,
   };
 }
 
@@ -214,7 +131,14 @@ function countActions(files: Array<{ action: string }>): { added: number; change
   return { added, changed, deleted };
 }
 
-function readOnlyDiscover(repoRoot: string, pending: PendingState): Array<Pick<OpenedFile, "action"> & { path: string }> {
+interface PromptGitStatus {
+  upstream: string;
+  ahead: number;
+  behind: number;
+  discovered: Array<Pick<OpenedFile, "action"> & { path: string }>;
+}
+
+function readPromptGitStatus(repoRoot: string, pending: PendingState): PromptGitStatus {
   const alreadyOpened = new Set(
     Object.values(pending.changelists)
       .flatMap((ch) => ch.files)
@@ -223,7 +147,8 @@ function readOnlyDiscover(repoRoot: string, pending: PendingState): Array<Pick<O
   const r = git(
     [
       "status",
-      "--porcelain=v1",
+      "--porcelain=v2",
+      "--branch",
       "-z",
       "--no-renames",
       "--untracked-files=all",
@@ -232,15 +157,35 @@ function readOnlyDiscover(repoRoot: string, pending: PendingState): Array<Pick<O
     { cwd: repoRoot },
   );
   if (r.status !== 0) {
-    return [];
+    return { upstream: "", ahead: 0, behind: 0, discovered: [] };
   }
 
-  const out: Array<Pick<OpenedFile, "action"> & { path: string }> = [];
+  let upstream = "";
+  let ahead = 0;
+  let behind = 0;
+  const discovered: Array<Pick<OpenedFile, "action"> & { path: string }> = [];
   for (const entry of r.stdout.split("\0")) {
     if (!entry) {
       continue;
     }
-    const rel = entry.slice(3).split("\\").join("/");
+    if (entry.startsWith("# ")) {
+      const [key, ...rest] = entry.slice(2).split(" ");
+      const value = rest.join(" ");
+      if (key === "branch.upstream") {
+        upstream = value;
+      } else if (key === "branch.ab") {
+        const [aheadStr, behindStr] = value.split(/\s+/);
+        ahead = parseSignedCount(aheadStr);
+        behind = parseSignedCount(behindStr);
+      }
+      continue;
+    }
+
+    const parsed = parseStatusV2Entry(entry);
+    if (!parsed) {
+      continue;
+    }
+    const rel = parsed.path.split("\\").join("/");
     if (rel === ".sd" || rel.startsWith(".sd/")) {
       continue;
     }
@@ -248,14 +193,35 @@ function readOnlyDiscover(repoRoot: string, pending: PendingState): Array<Pick<O
     if (alreadyOpened.has(absKey)) {
       continue;
     }
-    out.push({ action: classifyStatusAction(entry), path: rel });
+    discovered.push({ action: classifyStatusAction(parsed.xy), path: rel });
   }
-  return out;
+  return { upstream, ahead, behind, discovered };
 }
 
-function classifyStatusAction(entry: string): "add" | "edit" | "delete" {
-  const x = entry[0];
-  const y = entry[1];
+function parseStatusV2Entry(entry: string): { xy: string; path: string } | null {
+  if (entry.startsWith("? ")) {
+    return { xy: "??", path: entry.slice(2) };
+  }
+  if (entry.startsWith("1 ")) {
+    const parts = entry.split(" ");
+    if (parts.length < 9) {
+      return null;
+    }
+    return { xy: parts[1], path: parts.slice(8).join(" ") };
+  }
+  return null;
+}
+
+function parseSignedCount(value: string | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  return parseInt(value.replace(/^[+-]/, ""), 10) || 0;
+}
+
+function classifyStatusAction(xy: string): "add" | "edit" | "delete" {
+  const x = xy[0];
+  const y = xy[1];
   if (x === "?" && y === "?") {
     return "add";
   }
@@ -266,22 +232,4 @@ function classifyStatusAction(entry: string): "add" | "edit" | "delete" {
     return "add";
   }
   return "edit";
-}
-
-function detectUpstream(repoRoot: string): string | null {
-  const r = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return null;
-  }
-  const v = r.stdout.trim();
-  return v || null;
-}
-
-function aheadBehind(repoRoot: string, upstream: string): { ahead: number; behind: number } {
-  const r = git(["rev-list", "--left-right", "--count", `${upstream}...HEAD`], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return { ahead: 0, behind: 0 };
-  }
-  const [behindStr, aheadStr] = r.stdout.trim().split(/\s+/);
-  return { ahead: parseInt(aheadStr, 10) || 0, behind: parseInt(behindStr, 10) || 0 };
 }

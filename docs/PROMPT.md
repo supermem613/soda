@@ -2,18 +2,16 @@
 
 `sd prompt` is the stable prompt-integration contract for shells and
 oh-my-posh. It is intentionally separate from `sd status`: prompt rendering must
-be quick, cacheable, and safe to run often.
+be quick and safe to run often.
 
 ## Command
 
 ```bash
-sd prompt [--refresh] [--no-cache]
+sd prompt
 ```
 
-- `sd prompt` returns the cached prompt view when one exists.
-- `sd prompt --refresh` recomputes the prompt view and writes the cache.
-- `sd prompt --no-cache` recomputes the prompt view without reading or writing
-  the cache.
+`sd prompt` recomputes the prompt view on each invocation and does not read or
+write a prompt cache.
 
 ## Output
 
@@ -21,7 +19,6 @@ The command emits the standard soda JSON envelope with one `PromptView` record:
 
 | Field | Meaning |
 | --- | --- |
-| `schemaVersion` | Prompt contract version. Currently `1`. |
 | `branch` | Current Git branch, or `(detached)`. |
 | `stream` | Current soda stream. `default` means normal branch-backed work. |
 | `ahead` / `behind` | Divergence from upstream when one exists. |
@@ -34,8 +31,6 @@ The command emits the standard soda JSON envelope with one `PromptView` record:
 | `deleted` | Opened files with delete action. |
 | `conflicts` | Carried conflicts in the current worktree. |
 | `shelves` | Shelf archives in the workspace. |
-| `cache` | Cache source for this response: `hit`, `miss`, `refresh`, or `bypass`. |
-
 Do not expose Git index words such as staged, unstaged, or stash in prompt UI.
 The prompt vocabulary is soda-native: streams, changelists, opened files,
 conflicts, and shelves.
