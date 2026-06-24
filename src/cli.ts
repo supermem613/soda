@@ -33,6 +33,7 @@ import { registerChunk } from "./commands/chunk.js";
 import { registerChunks } from "./commands/chunks.js";
 import { registerConflicts } from "./commands/conflicts.js";
 import { registerResolve } from "./commands/resolve.js";
+import { registerMerge } from "./commands/merge.js";
 import { registerStream } from "./commands/stream.js";
 import { registerLabel, registerLabels } from "./commands/label.js";
 import { registerUndo } from "./commands/undo.js";
@@ -121,6 +122,11 @@ program
   .description("Clear a carried conflict after reconciling the file")
   .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
   .action(registerResolve(globals));
+program
+  .command("merge <stream>")
+  .description("Merge a local stream into the current stream")
+  .option("-f", "force the merge even with opened files")
+  .action(registerMerge(globals));
 program
   .command("stream [name]")
   .description("List streams, or create/switch to a named stream (hidden line of work)")

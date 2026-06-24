@@ -24,6 +24,7 @@ Commands:
                                    pull
   resolve [options] <file>         Clear a carried conflict after reconciling
                                    the file
+  merge [options] <stream>         Merge a local stream into the current stream
   stream [options] [name]          List streams, or create/switch to a named
                                    stream (hidden line of work)
   diff [options] [files...]        Diff opened files against have-revision

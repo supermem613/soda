@@ -7,6 +7,7 @@ import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
+import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -107,6 +108,16 @@ async function switchStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string },
   name: string,
 ): Promise<ResultSet> {
+  // A pending merge is anchored to the stream it targets; switching away (or
+  // starting a new stream) would let a later submit finalize it from the wrong
+  // context. Refuse until the merge is finalized.
+  if (mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
+    throw new SodaError({
+      sdMessage: "soda: a stream merge is in progress; finalize it before switching streams.",
+      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+    });
+  }
+
   const head = readHeadDirect(ctx.repoRoot);
   const state = readStreams(ctx.workspaceDir);
   // Capture the real branch the default stream maps to, the first time this

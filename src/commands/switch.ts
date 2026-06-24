@@ -2,6 +2,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runMutatingCommand } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import { SodaError } from "../errors.js";
+import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -17,6 +18,15 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerSwitch(globals: SdGlobalOpts) {
   return async (name: string, cmdOpts: { c?: boolean }) => {
     return runMutatingCommand("switch", globals, "switching branches", async (ctx) => {
+      // A pending merge is anchored to the stream it targets; moving HEAD away
+      // would let a later submit finalize it from the wrong context, the same way
+      // a stream switch would. Refuse until the merge is finalized.
+      if (mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
+        throw new SodaError({
+          sdMessage: "soda: a stream merge is in progress; finalize it before switching branches.",
+          hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+        });
+      }
       const args = cmdOpts.c ? ["switch", "-c", name] : ["switch", name];
       const r = git(args, { cwd: ctx.repoRoot });
       if (r.status !== 0) {

@@ -379,6 +379,28 @@ function mergeDescription(t: MergeTransaction): string {
 }
 
 /**
+ * True when a commit fully consumed a path: the worktree content equals the
+ * committed blob (or both are absent). Used by merge finalize to keep a path the
+ * user re-opened with new work, instead of pruning it from pending.
+ */
+function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): boolean {
+  const abs = path.join(repoRoot, rel);
+  const ls = git(["ls-tree", commit, "--", rel], { cwd: repoRoot });
+  const m = ls.stdout.trim().match(/^(\d+) \w+ ([0-9a-f]+)\t/);
+  const commitMode = m ? m[1] : null;
+  const commitBlob = m ? m[2] : null;
+  if (!fs.existsSync(abs)) {
+    return commitBlob === null;
+  }
+  if (commitBlob === null) {
+    return false;
+  }
+  // Full tree-entry identity: a mode-only (exec bit) change is new work too, so
+  // it must not be treated as consumed and pruned.
+  return hashObjectStdin(fs.readFileSync(abs), repoRoot) === commitBlob && currentFileMode(abs) === commitMode;
+}
+
+/**
  * Refresh the user's real .git/index to match a commit for a specific set of
  * paths, without resetting the whole index (which would clobber work the user
  * staged outside soda). Mirrors normal submit's path-by-path index refresh.
@@ -531,14 +553,29 @@ async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }
     return { newSha, union, txn: t };
   });
 
-  // The merged paths are now in HEAD: prune them from every pending changelist so
-  // they do not ghost as opened drift, and sync the cached state.
+  // The merged paths are now in HEAD. Prune a path from pending only if the merge
+  // commit fully consumed it (the worktree now equals the committed content). A
+  // path the user re-opened with new work before finalize still differs from the
+  // merge commit, so it stays opened and is never silently dropped, matching
+  // normal submit's consumed-vs-kept rule.
   const unionSet = new Set(result.union);
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
-    for (const c of Object.values(state.changelists)) {
+    for (const [clName, c] of Object.entries(state.changelists)) {
       const before = c.files.length;
-      c.files = c.files.filter((f) => !unionSet.has(depotToRepoRel(f.depotPath)));
+      const kept: typeof c.files = [];
+      for (const f of c.files) {
+        const rel = depotToRepoRel(f.depotPath);
+        const consumed = unionSet.has(rel) && isPathConsumedByCommit(ctx.repoRoot, result.newSha, rel);
+        if (consumed) {
+          // The file's chunks are now in HEAD; drop its assignments so a lingering
+          // ownership cannot mis-bind a future identical change, matching submit.
+          dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        } else {
+          kept.push(f);
+        }
+      }
+      c.files = kept;
       if (c.files.length !== before) {
         c.updatedAt = now;
       }
@@ -548,11 +585,14 @@ async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }
     s.lastKnownHEAD = result.newSha;
     s.lastReconcileAt = new Date().toISOString();
   });
-  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
-  if (stream !== DEFAULT_STREAM) {
+  // Mirror the new tip into the registry for the stream the TRANSACTION targeted,
+  // not whatever stream is current now: the cached tip must track the ref the
+  // merge actually advanced.
+  const targetStream = result.txn.targetRef.match(/^refs\/sd\/streams\/(.+)$/)?.[1];
+  if (targetStream) {
     await mutateStreams(ctx.workspaceDir, (s) => {
-      if (s.streams[stream]) {
-        s.streams[stream].tip = result.newSha;
+      if (s.streams[targetStream]) {
+        s.streams[targetStream].tip = result.newSha;
       }
     });
   }

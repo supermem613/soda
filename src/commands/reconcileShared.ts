@@ -31,7 +31,7 @@ import {
   type CarryJournal,
   type CarryJournalFile,
 } from "../workspace/carryJournal.js";
-import type { CarryConflict, SideRef, MergeTransaction } from "../domain/types.js";
+import type { CarryConflict, SideRef, MergeTransaction, ConflictOrigin } from "../domain/types.js";
 import {
   reconcileBranch,
   fetchUpstream,
@@ -326,30 +326,50 @@ async function integrateStreamBranch(
  * third, all under the WORKSPACE lock. A crash between the record and the markers
  * leaves records with no markers, which submit already refuses.
  */
-async function recordBranchDivergence(
-  ctx: SdContext,
-  opts: ReconcileRunOpts,
-  stream: string,
-  target: string,
-  remote: string,
-  ours: string,
-  theirs: string,
-): Promise<ResultSet> {
-  const upstream = `${remote}/${target}`;
+/** Parameters for the shared merge recorder: the two tips, their identity refs,
+ *  the ref finalize advances, and an optional remote anchor (#2 only). */
+export interface RecordMergeParams {
+  ours: string;
+  theirs: string;
+  origin: ConflictOrigin;
+  currentRef: SideRef;
+  otherRef: SideRef;
+  targetRef: string;
+  remote?: { name: string; branch: string; observedTip: string };
+  /** Command label for the opened-files guard message ("pull", "merge"). */
+  label: string;
+  force: boolean;
+}
 
-  // The merge writes the worktree, so refuse to clobber opened files unless
-  // forced, mirroring the fast-forward guard above.
-  if (countOpened(ctx) > 0 && !opts.force) {
+/**
+ * Record a two-tip merge as a pending transaction, shared by #2 (stream<->remote
+ * branch divergence) and #1 (`sd merge <stream>`). Clean paths land in the
+ * worktree, real overlaps become structured conflict records, and the whole merge
+ * becomes a durable `MergeTransaction` so a later `sd submit` finalizes the
+ * correct 2-parent commit (never a 1-parent commit that drops the merged parent).
+ *
+ * The record/marker ordering is the crash-atomicity guarantee: write the conflict
+ * records and the transaction first, flush the worktree (clean writes then
+ * markers, each with its file mode) second, flip viewFlushed third, all under the
+ * WORKSPACE lock. A crash between the record and the markers leaves records with
+ * no markers, which submit already refuses.
+ */
+export async function recordMerge(
+  ctx: SdContext,
+  p: RecordMergeParams,
+): Promise<{ base: string; conflicts: CarryConflict[] }> {
+  // The merge writes the worktree, so refuse to clobber opened files unless forced.
+  if (countOpened(ctx) > 0 && !p.force) {
     throw new SodaError({
-      sdMessage: `soda: cannot ${opts.label} stream ${stream} into a merge with opened files.`,
+      sdMessage: `soda: cannot ${p.label} into a merge with opened files.`,
       hint: "Run 'sd revert' first, or pass -f to force.",
     });
   }
 
-  const base = mergeBaseOf(ctx.repoRoot, ours, theirs);
+  const base = mergeBaseOf(ctx.repoRoot, p.ours, p.theirs);
   if (!base) {
     throw new SodaError({
-      sdMessage: `soda: stream ${stream} and ${upstream} have no common ancestor.`,
+      sdMessage: `soda: ${p.currentRef.name} and ${p.otherRef.name} have no common ancestor.`,
       hint: "These histories are unrelated; soda cannot merge them.",
     });
   }
@@ -357,30 +377,11 @@ async function recordBranchDivergence(
   ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
   const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
 
-  const records = await withLock(ctx.workspaceDir, async (): Promise<CarryConflict[]> => {
-    const merge = mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
-
-    // Name each side by its IDENTITY: the current side is the stream the worktree
-    // is on; the other side is the remote branch being merged in.
-    const currentRef: SideRef = {
-      ref: stream,
-      name: `stream ${stream}`,
-      kind: "stream",
-      location: "local",
-      current: true,
-      commit: ours,
-    };
-    const otherRef: SideRef = {
-      ref: upstream,
-      name: upstream,
-      kind: "remote-branch",
-      location: "remote",
-      current: false,
-      commit: theirs,
-    };
+  const conflicts = await withLock(ctx.workspaceDir, async (): Promise<CarryConflict[]> => {
+    const merge = mergeCommits(ctx.repoRoot, { base, ours: p.ours, theirs: p.theirs }, scratchIndex);
 
     const now = new Date().toISOString();
-    const conflicts: CarryConflict[] = merge.conflicts.map((c) => ({
+    const records: CarryConflict[] = merge.conflicts.map((c) => ({
       path: c.path,
       cls: ["default"],
       base: c.base,
@@ -392,32 +393,32 @@ async function recordBranchDivergence(
       materialized: c.markerBytes.toString("base64"),
       viewFlushed: false,
       createdAt: now,
-      origin: "branch-divergence",
-      currentRef,
-      otherRef,
+      origin: p.origin,
+      currentRef: p.currentRef,
+      otherRef: p.otherRef,
       tripleHash: c.tripleHash,
     }));
 
     // Records + transaction BEFORE the markers, under the held WORKSPACE lock.
-    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts });
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts: records });
     const txn: MergeTransaction = {
       version: 2,
       id: crypto.randomUUID(),
-      origin: "branch-divergence",
-      currentCommit: ours,
-      incomingCommit: theirs,
+      origin: p.origin,
+      currentCommit: p.ours,
+      incomingCommit: p.theirs,
       base,
       partialTree: merge.tree,
       conflictPaths: merge.conflicts.map((c) => c.path),
-      targetRef: `refs/sd/streams/${stream}`,
-      remote: { name: remote, branch: target, observedTip: theirs },
+      targetRef: p.targetRef,
+      remote: p.remote,
       createdAt: now,
     };
     writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, txn);
 
     // Flush the clean merged paths into the worktree (it sits at `ours`), then the
-    // conflict markers, then flip viewFlushed. Each write also carries its file
-    // mode so an exec bit survives the merge.
+    // conflict markers, then flip viewFlushed. Each write carries its file mode so
+    // an exec bit survives the merge.
     for (const w of merge.cleanWrites) {
       const abs = path.join(ctx.repoRoot, w.path);
       if (w.bytes === null) {
@@ -439,17 +440,62 @@ async function recordBranchDivergence(
       // ref later restores the chosen side's mode.
       applyFileMode(abs, c.oursMode ?? c.theirsMode);
     }
-    if (conflicts.length > 0) {
+    if (records.length > 0) {
       writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
         version: 2,
-        conflicts: conflicts.map((c) => ({ ...c, viewFlushed: true })),
+        conflicts: records.map((c) => ({ ...c, viewFlushed: true })),
       });
     }
-    return conflicts;
+    return records;
   });
 
   await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
     st.lastReconcileAt = new Date().toISOString();
+  });
+
+  return { base, conflicts };
+}
+
+async function recordBranchDivergence(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  stream: string,
+  target: string,
+  remote: string,
+  ours: string,
+  theirs: string,
+): Promise<ResultSet> {
+  const upstream = `${remote}/${target}`;
+
+  // Name each side by its IDENTITY: the current side is the stream the worktree
+  // is on; the other side is the remote branch being merged in.
+  const currentRef: SideRef = {
+    ref: stream,
+    name: `stream ${stream}`,
+    kind: "stream",
+    location: "local",
+    current: true,
+    commit: ours,
+  };
+  const otherRef: SideRef = {
+    ref: upstream,
+    name: upstream,
+    kind: "remote-branch",
+    location: "remote",
+    current: false,
+    commit: theirs,
+  };
+
+  const { conflicts: records } = await recordMerge(ctx, {
+    ours,
+    theirs,
+    origin: "branch-divergence",
+    currentRef,
+    otherRef,
+    targetRef: `refs/sd/streams/${stream}`,
+    remote: { name: remote, branch: target, observedTip: theirs },
+    label: opts.label,
+    force: opts.force,
   });
 
   // Bind the stream to the remote branch it diverged from (idempotent when the
@@ -464,9 +510,14 @@ async function recordBranchDivergence(
   });
 
   const rs = new ResultSet(opts.label);
+  const summary =
+    records.length > 0
+      ? `stream ${stream} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
+        `Resolve each file, then 'sd submit' to finalize the merge.`
+      : `stream ${stream} and ${upstream} diverged with no conflicts. Run 'sd submit' to finalize the merge.`;
   rs.addRecord(
     [
-      { tag: "status", value: "conflicted" },
+      { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
       { tag: "stream", value: stream },
       { tag: "branch", value: target },
       { tag: "remote", value: remote },
@@ -475,8 +526,7 @@ async function recordBranchDivergence(
       { tag: "incoming", value: theirs },
       { tag: "conflicts", value: records.length },
     ],
-    `stream ${stream} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
-      `Resolve each file, then 'sd submit' to finalize the merge.`,
+    summary,
   );
   for (const c of records) {
     rs.addRecord(
