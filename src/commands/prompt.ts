@@ -5,7 +5,7 @@ import { git } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readPending, normalizePath } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
-import { listShelves } from "../workspace/shelves.js";
+import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
 

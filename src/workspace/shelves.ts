@@ -6,6 +6,7 @@ import { SodaError } from "../errors.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import type { OpenAction } from "../domain/types.js";
+export { listShelves } from "./shelves-list.js";
 
 /**
  * Shelves are DPK archives under ~/.sd/repos/<id>/shelves/<cl>.dpk. soda uses
@@ -44,17 +45,6 @@ export async function deleteShelf(workspaceDir: string, cl: string): Promise<voi
       fs.rmSync(p, { force: true });
     }
   });
-}
-
-export function listShelves(workspaceDir: string): string[] {
-  const root = shelvesRoot(workspaceDir);
-  if (!fs.existsSync(root)) {
-    return [];
-  }
-  return fs
-    .readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith(".dpk"))
-    .map((d) => d.name.slice(0, -".dpk".length));
 }
 
 export interface ShelfFile {
