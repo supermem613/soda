@@ -21,7 +21,7 @@ function Format-SdPromptText {
         $View
     )
 
-    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { " $($View.branch)" }
+    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { "⎇ $($View.branch)" }
     $parts = @($name)
     if ($View.added -gt 0) {
         $parts += "+$($View.added)"
