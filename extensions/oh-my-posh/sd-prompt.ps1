@@ -74,7 +74,7 @@ function Format-SdPromptText {
         $View
     )
 
-    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { $View.branch }
+    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { " $($View.branch)" }
     $parts = @($name)
     if ($View.added -gt 0) {
         $parts += "+$($View.added)"
@@ -97,14 +97,37 @@ function Format-SdPromptText {
     if ($View.shelves -gt 0) {
         $parts += "shelf:$($View.shelves)"
     }
-    if ($View.ahead -gt 0) {
-        $parts += "↑$($View.ahead)"
-    }
-    if ($View.behind -gt 0) {
-        $parts += "↓$($View.behind)"
-    }
 
     return $parts -join ' '
+}
+
+function Clear-SdPromptEnv {
+    $env:SD_PROMPT_TEXT = ''
+    $env:SD_PROMPT_HAS_CONFLICTS = ''
+    $env:SD_PROMPT_HAS_LOCAL_CHANGES = ''
+    $env:SD_PROMPT_SYNC_STATUS = ''
+}
+
+function Set-SdPromptViewEnv {
+    param(
+        [Parameter(Mandatory)]
+        $View
+    )
+
+    $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View
+    if ($View.conflicts -gt 0) {
+        $env:SD_PROMPT_HAS_CONFLICTS = '1'
+    }
+    if ($View.added -gt 0 -or $View.changed -gt 0 -or $View.deleted -gt 0) {
+        $env:SD_PROMPT_HAS_LOCAL_CHANGES = '1'
+    }
+    if ($View.ahead -gt 0 -and $View.behind -gt 0) {
+        $env:SD_PROMPT_SYNC_STATUS = 'diverged'
+    } elseif ($View.ahead -gt 0) {
+        $env:SD_PROMPT_SYNC_STATUS = 'ahead'
+    } elseif ($View.behind -gt 0) {
+        $env:SD_PROMPT_SYNC_STATUS = 'behind'
+    }
 }
 
 function Set-EnvVar {
@@ -112,7 +135,7 @@ function Set-EnvVar {
         [bool]$originalStatus
     )
 
-    $env:SD_PROMPT_TEXT = ''
+    Clear-SdPromptEnv
     $repoRoot = Get-SdPromptRepoRoot
     if ([string]::IsNullOrWhiteSpace($repoRoot)) {
         return
@@ -123,7 +146,7 @@ function Set-EnvVar {
     if (-not [string]::IsNullOrWhiteSpace($cachePath) -and (Test-Path -LiteralPath $cachePath)) {
         $cache = Get-Content -LiteralPath $cachePath -Raw | ConvertFrom-Json
         if ($null -ne $cache.view) {
-            $env:SD_PROMPT_TEXT = Format-SdPromptText -View $cache.view
+            Set-SdPromptViewEnv -View $cache.view
         }
         if ($null -ne $cache.capturedAt) {
             $capturedAt = [datetimeoffset]::Parse([string]$cache.capturedAt, [System.Globalization.CultureInfo]::InvariantCulture)
@@ -135,12 +158,30 @@ function Set-EnvVar {
         return
     }
 
-    $sdCommand = Get-Command sd -ErrorAction SilentlyContinue
+    $sdCommand = $null
+    foreach ($sdName in @('sd.cmd', 'sd')) {
+        $sdCommand = Get-Command -Name $sdName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $sdCommand) {
+            break
+        }
+    }
     if ($null -eq $sdCommand) {
         return
     }
 
-    Start-Process -FilePath $sdCommand.Source -ArgumentList @('prompt', '--refresh') -WorkingDirectory $repoRoot -WindowStyle Hidden
+    $raw = & $sdCommand.Source 'prompt' '--refresh'
+    if ($LASTEXITCODE -ne 0 -or -not $raw) {
+        return
+    }
+
+    $response = [string]::Join("`n", @($raw)) | ConvertFrom-Json
+    $view = @($response.data | Where-Object { $null -ne $_ } | Select-Object -First 1)
+    if ($view.Count -eq 0) {
+        return
+    }
+
+    Clear-SdPromptEnv
+    Set-SdPromptViewEnv -View $view[0]
 }
 
 New-Alias -Name 'Set-PoshContext' -Value 'Set-EnvVar' -Scope Global -Force
