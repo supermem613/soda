@@ -2,6 +2,19 @@ type Scalar = string | number | boolean | null;
 
 export type VdiffRecord = Record<string, Scalar | Scalar[]>;
 
+// The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
+// as the page/app-window icon. Fill adapts to the tab/titlebar color scheme so it
+// stays visible on both light and dark. Inlined as a data URI so the static --html
+// export carries it with no network dependency.
+const SODA_FAVICON_SVG =
+  `<svg viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">` +
+  `<style>rect,circle{fill:#0d1117}@media(prefers-color-scheme:dark){rect,circle{fill:#e6edf3}}</style>` +
+  `<g transform="translate(150 150)"><g>` +
+  Array.from({ length: 24 }, (_unused, i) => `<rect x="-9" y="-133" width="18" height="34" rx="5" transform="rotate(${i * 15})"/>`).join("") +
+  `</g><circle r="116"/></g></svg>`;
+const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
+
+
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
   const json = escapeJsonForHtml(JSON.stringify(bundle));
   return `<!doctype html>
@@ -10,6 +23,8 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): stri
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
+<link rel="icon" href="${SODA_FAVICON_DATA_URI}">
+
 <style>
 *,*::before,*::after{box-sizing:border-box}
 :root{

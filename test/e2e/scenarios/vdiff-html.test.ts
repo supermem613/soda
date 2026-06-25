@@ -47,6 +47,7 @@ describe("vdiff / standalone HTML", () => {
       assertClientScriptsParse(html);
       assertClientBootOrder(html);
       assert.match(html, /<title>sd vdiff<\/title>/);
+      assert.match(html, /rel="icon" href="data:image\/svg\+xml;base64,/);
       assert.match(html, /data-sd-vdiff-data/);
       assert.match(html, /Changelists/);
       assert.match(html, /data-cl-file/);
