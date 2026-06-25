@@ -4,6 +4,7 @@ import { firstCommit, originUrl } from "./git/plumbing.js";
 import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
+import { retireConsumedOpened } from "./reconcile/selfHeal.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 
 /**
@@ -58,6 +59,13 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   // opt-out flag. Explicit user-promised entries (auto !== true, or in any
   // numbered CL) are preserved across reconciles.
   await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+
+  // Self-heal: retire any opened entry whose change is already fully in HEAD so
+  // it does not linger as a phantom open. Most importantly this recovers a
+  // `sd submit` that crashed between its durable commit and its pending cleanup.
+  // It is self-gating: a clean workspace short-circuits before any lock or git
+  // spawn, and a live submit is deferred to so we never race its cleanup window.
+  await retireConsumedOpened(workspaceDir, wtName, repoRoot);
 
   // Touch readHeadDirect once early so any malformed HEAD blows up here with
   // a clean error rather than mid-command.

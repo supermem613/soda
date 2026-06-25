@@ -1,0 +1,142 @@
+// Self-heal contract: an opened entry whose pending change is already fully
+// reflected in HEAD is retired on the next command (reconcile drift), while an
+// entry that still represents real, un-landed work is preserved.
+//
+// This is the mechanism that makes a crashed `sd submit` recoverable, but it
+// applies to any change that lands in git out of soda's normal cleanup path
+// (e.g. a raw `git commit`).
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { TestRepo, distAvailable } from "../harness.js";
+
+const skipAll = !distAvailable();
+
+function openedFile(r: TestRepo, name: string): { kind?: string; path?: string; cl?: string; action?: string } | undefined {
+  const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+    data: Array<{ kind?: string; path?: string; cl?: string; action?: string }>;
+  };
+  return opened.data.find((d) => d.kind === "file" && d.path === name);
+}
+
+describe("self-heal retires opened entries already consumed by HEAD", () => {
+  it("retires an opened edit whose change landed in HEAD out of band", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
+    try {
+      r.open("edit", ["a.txt"], { content: "v2\n" });
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "a.txt"]).status, 0);
+      assert.ok(openedFile(r, "a.txt"), "a.txt is opened before the commit");
+
+      // The edit lands in HEAD via a raw git commit (no sd cleanup runs).
+      r.externalCommit("a.txt", "v2\n", "land the edit");
+
+      assert.equal(
+        openedFile(r, "a.txt"),
+        undefined,
+        "a.txt must be retired once its edit is in HEAD",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("retires an opened add once the path is committed to HEAD", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "b\n", "c1"]] });
+    try {
+      r.writeFile("new.txt", "n\n");
+      assert.equal(r.runSd(["opened"]).status, 0);
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "new.txt"]).status, 0);
+      assert.equal(openedFile(r, "new.txt")?.action ?? "add", "add");
+
+      r.externalCommit("new.txt", "n\n", "land the add");
+
+      assert.equal(
+        openedFile(r, "new.txt"),
+        undefined,
+        "new.txt must be retired once it is tracked in HEAD",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("retires an opened delete once the deletion is committed to HEAD", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
+    try {
+      fs.rmSync(path.join(r.cwd, "a.txt"));
+      assert.equal(r.runSd(["opened"]).status, 0);
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "a.txt"]).status, 0);
+      assert.equal(openedFile(r, "a.txt")?.action, "delete");
+
+      // Commit the deletion via raw git.
+      r.runGit(["rm", "a.txt"]);
+      r.runGit(["commit", "-qm", "land the delete"]);
+
+      assert.equal(
+        openedFile(r, "a.txt"),
+        undefined,
+        "a.txt must be retired once the deletion is in HEAD",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("self-heal preserves entries that still represent real work", () => {
+  it("preserves an opened-but-unchanged edit when HEAD advances for another file", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"], ["b.txt", "b1\n", "c1"]] });
+    try {
+      // Open a.txt for edit, promote to cl1, then restore the worktree so it is
+      // byte-identical to HEAD: the promoted entry must survive (git-restore
+      // survival contract) and stay opened even after HEAD moves elsewhere.
+      r.open("edit", ["a.txt"], { content: "v2\n" });
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "a.txt"]).status, 0);
+      r.runGit(["checkout", "--", "a.txt"]);
+
+      // Advance HEAD via an unrelated file so reconcile sees drift.
+      r.externalCommit("b.txt", "b2\n", "unrelated change");
+
+      assert.ok(openedFile(r, "a.txt"), "an unchanged-at-HEAD opened edit must stay opened");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("preserves a pending edit that still differs from HEAD", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"], ["b.txt", "b1\n", "c1"]] });
+    try {
+      r.open("edit", ["a.txt"], { content: "v2\n" });
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "a.txt"]).status, 0);
+
+      r.externalCommit("b.txt", "b2\n", "unrelated change");
+
+      assert.ok(openedFile(r, "a.txt"), "a still-divergent opened edit must stay opened");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("preserves a pending add not yet in HEAD", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "b\n", "c1"]] });
+    try {
+      r.writeFile("new.txt", "n\n");
+      assert.equal(r.runSd(["opened"]).status, 0);
+      assert.equal(r.runSd(["change", "cl1"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "cl1", "new.txt"]).status, 0);
+
+      r.externalCommit("base.txt", "b2\n", "unrelated change");
+
+      assert.ok(openedFile(r, "new.txt"), "a genuinely new pending add must stay opened");
+    } finally {
+      r.destroy();
+    }
+  });
+});

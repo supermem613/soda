@@ -26,3 +26,23 @@ export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T>
     await release();
   }
 }
+
+/**
+ * Non-blocking probe of whether a `withLock(dir)` lock is currently held by a
+ * live process. Uses the same 30s staleness window as the lock itself, so a
+ * lock orphaned by a crashed process reads as free once it goes stale. Returns
+ * false when nothing has ever locked `dir`. Never throws; an unreadable lock is
+ * treated as not held so a probe can never block a command.
+ */
+export async function isLockHeld(dir: string): Promise<boolean> {
+  const lockTarget = path.join(dir, ".lock");
+  if (!fs.existsSync(lockTarget)) {
+    return false;
+  }
+  try {
+    const { default: lockfile } = await import("proper-lockfile");
+    return await lockfile.check(lockTarget, { stale: 30_000 });
+  } catch {
+    return false;
+  }
+}

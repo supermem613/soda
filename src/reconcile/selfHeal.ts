@@ -1,0 +1,149 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import { lookupBlobsAtBatch, hashObjectForPathNoWrite } from "../git/plumbing.js";
+import { readHeadDirect } from "../git/head.js";
+import { readPending, mutatePendingIfChanged } from "../workspace/pending.js";
+import { isLockHeld } from "../workspace/locks.js";
+import { submitAtomicDir } from "../workspace/paths.js";
+import { dropAssignments } from "../chunks/ownership.js";
+import type { OpenedFile, PendingState } from "../domain/types.js";
+
+/**
+ * Self-heal: retire opened entries whose pending change is already fully
+ * reflected in HEAD. This recovers the workspace after a change lands in git
+ * without soda's normal cleanup running, most importantly when `sd submit`
+ * crashes between its durable commit and its post-lock pending cleanup. The
+ * commit is in HEAD but the changelist still lists the files, so `sd opened`
+ * would otherwise report phantom opened files against a clean working tree.
+ *
+ * Runs on every command rather than only when reconcile reports drift: a
+ * crashed submit can leave HEAD already advanced AND lastKnownHEAD already
+ * caught up by an intervening command, so a one-shot drift signal would let the
+ * phantom settle permanently. The common clean-workspace path is short-circuited
+ * before any lock or git spawn, and a file is only hashed when the cheap HEAD
+ * blob comparison already marks it a candidate, so the steady-state cost stays
+ * close to the auto-discovery pass that already runs.
+ *
+ * Only entries that are PROVABLY consumed are dropped, so a file the user is
+ * still working on is never silently lost:
+ *  - delete: the path is no longer in HEAD.
+ *  - add:    the path is now tracked at HEAD and the worktree matches it.
+ *  - edit:   the worktree matches HEAD AND the recorded have-position is a real
+ *            blob id that differs from the current HEAD blob, i.e. HEAD advanced
+ *            past what the edit was opened against. An edit whose have-position
+ *            still equals HEAD is an opened-but-unchanged file and is preserved,
+ *            which keeps the `git restore` survival contract intact.
+ */
+export async function retireConsumedOpened(
+  workspaceDir: string,
+  wtName: string,
+  repoRoot: string,
+): Promise<void> {
+  // Cheap short-circuit: nothing opened means nothing to heal. Avoids the
+  // workspace lock and the HEAD blob lookup on every clean invocation.
+  if (!hasAnyFiles(readPending(workspaceDir, wtName))) {
+    return;
+  }
+
+  // A submit in flight owns its own files' cleanup, so defer rather than racing
+  // its post-commit window. Once that submit ends, or crashes and its lock goes
+  // stale, the next command heals what it left behind.
+  if (await isLockHeld(submitAtomicDir(workspaceDir, wtName))) {
+    return;
+  }
+
+  const headSha = readHeadDirect(repoRoot).sha;
+
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    const rels = collectRels(state, repoRoot);
+    if (rels.size === 0) {
+      return false;
+    }
+    const headBlobs = headSha
+      ? lookupBlobsAtBatch(headSha, [...rels.values()], repoRoot)
+      : new Map<string, string | null>();
+
+    let changed = false;
+    const now = new Date().toISOString();
+    for (const [clName, ch] of Object.entries(state.changelists)) {
+      const before = ch.files.length;
+      ch.files = ch.files.filter((f) => {
+        const rel = rels.get(f.workspacePath);
+        if (rel === undefined) {
+          return true;
+        }
+        const headBlobSha = headBlobs.get(rel) ?? null;
+        if (!isConsumedByHead(f, rel, headBlobSha, repoRoot)) {
+          return true;
+        }
+        dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        return false;
+      });
+      if (ch.files.length !== before) {
+        ch.updatedAt = now;
+        changed = true;
+      }
+    }
+    return changed;
+  });
+}
+
+function hasAnyFiles(state: PendingState): boolean {
+  return Object.values(state.changelists).some((ch) => ch.files.length > 0);
+}
+
+function collectRels(state: PendingState, repoRoot: string): Map<string, string> {
+  const rels = new Map<string, string>();
+  for (const ch of Object.values(state.changelists)) {
+    for (const f of ch.files) {
+      if (rels.has(f.workspacePath)) {
+        continue;
+      }
+      const rel = path.relative(repoRoot, f.workspacePath).split("\\").join("/");
+      if (rel === "" || rel.startsWith("..")) {
+        continue;
+      }
+      rels.set(f.workspacePath, rel);
+    }
+  }
+  return rels;
+}
+
+function isConsumedByHead(
+  f: OpenedFile,
+  rel: string,
+  headBlobSha: string | null,
+  repoRoot: string,
+): boolean {
+  if (f.action === "delete") {
+    return headBlobSha === null;
+  }
+  if (headBlobSha === null || !isRegularFile(f.workspacePath)) {
+    return false;
+  }
+  if (f.action === "edit") {
+    // A non-blob have-position (e.g. an apply-origin "head"/"0" sentinel) is not
+    // proof that HEAD advanced past this edit, so leave it open.
+    if (!isBlobId(f.haveRev) || f.haveRev === headBlobSha) {
+      return false;
+    }
+  }
+  return worktreeBlob(f.workspacePath, rel, repoRoot) === headBlobSha;
+}
+
+function worktreeBlob(absPath: string, rel: string, repoRoot: string): string {
+  return hashObjectForPathNoWrite(fs.readFileSync(absPath), repoRoot, rel);
+}
+
+function isRegularFile(absPath: string): boolean {
+  try {
+    return fs.lstatSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isBlobId(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
+}
