@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
 import { splitLines, joinLines } from "./lines.js";
+import type { ChunkDecision } from "../domain/types.js";
+
+export type { ChunkDecision } from "../domain/types.js";
 
 /**
  * A conflict region in worktree order: the 3-way (base/ours/theirs) sibling of
@@ -23,13 +26,6 @@ import { splitLines, joinLines } from "./lines.js";
 export type ConflictRegion =
   | { kind: "stable"; lines: Buffer[] }
   | { kind: "conflict"; id: string; base: Buffer[]; ours: Buffer[]; theirs: Buffer[] };
-
-/**
- * What to do with one conflict region. `unresolved` keeps the markers; `take-ref`
- * accepts one side by identity. Further variants (union, custom bytes) land in a
- * later increment. A region with no entry in the decision map is unresolved.
- */
-export type ChunkDecision = { kind: "take-ref"; ref: "base" | "ours" | "theirs" };
 
 /**
  * Stable, content-addressed identity of a conflict region: sha1 over the three

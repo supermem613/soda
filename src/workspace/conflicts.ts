@@ -2,11 +2,12 @@ import { conflictsPath } from "./paths.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
 import type { ConflictState } from "../domain/types.js";
 
-// The on-disk schema version this soda writes for conflicts.json. v2 is additive
-// over v1 (only optional fields were added). readConflicts accepts an on-disk v1
-// or v2 store and normalizes to v2; it refuses any higher version so a newer
-// store is never silently misread by an older soda.
-const CONFLICTS_VERSION = 2 as const;
+// The on-disk schema version this soda writes for conflicts.json. Each version is
+// additive over the last (only optional fields were added): v2 added identity /
+// mode / tripleHash fields, v3 added per-chunk `decisions`. readConflicts accepts
+// an on-disk v1, v2, or v3 store and normalizes to v3; it refuses any higher
+// version so a newer store is never silently misread by an older soda.
+const CONFLICTS_VERSION = 3 as const;
 
 const EMPTY: ConflictState = { version: CONFLICTS_VERSION, conflicts: [] };
 
@@ -14,18 +15,19 @@ const EMPTY: ConflictState = { version: CONFLICTS_VERSION, conflicts: [] };
  * Read the carried-conflict store for a worktree. Strict and fail-loud: a
  * corrupt or future-versioned store raises rather than resetting, because a
  * conflict is unresolved user work and must never be dropped silently. A legacy
- * v1 store is upgraded in place (its records simply lack the additive v2 fields).
+ * v1/v2 store is upgraded in place (its records simply lack the newer additive
+ * fields).
  */
 export function readConflicts(workspaceDir: string, wtName: string): ConflictState {
   const state = readJsonStrict<ConflictState>(conflictsPath(workspaceDir, wtName), structuredClone(EMPTY));
-  if (state.version !== 1 && state.version !== CONFLICTS_VERSION) {
+  if (state.version !== 1 && state.version !== 2 && state.version !== CONFLICTS_VERSION) {
     throw new Error(
       `workspace conflicts.json is version ${state.version}, but this soda speaks version ${CONFLICTS_VERSION}. ` +
         `Upgrade soda; it will not silently misread a newer conflict store.`,
     );
   }
-  // Normalize a legacy v1 store to v2 in memory; the additive fields are simply
-  // absent on its records. The next writeConflictsDirect persists it as v2.
+  // Normalize a legacy v1/v2 store to v3 in memory; the newer fields are simply
+  // absent on its records. The next writeConflictsDirect persists it as v3.
   return { version: CONFLICTS_VERSION, conflicts: state.conflicts };
 }
 

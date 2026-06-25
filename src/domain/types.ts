@@ -125,16 +125,30 @@ export interface CarryConflict {
   baseMode?: string | null;
   oursMode?: string | null;
   theirsMode?: string | null;
+  // v3 (additive). The per-conflict-region resolution decisions, keyed by the
+  // content-addressed chunk id. Absent/empty until a per-chunk resolve records
+  // one. The conflict regions themselves are DERIVED on demand from the stored
+  // sides (never stored); only the decisions are durable user state.
+  decisions?: Record<string, ChunkDecision>;
 }
 
 /**
+ * What to do with one conflict region (the 3-way sibling of a per-changelist
+ * chunk decision). `take-ref` accepts one side by identity; further variants
+ * (union, custom bytes) land in a later increment. Stored on `CarryConflict`,
+ * keyed by the content-addressed conflict-region id, and applied by `markerBlob3`.
+ */
+export type ChunkDecision = { kind: "take-ref"; ref: "base" | "ours" | "theirs" };
+
+/**
  * Versioned workspace store for carried conflicts. `version` gates forward
- * evolution: a store written by a newer soda is refused rather than misread. v2
- * is additive over v1 (only optional fields were added), so a v1 store reads as
- * v2 and is upgraded in place on the next write.
+ * evolution: a store written by a newer soda is refused rather than misread.
+ * Each version is additive over the last (only optional fields were added): v2
+ * added identity/mode/tripleHash fields, v3 added per-chunk `decisions`. A lower
+ * store reads as the current version and is upgraded in place on the next write.
  */
 export interface ConflictState {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   conflicts: CarryConflict[];
 }
 

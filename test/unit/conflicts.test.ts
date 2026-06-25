@@ -15,7 +15,7 @@ describe("conflicts workspace store (versioned)", () => {
     const dir = tmpWorkspace();
     try {
       const s = readConflicts(dir, "wt");
-      assert.equal(s.version, 2);
+      assert.equal(s.version, 3);
       assert.deepEqual(s.conflicts, []);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -39,7 +39,7 @@ describe("conflicts workspace store (versioned)", () => {
         ],
       });
       const read = readConflicts(dir, "wt");
-      assert.equal(read.version, 2);
+      assert.equal(read.version, 3);
       assert.equal(read.conflicts.length, 1);
       assert.equal(read.conflicts[0].path, "a.txt");
       assert.equal(read.conflicts[0].base, "YmFzZQ==");
@@ -80,7 +80,55 @@ describe("conflicts workspace store (versioned)", () => {
     }
   });
 
-  it("upgrades a legacy v1 store in place to v2, preserving its records", () => {
+  it("round-trips per-chunk decisions (v3)", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeConflictsDirect(dir, "wt", {
+        version: 3,
+        conflicts: [
+          {
+            path: "a.txt",
+            cls: ["default"],
+            base: "YmFzZQ==",
+            ours: "b3Vycw==",
+            theirs: "dGhlaXJz",
+            createdAt: "t",
+            decisions: { abc: { kind: "take-ref", ref: "ours" }, def: { kind: "take-ref", ref: "theirs" } },
+          },
+        ],
+      });
+      const read = readConflicts(dir, "wt");
+      assert.equal(read.conflicts[0].decisions?.abc?.ref, "ours");
+      assert.equal(read.conflicts[0].decisions?.def?.ref, "theirs");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a legacy v2 record (no decisions) and upgrades it to v3", () => {
+    const dir = tmpWorkspace();
+    try {
+      const p = conflictsPath(dir, "wt");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          version: 2,
+          conflicts: [{ path: "v2.txt", cls: ["default"], base: "Yg==", ours: "bw==", theirs: "dA==", createdAt: "t" }],
+        }),
+      );
+      const read = readConflicts(dir, "wt");
+      assert.equal(read.version, 3);
+      assert.equal(read.conflicts[0].decisions, undefined, "a legacy record has no decisions");
+      writeConflictsDirect(dir, "wt", read);
+      const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
+      assert.equal(onDisk.version, 3);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("upgrades a legacy v1 store in place to v3, preserving its records", () => {
     const dir = tmpWorkspace();
     try {
       const p = conflictsPath(dir, "wt");
@@ -94,13 +142,13 @@ describe("conflicts workspace store (versioned)", () => {
         }),
       );
       const read = readConflicts(dir, "wt");
-      assert.equal(read.version, 2);
+      assert.equal(read.version, 3);
       assert.equal(read.conflicts.length, 1);
       assert.equal(read.conflicts[0].path, "legacy.txt");
-      // A write persists the upgrade: the on-disk version is now 2.
+      // A write persists the upgrade: the on-disk version is now 3.
       writeConflictsDirect(dir, "wt", read);
       const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
-      assert.equal(onDisk.version, 2);
+      assert.equal(onDisk.version, 3);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -126,8 +174,8 @@ describe("conflicts workspace store (versioned)", () => {
     try {
       const p = conflictsPath(dir, "wt");
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify({ version: 3, conflicts: [] }));
-      assert.throws(() => readConflicts(dir, "wt"), /version 3/);
+      fs.writeFileSync(p, JSON.stringify({ version: 4, conflicts: [] }));
+      assert.throws(() => readConflicts(dir, "wt"), /version 4/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
