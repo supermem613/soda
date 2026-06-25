@@ -1,18 +1,22 @@
-# Merge & Conflict Experience — design plan (Phase C follow-on)
+# Merge & Conflict Experience — design + shipped status
 
-Status: **plan only, not built.** This document defines the shapes for a
-world-class conflict-resolution and merge experience in soda. It is the design
-companion to [`STREAMS.md`](./STREAMS.md) and closes two unbuilt gaps that both
-surface conflicts:
+Status: **implemented** (the engine, transactions, by-ref / by-chunk resolve,
+the vdiff 3-pane resolver, and the `tripleHash` rerere cache are shipped and
+tested). This document defines the shapes for the world-class
+conflict-resolution and merge experience in soda and remains the design
+companion to [`STREAMS.md`](./STREAMS.md). The two gaps it set out to close are
+now closed:
 
 - **Gap #1 — local stream merge** (`sd merge <stream>`): combine one local
-  stream into another without a remote round-trip.
-- **Gap #2 — stream↔remote-branch true divergence**: today `sd pull` on a bound
-  stream refuses when both the stream and `origin/<remoteBranch>` have diverging
-  commits.
+  stream into another without a remote round-trip. ✅ shipped.
+- **Gap #2 — stream↔remote-branch true divergence**: `sd pull` on a bound stream
+  records a union merge (instead of refusing) when both the stream and
+  `origin/<remoteBranch>` have diverging commits. ✅ shipped.
 
-Both gaps are the **same missing primitive**: a merge of two arbitrary tips that
-**records** conflicts instead of aborting.
+Both gaps are the **same primitive**: a merge of two arbitrary tips that
+**records** conflicts instead of aborting. Still **deferred** (the structured
+sides are the contract they will drive): `sd resolve --tool` (external
+mergetool) and `sd resolve --ai`.
 
 ---
 

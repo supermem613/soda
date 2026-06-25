@@ -162,7 +162,7 @@ change auto-tracks into the `default` changelist.
 | `sd chunks [<file>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. |
-| `sd vdiff` | Open, serve, or write the standalone visual diff surface. |
+| `sd vdiff` | Open, serve, or write the standalone visual diff surface. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
 
 ### Streams & the daily loop
@@ -172,10 +172,10 @@ change auto-tracks into the `default` changelist.
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete a hidden branchless line of work (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
 | `sd log` | Smartlog: your streams and their unpushed commit stacks. |
 | `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
-| `sd prompt` | Prompt-safe live repository summary for shell integrations (see [`docs/PROMPT.md`](./docs/PROMPT.md)). |
-| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. `-n` previews without mutating. |
-| `sd conflicts` | List carried conflicts a stream pull recorded (path, owning CL, which sides exist). |
-| `sd resolve <file>` | Clear a carried conflict once you've reconciled the file (refuses while markers remain). |
+| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->remote-branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
+| `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
+| `sd conflicts [--chunks]` | List carried conflicts a stream pull or merge recorded (path, owning CL, the three `base`/`ours`/`theirs` sides). `--chunks` lists one record per conflict chunk with its content-addressed id. |
+| `sd resolve <file> [--accept <ref>] [--chunk <id>]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); `--accept <ref>` takes one side by ref identity (a stream, `origin/<branch>`, or `base`); add `--chunk <id>` to accept just one chunk. |
 | `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
 | `sd sync` | Reconcile inbound and publish the current branch (pull + push) in one step. Takes no path/rev args. |
 | `sd goto <rev>` | Move the whole workspace to a revision, detaching HEAD (history navigation; pairs with `sd log`). |
@@ -196,7 +196,7 @@ change auto-tracks into the `default` changelist.
 | `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
-| `sd help [<command>]` / `sd schema` / `sd doctor` | Help text, machine-readable catalog, environment check. |
+| `sd help [<command>]` / `sd schema` / `sd doctor` / `sd update` | Help text, machine-readable catalog, environment check, and self-update via `npm`. |
 
 ### Packs & shelves
 
@@ -221,10 +221,10 @@ commands you still run with raw `git`.
 
 ## Workspace storage
 
-Shell prompts should consume [`sd prompt`](./docs/PROMPT.md), not `sd status`.
-The prompt contract is soda-native: streams, changelists, opened add/change/delete
-counts, conflicts, shelves, and sync divergence.
-The reusable oh-my-posh integration lives in
+Shell prompts consume the fast local `sd status` snapshot: streams, changelists,
+opened add/change/delete counts, conflicts, shelves, and sync divergence. The
+reusable oh-my-posh integration that projects it into prompt environment
+variables lives in
 [`extensions/oh-my-posh`](./extensions/oh-my-posh/).
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at

@@ -67,7 +67,7 @@ sd submit -c fix-auth -d "tighten auth check"   # only its chunks land
 
 ---
 
-## Scenario 2 — Reconcile under pending work, no weirdness 🚧
+## Scenario 2 — Reconcile under pending work, no weirdness ✅
 
 **Story.** I have pending changelists (possibly chunk-split across several CLs)
 and the upstream moved. I run one command to catch up. It never refuses because
@@ -91,7 +91,7 @@ flagged `conflicted` in soda's state, so `sd pull` **never hard-aborts** — it
 produces a state you resolve in the CL. Append-only / disjoint-path divergence
 still unions losslessly (already shipped).
 
-**Walkthrough (target).**
+**Walkthrough.**
 ```bash
 sd pull                 # fetch, rebase my stream + pending CLs, re-lay chunks
 # if a chunk conflicts:
@@ -99,13 +99,16 @@ sd status               # shows the conflicted chunk(s), nothing lost
 # resolve in the worktree, then continue; the CL keeps its identity
 ```
 
-**Status.** Shipped: union/disjoint reconcile via `sd pull`/`sd sync`. North
-star: snapshot→rebase→rematerialize and first-class conflicted chunks. **No
-design may make pending CLs a reason that pull/merge fails.**
+**Status.** Shipped. Union/disjoint reconcile via `sd pull`/`sd sync`, the
+snapshot→rebase→rematerialize carry of pending CLs, and first-class conflicts are
+all shipped (Phase B), as is the merge experience on top (`sd merge`, the
+branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff
+resolver, and a `tripleHash` rerere cache). **No design makes pending CLs a
+reason that pull/merge fails.**
 
 ---
 
-## Scenario 3 — Branchless daily loop 🎯
+## Scenario 3 — Branchless daily loop ✅
 
 **Story.** I never think about branches. I open work, edit, submit, and keep
 several independent lines going — without naming, creating, or switching a
@@ -122,7 +125,7 @@ unpushed stack, and where you are — with the thousands of upstream commits and
 all branch ceremony elided. Branches are *publish-time metadata*, materialized
 only at `sd push` or on an explicit `sd switch <branch>`.
 
-**Walkthrough (target).**
+**Walkthrough.**
 ```bash
 sd stream feature-x        # start a hidden line of work (auto if omitted)
 # edit, sd chunk, sd submit ... all within the stream, no branch named
@@ -130,11 +133,11 @@ sd log                     # smartlog: my streams + unpushed stack, branches hid
 sd stream                  # list my lines of work
 ```
 
-**Status.** Partial. `sd stream` (list / create / switch), `refs/sd/streams/*`
-anchoring, stream-aware `sd submit`, and the opened-files switch guard are
-shipped; the `sd log` smartlog and `sd status` stream-awareness are the
-remaining build. The detailed model is in [`STREAMS.md`](./STREAMS.md). **A
-normal day must require zero branch nouns.**
+**Status.** Shipped. `sd stream` (list / create / switch / delete),
+`refs/sd/streams/*` anchoring, stream-aware `sd submit` and `sd status`, the
+opened-files switch guard, and the `sd log` smartlog are all shipped. The
+detailed model is in [`STREAMS.md`](./STREAMS.md). **A normal day requires zero
+branch nouns.**
 
 ---
 
@@ -200,17 +203,18 @@ sd diff -c fix-auth                    # ✅ review just that CL's chunks
 sd submit -c fix-auth -d "tighten auth check"  # ✅ only its chunks land
 ```
 
-### Scenario 2 — Reconcile under pending work 🎯 (partly ✅)
+### Scenario 2 — Reconcile under pending work ✅
 
 You hold pending changelists and the upstream moved.
 
 ```bash
 sd opened                 # ✅ your pending work, grouped by changelist
-sd pull                   # ✅ today: fetch + union/disjoint reconcile + fast-forward
-                          # 🎯 target: rebase your CLs onto the new upstream,
-                          #    representing any conflict as a conflicted chunk
-sd status                 # ✅ shows opened files; 🎯 will flag conflicted chunks
-# resolve the conflicted chunk in the worktree, then carry on — pull never aborts
+sd pull                   # ✅ on a stream: fetch + advance the default, rebase your
+                          #    CLs onto it, and represent any overlap as a
+                          #    first-class worktree conflict — pull never aborts
+sd status                 # ✅ shows opened files and flags carried conflicts
+sd conflicts              # ✅ list the carried conflicts as base/ours/theirs
+sd resolve auth.ts --accept origin/main   # ✅ clear one by ref, or edit the markers away
 sd submit -d "..."        # ✅ land your work once reconciled
 ```
 

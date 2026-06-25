@@ -45,6 +45,11 @@ stop it. Closing the app window also stops the local server and returns control
 to the terminal. If no app-window runtime is available, `sd vdiff` falls back to
 serving the URL and reports why the window launch failed.
 
+When a merge is in progress, the same window also renders a 3-pane (base /
+current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**
+actions that funnel through the single `applyResolution` writer. That surface is
+specified in [`MERGE.md`](./MERGE.md) (§ "vdiff — 3-way merge surface").
+
 ---
 
 ## Read 1 — `sd diff` (the change, and the bundle)

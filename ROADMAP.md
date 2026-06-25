@@ -19,12 +19,14 @@ between the two, and the build arc that closes it.
 4. **Portable DPK packs** — pack any changelist into a self-contained `.dpk` to
    shelve, carry between machines, rewind, or replay.
 
-**The north star (mostly unbuilt).** The scenarios push soda past "git overlay
-with changelists" into a layer that **hides git's branch model**: lines of work
-become **streams**, `pull` becomes a never-failing rebase with first-class
-conflicts, and `push` opens and iterates **PRs** — with no branch nouns in the
-daily loop. Reaching scenarios 3–4 is a genuine expansion of soda's identity,
-not a tweak.
+**The north star (scenario 4 remaining).** The scenarios push soda past "git
+overlay with changelists" into a layer that **hides git's branch model**: lines
+of work become **streams**, `pull` becomes a never-failing rebase with
+first-class conflicts, and `push` opens and iterates **PRs** — with no branch
+nouns in the daily loop. Streams (scenario 3) and reconcile-as-rebase with a
+first-class merge/conflict experience (scenario 2) are now shipped; reaching
+**scenario 4 (stream → PR → iterate)** is the remaining expansion of soda's
+identity, not a tweak.
 
 Everything outside that is git's job: soda does not re-skin git's diff
 renderers, blame, grep, or cross-branch merge, and carries none of the Source
@@ -46,16 +48,17 @@ Measured against the four north-star scenarios:
 | # | Scenario | Shipped today | Gap to close | Status |
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
-| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (workspace) conflict storage for carrying a conflict across repeated rebases without nesting | **shipped** |
+| 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (workspace) conflict storage shipped (versioned `conflicts.json`, single-level re-merge), plus the full merge experience on top: `sd merge <stream>`, branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff 3-pane resolver, and a `tripleHash` rerere cache | **shipped** |
 | 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
-**The honest read.** soda's foundation is real and tested: scenario 1 works
-end-to-end, and the plumbing under scenario 2 exists. But the features that make
-*"branches suck"* go away (3, 4) and make *pull bulletproof* (2) are largely
-unbuilt. **soda today is a strong agent-first changelist + packs layer. It is
-not yet the branchless, PR-driving VCS the scenarios describe.** That delta is
-the work below.
+**The honest read.** soda's foundation is real and tested, and scenarios 1–3
+now work end-to-end: chunk-level changelists, reconcile-as-rebase with a
+first-class merge/conflict experience (`sd merge`, branch-divergence union merge,
+by-ref / by-chunk `sd resolve`, the vdiff 3-pane resolver, rerere), and the
+branchless stream daily loop with smartlog. The one north-star scenario still
+unbuilt is **scenario 4 — stream → PR → iterate** (host PR creation, auto
+fast-forward vs `--force-with-lease`, stacked PRs). That delta is the work below.
 
 ---
 
@@ -184,6 +187,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
+| `sd materialize <path> [-c <cl>]` | ✅ | Base (HEAD) and changelist-owned post-image content for one file, split-file ownership reconstructed, so a native diff editor renders both sides without reading `.sd`. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev to its full commit sha. |
 | `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs from `git log` (linear list). |
 | `sd log` | ✅ | Smartlog: your streams and each stream's unpushed stack. Repurposed from the old `sd changes` alias. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
@@ -201,6 +205,23 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd sync [-r <remote>] [-f] [-n]` | ✅ | Pull + push with CAS. Reconcile-and-publish only; takes no path/rev args. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
 | `sd goto <rev> [-n] [-f]` | ✅ | Move the whole workspace to a revision, detaching HEAD. History navigation (pairs with `sd log`). |
 | `sd restore <path>@<rev> [-n] [-f]` | ✅ | Rewind a single file to a past revision; HEAD unmoved. |
+
+### Merge & conflict resolution
+
+The full design is [`docs/MERGE.md`](./docs/MERGE.md). One shared engine records
+every two-tip merge as a durable `MergeTransaction`; `sd submit` finalizes the
+correct 2-parent commit; resolution is by ref identity and funnels through one
+`applyResolution` writer.
+
+| Command | Status | Notes |
+| --- | --- | --- |
+| `sd merge <stream> [-f]` / `--abort` / `--continue` | ✅ | Merge one local stream into the current one without a remote round-trip. A true overlap records structured conflicts + a `MergeTransaction`; the source stream is never moved; finalize builds a 2-parent commit. |
+| `sd pull` true stream<->remote-branch divergence | ✅ | When both the stream and `origin/<remoteBranch>` diverge, `sd pull` records a union merge (instead of refusing) and binds the stream; finalize builds the 2-parent commit. |
+| `sd conflicts [--chunks]` | ✅ | List carried conflicts as the `{base, ours, theirs}` triple; `--chunks` emits one content-addressed record per conflict chunk. |
+| `sd resolve <file> [--accept <ref>] [--chunk <id>]` | ✅ | Clear a conflict: the reconciled worktree, a whole side by ref identity (`--accept`), or a single chunk (`--chunk`). |
+| `sd vdiff` merge surface | ✅ | When a merge is in progress, vdiff renders a 3-pane (base / current / other) + result resolver with per-chunk **Accept &lt;ref&gt;** actions that funnel through `applyResolution`. |
+| Resolution-as-data cache (rerere) | ✅ | A resolution is stored content-addressed by `tripleHash` (and per-chunk id), so an identical conflict on a later merge auto-applies. |
+| `sd resolve --tool` (mergetool) / `sd resolve --ai` | 🔮 | Deferred. The structured `{base, ours, theirs}` sides are the contract a future external-mergetool or AI resolver will drive. |
 
 ### Pillar 4 — DPK packs
 
@@ -221,6 +242,7 @@ edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PA
 | `sd schema` | ✅ | Machine-readable command catalog. JSON is the only output format; there are no `--text` / `-ztag` / `-Mj` / `-G` flags. Only `--help` / usage screens are plain text. |
 | `sd doctor` | ✅ | Environment / git / repo sanity checks (JSON). |
 | `sd update` | ✅ | Self-update via `npm`. |
+| `sd config <get\|set\|unset\|list\|path\|import>` | ✅ | Get, set, list, and import soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
 
 ### Foundational behaviors
 
@@ -260,15 +282,16 @@ says what to use instead.
 
 ### Cross-branch merge and integration → use git
 
-soda's reconcile (`sd pull` / `sd sync`) handles **inbound** divergence, and
-Phase B makes its **conflicts first-class**. Cross-branch *merging* — picking and
-combining other branches' history — stays git's job.
+soda's reconcile (`sd pull` / `sd sync`) handles **inbound** divergence, it
+records a union merge on a true stream<->remote-branch divergence, and `sd merge
+<stream>` merges one **local stream** into another without a remote round-trip.
+Cross-branch *merging* of arbitrary git branches — picking and combining other
+branches' history — stays git's job.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd integrate` / `sd integ` | ⛔ | Cross-branch merge. Use `git merge` / `git cherry-pick`. |
-| `sd merge` | ⛔ | Use `git merge`. |
-| `sd resolve` | ⛔ | Cross-branch three-way resolution. Use `git mergetool`. (Distinct from Phase B reconcile-conflict resolution, which is in scope.) |
+| `sd integrate` / `sd integ` | ⛔ | Cross-branch merge of arbitrary git branches. Use `git merge` / `git cherry-pick`. (Local line-of-work merges are `sd merge <stream>`.) |
+| `sd merge <other-git-branch>` | ⛔ | Merging an arbitrary git branch into HEAD stays raw `git merge`. (`sd merge <stream>` ✅ merges local streams.) |
 | `sd interchanges` | ⛔ | Use `git log` / `git cherry`. |
 | Branch / integrate adjunct records in `sd apply` | ⛔ | Refused with a clear error. |
 

@@ -168,11 +168,13 @@ change **where submitted commits go** and **how you move between lines of work.*
 
 ---
 
-## Publishing a stream: bind → push / pull (Phase C) 🎯
+## Publishing a stream: bind → push / pull ✅
 
 A named stream is local-only until you publish it. Publishing **binds** the
 stream to a remote branch and remembers that binding, so later push/pull are
 seamless and **dynamic** — you can change the target by re-issuing the command.
+(Opening and iterating a **PR** on top of the bound branch is the remaining
+Phase C work; the binding, push, and pull below are shipped.)
 
 soda never invents a branch name. The remote branch is **whatever you type**,
 and it is independent of the local stream name.
@@ -227,11 +229,11 @@ they operate on the real branch through the same reconcile engine.
   it. To start a *fresh independent* line from a branch, first make the line
   explicit with `sd stream <name>`, then `sd pull <branch>` to populate and bind
   it. A new line is always a deliberate `sd stream` act, never a side effect.
-- **Merge** two lines of work: a stream's commits travel through its branch.
-  Publish stream B to its branch `b`, switch to stream A, then `sd pull b` to
-  integrate B's commits into A through the union engine. The merge flows through
-  the branch; there is no separate local merge primitive in the git-only model
-  (a convenience `sd merge` may come later).
+- **Merge** two lines of work: `sd merge <stream>` merges one local stream into
+  the current one directly (no branch round-trip) — it records a union merge and
+  `sd submit` finalizes a 2-parent commit. Merging through a branch also still
+  works: publish stream B to its branch `b`, switch to stream A, then `sd pull b`
+  to integrate B's commits into A through the union engine.
 
 `sd pull <branch>` refuses if the current worktree has opened files (the same
 guard as a stream switch): submit or revert first, so an integrate never strands
@@ -352,7 +354,8 @@ sd push release-1.2           # different branch name -> retargets the binding
                               # to release-1.2 and publishes there
 ```
 
-**Merge two local lines of work (through a branch, until `sd merge` lands).**
+**Merge two local lines of work through a branch** (`sd merge <stream>` also does
+this directly, without the remote round-trip).
 
 ```mermaid
 sequenceDiagram
@@ -414,9 +417,9 @@ branch pushes; the parent/base wiring is deferred until a PR base needs it.
 | `sd push <branch>` binds + publishes a stream (creates the remote branch) | ✅ |
 | `sd push` updates the bound branch (auto ff / `--force-with-lease`, refuses on remote-advance) | ✅ |
 | `sd pull <branch>` adopts/integrates a remote branch into the current stream (fast-forward); retargets | ✅ |
-| `sd pull` stream/branch true-divergence union-merge (currently refuses) | 🎯 |
+| `sd pull` stream/branch true-divergence union-merge (records a pending merge, finalize builds the 2-parent commit) | ✅ |
 | Bindings shown in `sd stream`, `sd status`, and the `sd log` smartlog | ✅ |
-| Local stream-to-stream merge (`sd merge`) — backlog, avoids the remote round-trip | 🎯 |
+| Local stream-to-stream merge (`sd merge <stream>`) — avoids the remote round-trip | ✅ |
 
 ---
 

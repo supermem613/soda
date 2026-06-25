@@ -95,7 +95,8 @@ one-changelist-per-step workflow this enables.
 | `git switch <b>` / `git checkout <b>` | `sd switch <b>` | ✅ |
 | `git switch -c <b>` | `sd switch -c <b>` | ✅ Creates the branch at HEAD first. |
 | `git branch -d <b>` | `sd branch -d <b>` | ✅ |
-| `git merge <b>` | `git merge <b>` | 🔁 raw git by design. Merging is git's job; soda's reconciler only unions inbound divergence on pull/sync. There is no `sd integrate` / `sd merge` surface and none is planned. |
+| `git merge <b>` | `git merge <b>` | 🔁 raw git for arbitrary branches. Merging a standalone git branch into HEAD stays git's job; soda's reconciler unions inbound divergence on pull/sync. |
+| `git merge <feature>` (a local line of work) | `sd merge <stream>` | ✅ Merge one local stream into the current one with no remote round-trip: records a union merge + `MergeTransaction`, leaves the source untouched, finalize builds a 2-parent commit. |
 | `git rebase` | `git rebase` | 🔁 raw git. |
 | `git cherry-pick` | `git cherry-pick` | 🔁 raw git. |
 
