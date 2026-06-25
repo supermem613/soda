@@ -36,7 +36,15 @@ describe("sd conflicts", () => {
       const js = JSON.parse(out.stdout) as {
         ok: boolean;
         command: string;
-        data: Array<{ path?: string; cl?: string; base?: boolean; ours?: boolean; theirs?: boolean }>;
+        data: Array<{
+          path?: string;
+          cl?: string;
+          currentRef?: string | null;
+          otherRef?: string | null;
+          base?: string | null;
+          ours?: string | null;
+          theirs?: string | null;
+        }>;
       };
       const state = JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
         conflicts: Array<{ path?: string; base?: string | null; ours?: string | null; theirs?: string | null }>;
@@ -50,8 +58,11 @@ describe("sd conflicts", () => {
       const rec = js.data.find((d) => d.path === "conf.txt");
       assert.ok(rec, "conf.txt is listed as a conflict");
       assert.equal(rec!.cl, "default");
-      assert.equal(rec!.ours, true, "our side is present");
-      assert.equal(rec!.theirs, true, "their side is present");
+      // The command emits the structured sides as base64 bytes (the triple), not
+      // just presence booleans, so an agent can read the conflict as data.
+      assert.equal(rec!.ours, stored!.ours, "our side is emitted as the sidecar's exact base64 bytes");
+      assert.equal(rec!.theirs, stored!.theirs, "their side is emitted as the sidecar's exact base64 bytes");
+      assert.ok(rec!.ours && Buffer.from(rec!.ours, "base64").length > 0, "our side decodes to real bytes");
     } finally {
       r.destroy();
     }

@@ -84,7 +84,7 @@ describe("sd conflicts command result from sidecar state", () => {
 
       const out = conflictsJson(workspaceDir);
       assert.deepEqual(out.data, [
-        { path: "conf.txt", cl: "default", base: false, ours: true, theirs: true },
+        { path: "conf.txt", cl: "default", currentRef: null, otherRef: null, base: null, ours: "b3Vycw==", theirs: "dGhlaXJz" },
       ]);
     } finally {
       fs.rmSync(workspaceDir, { recursive: true, force: true });
@@ -102,7 +102,7 @@ describe("sd conflicts command result from sidecar state", () => {
 
       const out = conflictsJson(workspaceDir);
       assert.deepEqual(out.data, [
-        { path: "m.txt", cl: ["default", "feat"], base: true, ours: true, theirs: true },
+        { path: "m.txt", cl: ["default", "feat"], currentRef: null, otherRef: null, base: "YmFzZQ==", ours: "b3Vycw==", theirs: "dGhlaXJz" },
       ]);
     } finally {
       fs.rmSync(workspaceDir, { recursive: true, force: true });
@@ -116,7 +116,7 @@ describe("sd conflicts command result from sidecar state", () => {
 
       const out = conflictsJson(workspaceDir);
       assert.deepEqual(out.data, [
-        { path: "conf.txt", cl: "feat", base: true, ours: true, theirs: true },
+        { path: "conf.txt", cl: "feat", currentRef: null, otherRef: null, base: "YmFzZQ==", ours: "b3Vycw==", theirs: "dGhlaXJz" },
       ]);
     } finally {
       fs.rmSync(workspaceDir, { recursive: true, force: true });
@@ -130,7 +130,7 @@ describe("sd conflicts command result from sidecar state", () => {
 
       const out = conflictsJson(workspaceDir);
       assert.deepEqual(out.data, [
-        { path: "deleted.txt", cl: "default", base: true, ours: false, theirs: false },
+        { path: "deleted.txt", cl: "default", currentRef: null, otherRef: null, base: "YmFzZQ==", ours: null, theirs: null },
       ]);
     } finally {
       fs.rmSync(workspaceDir, { recursive: true, force: true });

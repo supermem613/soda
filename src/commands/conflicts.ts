@@ -7,9 +7,11 @@ import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd conflicts — list the carried conflicts a stream `sd pull` recorded. Each
- * record names the path and owning changelist and which structured sides are
- * present (an add has no `base`; a delete has no `ours`). The materialized
- * markers live in the worktree file; resolve them and run `sd resolve <path>`,
+ * record names the path, the owning changelist, the two side ref identities, and
+ * the three structured sides (`base`/`ours`/`theirs`) as base64 bytes (null when a
+ * side is absent: an add has no `base`; a delete has no `ours`). Emitting the
+ * sides as data lets an agent read the full three-way triple without re-parsing
+ * worktree markers. The markers also live in the worktree file; resolve them and run `sd resolve <path>`,
  * or just edit the markers away and the next pull clears the conflict.
  *
  * Owning changelists are derived from live pending state, not the snapshot
@@ -25,9 +27,14 @@ export function buildConflictsResult(workspaceDir: string, wtName: string): Resu
     const fields = [
       { tag: "path", value: c.path },
       ...owners.map((cl) => ({ tag: "cl", value: cl })),
-      { tag: "base", value: c.base !== null },
-      { tag: "ours", value: c.ours !== null },
-      { tag: "theirs", value: c.theirs !== null },
+      { tag: "currentRef", value: c.currentRef?.ref ?? null },
+      { tag: "otherRef", value: c.otherRef?.ref ?? null },
+      // The full three-way triple as base64 bytes (null = the side is absent), so
+      // an agent can read the conflict as data instead of re-parsing worktree
+      // markers. Presence is preserved by the null check.
+      { tag: "base", value: c.base },
+      { tag: "ours", value: c.ours },
+      { tag: "theirs", value: c.theirs },
     ];
     rs.addRecord(fields, `${c.path} (${owners.join(", ")})`);
   }
