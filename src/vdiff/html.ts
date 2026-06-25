@@ -460,6 +460,21 @@ document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refreshData(true);
 });
 
+// Heartbeat: while this page is open it pings the server so the CLI knows the
+// window is still in use. When the window closes the pings stop and the server
+// self-closes after its idle grace, so the sd vdiff command returns the
+// terminal. The browser may hand a shared profile's URL to an existing process
+// and let our spawned child exit immediately, so this page-level signal, not
+// the child process, is what drives shutdown.
+function sendKeepAlive(){
+  if(!liveDataUrl)return;
+  try{fetch('/keepalive'+location.search,{cache:'no-store',keepalive:true}).catch(function(){});}catch(e){}
+}
+if(liveDataUrl){
+  sendKeepAlive();
+  setInterval(sendKeepAlive,15000);
+}
+
 function refreshData(silent){
   if(!liveDataUrl)return;
   if(refreshInFlight)return;
@@ -737,7 +752,20 @@ function esc(v){
     return c==='&'?'&amp;':c==='<'?'&lt;':c==='>'?'&gt;':c==='"'?'&quot;':'&#39;';
   });
 }
+function loadInitial(){
+  document.getElementById('pane-content').innerHTML='<div id="empty">Loading diff\u2026</div>';
+  fetch(liveDataUrl,{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
+    .then(function(payload){setData(Array.isArray(payload.data)?payload.data:[],{preserveActive:false});})
+    .catch(function(){document.getElementById('pane-content').innerHTML='<div id="empty">Could not load diff data</div>';});
+}
 setData(JSON.parse(document.getElementById('sd-vdiff-data').textContent||'[]'),{preserveActive:false});
+// Shell-first: in live server mode the page is served as an empty shell so it
+// paints instantly, then pulls the diff from /data. Static --html exports inline
+// their data, so files is already populated and the fetch is skipped.
+if(liveDataUrl&&files.length===0){
+  loadInitial();
+}
 })();
 </script>
 </body>
