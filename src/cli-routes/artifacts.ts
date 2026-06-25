@@ -1,9 +1,7 @@
+// Route leanness invariant: never statically import from ../commands here. Load
+// each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
-import { registerApply } from "../commands/apply.js";
-import { registerMaterialize } from "../commands/materialize.js";
-import { registerPack } from "../commands/pack.js";
-import { registerVdiff } from "../commands/vdiff.js";
-import { createRouteProgram, parseRouteProgram } from "../cli/route-runner.js";
+import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -12,7 +10,10 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("materialize <path>")
     .description("Return base (HEAD) and changelist-owned post-image content for one file")
     .option("-c <cl>", "changelist that owns the file (default: default)")
-    .action(registerMaterialize(globals));
+    .action(lazyAction(async () => {
+      const { registerMaterialize } = await import("../commands/materialize.js");
+      return registerMaterialize(globals) as CommandAction;
+    }));
 
   program
     .command("vdiff")
@@ -21,20 +22,29 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--bundle <file>", "deprecated alias for --from-diff")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
-    .action(registerVdiff(globals));
+    .action(lazyAction(async () => {
+      const { registerVdiff } = await import("../commands/vdiff.js");
+      return registerVdiff(globals) as CommandAction;
+    }));
 
   program
     .command("pack <change>")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
-    .action(registerPack(globals));
+    .action(lazyAction(async () => {
+      const { registerPack } = await import("../commands/pack.js");
+      return registerPack(globals) as CommandAction;
+    }));
 
   program
     .command("apply <file>")
     .description("Apply a .dpk archive into a new pending changelist")
     .option("-f", "bypass base-revision mismatch and overwrite working files")
     .option("-c <cl>", "apply into existing/named pending CL (default: mint new)")
-    .action(registerApply(globals));
+    .action(lazyAction(async () => {
+      const { registerApply } = await import("../commands/apply.js");
+      return registerApply(globals) as CommandAction;
+    }));
 
   await parseRouteProgram(program, remaining);
 }

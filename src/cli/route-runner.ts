@@ -6,6 +6,22 @@ import { fileURLToPath } from "node:url";
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
 export const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
 
+export type CommandAction = (...args: unknown[]) => unknown;
+type CommanderAction = Parameters<Command["action"]>[0];
+
+// Route modules must not statically import their sibling command modules. If
+// they did, running any one command in a route would load every command in that
+// route plus the chunk and merge engines those commands import. sd status is the
+// clearest case. The shell prompt runs it on every render, so it must stay lean
+// and do only local work. lazyAction defers a command module import until that
+// command is actually invoked.
+export function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
+  return async (...args: unknown[]) => {
+    const action = await load();
+    await action(...args);
+  };
+}
+
 export function createRouteProgram(): Command {
   const program = new Command();
   program.configureHelp({ helpWidth: 80 });

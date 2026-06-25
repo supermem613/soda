@@ -1,10 +1,7 @@
+// Route leanness invariant: never statically import from ../commands here. Load
+// each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
-import { registerChunks } from "../commands/chunks.js";
-import { registerConflicts } from "../commands/conflicts.js";
-import { registerDiff } from "../commands/diff.js";
-import { registerOpened } from "../commands/opened.js";
-import { registerStatus } from "../commands/status.js";
-import { createRouteProgram, parseRouteProgram } from "../cli/route-runner.js";
+import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -14,29 +11,44 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .description("List opened files grouped by pending changelist")
     .option("-c <cl>", "filter by changelist")
     .option("-a", "list all changelists")
-    .action(registerOpened(globals));
+    .action(lazyAction(async () => {
+      const { registerOpened } = await import("../commands/opened.js");
+      return registerOpened(globals) as CommandAction;
+    }));
 
   program
     .command("status")
     .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
-    .action(registerStatus(globals));
+    .action(lazyAction(async () => {
+      const { registerStatus } = await import("../commands/status.js");
+      return registerStatus(globals) as CommandAction;
+    }));
 
   program
     .command("diff [files...]")
     .description("Diff opened files against have-revision")
     .option("-c <cl>", "filter by changelist")
-    .action(registerDiff(globals));
+    .action(lazyAction(async () => {
+      const { registerDiff } = await import("../commands/diff.js");
+      return registerDiff(globals) as CommandAction;
+    }));
 
   program
     .command("chunks [file]")
     .description("List the per-chunk ownership of opened text files")
-    .action(registerChunks(globals));
+    .action(lazyAction(async () => {
+      const { registerChunks } = await import("../commands/chunks.js");
+      return registerChunks(globals) as CommandAction;
+    }));
 
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
     .option("--chunks", "List one record per conflict chunk (the per-chunk view)")
-    .action(registerConflicts(globals));
+    .action(lazyAction(async () => {
+      const { registerConflicts } = await import("../commands/conflicts.js");
+      return registerConflicts(globals) as CommandAction;
+    }));
 
   await parseRouteProgram(program, remaining);
 }

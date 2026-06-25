@@ -1,14 +1,7 @@
+// Route leanness invariant: never statically import from ../commands here. Load
+// each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
-import { registerBranch } from "../commands/branch.js";
-import { registerGoto } from "../commands/goto.js";
-import { registerMerge } from "../commands/merge.js";
-import { registerPull } from "../commands/pull.js";
-import { registerPush } from "../commands/push.js";
-import { registerRestore } from "../commands/restore.js";
-import { registerStream } from "../commands/stream.js";
-import { registerSwitch } from "../commands/switch.js";
-import { registerSync } from "../commands/sync.js";
-import { createRouteProgram, parseRouteProgram } from "../cli/route-runner.js";
+import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -19,14 +12,20 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
-    .action(registerPull(globals));
+    .action(lazyAction(async () => {
+      const { registerPull } = await import("../commands/pull.js");
+      return registerPull(globals) as CommandAction;
+    }));
 
   program
     .command("push [branch]")
     .description("Publish the current branch, or publish/bind the current stream to a remote branch")
     .option("-r <remote>", "remote to publish to (default: 'origin')")
     .option("-n", "preview without pushing")
-    .action(registerPush(globals));
+    .action(lazyAction(async () => {
+      const { registerPush } = await import("../commands/push.js");
+      return registerPush(globals) as CommandAction;
+    }));
 
   program
     .command("sync")
@@ -35,21 +34,31 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-f", "force overwrite of local changes")
     .option("-n", "preview without applying")
     .allowExcessArguments(true)
-    .action((cmdOpts, command) => registerSync(globals)(command.args, cmdOpts));
+    .action(lazyAction(async () => {
+      const { registerSync } = await import("../commands/sync.js");
+      return ((cmdOpts: unknown, command: { args: string[] }) =>
+        registerSync(globals)(command.args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
+    }));
 
   program
     .command("goto <rev>")
     .description("Move the whole workspace to a revision (detaches HEAD)")
     .option("-n", "preview without moving")
     .option("-f", "move even with opened files")
-    .action(registerGoto(globals));
+    .action(lazyAction(async () => {
+      const { registerGoto } = await import("../commands/goto.js");
+      return registerGoto(globals) as CommandAction;
+    }));
 
   program
     .command("restore <path@rev>")
     .description("Rewind a single file to a past revision (HEAD unmoved)")
     .option("-n", "preview without restoring")
     .option("-f", "restore even when the file is opened")
-    .action(registerRestore(globals));
+    .action(lazyAction(async () => {
+      const { registerRestore } = await import("../commands/restore.js");
+      return registerRestore(globals) as CommandAction;
+    }));
 
   program
     .command("merge [stream]")
@@ -57,25 +66,37 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-f", "force the merge even with opened files")
     .option("--abort", "abort an in-flight merge and restore the pre-merge state")
     .option("--continue", "finalize an in-flight merge once its conflicts are resolved")
-    .action(registerMerge(globals));
+    .action(lazyAction(async () => {
+      const { registerMerge } = await import("../commands/merge.js");
+      return registerMerge(globals) as CommandAction;
+    }));
 
   program
     .command("stream [name]")
     .description("List streams, or create/switch to a named stream (hidden line of work)")
     .option("-d", "delete the named stream")
-    .action(registerStream(globals));
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      return registerStream(globals) as CommandAction;
+    }));
 
   program
     .command("branch [name]")
     .description("List, create, or delete branches")
     .option("-d <name>", "delete the named branch")
-    .action(registerBranch(globals));
+    .action(lazyAction(async () => {
+      const { registerBranch } = await import("../commands/branch.js");
+      return registerBranch(globals) as CommandAction;
+    }));
 
   program
     .command("switch <name>")
     .description("Switch to another branch (use -c to create it first)")
     .option("-c", "create the branch at HEAD before switching")
-    .action(registerSwitch(globals));
+    .action(lazyAction(async () => {
+      const { registerSwitch } = await import("../commands/switch.js");
+      return registerSwitch(globals) as CommandAction;
+    }));
 
   await parseRouteProgram(program, remaining);
 }
