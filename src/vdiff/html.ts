@@ -2,6 +2,19 @@ type Scalar = string | number | boolean | null;
 
 export type VdiffRecord = Record<string, Scalar | Scalar[]>;
 
+// The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
+// as the page/app-window icon. Fill adapts to the tab/titlebar color scheme so it
+// stays visible on both light and dark. Inlined as a data URI so the static --html
+// export carries it with no network dependency.
+const SODA_FAVICON_SVG =
+  `<svg viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">` +
+  `<style>rect,circle{fill:#0d1117}@media(prefers-color-scheme:dark){rect,circle{fill:#e6edf3}}</style>` +
+  `<g transform="translate(150 150)"><g>` +
+  Array.from({ length: 24 }, (_unused, i) => `<rect x="-9" y="-133" width="18" height="34" rx="5" transform="rotate(${i * 15})"/>`).join("") +
+  `</g><circle r="116"/></g></svg>`;
+const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
+
+
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
   const json = escapeJsonForHtml(JSON.stringify(bundle));
   return `<!doctype html>
@@ -10,6 +23,8 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): stri
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
+<link rel="icon" href="${SODA_FAVICON_DATA_URI}">
+
 <style>
 *,*::before,*::after{box-sizing:border-box}
 :root{
@@ -460,6 +475,21 @@ document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refreshData(true);
 });
 
+// Heartbeat: while this page is open it pings the server so the CLI knows the
+// window is still in use. When the window closes the pings stop and the server
+// self-closes after its idle grace, so the sd vdiff command returns the
+// terminal. The browser may hand a shared profile's URL to an existing process
+// and let our spawned child exit immediately, so this page-level signal, not
+// the child process, is what drives shutdown.
+function sendKeepAlive(){
+  if(!liveDataUrl)return;
+  try{fetch('/keepalive'+location.search,{cache:'no-store',keepalive:true}).catch(function(){});}catch(e){}
+}
+if(liveDataUrl){
+  sendKeepAlive();
+  setInterval(sendKeepAlive,15000);
+}
+
 function refreshData(silent){
   if(!liveDataUrl)return;
   if(refreshInFlight)return;
@@ -737,7 +767,20 @@ function esc(v){
     return c==='&'?'&amp;':c==='<'?'&lt;':c==='>'?'&gt;':c==='"'?'&quot;':'&#39;';
   });
 }
+function loadInitial(){
+  document.getElementById('pane-content').innerHTML='<div id="empty">Loading diff\u2026</div>';
+  fetch(liveDataUrl,{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
+    .then(function(payload){setData(Array.isArray(payload.data)?payload.data:[],{preserveActive:false});})
+    .catch(function(){document.getElementById('pane-content').innerHTML='<div id="empty">Could not load diff data</div>';});
+}
 setData(JSON.parse(document.getElementById('sd-vdiff-data').textContent||'[]'),{preserveActive:false});
+// Shell-first: in live server mode the page is served as an empty shell so it
+// paints instantly, then pulls the diff from /data. Static --html exports inline
+// their data, so files is already populated and the fetch is skipped.
+if(liveDataUrl&&files.length===0){
+  loadInitial();
+}
 })();
 </script>
 </body>

@@ -9,12 +9,43 @@ export interface VdiffServer {
 
 export type VdiffActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
 
+export interface VdiffServerOptions {
+  // Called once the page heartbeat goes idle and the server has closed itself.
+  onIdleClose?: () => void;
+  // How long after the last page activity before the server self-closes. Only
+  // armed after a page has connected, so server-only mode (no window) keeps
+  // running until Ctrl+C.
+  idleGraceMs?: number;
+  idleCheckMs?: number;
+  // Shell-first: serve "/" as an empty shell that paints instantly and pulls
+  // the diff from /data, instead of computing and inlining the whole bundle on
+  // the initial document. Live server mode only; static --html keeps inlining.
+  shellFirst?: boolean;
+}
+
+const DEFAULT_IDLE_GRACE_MS = 90_000;
+const DEFAULT_IDLE_CHECK_MS = 5_000;
+
 export async function startVdiffServer(
   getRecords: () => VdiffRecord[] | Promise<VdiffRecord[]>,
   handleAction?: VdiffActionHandler,
+  options?: VdiffServerOptions,
 ): Promise<VdiffServer> {
   const token = randomBytes(16).toString("hex");
   const host = "127.0.0.1";
+
+  // Lifetime is gated on the page heartbeat, not on the spawned browser child,
+  // because a shared persistent profile can hand the URL to an existing browser
+  // and let our child exit immediately. `armed` flips true on the first real
+  // page activity so a never-opened server-only window does not self-close.
+  let armed = false;
+  let lastSeen = Date.now();
+  let watchdog: NodeJS.Timeout | undefined;
+  const markActivity = (): void => {
+    armed = true;
+    lastSeen = Date.now();
+  };
+
   const server = http.createServer(async (req, res) => {
     try {
       const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`);
@@ -22,12 +53,22 @@ export async function startVdiffServer(
         writeJson(res, 200, { ok: true });
         return;
       }
-      if (requestUrl.pathname !== "/" && requestUrl.pathname !== "/data" && requestUrl.pathname !== "/action") {
+      if (
+        requestUrl.pathname !== "/" &&
+        requestUrl.pathname !== "/data" &&
+        requestUrl.pathname !== "/action" &&
+        requestUrl.pathname !== "/keepalive"
+      ) {
         writeText(res, 404, "not found");
         return;
       }
       if (requestUrl.searchParams.get("token") !== token) {
         writeText(res, 403, "forbidden");
+        return;
+      }
+      markActivity();
+      if (requestUrl.pathname === "/keepalive") {
+        writeNoContent(res);
         return;
       }
       if (requestUrl.pathname === "/action") {
@@ -43,12 +84,17 @@ export async function startVdiffServer(
         writeJson(res, 200, { ok: true, data: records });
         return;
       }
-      const records = await getRecords();
       if (requestUrl.pathname === "/data") {
-        writeJson(res, 200, { ok: true, data: records });
+        writeJson(res, 200, { ok: true, data: await getRecords() });
         return;
       }
-      writeHtml(res, renderVdiffHtml(records));
+      if (options?.shellFirst) {
+        // Empty shell: the client fetches /data after first paint. The diff is
+        // computed on that request, off the window-open critical path.
+        writeHtml(res, renderVdiffHtml([]));
+        return;
+      }
+      writeHtml(res, renderVdiffHtml(await getRecords()));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       writeJson(res, 500, { ok: false, error: message });
@@ -56,9 +102,35 @@ export async function startVdiffServer(
   });
 
   const port = await listen(server, host);
+
+  const stopWatchdog = (): void => {
+    if (watchdog) {
+      clearInterval(watchdog);
+      watchdog = undefined;
+    }
+  };
+
+  if (options?.onIdleClose) {
+    const grace = options.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS;
+    const check = options.idleCheckMs ?? DEFAULT_IDLE_CHECK_MS;
+    watchdog = setInterval(() => {
+      if (!armed || Date.now() - lastSeen < grace) {
+        return;
+      }
+      stopWatchdog();
+      void close(server).then(() => options.onIdleClose?.());
+    }, check);
+    // The watchdog must not keep the process alive on its own; the listening
+    // server already does that while a window is open.
+    watchdog.unref();
+  }
+
   return {
     url: `http://${host}:${port}/?token=${token}`,
-    close: () => close(server),
+    close: () => {
+      stopWatchdog();
+      return close(server);
+    },
   };
 }
 
@@ -124,6 +196,11 @@ function writeJson(res: http.ServerResponse, status: number, body: unknown): voi
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(body));
+}
+
+function writeNoContent(res: http.ServerResponse): void {
+  res.writeHead(204, { "Cache-Control": "no-store" });
+  res.end();
 }
 
 function writeText(res: http.ServerResponse, status: number, body: string): void {

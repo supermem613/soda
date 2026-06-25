@@ -26,7 +26,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
         const rs = cmdOpts.html
           ? writeHtmlResult(cmdOpts.html, bundle)
-          : await serveResult(() => bundle, bundle.length);
+          : await serveResult(() => bundle);
         process.stdout.write(formatResult(rs));
       } catch (err) {
         handleStandaloneError(err, globals);
@@ -36,11 +36,10 @@ export function registerVdiff(globals: SdGlobalOpts) {
 
     return runCommand("vdiff", globals, async (ctx) => {
       const getBundle = () => resultSetToRecords(buildDiffResultSet(ctx, [], {}, true));
-      const bundle = getBundle();
       if (cmdOpts.html) {
-        return writeHtmlResult(cmdOpts.html, bundle);
+        return writeHtmlResult(cmdOpts.html, getBundle());
       }
-      return serveResult(getBundle, bundle.length, (action) => handleVdiffAction(ctx, action, getBundle));
+      return serveResult(getBundle, (action) => handleVdiffAction(ctx, action, getBundle));
     });
   };
 }
@@ -63,27 +62,102 @@ function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[]): ResultSet {
   return rs;
 }
 
+// Kill switch for the launch/load path. `true` uses the progressive launcher:
+// the window opens on an instant empty shell and the diff streams from /data
+// after first paint. Flip to `false` to restore the legacy launcher, which
+// computes the full bundle and inlines it in the initial document before the
+// window opens. The legacy path is preserved intact for a clean rollback.
+const USE_PROGRESSIVE_LAUNCHER = true;
+
 async function serveResult(
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
-  recordCount: number,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
 ): Promise<ResultSet> {
-  const server = await startVdiffServer(getBundle, handleAction);
+  return USE_PROGRESSIVE_LAUNCHER
+    ? serveProgressive(getBundle, handleAction)
+    : serveLegacy(getBundle, handleAction);
+}
+
+async function serveProgressive(
+  getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
+  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+): Promise<ResultSet> {
+  // The first diff computation is shared between the printed recordCount and the
+  // client's initial /data fetch, so the cold path computes the bundle once.
+  // Later /data refreshes recompute fresh from disk.
+  let firstUsed = false;
+  let firstBundle: Promise<VdiffRecord[]> | undefined;
+  const computeFirst = (): Promise<VdiffRecord[]> => {
+    if (!firstBundle) {
+      firstBundle = Promise.resolve(getBundle());
+    }
+    return firstBundle;
+  };
+  const seededGetBundle = (): VdiffRecord[] | Promise<VdiffRecord[]> => {
+    if (!firstUsed) {
+      firstUsed = true;
+      return computeFirst();
+    }
+    return getBundle();
+  };
+
+  const server = await startVdiffServer(seededGetBundle, handleAction, {
+    onIdleClose: () => process.exit(0),
+    shellFirst: true,
+  });
+  installShutdown(server);
+
+  // Open the window first: it paints the empty shell immediately while the diff
+  // computes in parallel for the client's /data fetch.
   const windowLaunch = await launchVdiffWindow(server.url);
-  if (windowLaunch.closed) {
-    void windowLaunch.closed.then(() => server.close());
-  }
+  const seed = await computeFirst();
+  return windowResult(server.url, windowLaunch, seed.length);
+}
+
+async function serveLegacy(
+  getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
+  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+): Promise<ResultSet> {
+  // Compute the bundle once: it seeds the printed recordCount and the first page
+  // render. Live refreshes (/data) recompute fresh from disk.
+  const seed = await getBundle();
+  let seedUsed = false;
+  const seededGetBundle = (): VdiffRecord[] | Promise<VdiffRecord[]> => {
+    if (!seedUsed) {
+      seedUsed = true;
+      return seed;
+    }
+    return getBundle();
+  };
+  const server = await startVdiffServer(seededGetBundle, handleAction, {
+    onIdleClose: () => process.exit(0),
+  });
+  installShutdown(server);
+  const windowLaunch = await launchVdiffWindow(server.url);
+  return windowResult(server.url, windowLaunch, seed.length);
+}
+
+// Lifetime is gated on the page heartbeat (server self-close) and Ctrl+C, never
+// on the spawned browser child: a shared persistent profile can hand the URL to
+// a running browser and let our child exit at once.
+function installShutdown(server: { close: () => Promise<void> }): void {
+  process.once("SIGINT", () => {
+    void server.close().finally(() => process.exit(0));
+  });
+}
+
+function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount: number): ResultSet {
   const rs = new ResultSet("vdiff");
   rs.addRecord(
     [
-      { tag: "url", value: server.url },
+      { tag: "url", value: url },
       { tag: "mode", value: windowLaunch.ok ? "window" : "server" },
       { tag: "window", value: windowLaunch.ok ? "launched" : "unavailable" },
       ...(windowLaunch.launcher ? [{ tag: "launcher", value: windowLaunch.launcher }] : []),
       ...(windowLaunch.pid ? [{ tag: "pid", value: windowLaunch.pid }] : []),
       { tag: "recordCount", value: recordCount },
     ],
-    windowMessage(server.url, windowLaunch),
+    windowMessage(url, windowLaunch),
   );
   return rs;
 }

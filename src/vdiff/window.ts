@@ -2,11 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { ensureVdiffBrowserProfileDir, recreateVdiffBrowserProfile, vdiffBrowserProfileDir } from "./profile.js";
 
-interface LaunchCandidate {
+export { vdiffBrowserProfileDir };
+
+interface BrowserTarget {
   name: string;
   command: string;
-  args: string[];
 }
 
 export interface VdiffWindowLaunch {
@@ -14,35 +16,65 @@ export interface VdiffWindowLaunch {
   launcher?: string;
   pid?: number;
   error?: string;
-  closed?: Promise<void>;
 }
 
+// The app window launch is decoupled from the persistent profile: a second
+// `sd vdiff` invocation may be routed into an already-running browser process
+// for the shared profile, so the spawned child can exit immediately even though
+// the window is open. Server lifetime is therefore driven by the page heartbeat
+// (see server.ts), never by this child's exit. This launcher only reports
+// whether a window was opened.
 export async function launchVdiffWindow(url: string): Promise<VdiffWindowLaunch> {
-  const failures: string[] = [];
-  for (const candidate of launchCandidates(url)) {
-    const result = await tryLaunch(candidate);
-    if (result.ok) {
-      return { ...result, launcher: candidate.name };
-    }
-    failures.push(`${candidate.name}: ${result.error}`);
+  // Primary: the persistent, pre-onboarded profile (no prompt, warm start).
+  const persistent = ensureVdiffBrowserProfileDir();
+  const result = await launchInProfile(url, persistent, false);
+  if (result.ok) {
+    return result;
   }
-  return {
-    ok: false,
-    error: failures.length > 0 ? failures.join("; ") : "no app-window launcher is configured for this platform",
-  };
+
+  // Fallback 1: the persistent profile may be locked or corrupt. Recreate it
+  // clean and retry once.
+  recreateVdiffBrowserProfile(persistent);
+  const recreated = await launchInProfile(url, persistent, false);
+  if (recreated.ok) {
+    return recreated;
+  }
+
+  // Fallback 2: a throwaway temp profile, deleted when its window closes. Last
+  // resort before the caller falls back to serving the URL only.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-"));
+  const tempResult = await launchInProfile(url, temp, true);
+  if (!tempResult.ok) {
+    cleanupProfile(temp);
+    return { ok: false, error: result.error ?? tempResult.error };
+  }
+  return tempResult;
 }
 
-function launchCandidates(url: string): LaunchCandidate[] {
-  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-"));
-  const args = [`--user-data-dir=${profileDir}`, "--no-first-run", `--app=${url}`];
+// First-run / sign-in / sync suppression. The persistent pre-onboarded profile
+// is the primary mechanism; these flags suppress residual nudges (default
+// browser, sync sign-in, search-engine and first-run UI). Unknown feature names
+// passed to --disable-features are ignored by the browser, so listing
+// Edge-specific identity features here is safe across Chromium and Edge builds.
+export function vdiffBrowserArgs(url: string, profileDir: string): string[] {
+  return [
+    `--user-data-dir=${profileDir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--disable-search-engine-choice-screen",
+    "--disable-features=msEdgeIdentityFre,msImplicitSignin,ChromeWhatsNewUI,EdgeFirstRunUI",
+    `--app=${url}`,
+  ];
+}
+
+function browserTargets(): BrowserTarget[] {
   if (process.platform === "darwin") {
-    return [
-      ...existingApps([
-        ["Microsoft Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
-        ["Google Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
-        ["Chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"],
-      ], args, profileDir),
-    ];
+    return existingApps([
+      ["Microsoft Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+      ["Google Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+      ["Chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"],
+    ]);
   }
 
   if (process.platform === "win32") {
@@ -52,36 +84,46 @@ function launchCandidates(url: string): LaunchCandidate[] {
         ["Microsoft Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"],
         ["Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"],
         ["Google Chrome", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"],
-      ], args, profileDir),
-      { name: "Microsoft Edge", command: "msedge", args: withCleanupArg(args, profileDir) },
-      { name: "Google Chrome", command: "chrome", args: withCleanupArg(args, profileDir) },
+      ]),
+      { name: "Microsoft Edge", command: "msedge" },
+      { name: "Google Chrome", command: "chrome" },
     ];
   }
 
   return [
-    { name: "Microsoft Edge", command: "microsoft-edge", args: withCleanupArg(args, profileDir) },
-    { name: "Google Chrome", command: "google-chrome", args: withCleanupArg(args, profileDir) },
-    { name: "Chromium", command: "chromium", args: withCleanupArg(args, profileDir) },
-    { name: "Chromium Browser", command: "chromium-browser", args: withCleanupArg(args, profileDir) },
+    { name: "Microsoft Edge", command: "microsoft-edge" },
+    { name: "Google Chrome", command: "google-chrome" },
+    { name: "Chromium", command: "chromium" },
+    { name: "Chromium Browser", command: "chromium-browser" },
   ];
 }
 
-function existingApps(apps: Array<[string, string]>, args: string[], profileDir: string): LaunchCandidate[] {
+function existingApps(apps: Array<[string, string]>): BrowserTarget[] {
   return apps
     .filter(([, command]) => fs.existsSync(command))
-    .map(([name, command]) => ({ name, command, args: withCleanupArg(args, profileDir) }));
+    .map(([name, command]) => ({ name, command }));
 }
 
-function withCleanupArg(args: string[], profileDir: string): string[] {
-  return [...args, `--soda-vdiff-profile=${profileDir}`];
+async function launchInProfile(url: string, profileDir: string, cleanup: boolean): Promise<VdiffWindowLaunch> {
+  const args = vdiffBrowserArgs(url, profileDir);
+  const failures: string[] = [];
+  for (const target of browserTargets()) {
+    const result = await tryLaunch(target.command, args, cleanup ? profileDir : undefined);
+    if (result.ok) {
+      return { ...result, launcher: target.name };
+    }
+    failures.push(`${target.name}: ${result.error}`);
+  }
+  return {
+    ok: false,
+    error: failures.length > 0 ? failures.join("; ") : "no app-window launcher is configured for this platform",
+  };
 }
 
-function tryLaunch(candidate: LaunchCandidate): Promise<VdiffWindowLaunch> {
+function tryLaunch(command: string, args: string[], cleanupDir: string | undefined): Promise<VdiffWindowLaunch> {
   return new Promise((resolve) => {
     let settled = false;
-    const profileDir = profileDirFromArgs(candidate.args);
-    const browserArgs = candidate.args.filter((arg) => !arg.startsWith("--soda-vdiff-profile="));
-    const child = spawn(candidate.command, browserArgs, { stdio: "ignore" });
+    const child = spawn(command, args, { stdio: "ignore" });
     const finish = (result: VdiffWindowLaunch): void => {
       if (settled) {
         return;
@@ -90,24 +132,23 @@ function tryLaunch(candidate: LaunchCandidate): Promise<VdiffWindowLaunch> {
       resolve(result);
     };
     child.once("error", (err) => {
-      cleanupProfile(profileDir);
+      cleanupProfile(cleanupDir);
       finish({ ok: false, error: err.message });
     });
     child.once("spawn", () => {
-      const closed = new Promise<void>((closedResolve) => {
-        child.once("exit", () => {
-          cleanupProfile(profileDir);
-          closedResolve();
-        });
-      });
-      finish({ ok: true, pid: child.pid, closed });
+      // Detach the browser from our event loop: process lifetime is governed by
+      // the server heartbeat, not by this child. A shared persistent profile can
+      // keep the browser process alive across several vdiff windows, so holding
+      // a reference here would hang the CLI after its own window is closed.
+      child.unref();
+      if (cleanupDir) {
+        // Only the throwaway fallback profile is collected, and only when its
+        // own child exits. The persistent profile is never deleted.
+        child.once("exit", () => cleanupProfile(cleanupDir));
+      }
+      finish({ ok: true, pid: child.pid });
     });
   });
-}
-
-function profileDirFromArgs(args: string[]): string | undefined {
-  const arg = args.find((value) => value.startsWith("--soda-vdiff-profile="));
-  return arg?.slice("--soda-vdiff-profile=".length);
 }
 
 function cleanupProfile(profileDir: string | undefined): void {
