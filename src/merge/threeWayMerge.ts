@@ -51,7 +51,8 @@ export function threeWayMergeBlob(
   ours: Buffer,
   base: Buffer,
   theirs: Buffer,
-): { clean: boolean; bytes: Buffer } {
+  opts: { diff3?: boolean } = {},
+): { clean: boolean; bytes: Buffer; markerSize: number } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-carry-"));
   try {
     const ourPath = path.join(dir, "ours");
@@ -65,13 +66,20 @@ export function threeWayMergeBlob(
     const longest = Math.max(longestMarkerRun(ours), longestMarkerRun(base), longestMarkerRun(theirs));
     const markerSize = Math.max(7, longest + 1);
     const args = ["merge-file", "-p"];
+    if (opts.diff3) {
+      // --diff3 additionally emits the `|||||||` base block between the ours and
+      // theirs sides. The conflict-region boundaries are IDENTICAL to the 2-way
+      // output (same xdl_merge algorithm), so the structured chunk parse derived
+      // from this output matches the 2-way worktree markers exactly.
+      args.push("--diff3");
+    }
     if (markerSize > 7) {
       args.push(`--marker-size=${markerSize}`);
     }
     args.push(ourPath, basePath, theirPath);
     // git merge-file exit code: 0 clean, >0 number of conflicts, <0 error.
     const r = gitBuf(args, { cwd: repoRoot });
-    return { clean: r.status === 0, bytes: r.stdout };
+    return { clean: r.status === 0, bytes: r.stdout, markerSize };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

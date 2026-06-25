@@ -48,3 +48,28 @@ describe("threeWayMergeBlob — dynamic marker length", () => {
     );
   });
 });
+
+describe("threeWayMergeBlob — diff3 style + marker size", () => {
+  const base = Buffer.from("top\nORIG\nbot\n");
+  const ours = Buffer.from("top\nAAA\nbot\n");
+  const theirs = Buffer.from("top\nBBB\nbot\n");
+
+  it("emits the base block under --diff3 and reports the marker size", () => {
+    const r = threeWayMergeBlob(repoRoot, ours, base, theirs, { diff3: true });
+    assert.equal(r.clean, false);
+    assert.equal(r.markerSize, 7, "ordinary content uses the default 7-character markers");
+    const text = r.bytes.toString("utf8");
+    assert.match(text, /^\|{7} /m, "diff3 output carries the ||||||| base block");
+    assert.match(text, /^ORIG$/m, "the base side appears between ||||||| and =======");
+  });
+
+  it("keeps the 2-way default free of the base block and reports its marker size", () => {
+    const def = threeWayMergeBlob(repoRoot, ours, base, theirs);
+    assert.equal(def.clean, false);
+    assert.equal(def.markerSize, 7, "the default reports its marker size");
+    const text = def.bytes.toString("utf8");
+    assert.doesNotMatch(text, /^\|{7}/m, "the 2-way default has no base block");
+    assert.match(text, /^<{7} /m, "the 2-way default still carries the ours fence");
+    assert.match(text, /^>{7} /m, "the 2-way default still carries the theirs fence");
+  });
+});
