@@ -5,41 +5,77 @@ import type { ChunkDecision } from "../domain/types.js";
 export type { ChunkDecision } from "../domain/types.js";
 
 /**
- * A conflict region in worktree order: the 3-way (base/ours/theirs) sibling of
- * `Region` in `materialize.ts`. The HEAD-vs-worktree axis has two states
- * (`keep` / `edit`); the merge axis has two states (`stable` / `conflict`).
+ * One side of a conflict chunk. A side is PRESENT with its lines (possibly
+ * empty), or ABSENT when the file does not exist on that side: an add has no
+ * base side, a delete has no ours/theirs side. Taking an absent side DELETES the
+ * file (see `chunkProjection`). Absence is a whole-file property, so it appears
+ * only on the single whole-file chunk a delete/modify derives to (`chunksOf`);
+ * an interior conflict's sides are always present, because git always emits
+ * content for each side of a hunk.
+ */
+export type ChunkSide =
+  | { present: true; lines: Buffer[] }
+  | { present: false };
+
+/** A present side carrying `lines` (possibly empty). */
+export function present(lines: Buffer[]): ChunkSide {
+  return { present: true, lines };
+}
+
+/** The absent side: the file does not exist on this side. */
+export const ABSENT: ChunkSide = { present: false };
+
+/**
+ * A chunk in worktree order: the core unit of a 3-way (base/ours/theirs) merge,
+ * and the 3-way sibling of the 2-way changelist-ownership `Region` in
+ * `materialize.ts`. The HEAD-vs-worktree axis has two states (`keep` / `edit`);
+ * the merge axis has two states (`stable` / `conflict`). The two are NOT one
+ * type: they model different operations (CL ownership vs merge divergence) and
+ * share only this vocabulary and the content-addressed id scheme.
  *
  * `stable` is content all three sides agree on, OR a clean edit git auto-merged
  * outside any conflict (so the stable bytes are the MERGED result, not necessarily
  * equal to any one side). It is emitted once. `conflict` is a disputed span
- * carrying each side's lines verbatim; per-side modes stay file-level on the
- * parent `CarryConflict`, never on the region, exactly as `Region` does not carry
+ * carrying each side as a `ChunkSide`; per-side modes stay file-level on the
+ * parent `CarryConflict`, never on the chunk, exactly as `Region` does not carry
  * per-region modes. Every line buffer keeps its own terminator so the render
  * below is byte-exact.
  *
- * The regions are the per-conflict VIEW and the worktree renderer's input, not a
+ * Chunks are the per-conflict VIEW and the worktree renderer's input, not a
  * source for the whole-file sides: those are stored canonically on `CarryConflict`
  * (the A3-refined model). Do not reconstruct a whole side by concatenating one
- * `ref` across regions; a clean auto-merged edit folds into `stable` and that
+ * `ref` across chunks; a clean auto-merged edit folds into `stable` and that
  * concatenation would mis-report the base/ours/theirs of the unconflicted span.
  */
-export type ConflictRegion =
+export type Chunk =
   | { kind: "stable"; lines: Buffer[] }
-  | { kind: "conflict"; id: string; base: Buffer[]; ours: Buffer[]; theirs: Buffer[] };
+  | { kind: "conflict"; id: string; base: ChunkSide; ours: ChunkSide; theirs: ChunkSide };
+
+/** The fully decided projection of a conflicted file: its resolved content, or a
+ *  deletion (a decided chunk took an absent side). */
+export type FileProjection =
+  | { kind: "content"; bytes: Buffer }
+  | { kind: "deleted" };
 
 /**
- * Stable, content-addressed identity of a conflict region: sha1 over the three
- * sides with a null separator so add/add and edit/edit never collide. Direct
+ * Stable, content-addressed identity of a conflict chunk: sha1 over the three
+ * sides with a presence tag and a null separator, so add/add and edit/edit never
+ * collide and an ABSENT side never hashes equal to an empty PRESENT side. Direct
  * analog of `chunkSignature` in `ownership.ts`. Because the sides are immutable
  * once recorded, the id is stable across reads and survives a parser/renderer
- * upgrade; a decision keyed by id stays bound iff the per-region triple is
+ * upgrade; a decision keyed by id stays bound iff the per-chunk triple is
  * byte-identical, which is exactly the rebase-carry invariant the merge model
  * relies on.
  */
-export function conflictId(base: readonly Buffer[], ours: readonly Buffer[], theirs: readonly Buffer[]): string {
+export function chunkId(base: ChunkSide, ours: ChunkSide, theirs: ChunkSide): string {
   const h = crypto.createHash("sha1");
   for (const side of [base, ours, theirs]) {
-    h.update(joinLines(side));
+    if (side.present) {
+      h.update(Buffer.from([1]));
+      h.update(joinLines(side.lines));
+    } else {
+      h.update(Buffer.from([0]));
+    }
     h.update(Buffer.from([0]));
   }
   return h.digest("hex");
@@ -84,14 +120,16 @@ const GT = 0x3e; // >
 
 /**
  * Parse the output of `git merge-file -p --diff3` (see `threeWayMergeBlob` with
- * `{diff3:true}`) into ordered `ConflictRegion[]`. Conflict-region boundaries are
- * identical to the 2-way output because the same merge runs under the hood, so
- * the structured view matches the worktree markers exactly. Label text after a
- * fence is ignored; the fence run length is fixed at `markerSize`.
+ * `{diff3:true}`) into ordered `Chunk[]`. Conflict boundaries are identical to the
+ * 2-way output because the same merge runs under the hood, so the structured view
+ * matches the worktree markers exactly. Label text after a fence is ignored; the
+ * fence run length is fixed at `markerSize`. Every derived side is PRESENT: git
+ * emits content for each side of a hunk, so absence is never produced here (only
+ * `chunksOf` produces an absent side, for a whole-file delete/modify).
  */
-export function parseDiff3Markers(bytes: Buffer, markerSize: number): ConflictRegion[] {
+export function parseDiff3Markers(bytes: Buffer, markerSize: number): Chunk[] {
   const lines = splitLines(bytes);
-  const regions: ConflictRegion[] = [];
+  const chunks: Chunk[] = [];
   let stable: Buffer[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -103,7 +141,7 @@ export function parseDiff3Markers(bytes: Buffer, markerSize: number): ConflictRe
     }
     // Flush pending stable lines, then collect the conflict's three sides.
     if (stable.length > 0) {
-      regions.push({ kind: "stable", lines: stable });
+      chunks.push({ kind: "stable", lines: stable });
       stable = [];
     }
     i++; // consume the `<<<<<<<` line
@@ -125,16 +163,22 @@ export function parseDiff3Markers(bytes: Buffer, markerSize: number): ConflictRe
       i++;
     }
     i++; // consume the `>>>>>>>` line
-    regions.push({ kind: "conflict", id: conflictId(base, ours, theirs), base, ours, theirs });
+    chunks.push({
+      kind: "conflict",
+      id: chunkId(present(base), present(ours), present(theirs)),
+      base: present(base),
+      ours: present(ours),
+      theirs: present(theirs),
+    });
   }
   if (stable.length > 0) {
-    regions.push({ kind: "stable", lines: stable });
+    chunks.push({ kind: "stable", lines: stable });
   }
-  return regions;
+  return chunks;
 }
 
-function sideOf(region: Extract<ConflictRegion, { kind: "conflict" }>, ref: "base" | "ours" | "theirs"): Buffer[] {
-  return region[ref];
+function sideOf(chunk: Extract<Chunk, { kind: "conflict" }>, ref: "base" | "ours" | "theirs"): ChunkSide {
+  return chunk[ref];
 }
 
 /** Ensure the accumulated bytes end on a line boundary before a synthesized fence
@@ -156,41 +200,84 @@ function fenceLine(fence: string, label?: string): Buffer {
 /**
  * Render the worktree bytes for a conflicted file at any decision state. This is
  * the SINGLE renderer for the conflict view (the 3-way sibling of
- * `materializeClBlob`): a resolved conflict emits only its accepted side; an
- * unresolved conflict emits standard 2-way `<<<<<<<` / `=======` / `>>>>>>>`
- * markers grown to `markerSize`; stable regions pass through verbatim. The
- * worktree is therefore always a pure projection of `(regions, decisions)`, never
- * a source of truth.
+ * `materializeClBlob`): a resolved chunk emits only its accepted side (an absent
+ * accepted side contributes nothing); an unresolved chunk emits standard 2-way
+ * `<<<<<<<` / `=======` / `>>>>>>>` markers grown to `markerSize` with each
+ * present side's content between them; stable chunks pass through verbatim. The
+ * worktree is therefore always a pure projection of `(chunks, decisions)`, never a
+ * source of truth.
+ *
+ * This renders BYTES only. A decision that deletes the whole file (an accepted
+ * absent side) is not expressible as bytes; `chunkProjection` is the authority for
+ * the content-vs-deletion outcome.
  *
  * Optional `labels` name the two sides on the fences (defaults to bare fences).
  * The output is deterministic, so its hash is the crash-atomicity flush memo.
  */
 export function markerBlob3(
-  regions: readonly ConflictRegion[],
+  chunks: readonly Chunk[],
   decisions: ReadonlyMap<string, ChunkDecision>,
   markerSize: number,
   labels?: { ours?: string; theirs?: string },
 ): Buffer {
   const f = fencesFor(markerSize);
   const out: Buffer[] = [];
-  for (const r of regions) {
+  for (const r of chunks) {
     if (r.kind === "stable") {
       out.push(...r.lines);
       continue;
     }
     const decision = decisions.get(r.id);
     if (decision) {
-      out.push(...sideOf(r, decision.ref));
+      const side = sideOf(r, decision.ref);
+      if (side.present) {
+        out.push(...side.lines);
+      }
       continue;
     }
     ensureLineStart(out);
     out.push(fenceLine(f.ours, labels?.ours));
-    out.push(...r.ours);
+    if (r.ours.present) {
+      out.push(...r.ours.lines);
+    }
     ensureLineStart(out);
     out.push(fenceLine(f.sep));
-    out.push(...r.theirs);
+    if (r.theirs.present) {
+      out.push(...r.theirs.lines);
+    }
     ensureLineStart(out);
     out.push(fenceLine(f.theirs, labels?.theirs));
   }
   return joinLines(out);
+}
+
+/**
+ * The fully decided file outcome, or null when at least one conflict chunk is
+ * still undecided. When every conflict is decided this collapses the chunks to a
+ * single file projection: a deletion if any accepted side is ABSENT (a delete/
+ * modify resolved toward the deleting side), otherwise the rendered content. This
+ * is the SINGLE authority a resolver consults to decide between writing bytes and
+ * removing the file, so `sd resolve --chunk` honors the same absent-side delete
+ * semantics as the whole-file `sd resolve --accept` path.
+ */
+export function chunkProjection(
+  chunks: readonly Chunk[],
+  decisions: ReadonlyMap<string, ChunkDecision>,
+  markerSize: number,
+  labels?: { ours?: string; theirs?: string },
+): FileProjection | null {
+  for (const c of chunks) {
+    if (c.kind === "conflict" && !decisions.has(c.id)) {
+      return null;
+    }
+  }
+  for (const c of chunks) {
+    if (c.kind !== "conflict") {
+      continue;
+    }
+    if (!sideOf(c, decisions.get(c.id)!.ref).present) {
+      return { kind: "deleted" };
+    }
+  }
+  return { kind: "content", bytes: markerBlob3(chunks, decisions, markerSize, labels) };
 }

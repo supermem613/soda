@@ -36,6 +36,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("resolve <file>")
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
+    .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
     .action(registerResolve(globals));
 
   program

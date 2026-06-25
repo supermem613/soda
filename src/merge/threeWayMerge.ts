@@ -32,6 +32,23 @@ function longestMarkerRun(buf: Buffer): number {
 }
 
 /**
+ * The marker size to use for a set of sides: one past the longest marker-like run
+ * present in any side, never below git's default of 7. Shared with `chunksOf` so a
+ * whole-file delete/modify chunk (which never runs `git merge-file`) still grows
+ * its fences past marker-like content exactly as the merged path does.
+ */
+export function markerSizeForBlobs(sides: readonly Buffer[]): number {
+  let longest = 0;
+  for (const side of sides) {
+    const run = longestMarkerRun(side);
+    if (run > longest) {
+      longest = run;
+    }
+  }
+  return Math.max(7, longest + 1);
+}
+
+/**
  * 3-way merge of `ours` and `theirs` over `base`, via `git merge-file`. This is
  * the shared blob spine the whole merge engine is built on: every conflict
  * shape ultimately reduces to a three-side blob merge here.
@@ -63,8 +80,7 @@ export function threeWayMergeBlob(
     fs.writeFileSync(theirPath, theirs);
     // Grow the fences one past the longest marker-like run in any side so they
     // cannot collide with content; 7 is git's default and the common case.
-    const longest = Math.max(longestMarkerRun(ours), longestMarkerRun(base), longestMarkerRun(theirs));
-    const markerSize = Math.max(7, longest + 1);
+    const markerSize = markerSizeForBlobs([ours, base, theirs]);
     const args = ["merge-file", "-p"];
     if (opts.diff3) {
       // --diff3 additionally emits the `|||||||` base block between the ours and

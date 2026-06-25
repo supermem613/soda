@@ -3,6 +3,7 @@ import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { withLock } from "../workspace/locks.js";
 import { applyResolution } from "../merge/applyResolution.js";
+import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -12,9 +13,16 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * conflict markers, so a half-resolved file is never silently marked done.
  */
 export function registerResolve(globals: SdGlobalOpts) {
-  return async (file: string, cmdOpts: { accept?: string } = {}) => {
+  return async (file: string, cmdOpts: { accept?: string; chunk?: string } = {}) => {
     return runCommand("resolve", globals, async (ctx) => {
       const repoRel = repoRelative(resolveFileArg(file, ctx), ctx);
+
+      if (cmdOpts.chunk !== undefined && cmdOpts.accept === undefined) {
+        throw new SodaError({
+          sdMessage: "soda: --chunk requires --accept <ref>.",
+          hint: "Run 'sd conflicts --chunks' for chunk ids and side refs, then 'sd resolve <file> --chunk <id> --accept <ref>'.",
+        });
+      }
 
       // Read the record, marker-check, and clear under ONE WORKSPACE lock so the
       // decision and the write are atomic against a concurrent pull that may be
@@ -24,7 +32,9 @@ export function registerResolve(globals: SdGlobalOpts) {
         // An interrupted pull may have left a durable carry journal: the conflict
         // is not yet recorded, so refuse rather than clear nothing / accept base.
         assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "resolving");
-        if (cmdOpts.accept !== undefined) {
+        if (cmdOpts.chunk !== undefined) {
+          applyResolution(ctx, { kind: "take-chunk-ref", path: repoRel, chunkId: cmdOpts.chunk, ref: cmdOpts.accept! });
+        } else if (cmdOpts.accept !== undefined) {
           applyResolution(ctx, { kind: "take-ref", path: repoRel, ref: cmdOpts.accept });
         } else {
           applyResolution(ctx, { kind: "take-worktree", path: repoRel });
@@ -36,6 +46,7 @@ export function registerResolve(globals: SdGlobalOpts) {
         [
           { tag: "status", value: "resolved" },
           { tag: "path", value: repoRel },
+          ...(cmdOpts.chunk !== undefined ? [{ tag: "chunk", value: cmdOpts.chunk }] : []),
           ...(cmdOpts.accept !== undefined ? [{ tag: "accepted", value: cmdOpts.accept }] : []),
         ],
         `Resolved ${repoRel}.`,

@@ -5,19 +5,23 @@ import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { healCarriedConflicts } from "../commands/conflictHeal.js";
 import { applyFileMode, currentFileMode } from "./fileMode.js";
 import { recordResolution } from "../workspace/resolutionCache.js";
+import { chunksOf } from "./conflictRegions.js";
+import { markerBlob3, chunkProjection, type Chunk } from "../chunks/materialize3.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
-import type { CarryConflict } from "../domain/types.js";
+import type { CarryConflict, ChunkDecision } from "../domain/types.js";
 
 /**
  * The single resolution funnel: every surface that clears a carried conflict
- * ends here, and it is the only writer that clears a record. Phase 0 shipped the
- * `take-worktree` variant; Phase 1 adds `take-ref`, which accepts one side of the
- * conflict by its ref identity. bytes / hunk / abort variants land later.
+ * ends here, and it is the only writer that clears a record. `take-worktree`
+ * accepts the worktree bytes; `take-ref` accepts one whole side by ref identity;
+ * `take-chunk-ref` accepts one CHUNK by ref identity, leaving the rest of the file
+ * conflicted until every chunk is decided.
  */
 export type ResolutionInput =
   | { kind: "take-worktree"; path: string }
-  | { kind: "take-ref"; path: string; ref: string };
+  | { kind: "take-ref"; path: string; ref: string }
+  | { kind: "take-chunk-ref"; path: string; chunkId: string; ref: string };
 
 export interface ResolutionResult {
   status: "resolved";
@@ -83,6 +87,10 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
 
   const abs = path.join(ctx.repoRoot, repoRel);
 
+  if (input.kind === "take-chunk-ref") {
+    return applyChunkResolution(ctx, rec, conflicts, input.chunkId, input.ref);
+  }
+
   // The resolution that ends up in the worktree, captured so it can be written
   // into the content-addressed cache below. bytes === null means the resolution
   // deletes the file.
@@ -140,4 +148,119 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
   });
 
   return { status: "resolved", remainingConflicts: remaining.length };
+}
+
+/**
+ * Map a `--accept <ref>` identity (the current side's ref, the other side's ref,
+ * or `base`) to the region's positional side. The CLI/agent always names a side
+ * by IDENTITY; the stored decision is positional (`ours`/`theirs`/`base`) so it
+ * stays bound to the content-addressed region regardless of which stream is
+ * "current" on a later operation.
+ */
+function identityToPositional(rec: CarryConflict, ref: string): "base" | "ours" | "theirs" {
+  if (ref === rec.currentRef?.ref) {
+    return "ours";
+  }
+  if (ref === rec.otherRef?.ref) {
+    return "theirs";
+  }
+  if (ref === "base") {
+    return "base";
+  }
+  const valid = [rec.currentRef?.ref, rec.otherRef?.ref, "base"].filter(Boolean).join(", ");
+  throw new SodaError({
+    sdMessage: `soda: '${ref}' is not a side of the conflict in ${rec.path}.`,
+    hint: `Accept one of: ${valid}.`,
+  });
+}
+
+/**
+ * Accept one chunk by ref identity. The decision is recorded on the record (keyed
+ * by the content-addressed chunk id) and the worktree is RE-RENDERED from
+ * `(chunks, decisions)` so it always reflects the structured state, never the
+ * other way round. The file stays a carried conflict until EVERY chunk is decided;
+ * only then does it clear the record and cache the whole-file resolution (a delete
+ * when the decided chunk took an absent side), matching the path-level finalize
+ * model.
+ */
+function applyChunkResolution(
+  ctx: SdContext,
+  rec: CarryConflict,
+  conflicts: CarryConflict[],
+  chunkId: string,
+  ref: string,
+): ResolutionResult {
+  const abs = path.join(ctx.repoRoot, rec.path);
+  const { chunks, markerSize } = chunksOf(ctx.repoRoot, rec);
+  const conflictChunks = chunks.filter((r): r is Extract<Chunk, { kind: "conflict" }> => r.kind === "conflict");
+  if (!conflictChunks.some((r) => r.id === chunkId)) {
+    const ids = conflictChunks.map((r) => r.id).join(", ");
+    throw new SodaError({
+      sdMessage: `soda: ${rec.path} has no conflict chunk '${chunkId}'.`,
+      hint: `Run 'sd conflicts --chunks' to list chunk ids. Chunks: ${ids}.`,
+    });
+  }
+
+  const positional = identityToPositional(rec, ref);
+  const newDecisions: Record<string, ChunkDecision> = { ...(rec.decisions ?? {}), [chunkId]: { kind: "take-ref", ref: positional } };
+  const decisionMap = new Map<string, ChunkDecision>(Object.entries(newDecisions));
+  const labels = { ours: rec.currentRef?.ref, theirs: rec.otherRef?.ref };
+  const mode = rec.oursMode ?? rec.theirsMode ?? null;
+  const projection = chunkProjection(chunks, decisionMap, markerSize, labels);
+
+  if (projection !== null) {
+    // Every chunk decided: the file is fully resolved. Write the worktree, cache
+    // the whole-file resolution, then clear the record (worktree -> cache ->
+    // clear, mirroring take-ref so a failed clear leaves a retryable resolved
+    // file). A `deleted` projection (a chunk took an absent side, i.e. a delete/
+    // modify resolved toward the deleting side) removes the file and caches a null
+    // resolution, exactly as the whole-file take-ref delete path does, never a
+    // silent empty file.
+    if (projection.kind === "deleted") {
+      if (fs.existsSync(abs)) {
+        fs.rmSync(abs);
+      }
+      recordResolution(ctx.workspaceDir, rec.tripleHash, {
+        resolution: null,
+        mode: null,
+        provenance: `take-chunk-refs:${Object.values(newDecisions).map((d) => d.ref).join(",")}`,
+        recordedAt: new Date().toISOString(),
+      });
+    } else {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, projection.bytes);
+      applyFileMode(abs, mode);
+      recordResolution(ctx.workspaceDir, rec.tripleHash, {
+        resolution: projection.bytes.toString("base64"),
+        mode,
+        provenance: `take-chunk-refs:${Object.values(newDecisions).map((d) => d.ref).join(",")}`,
+        recordedAt: new Date().toISOString(),
+      });
+    }
+    const remaining = conflicts.filter((c) => c.path !== rec.path);
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 3, conflicts: remaining });
+    return { status: "resolved", remainingConflicts: remaining.length };
+  }
+
+  // Partial resolution: keep the record with the updated decisions and re-render
+  // the worktree under the record-first / markers-second / flip ordering, so a
+  // crash between writes leaves a recoverable record, never a marker file with no
+  // record. A partial projection can never include an absent decided side (absence
+  // is whole-file, a single chunk that decides to all-decided), so the render is
+  // always content bytes. `materialized` is updated to the new projection so heal
+  // restores the CURRENT partial view rather than the stale all-unresolved one.
+  const rendered = markerBlob3(chunks, decisionMap, markerSize, labels);
+  const materialized = rendered.toString("base64");
+  const updatedUnflushed = conflicts.map((c) =>
+    c.path === rec.path ? { ...c, decisions: newDecisions, materialized, viewFlushed: false } : c,
+  );
+  writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 3, conflicts: updatedUnflushed });
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, rendered);
+  applyFileMode(abs, mode);
+  const updatedFlushed = conflicts.map((c) =>
+    c.path === rec.path ? { ...c, decisions: newDecisions, materialized, viewFlushed: true } : c,
+  );
+  writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 3, conflicts: updatedFlushed });
+  return { status: "resolved", remainingConflicts: conflicts.length };
 }

@@ -3,8 +3,9 @@ import { runCommand } from "../runtime.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readPending } from "../workspace/pending.js";
 import { conflictOwners } from "./conflictView.js";
-import { conflictRegionsOf } from "../merge/conflictRegions.js";
+import { chunksOf } from "../merge/conflictRegions.js";
 import { joinLines } from "../chunks/lines.js";
+import type { ChunkSide } from "../chunks/materialize3.js";
 import type { CarryConflict, SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -58,26 +59,29 @@ export function buildConflictsResult(
   return rs;
 }
 
-/** Append one record per conflict region of `c`, derived on demand. */
+/** Append one record per conflict chunk of `c`, derived on demand. A side whose
+ *  file is absent (a delete/modify) is reported as null, reusing the same
+ *  null-side convention as the whole-file `sd conflicts` view so an agent reads
+ *  "this side deletes the file" without a separate flag. */
 function addChunkRecords(rs: ResultSet, c: CarryConflict, owners: string[], repoRoot: string): void {
-  const regions = conflictRegionsOf(repoRoot, c);
+  const { chunks } = chunksOf(repoRoot, c);
   let ordinal = 0;
-  for (const region of regions) {
-    if (region.kind !== "conflict") {
+  for (const chunk of chunks) {
+    if (chunk.kind !== "conflict") {
       continue;
     }
-    const decision = c.decisions?.[region.id];
+    const decision = c.decisions?.[chunk.id];
     rs.addRecord(
       [
         { tag: "path", value: c.path },
         ...owners.map((cl) => ({ tag: "cl", value: cl })),
-        { tag: "chunk", value: region.id },
+        { tag: "chunk", value: chunk.id },
         { tag: "ordinal", value: ordinal },
         { tag: "currentRef", value: c.currentRef?.ref ?? null },
         { tag: "otherRef", value: c.otherRef?.ref ?? null },
-        { tag: "base", value: joinLines(region.base).toString("base64") },
-        { tag: "ours", value: joinLines(region.ours).toString("base64") },
-        { tag: "theirs", value: joinLines(region.theirs).toString("base64") },
+        { tag: "base", value: sideB64(chunk.base) },
+        { tag: "ours", value: sideB64(chunk.ours) },
+        { tag: "theirs", value: sideB64(chunk.theirs) },
         { tag: "status", value: decision ? "resolved" : "unresolved" },
         ...(decision ? [{ tag: "accepted", value: decision.ref }] : []),
       ],
@@ -85,6 +89,11 @@ function addChunkRecords(rs: ResultSet, c: CarryConflict, owners: string[], repo
     );
     ordinal++;
   }
+}
+
+/** base64 of a chunk side's lines, or null when the side is absent (deleted). */
+function sideB64(side: ChunkSide): string | null {
+  return side.present ? joinLines(side.lines).toString("base64") : null;
 }
 
 export function registerConflicts(globals: SdGlobalOpts) {

@@ -105,7 +105,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
-    .option("--chunks", "List one record per conflict region (the per-chunk view)")
+    .option("--chunks", "List one record per conflict chunk (the per-chunk view)")
     .action(lazyAction(async () => {
       const { registerConflicts } = await import("./commands/conflicts.js");
       return registerConflicts(globals) as CommandAction;
@@ -114,6 +114,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     .command("resolve <file>")
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
+    .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
     .action(lazyAction(async () => {
       const { registerResolve } = await import("./commands/resolve.js");
       return registerResolve(globals) as CommandAction;
