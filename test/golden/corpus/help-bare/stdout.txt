@@ -20,7 +20,7 @@ Commands:
                                    changelist (file:start-end)
   chunks [file]                    List the per-chunk ownership of opened text
                                    files
-  conflicts                        List carried conflicts recorded by a stream
+  conflicts [options]              List carried conflicts recorded by a stream
                                    pull
   resolve [options] <file>         Clear a carried conflict after reconciling
                                    the file

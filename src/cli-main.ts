@@ -105,6 +105,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
+    .option("--chunks", "List one record per conflict region (the per-chunk view)")
     .action(lazyAction(async () => {
       const { registerConflicts } = await import("./commands/conflicts.js");
       return registerConflicts(globals) as CommandAction;

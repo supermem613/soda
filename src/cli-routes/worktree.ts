@@ -35,6 +35,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
+    .option("--chunks", "List one record per conflict region (the per-chunk view)")
     .action(registerConflicts(globals));
 
   await parseRouteProgram(program, remaining);
