@@ -1,6 +1,6 @@
 # soda
 
-> **Agent-first version control for ordinary git repos.** One binary, `sd`,
+> **Agentic-first version control for ordinary git repos.** One binary, `sd`,
 > drives the whole day-to-day loop — with **chunk-level changelists**,
 > **branchless streams**, **first-class conflicts**, and **JSON-first output** —
 > while the workspace stays a plain git repo you can still open in `git`, VS
@@ -276,6 +276,10 @@ they get a one-line `soda:` notice that tells the user what changed and
 to review with `sd opened` before submitting.
 
 ## Conventions
+
+The normative engineering principles every change must follow live in
+[`docs/PRINCIPLES.md`](./docs/PRINCIPLES.md). The conventions below are the
+day-to-day specifics that flow from them.
 
 - **Lean deps.** Runtime: `commander`, `chalk`, `zod`, `simple-git`,
   `proper-lockfile`. Adding a runtime dep needs a clear reason.
