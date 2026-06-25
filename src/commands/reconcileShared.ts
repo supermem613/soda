@@ -204,9 +204,11 @@ function countOpened(ctx: SdContext): number {
  * `sd pull [<branch>]` on a stream bound to a remote branch: integrate that
  * branch into the stream. Reuses the inbound half of the reconcile contract but
  * against the BOUND branch (not the default base): fast-forward the stream to the
- * remote tip when it advanced, report up-to-date / ahead otherwise, and refuse a
- * true divergence (pointing back to push/pull) rather than entering a stream
- * working-tree merge. `<branch>` adopts/retargets by recording the binding.
+ * remote tip when it advanced, report up-to-date / ahead otherwise, and on a true
+ * divergence record a union merge of the two tips (stream as ours, the remote
+ * branch as theirs) as a pending `MergeTransaction` so a later `sd submit`
+ * finalizes the correct 2-parent commit, rather than refusing. `<branch>`
+ * adopts/retargets by recording the binding.
  */
 async function integrateStreamBranch(
   ctx: SdContext,

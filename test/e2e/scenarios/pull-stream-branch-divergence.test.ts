@@ -316,6 +316,44 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
+  it("refuses a divergent pull while files are opened, then records the merge once they are reverted", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-opened-")));
+    try {
+      makeDivergence(r, tmp);
+
+      // A divergent pull would overlay merged bytes onto the worktree, so it must
+      // refuse to clobber an opened file (the same carry/refuse guard as switch
+      // and the #1 stream merge), pointing at revert or -f.
+      fs.writeFileSync(path.join(r.cwd, "base.txt"), "L1\nLOCAL-EDIT\n");
+      const blocked = r.runSdRaw(["pull"]);
+      assert.notEqual(blocked.status, 0, "a divergent pull must refuse while a file is opened");
+      assert.match(JSON.parse(blocked.stdout).error, /opened files/i, "the refusal names the opened-files guard");
+
+      // No merge was started: nothing carried, the worktree edit is intact.
+      assert.deepEqual(
+        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data,
+        [],
+        "the refused pull records no conflict",
+      );
+      assert.equal(fs.readFileSync(path.join(r.cwd, "base.txt"), "utf8"), "L1\nLOCAL-EDIT\n", "the opened edit is untouched");
+
+      // Once the opened file is reverted, the same pull records the divergence.
+      assert.equal(r.runSdRaw(["revert", "base.txt"]).status, 0, "revert clears the opened file");
+      const pull = r.runSdRaw(["pull"]);
+      assert.equal(pull.status, 0, `the divergent pull records once the worktree is clean: ${pull.stderr || pull.stdout}`);
+      assert.match(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "the divergence is now recorded as a merge");
+      assert.equal(
+        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> }).data.filter((c) => c.path === "conf.txt").length,
+        1,
+        "exactly one conflict is carried after the clean pull",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   // POSIX only: git tracks no exec bit on Windows, so this asserts nothing there.
   it("preserves the accepted side's exec bit through the merge (POSIX)", { skip: skipAll || process.platform === "win32" }, () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
