@@ -185,6 +185,29 @@ describe("prompt / shell integration summary", () => {
     }
   });
 
+  it("collapses stale index delete plus worktree add for the same path into one edit", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "a2\n");
+      const removed = r.runGit(["update-index", "--force-remove", "a.txt"]);
+      assert.equal(removed.status, 0, removed.stderr);
+      assert.match(r.runGit(["status", "--porcelain=v1", "--", "a.txt"]).stdout, /D.*a\.txt[\s\S]*\?\?.*a\.txt/);
+
+      const rec = parsePrompt(r.runSdRaw(["prompt"]).stdout);
+      assert.equal(rec.opened, 1);
+      assert.equal(rec.added, 0);
+      assert.equal(rec.changed, 1);
+      assert.equal(rec.deleted, 0);
+
+      const opened = JSON.parse(r.runSd(["opened"]).stdout) as { data: Array<Record<string, unknown>> };
+      const openedFiles = opened.data.filter((row) => row.kind === "file");
+      assert.equal(openedFiles.length, 1);
+      assert.equal(openedFiles[0].action, "edit");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("does not show submitted files as opened after observing submit's new HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     let release: (() => void) | null = null;

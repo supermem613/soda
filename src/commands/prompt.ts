@@ -1,6 +1,7 @@
 import { SodaError } from "../errors.js";
 import { findRepoRoot, repoWorkspaceDir, submitAtomicDir } from "../workspace/paths.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
+import fs from "node:fs";
 import { git } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readPending, normalizePath } from "../workspace/pending.js";
@@ -147,7 +148,7 @@ function readPromptGitStatus(repoRoot: string, pending: PendingState): PromptGit
   let ahead = 0;
   let behind = 0;
   const changedPaths = new Set<string>();
-  const discovered: Array<Pick<OpenedFile, "action"> & { path: string }> = [];
+  const discovered = new Map<string, Pick<OpenedFile, "action"> & { path: string }>();
   for (const entry of r.stdout.split("\0")) {
     if (!entry) {
       continue;
@@ -178,9 +179,26 @@ function readPromptGitStatus(repoRoot: string, pending: PendingState): PromptGit
     if (alreadyOpened.has(absKey)) {
       continue;
     }
-    discovered.push({ action: classifyStatusAction(parsed.xy), path: rel });
+    const next = { action: classifyStatusAction(parsed.xy), path: rel };
+    const prev = discovered.get(absKey);
+    discovered.set(absKey, prev ? mergePromptActions(repoRoot, rel, prev, next) : next);
   }
-  return { upstream, ahead, behind, changedPaths, discovered };
+  return { upstream, ahead, behind, changedPaths, discovered: [...discovered.values()] };
+}
+
+function mergePromptActions(
+  repoRoot: string,
+  rel: string,
+  prev: Pick<OpenedFile, "action"> & { path: string },
+  next: Pick<OpenedFile, "action"> & { path: string },
+): Pick<OpenedFile, "action"> & { path: string } {
+  if (prev.action === next.action) {
+    return prev;
+  }
+  return {
+    action: fs.existsSync(`${repoRoot}/${rel}`) ? "edit" : "delete",
+    path: rel,
+  };
 }
 
 function currentPromptPendingFiles(pending: PendingState, changedPaths: Set<string> | null): OpenedFile[] {

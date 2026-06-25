@@ -365,7 +365,7 @@ describe("submit / cleanup", () => {
 });
 
 describe("submit / recovery", () => {
-  it("does not reopen clean submitted files when the user index refresh is blocked", { skip: skipAll }, () => {
+  it("reports stale user-index entries consistently with git status", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.open("edit", ["a.txt"], { content: "submitted\n" });
@@ -374,8 +374,11 @@ describe("submit / recovery", () => {
       const submit = r.runSd(["submit", "-d", "locked index"]);
       assert.equal(submit.status, 0, submit.stderr);
 
+      assert.match(r.runGit(["status", "--porcelain=v1"]).stdout, /a\.txt/);
       const opened = r.runSd(["opened", "-a"]);
-      assert.equal(openedFiles(opened).length, 0, opened.stdout);
+      const files = openedFiles(opened);
+      assert.equal(files.length, 1, opened.stdout);
+      assert.equal(files[0].path, "a.txt");
     } finally {
       fs.rmSync(path.join(r.cwd, ".git", "index.lock"), { force: true });
       r.destroy();
