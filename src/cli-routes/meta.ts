@@ -1,9 +1,7 @@
+// Route leanness invariant: never statically import from ../commands here. Load
+// each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
-import { doctorCommand } from "../commands/doctor.js";
-import { schemaCommand } from "../commands/schema.js";
-import { updateCommand } from "../commands/update.js";
-import { registerConfig } from "../commands/config.js";
-import { createRouteProgram, parseRouteProgram, VERSION } from "../cli/route-runner.js";
+import { createRouteProgram, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -11,18 +9,28 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("doctor")
     .description("Health check: verify environment and configuration")
-    .action(() => doctorCommand());
+    .action(lazyAction(async () => {
+      const { doctorCommand } = await import("../commands/doctor.js");
+      return (() => doctorCommand()) as CommandAction;
+    }));
 
   program
     .command("schema [path...]")
     .description("Emit the machine-readable command catalog")
     .option("--summary", "Return only version, command count, and command paths")
-    .action((pathArgs: string[] | undefined, opts: { summary?: boolean }) => schemaCommand(pathArgs ?? [], opts, VERSION));
+    .action(lazyAction(async () => {
+      const { schemaCommand } = await import("../commands/schema.js");
+      return ((pathArgs: unknown, opts: unknown) =>
+        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION)) as CommandAction;
+    }));
 
   program
     .command("update")
     .description("Self-update: git pull, npm install, and rebuild sd")
-    .action(() => updateCommand());
+    .action(lazyAction(async () => {
+      const { updateCommand } = await import("../commands/update.js");
+      return (() => updateCommand()) as CommandAction;
+    }));
 
   program
     .command("config [op] [args...]")
@@ -32,7 +40,10 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")
     .option("--repo", "alias for --workspace")
     .option("--show-origin", "include the source scope and file for values")
-    .action(registerConfig(globals));
+    .action(lazyAction(async () => {
+      const { registerConfig } = await import("../commands/config.js");
+      return registerConfig(globals) as CommandAction;
+    }));
 
   await parseRouteProgram(program, remaining);
 }

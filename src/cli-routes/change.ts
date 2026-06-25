@@ -1,13 +1,7 @@
+// Route leanness invariant: never statically import from ../commands here. Load
+// each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
-import { registerChange } from "../commands/change.js";
-import { registerChunk } from "../commands/chunk.js";
-import { registerReopen } from "../commands/reopen.js";
-import { registerResolve } from "../commands/resolve.js";
-import { registerRevert } from "../commands/revert.js";
-import { registerShelve } from "../commands/shelve.js";
-import { registerSubmit } from "../commands/submit.js";
-import { registerUnshelve } from "../commands/unshelve.js";
-import { createRouteProgram, parseRouteProgram } from "../cli/route-runner.js";
+import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -17,54 +11,78 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .description("Discard pending changes for file(s)")
     .option("-c <cl>", "filter by changelist")
     .option("-a", "revert all opened files (use with -c to limit to one CL)")
-    .action(registerRevert(globals));
+    .action(lazyAction(async () => {
+      const { registerRevert } = await import("../commands/revert.js");
+      return registerRevert(globals) as CommandAction;
+    }));
 
   program
     .command("reopen <files...>")
     .description("Move opened files between pending changelists")
     .option("-c <cl>", "target changelist")
-    .action(registerReopen(globals));
+    .action(lazyAction(async () => {
+      const { registerReopen } = await import("../commands/reopen.js");
+      return registerReopen(globals) as CommandAction;
+    }));
 
   program
     .command("chunk <spec>")
     .description("Assign changed lines of a file to a changelist (file:start-end)")
     .option("-c <cl>", "target changelist")
     .option("-d", "unassign the chunk(s) back to default")
-    .action(registerChunk(globals));
+    .action(lazyAction(async () => {
+      const { registerChunk } = await import("../commands/chunk.js");
+      return registerChunk(globals) as CommandAction;
+    }));
 
   program
     .command("resolve <file>")
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
     .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
-    .action(registerResolve(globals));
+    .action(lazyAction(async () => {
+      const { registerResolve } = await import("../commands/resolve.js");
+      return registerResolve(globals) as CommandAction;
+    }));
 
   program
     .command("submit")
     .description("Submit a pending changelist as a git commit")
     .option("-c <cl>", "changelist to submit (default: 'default')")
     .option("-d <description>", "override changelist description")
-    .action(registerSubmit(globals));
+    .action(lazyAction(async () => {
+      const { registerSubmit } = await import("../commands/submit.js");
+      return registerSubmit(globals) as CommandAction;
+    }));
 
   program
     .command("change [cl]")
     .description("Create or delete a named pending changelist")
     .option("-d <cl>", "delete the specified pending changelist")
-    .action(registerChange(globals));
+    .action(lazyAction(async () => {
+      const { registerChange } = await import("../commands/change.js");
+      return registerChange(globals) as CommandAction;
+    }));
 
   program
     .command("shelve")
     .description("Shelve files in a pending changelist")
     .option("-c <cl>", "shelve a specific changelist (default: 'default')")
     .option("-d", "delete shelf instead of creating")
-    .action(registerShelve(globals));
+    .action(lazyAction(async () => {
+      const { registerShelve } = await import("../commands/shelve.js");
+      return registerShelve(globals) as CommandAction;
+    }));
 
   program
     .command("unshelve")
     .description("Restore shelved changes into a pending changelist")
     .option("-s <cl>", "shelf changelist source")
     .option("-c <cl>", "target changelist (default: 'default')")
-    .action(registerUnshelve(globals));
+    .action(lazyAction(async () => {
+      const { registerUnshelve } = await import("../commands/unshelve.js");
+      return registerUnshelve(globals) as CommandAction;
+    }));
 
   await parseRouteProgram(program, remaining);
 }
