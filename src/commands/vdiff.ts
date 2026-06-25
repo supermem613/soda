@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
-import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { buildDiffResultSet } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
@@ -15,6 +15,10 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
+import { buildMergeRecords } from "../vdiff/mergeRecords.js";
+import { withLock } from "../workspace/locks.js";
+import { assertNoCarryJournal } from "../workspace/carryJournal.js";
+import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean }) => {
@@ -35,7 +39,13 @@ export function registerVdiff(globals: SdGlobalOpts) {
     }
 
     return runCommand("vdiff", globals, async (ctx) => {
-      const getBundle = () => resultSetToRecords(buildDiffResultSet(ctx, [], {}, true));
+      // The bundle carries both the diff records and, when a merge is in progress,
+      // the 3-way merge records, so the same window surfaces conflicts and the
+      // /action loop returns refreshed merge state after each resolve.
+      const getBundle = () => [
+        ...resultSetToRecords(buildDiffResultSet(ctx, [], {}, true)),
+        ...buildMergeRecords(ctx),
+      ];
       if (cmdOpts.html) {
         return writeHtmlResult(cmdOpts.html, getBundle());
       }
@@ -193,7 +203,53 @@ export async function handleVdiffAction(
     await submitChangelist(ctx, { c: stringField(raw, "cl") });
     return getBundle();
   }
+  if (raw.action === "resolveTakeRef") {
+    await resolveTakeRef(ctx, stringField(raw, "path"), stringField(raw, "ref"));
+    return getBundle();
+  }
+  if (raw.action === "resolveTakeChunk") {
+    await resolveTakeChunk(ctx, stringField(raw, "path"), stringField(raw, "chunk"), stringField(raw, "ref"));
+    return getBundle();
+  }
   throw new SodaError({ sdMessage: `soda: unknown vdiff action ${String(raw.action)}.` });
+}
+
+/**
+ * Accept one whole conflicted file by side ref identity, routed through the single
+ * `applyResolution` funnel under the WORKSPACE lock with the same carry-journal
+ * guard `sd resolve` uses, so a vdiff accept is byte-identical to the CLI path and
+ * never clears a conflict an interrupted pull has not finished recording.
+ */
+async function resolveTakeRef(ctx: SdContext, file: string, ref: string): Promise<void> {
+  const repoRel = mergePathToRepoRel(ctx, file);
+  await withLock(ctx.workspaceDir, async () => {
+    assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "resolving");
+    applyResolution(ctx, { kind: "take-ref", path: repoRel, ref });
+  });
+}
+
+/**
+ * Accept one conflict CHUNK by side ref identity. The file stays a carried
+ * conflict until every chunk is decided; the funnel re-renders the worktree from
+ * the structured decisions. Same lock + carry-journal guard as `sd resolve`.
+ */
+async function resolveTakeChunk(ctx: SdContext, file: string, chunkId: string, ref: string): Promise<void> {
+  const repoRel = mergePathToRepoRel(ctx, file);
+  await withLock(ctx.workspaceDir, async () => {
+    assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "resolving");
+    applyResolution(ctx, { kind: "take-chunk-ref", path: repoRel, chunkId, ref });
+  });
+}
+
+/**
+ * Resolve a merge action's `path` to the repo-relative identity `applyResolution`
+ * matches against. A merge record carries the conflict's repo-relative path, so it
+ * is anchored to `ctx.repoRoot` rather than `process.cwd()`, keeping the action
+ * independent of the server's working directory.
+ */
+function mergePathToRepoRel(ctx: SdContext, file: string): string {
+  const abs = path.isAbsolute(file) ? file : path.join(ctx.repoRoot, file);
+  return repoRelative(abs, ctx);
 }
 
 async function moveFilesToChangelist(ctx: SdContext, target: string, files: string[]): Promise<void> {

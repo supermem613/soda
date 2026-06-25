@@ -96,6 +96,31 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .menu-item:hover>.submenu,.menu-item:focus-within>.submenu{display:block}
 #toast{position:fixed;bottom:20px;right:20px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:200}
 #toast.on{opacity:1}
+.conflict-badge{background:#f85149}
+.cl-section-head.conflicts{color:#f85149}
+.merge-wrap{padding:10px 12px;display:flex;flex-direction:column;gap:12px}
+.merge-head{font-size:12px;color:var(--muted)}
+.merge-head b{color:var(--fg)}
+.merge-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;margin-top:5px}
+.merge-legend .cur{color:#3fb950}.merge-legend .oth{color:#58a6ff}.merge-legend .bas{color:var(--muted)}
+.merge-chunk{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.merge-chunk.resolved{opacity:.9}
+.merge-chunk-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px}
+.merge-chunk-bar .st-unresolved{color:#d29922;font-weight:600}
+.merge-chunk-bar .st-resolved{color:#3fb950;font-weight:600}
+.merge-sides{display:grid;grid-template-columns:1fr 1fr 1fr}
+.merge-side{border-right:1px solid var(--border);min-width:0}
+.merge-side:last-child{border-right:none}
+.merge-side.accepted{background:var(--sel)}
+.merge-side-head{padding:4px 8px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.merge-side-head.cur{color:#3fb950}.merge-side-head.oth{color:#58a6ff}.merge-side-head.bas{color:var(--muted)}
+.merge-side pre,.merge-result pre{margin:0;padding:6px 8px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word;overflow-x:auto;tab-size:4}
+.merge-side.absent pre{color:var(--muted);font-style:italic}
+.merge-actions{display:flex;gap:6px;flex-wrap:wrap;padding:6px 10px;border-top:1px solid var(--border);background:var(--bg)}
+.merge-actions button.accepted{border-color:#3fb950;color:#3fb950}
+.merge-whole{border:1px solid var(--border);border-radius:8px}
+.merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 </style>
 </head>
 <body>
@@ -147,6 +172,9 @@ var dataSignature='';
 var refreshInFlight=false;
 var clFilesEl=document.getElementById('cl-files');
 var activeEl=null;
+var merges=[];
+var mergeChunks=[];
+var activeMergePath='';
 var ACTION_META={
   add:{label:'ADD',className:'act-add',title:'Added'},
   edit:{label:'MOD',className:'act-edit',title:'Modified'},
@@ -162,18 +190,38 @@ function setData(nextData,opts){
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
   files=data.filter(function(r){return r.kind==='file';});
+  merges=data.filter(function(r){return r.kind==='merge';});
+  mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
   meta=data.find(function(r){return r.kind==='meta';})||{};
   renderSidebar();
+  // A merge in progress is the priority surface. Re-show the active conflict
+  // across a refresh; if it cleared (fully resolved), fall through to the files.
+  if(opts&&opts.preserveActive&&activeMergePath){
+    if(merges.find(function(m){return String(m.path)===activeMergePath;})){
+      openMerge(activeMergePath,findMergeLink(activeMergePath));
+      return;
+    }
+    activeMergePath='';
+  }
   var nextActive=opts&&opts.preserveActive&&previousKey?files.find(function(f){return fileKey(f)===previousKey;}):null;
   if(!nextActive&&opts&&opts.preserveActive&&previousPath){
     nextActive=files.find(function(f){return String(f.path||'')===previousPath;})||null;
+  }
+  // With no explicitly preserved selection, a merge in progress is the priority
+  // surface: the conflicted file is also an opened edit, so without this it would
+  // open the legacy diff pane instead of the 3-pane resolver.
+  if(!nextActive&&merges.length){
+    openMerge(String(merges[0].path),findMergeLink(String(merges[0].path)));
+    return;
   }
   if(!nextActive)nextActive=files[0]||null;
   if(nextActive){
     selectOnlyFile(nextActive,findFileLink(nextActive));
     showFile(nextActive,findFileLink(nextActive));
+  }else if(merges.length){
+    openMerge(String(merges[0].path),findMergeLink(String(merges[0].path)));
   }else{
-    activeFile=null;activeEl=null;
+    activeFile=null;activeEl=null;activeMergePath='';
     document.getElementById('pane-info').textContent='';
     document.getElementById('pane-content').innerHTML='<div id="empty">No changed files</div>';
   }
@@ -194,6 +242,7 @@ function renderSidebar(){
   var fc=files.length,cc=clOrder.length;
   document.getElementById('summary').textContent=
     fc+' file'+(fc!==1?'s':'')+' \u00b7 '+cc+' CL'+(cc!==1?'s':'')+
+    (merges.length?' \u00b7 '+merges.length+' conflict'+(merges.length!==1?'s':''):'')+
     (meta.head?' \u00b7 '+meta.head:'');
   clFilesEl.innerHTML='';
   clOrder.forEach(function(cl){
@@ -229,6 +278,34 @@ function renderSidebar(){
     });
     clFilesEl.appendChild(g);
   });
+  renderConflictSection();
+}
+
+function renderConflictSection(){
+  if(!merges.length)return;
+  var group=document.createElement('div');
+  var head=document.createElement('div');
+  head.className='cl-section-head conflicts';
+  head.textContent='Conflicts';
+  group.appendChild(head);
+  merges.forEach(function(m){
+    var total=Number(m.total||0),unresolved=Number(m.unresolved||0);
+    var a=document.createElement('div');
+    a.className='cl-file';
+    a.setAttribute('data-merge-file',String(m.path));
+    a.title='Conflict: '+String(m.path)+' ('+(total-unresolved)+'/'+total+' chunks resolved)';
+    var badge=document.createElement('span');
+    badge.className='file-action conflict-badge';
+    badge.textContent='CONF';
+    var pathEl=document.createElement('span');
+    pathEl.className='file-path';
+    pathEl.textContent=String(m.path)+' ('+(total-unresolved)+'/'+total+')';
+    a.appendChild(badge);a.appendChild(pathEl);
+    (function(mm,el){el.addEventListener('click',function(){openMerge(String(mm.path),el);});})(m,a);
+    if(activeMergePath===String(m.path))a.classList.add('active');
+    group.appendChild(a);
+  });
+  clFilesEl.appendChild(group);
 }
 
 function actionMeta(value){
@@ -278,6 +355,7 @@ function findFileLink(f){
 }
 
 function showFile(f,link){
+  activeMergePath='';
   if(activeEl)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   if(link)link.classList.add('active');
@@ -294,6 +372,153 @@ function showFile(f,link){
     content.appendChild(renderUnified(f,lang));
   }
   applyCtxVisibility();
+}
+
+function findMergeLink(p){
+  var nodes=clFilesEl.querySelectorAll('[data-merge-file]');
+  for(var i=0;i<nodes.length;i++){
+    if(nodes[i].getAttribute('data-merge-file')===String(p))return nodes[i];
+  }
+  return null;
+}
+
+function openMerge(p,el){
+  var m=merges.find(function(x){return String(x.path)===String(p);});
+  if(!m)return;
+  activeMergePath=String(p);
+  activeFile=null;
+  if(activeEl)activeEl.classList.remove('active');
+  activeEl=el||findMergeLink(p);
+  if(activeEl)activeEl.classList.add('active');
+  activeEditUnlocked=false;
+  updateEditLock();
+  showMerge(m);
+}
+
+function showMerge(m){
+  document.getElementById('pane-info').textContent=
+    String(m.path||'')+'  \u00b7  '+Number(m.unresolved||0)+' unresolved / '+Number(m.total||0)+' chunks';
+  var content=document.getElementById('pane-content');
+  content.innerHTML='';
+  content.appendChild(renderMergeView(m));
+}
+
+function sideName(m,which){
+  if(which==='current')return String(m.currentName||m.currentRef||'current');
+  if(which==='other')return String(m.otherName||m.otherRef||'other');
+  return 'base';
+}
+
+function renderMergeView(m){
+  var wrap=document.createElement('div');
+  wrap.className='merge-wrap';
+  wrap.setAttribute('data-merge-view',String(m.path));
+  var head=document.createElement('div');
+  head.className='merge-head';
+  head.innerHTML='Resolve <b>'+esc(m.path)+'</b> \u2014 pick a side for each chunk.';
+  var legend=document.createElement('div');
+  legend.className='merge-legend';
+  legend.innerHTML=
+    '<span class="bas">base (ancestor)</span>'+
+    '<span class="cur">current: '+esc(sideName(m,'current'))+'</span>'+
+    '<span class="oth">other: '+esc(sideName(m,'other'))+'</span>';
+  head.appendChild(legend);
+  wrap.appendChild(head);
+  var chunks=mergeChunks
+    .filter(function(c){return String(c.path)===String(m.path);})
+    .sort(function(a,b){return Number(a.ordinal)-Number(b.ordinal);});
+  chunks.forEach(function(c,idx){wrap.appendChild(renderMergeChunk(m,c,idx));});
+  var whole=document.createElement('div');
+  whole.className='merge-actions merge-whole';
+  whole.appendChild(makeButton('Accept entire file: '+sideName(m,'current'),function(){wholeFileAccept(m,String(m.currentRef));}));
+  whole.appendChild(makeButton('Accept entire file: '+sideName(m,'other'),function(){wholeFileAccept(m,String(m.otherRef));}));
+  wrap.appendChild(whole);
+  var result=document.createElement('div');
+  result.className='merge-result';
+  var rh=document.createElement('div');
+  rh.className='merge-result-head';
+  rh.textContent='Result (current worktree projection)';
+  var rb=document.createElement('pre');
+  rb.textContent=(m.result==null?'(file deleted by the current decisions)':String(m.result));
+  result.appendChild(rh);result.appendChild(rb);
+  wrap.appendChild(result);
+  return wrap;
+}
+
+function renderMergeChunk(m,c,idx){
+  var resolved=String(c.status)==='resolved';
+  var accepted=resolved?String(c.accepted):'';
+  var box=document.createElement('div');
+  box.className='merge-chunk'+(resolved?' resolved':'');
+  box.setAttribute('data-merge-chunk',String(c.chunk));
+  var bar=document.createElement('div');
+  bar.className='merge-chunk-bar';
+  var label=document.createElement('span');
+  label.textContent='Chunk '+(idx+1);
+  var st=document.createElement('span');
+  if(resolved){st.className='st-resolved';st.textContent='resolved \u2192 '+esc(accepted);}
+  else{st.className='st-unresolved';st.textContent='unresolved';}
+  bar.appendChild(label);bar.appendChild(st);
+  box.appendChild(bar);
+  var sides=document.createElement('div');
+  sides.className='merge-sides';
+  sides.appendChild(makeSidePane('bas','base',c.base,accepted==='base'));
+  sides.appendChild(makeSidePane('cur',sideName(m,'current'),c.current,accepted!==''&&accepted===String(m.currentRef)));
+  sides.appendChild(makeSidePane('oth',sideName(m,'other'),c.other,accepted!==''&&accepted===String(m.otherRef)));
+  box.appendChild(sides);
+  var actions=document.createElement('div');
+  actions.className='merge-actions';
+  actions.appendChild(makeChunkAcceptButton(m,c,String(m.currentRef),'Accept '+sideName(m,'current'),accepted===String(m.currentRef)));
+  actions.appendChild(makeChunkAcceptButton(m,c,String(m.otherRef),'Accept '+sideName(m,'other'),accepted===String(m.otherRef)));
+  actions.appendChild(makeChunkAcceptButton(m,c,'base','Accept base',accepted==='base'));
+  box.appendChild(actions);
+  return box;
+}
+
+function makeSidePane(cls,name,text,isAccepted){
+  var d=document.createElement('div');
+  d.className='merge-side'+(text==null?' absent':'')+(isAccepted?' accepted':'');
+  var h=document.createElement('div');
+  h.className='merge-side-head '+cls;
+  h.textContent=name;h.title=name;
+  d.appendChild(h);
+  var pre=document.createElement('pre');
+  pre.textContent=(text==null?'(absent \u2014 taking this side deletes the file)':String(text));
+  d.appendChild(pre);
+  return d;
+}
+
+function makeChunkAcceptButton(m,c,ref,label,isAccepted){
+  var b=document.createElement('button');
+  b.textContent=label;
+  b.setAttribute('data-accept-ref',ref);
+  b.setAttribute('data-accept-chunk',String(c.chunk));
+  if(isAccepted)b.className='accepted';
+  b.addEventListener('click',function(){chunkAccept(m,String(c.chunk),ref);});
+  return b;
+}
+
+function makeButton(label,fn){
+  var b=document.createElement('button');
+  b.textContent=label;
+  b.addEventListener('click',fn);
+  return b;
+}
+
+function chunkAccept(m,chunkId,ref){
+  if(liveActionUrl){
+    executeAction({action:'resolveTakeChunk',path:String(m.path),chunk:chunkId,ref:ref});
+  }else{
+    copyGenerated('sd resolve '+q(String(m.path))+' --chunk '+q(chunkId)+' --accept '+q(ref));
+  }
+}
+
+function wholeFileAccept(m,ref){
+  if(liveActionUrl){
+    executeAction({action:'resolveTakeRef',path:String(m.path),ref:ref});
+  }else{
+    copyGenerated('sd resolve '+q(String(m.path))+' --accept '+q(ref));
+  }
 }
 
 function splitLines(diff){

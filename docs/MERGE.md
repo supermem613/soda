@@ -342,16 +342,18 @@ sequenceDiagram
 ### vdiff — 3-way merge surface
 
 The existing vdiff `/data` + `/action` loop, window launch, and token auth are
-reused unchanged. The renderer gains one `kind: "merge"` record and a 3-pane
-(base / current / other) + result view; the panes are headed by the side **ref
-names** (`stream feature-a`, `origin/main`), with per-hunk **Accept <ref>**
-buttons. Because the `/action` body cap is 64KiB, resolutions are **small
-semantic actions** (accept-ref / accept-hunk), never whole-file POSTs; large
-files route to the mergetool path.
+reused unchanged. The renderer gains a `kind: "merge"` header record plus one
+`kind: "mergeChunk"` record per conflict region, and a 3-pane (base / current /
+other) + result view; the panes are headed by the side **ref names** (`stream
+feature-a`, `origin/main`), with per-chunk **Accept <ref>** buttons. Because the
+`/action` body cap is 64KiB, resolutions are **small semantic actions**
+(accept-ref / accept-chunk), never whole-file POSTs; large files route to the
+mergetool path. Both actions funnel through the single `applyResolution`, so a
+vdiff accept is byte-identical to `sd resolve --accept` / `sd resolve --chunk`.
 
 ```json
-{ "action": "resolveTakeRef",  "path": "src/foo.ts", "ref": "feature-a" }
-{ "action": "resolveTakeHunk", "path": "src/foo.ts", "hunkId": "h3", "ref": "origin/main" }
+{ "action": "resolveTakeRef",   "path": "src/foo.ts", "ref": "feature-a" }
+{ "action": "resolveTakeChunk", "path": "src/foo.ts", "chunk": "c3", "ref": "origin/main" }
 ```
 
 ---
@@ -435,7 +437,7 @@ each layer, not only end to end.
 - resolution cache: record + lookup by `tripleHash`; exact-match auto-apply;
   provenance fields present and signed.
 - vdiff: a `kind:"merge"` record renders 3 panes headed by ref names; the
-  `resolveTakeRef` / `resolveTakeHunk` handlers call `applyResolution`; a large
+  `resolveTakeRef` / `resolveTakeChunk` handlers call `applyResolution`; a large
   file routes to mergetool (no body over 64KiB).
 - crash-atomicity: a kill between record-write and marker-write → heal
   re-materializes from the record (the `viewFlushed:false` signature).
