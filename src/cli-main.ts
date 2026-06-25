@@ -17,7 +17,7 @@ function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
   };
 }
 
-export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+export function buildProgram(globals: SdGlobalOpts): Command {
   const program = new Command();
 
   // Lock commander's help to a fixed width so output is identical across TTY,
@@ -384,6 +384,12 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
       const { registerApply } = await import("./commands/apply.js");
       return registerApply(globals) as CommandAction;
     }));
+
+  return program;
+}
+
+export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  const program = buildProgram(globals);
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented
