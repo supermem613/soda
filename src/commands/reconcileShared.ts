@@ -23,6 +23,7 @@ import type { CleanWrite, MergeConflictRecord } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
 import { writeMergeTransactionDirect, mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { readResolutionCache, lookupInCache } from "../workspace/resolutionCache.js";
+import { preResolveChunks } from "../merge/chunkRerere.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import {
   readCarryJournal,
@@ -33,7 +34,7 @@ import {
   type CarryJournal,
   type CarryJournalFile,
 } from "../workspace/carryJournal.js";
-import type { CarryConflict, SideRef, MergeTransaction, ConflictOrigin } from "../domain/types.js";
+import type { CarryConflict, SideRef, MergeTransaction, ConflictOrigin, ChunkDecision } from "../domain/types.js";
 import {
   reconcileBranch,
   fetchUpstream,
@@ -395,7 +396,12 @@ export async function recordMerge(
     // (a write blob or a removal), so finalize never depends on the worktree
     // flush for a cache-hit path: it has the SAME durability as a clean path.
     const cacheTreeEdits: Array<{ path: string; entry: null } | { path: string; mode: string; bytes: Buffer }> = [];
-    const unresolved: MergeConflictRecord[] = [];
+    // A still-conflicted path plus the bytes to materialize and any chunks the
+    // per-chunk rerere cache already pre-decided. `markerBytes` is the partial
+    // render (cached chunks resolved, the rest markered); `decisions` seed the
+    // durable record so a later resolve / finalize treats those chunks as decided.
+    const unresolved: Array<{ c: MergeConflictRecord; decisions?: Record<string, ChunkDecision>; markerBytes: Buffer }> = [];
+    const chunkLabels = { ours: p.currentRef?.ref, theirs: p.otherRef?.ref };
     for (const c of merge.conflicts) {
       const hit = lookupInCache(cache, c.tripleHash);
       if (hit) {
@@ -406,8 +412,20 @@ export async function recordMerge(
         } else {
           cacheTreeEdits.push({ path: c.path, mode: hit.mode ?? "100644", bytes });
         }
+        continue;
+      }
+      // Whole-file cache miss: try the per-chunk rerere cache. A `full` pre-resolve
+      // (every chunk cached) is baked into the tree exactly like a whole-file hit;
+      // a `partial` keeps the conflict but pre-decides the cached chunks.
+      const pre = preResolveChunks(ctx.repoRoot, cache, c, chunkLabels);
+      if (pre.kind === "full") {
+        const mode = c.oursMode ?? c.theirsMode ?? "100644";
+        cachedWrites.push({ path: c.path, bytes: pre.bytes, mode });
+        cacheTreeEdits.push({ path: c.path, mode, bytes: pre.bytes });
+      } else if (pre.kind === "partial") {
+        unresolved.push({ c, decisions: pre.decisions, markerBytes: pre.markerBytes });
       } else {
-        unresolved.push(c);
+        unresolved.push({ c, markerBytes: c.markerBytes });
       }
     }
 
@@ -417,7 +435,7 @@ export async function recordMerge(
     const partialTree =
       cacheTreeEdits.length > 0 ? buildTree(ctx.repoRoot, merge.tree, cacheTreeEdits, scratchIndex) : merge.tree;
 
-    const records: CarryConflict[] = unresolved.map((c) => ({
+    const records: CarryConflict[] = unresolved.map(({ c, decisions, markerBytes }) => ({
       path: c.path,
       cls: ["default"],
       base: c.base,
@@ -426,17 +444,24 @@ export async function recordMerge(
       baseMode: c.baseMode,
       oursMode: c.oursMode,
       theirsMode: c.theirsMode,
-      materialized: c.markerBytes.toString("base64"),
+      materialized: markerBytes.toString("base64"),
       viewFlushed: false,
       createdAt: now,
       origin: p.origin,
       currentRef: p.currentRef,
       otherRef: p.otherRef,
       tripleHash: c.tripleHash,
+      ...(decisions ? { decisions } : {}),
     }));
 
+    // A record carrying per-chunk `decisions` (a chunk-rerere partial pre-resolve)
+    // is a v3 shape, so the store must be stamped v3 to stay fail-loud: an older
+    // soda that speaks only v2 then REFUSES it instead of silently dropping the
+    // pre-resolved chunk decisions. A decision-free store stays v2.
+    const conflictsVersion = records.some((r) => r.decisions) ? 3 : 2;
+
     // Records + transaction BEFORE the markers, under the held WORKSPACE lock.
-    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts: records });
+    writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: conflictsVersion, conflicts: records });
     const txn: MergeTransaction = {
       version: 2,
       id: crypto.randomUUID(),
@@ -447,7 +472,7 @@ export async function recordMerge(
       partialTree,
       // Only the still-unresolved paths need a finalize overlay from the worktree;
       // cache-hit paths are already baked into partialTree above.
-      conflictPaths: unresolved.map((c) => c.path),
+      conflictPaths: unresolved.map((u) => u.c.path),
       targetRef: p.targetRef,
       remote: p.remote,
       createdAt: now,
@@ -485,17 +510,17 @@ export async function recordMerge(
       }
     }
     await awaitConflictBarrier(ctx.workspaceDir);
-    for (const c of unresolved) {
-      const abs = path.join(ctx.repoRoot, c.path);
+    for (const u of unresolved) {
+      const abs = path.join(ctx.repoRoot, u.c.path);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, c.markerBytes);
+      fs.writeFileSync(abs, u.markerBytes);
       // The markered file takes the current side's mode by default; resolving by
       // ref later restores the chosen side's mode.
-      applyFileMode(abs, c.oursMode ?? c.theirsMode);
+      applyFileMode(abs, u.c.oursMode ?? u.c.theirsMode);
     }
     if (records.length > 0) {
       writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
-        version: 2,
+        version: conflictsVersion,
         conflicts: records.map((c) => ({ ...c, viewFlushed: true })),
       });
     }

@@ -1,7 +1,16 @@
 import { threeWayMergeBlob, markerSizeForBlobs } from "./threeWayMerge.js";
 import { splitLines } from "../chunks/lines.js";
 import { parseDiff3Markers, chunkId, present, ABSENT, type Chunk, type ChunkSide } from "../chunks/materialize3.js";
-import type { CarryConflict } from "../domain/types.js";
+
+/** The minimal stored sides `chunksOf` needs: each side as base64 bytes, or null
+ *  when that side's file is absent. Both `CarryConflict` and `MergeConflictRecord`
+ *  satisfy this, so chunk derivation is shared by the conflicts-read path and the
+ *  merge-record path. */
+export interface ConflictSides {
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+}
 
 function sideBuf(b64: string | null): Buffer {
   return b64 === null ? Buffer.alloc(0) : Buffer.from(b64, "base64");
@@ -21,7 +30,7 @@ function storedSide(b64: string | null): ChunkSide {
  * of the delete/modify the merge stored as a null `ours`/`theirs`, NOT a special
  * case bolted beside the chunk model.
  */
-function wholeFileChunk(c: CarryConflict): { chunks: Chunk[]; markerSize: number } {
+function wholeFileChunk(c: ConflictSides): { chunks: Chunk[]; markerSize: number } {
   const base = storedSide(c.base);
   const ours = storedSide(c.ours);
   const theirs = storedSide(c.theirs);
@@ -42,7 +51,7 @@ function wholeFileChunk(c: CarryConflict): { chunks: Chunk[]; markerSize: number
  * the boundaries match the worktree markers exactly because both come from the same
  * `git merge-file` run.
  */
-export function chunksOf(repoRoot: string, c: CarryConflict): { chunks: Chunk[]; markerSize: number } {
+export function chunksOf(repoRoot: string, c: ConflictSides): { chunks: Chunk[]; markerSize: number } {
   if (c.ours === null || c.theirs === null) {
     return wholeFileChunk(c);
   }

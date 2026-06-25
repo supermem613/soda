@@ -1,6 +1,6 @@
 import { resolutionCachePath } from "./paths.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
-import type { ResolutionCache, ResolutionCacheEntry } from "../domain/types.js";
+import type { ResolutionCache, ResolutionCacheEntry, ChunkResolutionEntry } from "../domain/types.js";
 
 // The on-disk schema version this soda writes for resolution-cache.json. v2 is
 // the namespaced-key shape (`file:<hash>`, later `chunk:<sig>`); v1 used bare
@@ -55,7 +55,9 @@ export function lookupInCache(cache: ResolutionCache, tripleHash: string | undef
   if (!tripleHash) {
     return null;
   }
-  return cache.entries[fileKey(tripleHash)] ?? cache.entries[tripleHash] ?? null;
+  // Whole-file keys only ever hold a ResolutionCacheEntry (chunk entries live
+  // under the `chunk:` namespace), so the cast is sound.
+  return (cache.entries[fileKey(tripleHash)] ?? cache.entries[tripleHash] ?? null) as ResolutionCacheEntry | null;
 }
 
 /**
@@ -84,5 +86,49 @@ export function recordResolution(workspaceDir: string, tripleHash: string | unde
   // Drop any legacy bare-hash entry for the same triple so it cannot shadow or
   // duplicate the namespaced one on a later read.
   delete cache.entries[tripleHash];
+  writeJsonAtomic(resolutionCachePath(workspaceDir), cache);
+}
+
+/**
+ * Namespace prefix for per-chunk resolution keys. A chunk resolution is keyed by
+ * the chunk's content-addressed id under this prefix, so it cannot collide with a
+ * whole-file `file:` key even if the two hashes happened to be equal.
+ */
+const CHUNK_KEY_PREFIX = "chunk:";
+
+function chunkKey(chunkId: string): string {
+  return `${CHUNK_KEY_PREFIX}${chunkId}`;
+}
+
+/**
+ * Look up a per-chunk resolution for a chunk id in an ALREADY-READ cache. Returns
+ * the accepted side, or null for an absent key / empty id. Reads only the
+ * `chunk:<id>` namespace, so it never sees a whole-file entry.
+ */
+export function lookupChunkInCache(cache: ResolutionCache, chunkId: string | undefined | null): ChunkResolutionEntry | null {
+  if (!chunkId) {
+    return null;
+  }
+  const hit = cache.entries[chunkKey(chunkId)];
+  return hit ? (hit as ChunkResolutionEntry) : null;
+}
+
+/**
+ * Persist the per-chunk resolution for a chunk id (last write wins). A no-op for
+ * an absent id. The chunk id pins the exact three sides, so storing the accepted
+ * side positionally is enough to reproduce the resolution on any later merge whose
+ * chunk triple recurs byte-identically.
+ */
+export function recordChunkResolution(
+  workspaceDir: string,
+  chunkId: string | undefined | null,
+  ref: "base" | "ours" | "theirs",
+  provenance: string,
+): void {
+  if (!chunkId) {
+    return;
+  }
+  const cache = readResolutionCache(workspaceDir);
+  cache.entries[chunkKey(chunkId)] = { ref, provenance, recordedAt: new Date().toISOString() };
   writeJsonAtomic(resolutionCachePath(workspaceDir), cache);
 }

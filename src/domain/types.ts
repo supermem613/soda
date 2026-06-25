@@ -170,17 +170,36 @@ export interface ResolutionCacheEntry {
 }
 
 /**
- * Versioned workspace store mapping a namespaced key (`file:<tripleHash>`, and in
- * a later increment `chunk:<sig>`) -> the resolution that cleared that exact
- * triple. Shared across every worktree of the repo (it lives at the workspace
- * root), so a resolution taught on one stream merge auto-applies on another. v2
- * is the namespaced-key shape; a v1 store used bare `<tripleHash>` keys and reads
- * as v2 (those bare keys are still looked up). Fail-loud on a higher version: a
- * newer store is never misread by an older soda.
+ * One durable, content-addressed CHUNK resolution: the side a prior per-chunk
+ * resolve accepted for a chunk, keyed by the chunk's content-addressed id (sha1
+ * over its three sides). Stored under the `chunk:` cache namespace, distinct from
+ * the whole-file `file:` namespace. The accepted side is stored POSITIONALLY
+ * (`base`/`ours`/`theirs`) because the chunk id already pins the exact triple, so
+ * the positional side deterministically names the same bytes on any later merge
+ * whose chunk triple recurs byte-identically. This is the per-chunk moat: a chunk
+ * resolved once auto-applies in a later merge even when the whole-file triple
+ * differs because some OTHER chunk changed.
+ */
+export interface ChunkResolutionEntry {
+  /** The side the prior resolve accepted for this chunk, positional. */
+  ref: "base" | "ours" | "theirs";
+  /** How it was produced, for auditing: e.g. `take-chunk-ref:origin/main`. */
+  provenance: string;
+  recordedAt: string;
+}
+
+/**
+ * Versioned workspace store mapping a namespaced key (`file:<tripleHash>` for a
+ * whole-file resolution, `chunk:<chunkId>` for a per-chunk resolution) -> the
+ * resolution that cleared that exact triple. Shared across every worktree of the
+ * repo (it lives at the workspace root), so a resolution taught on one stream
+ * merge auto-applies on another. v2 is the namespaced-key shape; a v1 store used
+ * bare `<tripleHash>` keys and reads as v2 (those bare keys are still looked up).
+ * Fail-loud on a higher version: a newer store is never misread by an older soda.
  */
 export interface ResolutionCache {
   version: 1 | 2;
-  entries: Record<string, ResolutionCacheEntry>;
+  entries: Record<string, ResolutionCacheEntry | ChunkResolutionEntry>;
 }
 
 /**

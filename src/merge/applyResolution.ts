@@ -4,7 +4,7 @@ import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { healCarriedConflicts } from "../commands/conflictHeal.js";
 import { applyFileMode, currentFileMode } from "./fileMode.js";
-import { recordResolution } from "../workspace/resolutionCache.js";
+import { recordResolution, recordChunkResolution } from "../workspace/resolutionCache.js";
 import { chunksOf } from "./conflictRegions.js";
 import { markerBlob3, chunkProjection, type Chunk } from "../chunks/materialize3.js";
 import { SodaError } from "../errors.js";
@@ -236,6 +236,20 @@ function applyChunkResolution(
         provenance: `take-chunk-refs:${Object.values(newDecisions).map((d) => d.ref).join(",")}`,
         recordedAt: new Date().toISOString(),
       });
+      // Teach each per-chunk decision to the chunk rerere cache (the per-chunk
+      // moat): a later merge whose WHOLE-file triple differs because some OTHER
+      // chunk changed can still auto-resolve these chunks when their triple
+      // recurs. Only present-sided interior chunks are recorded; an absent-side
+      // (delete) chunk is a whole-file outcome the `file:` cache already holds, so
+      // it is reached by the `deleted` branch above and never here. Recording at
+      // the all-decided clear point (not at each partial decide) avoids teaching a
+      // decision the user reversed before finalizing.
+      for (const c of conflictChunks) {
+        const d = newDecisions[c.id];
+        if (d && c.base.present && c.ours.present && c.theirs.present) {
+          recordChunkResolution(ctx.workspaceDir, c.id, d.ref, `take-chunk-ref:${ref}`);
+        }
+      }
     }
     const remaining = conflicts.filter((c) => c.path !== rec.path);
     writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 3, conflicts: remaining });
