@@ -116,13 +116,13 @@ function Set-EnvVar {
         return
     }
 
-    $raw = & $sdCommand.Source 'prompt'
+    $raw = & $sdCommand.Source 'status'
     if ($LASTEXITCODE -ne 0 -or -not $raw) {
         return
     }
 
     $response = [string]::Join("`n", @($raw)) | ConvertFrom-Json
-    $view = @($response.data | Where-Object { $null -ne $_ } | Select-Object -First 1)
+    $view = @($response.data | Where-Object { $_.kind -eq 'branch' } | Select-Object -First 1)
     if ($view.Count -eq 0) {
         return
     }

@@ -18,7 +18,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
 
   program
     .command("status")
-    .description("Unified working-tree view: branch, upstream divergence, and opened files by changelist")
+    .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
     .action(registerStatus(globals));
 
   program
