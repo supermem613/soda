@@ -15,7 +15,6 @@ const REQUIRED_PATHS: string[] = [
   "pull",
   "push",
   "status",
-  "prompt",
   "branch",
   "switch",
   // Workspace / metadata surface.
@@ -77,5 +76,11 @@ describe("schema", () => {
     // so its schema must NOT claim the flat OpenedFile[] shape that
     // edit/add/delete/reopen produce.
     assert.equal(opened!.output?.schema, "OpenedRecord[]");
+  });
+
+  it("does not advertise the removed prompt command", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
+    assert.equal(seen.has("prompt"), false);
   });
 });

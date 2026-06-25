@@ -32,9 +32,9 @@ describe("drift / external commit (ff-advanced, silent)", () => {
     // user needs to do, so we do not pollute stderr.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["status"]); // prime state.lastKnownHEAD
+      r.runSd(["opened"]); // prime state.lastKnownHEAD through a reconciling command
       r.externalCommit("b.txt", "b\n", "external commit");
-      const second = r.runSd(["status"]);
+      const second = r.runSd(["opened"]);
       assert.equal(second.status, 0, second.stderr);
       assert.doesNotMatch(second.stderr, /HEAD advanced|drift|reconciled/i, "ff-advance must be silent");
       // sd sync hint must never appear: sync is a network op, not a state refresh.
@@ -47,10 +47,10 @@ describe("drift / external commit (ff-advanced, silent)", () => {
   it("stays silent on subsequent invocations too", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["status"]);
+      r.runSd(["opened"]);
       r.externalCommit("b.txt", "b\n", "external");
-      const second = r.runSd(["status"]);
-      const third = r.runSd(["status"]);
+      const second = r.runSd(["opened"]);
+      const third = r.runSd(["opened"]);
       assert.doesNotMatch(second.stderr, /HEAD advanced|drift/i);
       assert.doesNotMatch(third.stderr, /HEAD advanced|drift/i);
     } finally {
@@ -80,12 +80,12 @@ describe("drift / ff-only merge of side branch (silent)", () => {
     // Net effect on main is an ff-advance, so this is still benign.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["status"]);
+      r.runSd(["opened"]);
       r.runGit(["checkout", "-q", "-b", "feature"]);
       r.externalCommit("b.txt", "b\n", "feature commit");
       r.runGit(["checkout", "-q", "main"]);
       r.runGit(["merge", "-q", "--ff-only", "feature"]);
-      const out = r.runSd(["status"]);
+      const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(out.stderr, /HEAD advanced|drift|reconciled/i);
     } finally {
@@ -102,9 +102,9 @@ describe("drift / ff-rewound (warns)", () => {
     try {
       const firstSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.externalCommit("b.txt", "b\n", "second");
-      r.runSd(["status"]); // prime lastKnownHEAD at the new tip
+      r.runSd(["opened"]); // prime lastKnownHEAD at the new tip
       r.runGit(["reset", "--hard", firstSha]);
-      const after = r.runSd(["status"]);
+      const after = r.runSd(["opened"]);
       assert.equal(after.status, 0, after.stderr);
       assert.match(after.stderr, /rewound|drift/i, "ff-rewound must warn");
       assert.doesNotMatch(after.stderr, /sd sync/i, "rewound message must not suggest sd sync");
@@ -124,9 +124,9 @@ describe("drift / branch switch with divergence (warns)", () => {
       r.externalCommit("f.txt", "f\n", "feature only");
       r.runGit(["checkout", "-q", "main"]);
       r.externalCommit("m.txt", "m\n", "main only");
-      r.runSd(["status"]); // prime lastKnownHEAD at main tip
+      r.runSd(["opened"]); // prime lastKnownHEAD at main tip
       r.runGit(["checkout", "-q", "feature"]);
-      const out = r.runSd(["status"]);
+      const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stderr, /diverged|rewrite|drift/i, "divergent branch switch must warn");
       assert.doesNotMatch(out.stderr, /sd sync/i, "divergence message must not suggest sd sync");

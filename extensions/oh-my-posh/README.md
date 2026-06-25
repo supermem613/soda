@@ -1,9 +1,9 @@
-# oh-my-posh soda prompt extension
+# oh-my-posh soda status extension
 
-This extension wires the soda prompt contract into oh-my-posh without copying
-prompt logic into a user profile. It is generic: user-specific theme files,
-colors, glyph choices, and branch-name mappings stay in the user's oh-my-posh
-config.
+This extension projects the fast local `sd status` snapshot into oh-my-posh
+environment variables without copying status logic into a user profile. It is
+generic: user-specific theme files, colors, glyph choices, and branch-name
+mappings stay in the user's oh-my-posh config.
 
 ## Display model
 
@@ -41,7 +41,7 @@ Rules:
 Source the extension before initializing oh-my-posh:
 
 ```powershell
-. <path-to-soda>\extensions\oh-my-posh\sd-prompt.ps1
+. <path-to-soda>\extensions\oh-my-posh\sd-status.ps1
 oh-my-posh init pwsh --config <path-to-your-oh-my-posh-config> | Invoke-Expression
 ```
 

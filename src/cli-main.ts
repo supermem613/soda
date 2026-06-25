@@ -190,17 +190,10 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   // explicit bypass for advanced operations (merge/rebase/cherry-pick/remote).
   program
     .command("status")
-    .description("Unified working-tree view: branch, upstream divergence, and opened files by changelist")
+    .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
     .action(lazyAction(async () => {
       const { registerStatus } = await import("./commands/status.js");
       return registerStatus(globals) as CommandAction;
-    }));
-  program
-    .command("prompt")
-    .description("Prompt-safe soda-native summary for shell integrations")
-    .action(lazyAction(async () => {
-      const { registerPrompt } = await import("./commands/prompt.js");
-      return registerPrompt() as CommandAction;
     }));
   program
     .command("config [op] [args...]")

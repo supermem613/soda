@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
-const EXTENSION_PATH = path.join(REPO_ROOT, "extensions", "oh-my-posh", "sd-prompt.ps1");
+const EXTENSION_PATH = path.join(REPO_ROOT, "extensions", "oh-my-posh", "sd-status.ps1");
 const POWERSHELL = process.platform === "win32" ? "powershell" : "pwsh";
 const POWERSHELL_PREFIX = process.platform === "win32"
   ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
@@ -90,7 +90,7 @@ function runPromptExtension(viewBody: string): PromptExtensionRecord {
   return runPromptExtensionSequence([viewBody])[0];
 }
 
-describe("oh-my-posh prompt extension", () => {
+describe("oh-my-posh status extension", () => {
   it("keeps local-change color state while showing sync arrows", { skip: skipPowerShell }, () => {
     const rec = runPromptExtension(`
   stream = 'default'
@@ -132,7 +132,7 @@ describe("oh-my-posh prompt extension", () => {
     assert.equal(rec.syncStatus, "ahead");
   });
 
-  it("resets prompt env vars on every view update", { skip: skipPowerShell }, () => {
+  it("resets status-derived env vars on every view update", { skip: skipPowerShell }, () => {
     const [dirty, clean] = runPromptExtensionSequence([
       `
   stream = 'default'

@@ -4,16 +4,15 @@ import { strict as assert } from "node:assert";
 import { classifyCliDispatch } from "../../src/cli/dispatch.js";
 
 describe("cli dispatcher", () => {
-  it("routes prompt through a generic command route after SD global preprocessing", () => {
+  it("keeps removed prompt on the full CLI fallback for a shared error", () => {
     const dispatch = classifyCliDispatch(["-Z", "prompt"]);
 
-    assert.equal(dispatch.kind, "route");
-    assert.equal(dispatch.route, "prompt");
+    assert.equal(dispatch.kind, "main");
     assert.deepEqual(dispatch.globals, { verbose: true });
     assert.deepEqual(dispatch.remaining, ["prompt"]);
   });
 
-  it("routes non-prompt commands through dependency-oriented command groups", () => {
+  it("routes status through dependency-oriented command groups", () => {
     const dispatch = classifyCliDispatch(["status"]);
 
     assert.equal(dispatch.kind, "route");

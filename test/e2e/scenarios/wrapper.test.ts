@@ -16,7 +16,7 @@ const skipAll = !distAvailable();
 interface JsonEnvelope {
   ok: boolean;
   command: string;
-  data: Array<Record<string, string | number | boolean>>;
+  data: Array<Record<string, string | number | boolean | string[]>>;
 }
 
 function parseJson(stdout: string): JsonEnvelope {
@@ -24,36 +24,96 @@ function parseJson(stdout: string): JsonEnvelope {
 }
 
 describe("status / unified working-tree + CL view", () => {
-  it("reports the branch and a clean working tree", { skip: skipAll }, () => {
+  it("reports the branch and a clean local snapshot", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const js = parseJson(r.runSdRaw(["status"]).stdout);
-      assert.equal(js.ok, true);
-      const summary = js.data.find((d) => d.kind === "branch");
-      assert.ok(summary, "expected a branch summary record");
-      assert.equal(summary.branch, "main");
-      assert.equal(summary.clean, true);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("lists an auto-discovered edit under the default changelist", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      r.writeFile("a.txt", "a2\n");
       const js = parseJson(r.runSdRaw(["status"]).stdout);
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
       const summary = js.data.find((d) => d.kind === "branch");
       assert.ok(summary, "expected a branch summary record");
       assert.equal(summary.branch, "main");
+      assert.equal(summary.clean, true);
+      assert.equal(summary.opened, 0);
+      assert.equal(summary.added, 0);
+      assert.equal(summary.changed, 0);
+      assert.equal(summary.deleted, 0);
+      assert.equal(summary.changelists, 0);
+      assert.equal(summary.defaultOpened, 0);
+      assert.equal(typeof summary.snapshotToken, "string");
+      assert.notEqual(summary.snapshotToken, "");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("lists an external edit under the default changelist without mutating pending state", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      assert.equal(r.runSd(["change", "kept"]).status, 0);
+      const pendingBefore = r.readFile(".sd/worktrees/main/pending.json");
+      r.writeFile("a.txt", "a2\n");
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
+      const pendingAfter = r.readFile(".sd/worktrees/main/pending.json");
+
+      assert.equal(pendingAfter, pendingBefore, "status must not mutate pending.json");
+      assert.equal(js.ok, true);
+      assert.equal(js.command, "status");
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "expected a branch summary record");
+      assert.equal(summary.branch, "main");
       assert.equal(summary.clean, false);
+      assert.equal(summary.opened, 1);
+      assert.equal(summary.changed, 1);
+      assert.equal(summary.defaultOpened, 1);
       const file = js.data.find((d) => d.kind === "file");
       assert.ok(file, "expected a file record");
       assert.equal(file.cl, "default");
       assert.equal(file.action, "edit");
       assert.equal(file.path, "a.txt");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("ignores stale default auto entries without mutating pending state", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      assert.equal(r.open("edit", ["a.txt"], { content: "a2\n" }).status, 0);
+      const pendingBefore = r.readFile(".sd/worktrees/main/pending.json");
+
+      r.runGit(["checkout", "--", "a.txt"]);
+
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
+      const pendingAfter = r.readFile(".sd/worktrees/main/pending.json");
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "expected a branch summary record");
+      assert.equal(summary.clean, true);
+      assert.equal(summary.opened, 0);
+      assert.equal(summary.changed, 0);
+      assert.equal(pendingAfter, pendingBefore, "status must not prune stale auto entries from pending.json");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("collapses stale index delete plus worktree add for the same path into one edit", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "a2\n");
+      const removed = r.runGit(["update-index", "--force-remove", "a.txt"]);
+      assert.equal(removed.status, 0, removed.stderr);
+
+      const js = parseJson(r.runSdRaw(["status"]).stdout);
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "expected a branch summary record");
+      assert.equal(summary.opened, 1);
+      assert.equal(summary.added, 0);
+      assert.equal(summary.changed, 1);
+      assert.equal(summary.deleted, 0);
+      const file = js.data.find((d) => d.kind === "file" && d.path === "a.txt");
+      assert.ok(file, "expected a.txt file record");
+      assert.equal(file.action, "edit");
     } finally {
       r.destroy();
     }
@@ -65,6 +125,10 @@ describe("status / unified working-tree + CL view", () => {
       assert.equal(r.runSd(["change", "feat"]).status, 0);
       r.open("edit", ["a.txt"], { cl: "feat", content: "a2\n" });
       const js = parseJson(r.runSdRaw(["status"]).stdout);
+      const summary = js.data.find((d) => d.kind === "branch");
+      assert.ok(summary, "expected a branch summary record");
+      assert.equal(summary.changelists, 1);
+      assert.equal(summary.opened, 1);
       const file = js.data.find((d) => d.kind === "file" && d.path === "a.txt");
       assert.ok(file, "expected a.txt file record");
       assert.equal(file.cl, "feat");

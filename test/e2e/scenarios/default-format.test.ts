@@ -73,4 +73,17 @@ describe("output format / JSON is the only format", () => {
       r.destroy();
     }
   });
+
+  it("the removed prompt command surfaces as a shared command error", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const out = r.runSdRaw(["prompt"]);
+      assert.notEqual(out.status, 0);
+      const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
+      assert.equal(js.ok, false);
+      assert.match(js.error, /unknown command|prompt/i);
+    } finally {
+      r.destroy();
+    }
+  });
 });
