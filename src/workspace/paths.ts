@@ -100,6 +100,10 @@ export function carryGuardDir(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "carry-guard");
 }
 
+export function submitAtomicDir(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "submit-atomic");
+}
+
 export function scratchIndexPath(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "scratch.idx");
 }

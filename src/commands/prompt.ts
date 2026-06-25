@@ -1,11 +1,12 @@
 import { SodaError } from "../errors.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir, submitAtomicDir } from "../workspace/paths.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { git } from "../git/plumbing.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readPending, normalizePath } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { listShelves } from "../workspace/shelves-list.js";
+import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
 
@@ -31,7 +32,7 @@ interface PromptView {
 export function registerPrompt() {
   return async () => {
     try {
-      const view = runPrompt();
+      const view = await runPrompt();
       process.stdout.write(JSON.stringify({ ok: true, command: "prompt", data: [view] }) + "\n");
     } catch (err) {
       if (err instanceof SodaError) {
@@ -46,11 +47,13 @@ export function registerPrompt() {
   };
 }
 
-function runPrompt(): PromptView {
+async function runPrompt(): Promise<PromptView> {
   const repoRoot = findRepoRoot(process.cwd());
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
-  return buildPromptView(repoRoot, workspaceDir, wtName);
+  return withLock(submitAtomicDir(workspaceDir, wtName), async () =>
+    buildPromptView(repoRoot, workspaceDir, wtName),
+  );
 }
 
 function buildPromptView(

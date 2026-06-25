@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { git, lookupBlobsAtBatch } from "../git/plumbing.js";
+import { git, hashObjectForPathNoWrite, lookupBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
+import { currentFileMode } from "../merge/fileMode.js";
 import { mutatePendingIfChanged, normalizePath } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { detectFileType } from "../domain/fileType.js";
@@ -266,7 +267,8 @@ function classify(
       continue;
     }
 
-    const inHead = (headBlobs.get(rel) ?? null) !== null;
+    const headBlob = headBlobs.get(rel) ?? null;
+    const inHead = headBlob !== null;
     const inWorktree = isRegularFile(abs);
 
     let action: OpenAction;
@@ -275,6 +277,9 @@ function classify(
     } else if (inHead && !inWorktree) {
       action = "delete";
     } else if (inHead && inWorktree) {
+      if (worktreeMatchesHead(repoRoot, rel, abs, headBlob)) {
+        continue;
+      }
       action = "edit";
     } else {
       warnings.push(`soda: ${rel} reported by git status but neither in HEAD nor workspace; skipping.`);
@@ -284,6 +289,30 @@ function classify(
     out.push({ rel, abs, depot, action });
   }
   return out;
+}
+
+function worktreeMatchesHead(repoRoot: string, rel: string, abs: string, headBlob: string | null): boolean {
+  if (headBlob === null) {
+    return false;
+  }
+  try {
+    if (hashObjectForPathNoWrite(fs.readFileSync(abs), repoRoot, rel) !== headBlob) {
+      return false;
+    }
+    const mode = headModeAt(repoRoot, rel);
+    return mode !== null && mode === currentFileMode(abs);
+  } catch {
+    return false;
+  }
+}
+
+function headModeAt(repoRoot: string, rel: string): string | null {
+  const r = git(["ls-tree", "HEAD", "--", rel], { cwd: repoRoot });
+  if (r.status !== 0) {
+    return null;
+  }
+  const m = r.stdout.trim().match(/^(\d+)\s+\w+\s+[0-9a-f]+\t/);
+  return m ? m[1] : null;
 }
 
 function isRegularFile(abs: string): boolean {

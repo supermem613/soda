@@ -1,10 +1,23 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
+import path from "node:path";
 
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+async function pollUntil(pred: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) {
+      return true;
+    }
+    await sleep(25);
+  }
+  return pred();
+}
 
 interface PromptEnvelope {
   ok: boolean;
@@ -168,6 +181,60 @@ describe("prompt / shell integration summary", () => {
       assert.equal(rec.changed, 1);
       assert.equal(rec.deleted, 1);
     } finally {
+      r.destroy();
+    }
+  });
+
+  it("does not show submitted files as opened after observing submit's new HEAD", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    let release: (() => void) | null = null;
+    let submitDone: Promise<number | null> | null = null;
+    try {
+      r.open("edit", ["a.txt"], { content: "b\n" });
+      assert.equal(r.runSd(["change", "prompt-submit"]).status, 0);
+      assert.equal(r.runSd(["reopen", "-c", "prompt-submit", "a.txt"]).status, 0);
+      const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
+      fs.writeFileSync(barrier, "");
+      release = () => {
+        if (fs.existsSync(barrier)) {
+          fs.rmSync(barrier, { force: true });
+        }
+      };
+
+      const submit = r.spawnSdRaw(["submit", "-c", "prompt-submit", "-d", "commit a"]);
+      submit.stdout?.resume();
+      submit.stderr?.resume();
+      submitDone = new Promise((resolve) => submit.once("close", (code) => resolve(code)));
+
+      assert.ok(
+        await pollUntil(() => r.runGit(["rev-parse", "HEAD"]).stdout.trim() !== beforeHead, 20_000),
+        "submit committed and reached the barrier",
+      );
+      let promptReturnedBeforeRelease = false;
+      const promptDone = r.runSdAsync(["prompt"]).then((out) => {
+        promptReturnedBeforeRelease = release !== null;
+        return out;
+      });
+      await pollUntil(() => promptReturnedBeforeRelease, 5_000);
+
+      release();
+      release = null;
+      const prompt = await promptDone;
+      assert.equal(prompt.status, 0, prompt.stderr);
+      const rec = parsePrompt(prompt.stdout);
+      assert.notEqual(rec.head, beforeHead, "prompt observed the new submit commit");
+      assert.equal(rec.opened, 0, `prompt must not show submitted files as opened: ${JSON.stringify(rec)}`);
+
+      assert.equal(await submitDone, 0, "submit exited cleanly");
+    } finally {
+      if (release) {
+        release();
+      }
+      if (submitDone) {
+        await submitDone;
+      }
       r.destroy();
     }
   });

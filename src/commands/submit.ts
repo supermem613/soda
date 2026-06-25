@@ -17,7 +17,7 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
+import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -54,6 +54,12 @@ export function registerSubmit(globals: SdGlobalOpts) {
 }
 
 export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+  return withLock(submitAtomicDir(ctx.workspaceDir, ctx.wtName), async () =>
+    submitChangelistUnlocked(ctx, cmdOpts),
+  );
+}
+
+async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
   const cl = cmdOpts.c ?? DEFAULT_CL;
   const head = readHeadDirect(ctx.repoRoot);
 

@@ -75,15 +75,16 @@ describe("submit / index safety", () => {
 });
 
 describe("submit / filters", () => {
-  it("applies path filters when hashing submitted worktree bytes", { skip: skipAll }, () => {
+  it("matches git path filters when hashing submitted worktree bytes", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.setGitConfig("core.autocrlf", "input");
       r.writeBytes("a.txt", Buffer.from("line1\r\nline2\r\n", "utf8"));
+      const expectedSha = r.runGit(["hash-object", "--path=a.txt", "a.txt"]).stdout.trim();
       const submit = r.runSd(["submit", "-d", "crlf"]);
       assert.equal(submit.status, 0, submit.stderr);
-      const headBlob = r.runGit(["cat-file", "-p", "HEAD:a.txt"]).stdout;
-      assert.equal(headBlob, "line1\nline2\n", "soda must honor git path filters when submitting");
+      const actualSha = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
+      assert.equal(actualSha, expectedSha, "soda must match git path filters when submitting");
     } finally {
       r.destroy();
     }
@@ -364,6 +365,23 @@ describe("submit / cleanup", () => {
 });
 
 describe("submit / recovery", () => {
+  it("does not reopen clean submitted files when the user index refresh is blocked", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      r.open("edit", ["a.txt"], { content: "submitted\n" });
+      fs.writeFileSync(path.join(r.cwd, ".git", "index.lock"), "");
+
+      const submit = r.runSd(["submit", "-d", "locked index"]);
+      assert.equal(submit.status, 0, submit.stderr);
+
+      const opened = r.runSd(["opened", "-a"]);
+      assert.equal(openedFiles(opened).length, 0, opened.stdout);
+    } finally {
+      fs.rmSync(path.join(r.cwd, ".git", "index.lock"), { force: true });
+      r.destroy();
+    }
+  });
+
   it("CAS update-ref failure leaves pending entries intact (retryable)", { skip: skipAll }, () => {
     // Race the CAS window: read HEAD via .git/HEAD ourselves, then advance
     // the branch externally to a different sha so soda's CAS pre-check
