@@ -156,13 +156,16 @@ export interface ResolutionCacheEntry {
 }
 
 /**
- * Versioned workspace store mapping `tripleHash` -> the resolution that cleared
- * that exact triple. Shared across every worktree of the repo (it lives at the
- * workspace root), so a resolution taught on one stream merge auto-applies on
- * another. Fail-loud on an unknown version: a newer store is never misread.
+ * Versioned workspace store mapping a namespaced key (`file:<tripleHash>`, and in
+ * a later increment `chunk:<sig>`) -> the resolution that cleared that exact
+ * triple. Shared across every worktree of the repo (it lives at the workspace
+ * root), so a resolution taught on one stream merge auto-applies on another. v2
+ * is the namespaced-key shape; a v1 store used bare `<tripleHash>` keys and reads
+ * as v2 (those bare keys are still looked up). Fail-loud on a higher version: a
+ * newer store is never misread by an older soda.
  */
 export interface ResolutionCache {
-  version: 1;
+  version: 1 | 2;
   entries: Record<string, ResolutionCacheEntry>;
 }
 

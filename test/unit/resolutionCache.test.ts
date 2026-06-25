@@ -18,7 +18,7 @@ describe("resolution cache (content-addressed, versioned)", () => {
   it("reads empty when absent and misses an unknown triple", () => {
     const dir = tmpWorkspace();
     try {
-      assert.deepEqual(readResolutionCache(dir), { version: 1, entries: {} });
+      assert.deepEqual(readResolutionCache(dir), { version: 2, entries: {} });
       assert.equal(lookupResolution(dir, "deadbeef"), null);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -78,8 +78,49 @@ describe("resolution cache (content-addressed, versioned)", () => {
   it("refuses a newer-versioned cache instead of misreading it", () => {
     const dir = tmpWorkspace();
     try {
-      fs.writeFileSync(resolutionCachePath(dir), JSON.stringify({ version: 2, entries: {} }));
-      assert.throws(() => readResolutionCache(dir), /version 2/);
+      fs.writeFileSync(resolutionCachePath(dir), JSON.stringify({ version: 3, entries: {} }));
+      assert.throws(() => readResolutionCache(dir), /version 3/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("namespaces newly recorded keys as file:<hash>", () => {
+    const dir = tmpWorkspace();
+    try {
+      recordResolution(dir, "abc123", {
+        resolution: Buffer.from("X\n").toString("base64"),
+        mode: "100644",
+        provenance: "take-ref:ours",
+        recordedAt: "2026-01-01T00:00:00.000Z",
+      });
+      // On disk the key is namespaced so a future chunk:<sig> namespace cannot
+      // collide with a whole-file key.
+      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: Record<string, unknown> };
+      assert.equal(raw.version, 2, "writing stamps version 2 so an older soda refuses the namespaced store");
+      assert.ok(raw.entries["file:abc123"], "the entry is stored under the file: namespace");
+      assert.equal(raw.entries["abc123"], undefined, "no bare-hash key is written");
+      // Lookup by bare tripleHash still resolves it.
+      assert.ok(lookupResolution(dir, "abc123"), "lookup finds the namespaced entry");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still finds a legacy bare-hash entry written by an older soda", () => {
+    const dir = tmpWorkspace();
+    try {
+      // A pre-namespace cache stored the entry under the bare tripleHash.
+      fs.writeFileSync(
+        resolutionCachePath(dir),
+        JSON.stringify({
+          version: 1,
+          entries: { legacyhash: { resolution: Buffer.from("L\n").toString("base64"), mode: "100644", provenance: "take-worktree", recordedAt: "x" } },
+        }),
+      );
+      const hit = lookupResolution(dir, "legacyhash");
+      assert.ok(hit, "a legacy bare-hash entry is still found");
+      assert.equal(Buffer.from(hit!.resolution!, "base64").toString("utf8"), "L\n");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

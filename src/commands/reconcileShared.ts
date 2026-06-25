@@ -22,7 +22,7 @@ import { mergeCommits, buildTree } from "../merge/mergeCommits.js";
 import type { CleanWrite, MergeConflictRecord } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
 import { writeMergeTransactionDirect, mergeTransactionExists } from "../workspace/mergeTransaction.js";
-import { readResolutionCache } from "../workspace/resolutionCache.js";
+import { readResolutionCache, lookupInCache } from "../workspace/resolutionCache.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import {
   readCarryJournal,
@@ -397,7 +397,7 @@ export async function recordMerge(
     const cacheTreeEdits: Array<{ path: string; entry: null } | { path: string; mode: string; bytes: Buffer }> = [];
     const unresolved: MergeConflictRecord[] = [];
     for (const c of merge.conflicts) {
-      const hit = c.tripleHash ? cache.entries[c.tripleHash] ?? null : null;
+      const hit = lookupInCache(cache, c.tripleHash);
       if (hit) {
         const bytes = hit.resolution === null ? null : Buffer.from(hit.resolution, "base64");
         cachedWrites.push({ path: c.path, bytes, mode: hit.mode });
