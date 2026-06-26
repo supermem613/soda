@@ -2,9 +2,9 @@ import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd help [topic] — show help for a command or topic. Help and usage screens
- * are the one text surface soda keeps (everything else is JSON); commander
- * renders them, so this writes them through verbatim.
+ * sd help [topic] shows help for a command or topic. Help and usage screens
+ * are the one text surface soda keeps. The root command owns the top-level
+ * layout, and commander still renders per-command help.
  */
 export function registerHelp(_globals: SdGlobalOpts, program: Command) {
   return async (topic: string | undefined) => {

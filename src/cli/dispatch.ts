@@ -18,7 +18,7 @@ export interface RouteDispatch {
 
 export type CliDispatch = MainDispatch | RouteDispatch;
 
-const COMMAND_ROUTES = new Map<string, CliRoute>([
+export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["apply", "artifacts"],
   ["materialize", "artifacts"],
   ["pack", "artifacts"],
