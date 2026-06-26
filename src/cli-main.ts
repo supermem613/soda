@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError } from "./formatters/index.js";
+import { formatTopLevelHelp } from "./cli/help-format.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -21,9 +22,8 @@ function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
 export function buildProgram(globals: SdGlobalOpts): Command {
   const program = new Command();
 
-  // Lock commander's help to a fixed width so output is identical across TTY,
-  // piped, and CI invocations. Without this the golden corpus would flake on
-  // any line that is close to the terminal-width wrap boundary.
+  // Keep per-command help stable across TTY, piped, and CI invocations. The
+  // top-level help screen has its own adaptive formatter below.
   program.configureHelp({ helpWidth: 80 });
 
   program
@@ -394,6 +394,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSidequest } = await import("./commands/sidequest.js");
       return registerSidequest(globals) as CommandAction;
     }));
+
+  program.helpInformation = () => formatTopLevelHelp(program);
 
   return program;
 }
