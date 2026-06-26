@@ -332,10 +332,10 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
         "pending file carried across the rebase",
       );
       const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-        data: Array<{ kind?: string; path?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
-        opened.data.some((d) => d.kind === "file" && d.path === "dirty.txt"),
+        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "dirty.txt"),
         "dirty.txt is still opened after the carry",
       );
     } finally {

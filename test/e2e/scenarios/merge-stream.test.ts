@@ -217,9 +217,9 @@ describe("#1 sd merge <stream> — local stream merge", () => {
         "the user's new work survives in the worktree",
       );
       // ... and stays opened in pending (not silently pruned by the merge).
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: Array<{ kind?: string; path?: string }> };
+      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
       assert.ok(
-        opened.data.some((d) => d.kind === "file" && d.path === "conf.txt"),
+        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
         "the re-opened clean path stays opened after finalize",
       );
     } finally {
@@ -249,9 +249,9 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       assert.equal(r.runSdRaw(["submit", "-d", "merge feature-a"]).status, 0, "finalize succeeds");
 
       // The mode-only change is new work, so the path is not pruned as consumed.
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: Array<{ kind?: string; path?: string }> };
+      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
       assert.ok(
-        opened.data.some((d) => d.kind === "file" && d.path === "conf.txt"),
+        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
         "an exec-bit-only reopen keeps the path opened after finalize",
       );
     } finally {

@@ -26,7 +26,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("describe <cls...>")
     .description("Describe one or more changelists (submitted = commit)")
-    .option("-s", "short (no diff)")
     .action(lazyAction(async () => {
       const { registerDescribe } = await import("../commands/describe.js");
       return registerDescribe(globals) as CommandAction;

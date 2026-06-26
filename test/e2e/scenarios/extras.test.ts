@@ -100,7 +100,11 @@ describe("opened / pending CL view", () => {
       r.open("edit", ["a.txt"]);
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.ok(successData(out.stdout, "opened").some((record) => record.kind === "changelist" && record.cl === "default"));
+      const json = parseJson(out.stdout);
+      assert.equal(json.ok, true);
+      assert.equal(json.command, "opened");
+      const data = json.data as unknown as { changelists: Array<{ cl: string }> };
+      assert.ok(data.changelists.some((record) => record.cl === "default"));
     } finally {
       r.destroy();
     }
@@ -118,7 +122,10 @@ describe("filelog", () => {
     try {
       const out = r.runSd(["filelog", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      const descriptions = successData(out.stdout, "filelog").map((record) => record.description);
+      const payload = JSON.parse(out.stdout) as {
+        data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> };
+      };
+      const descriptions = payload.data.files.flatMap((f) => f.revisions.map((rev) => rev.description));
       assert.ok(descriptions.includes("first"));
       assert.ok(descriptions.includes("second"));
     } finally {

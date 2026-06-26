@@ -14,11 +14,13 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-function openedFile(r: TestRepo, name: string): { kind?: string; path?: string; cl?: string; action?: string } | undefined {
+function openedFile(r: TestRepo, name: string): { path?: string; cl?: string; action?: string } | undefined {
   const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-    data: Array<{ kind?: string; path?: string; cl?: string; action?: string }>;
+    data: { changelists: Array<{ cl: string; files: Array<{ path?: string; action?: string }> }> };
   };
-  return opened.data.find((d) => d.kind === "file" && d.path === name);
+  return opened.data.changelists
+    .flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })))
+    .find((f) => f.path === name);
 }
 
 describe("self-heal retires opened entries already consumed by HEAD", () => {

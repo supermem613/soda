@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
@@ -63,14 +63,11 @@ export function registerApply(globals: SdGlobalOpts) {
       // mints a new numbered CL.
       const targetCl = cmdOpts.c;
       let cl: string;
-      let mintedNew: boolean;
       if (targetCl) {
         validateTargetCl(targetCl);
         cl = targetCl;
-        mintedNew = false;
       } else {
         cl = await nextCl(ctx.workspaceDir, ctx.meta.clonePrefix);
-        mintedNew = true;
       }
 
       const backups = new Map<string, Buffer | null>();
@@ -124,22 +121,13 @@ export function registerApply(globals: SdGlobalOpts) {
         state.changelists[cl].updatedAt = now;
       });
 
-      const rs = new ResultSet("apply");
-      const verb = mintedNew ? "created" : "updated";
-      const lines: string[] = [`Change ${cl} ${verb} with ${plan.length} open file(s).`];
-      for (const step of plan) {
-        const rev = step.action === "add" ? "0" : "head";
-        lines.push(`${step.depot}#${rev} - opened for ${step.action}`);
-      }
-      rs.addRecord(
-        [
-          { tag: "cl", value: cl },
-          { tag: "fileCount", value: plan.length },
-          ...plan.map((s) => ({ tag: "path" as const, value: depotToRepoRel(s.depot) })),
-        ],
-        lines.join("\n"),
-      );
-      return rs;
+      return new StructuredResult("apply", [
+        {
+          cl,
+          fileCount: plan.length,
+          paths: plan.map((s) => depotToRepoRel(s.depot)),
+        },
+      ]);
     });
   };
 }

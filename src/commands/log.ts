@@ -1,4 +1,4 @@
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readHeadDirect } from "../git/head.js";
@@ -6,12 +6,28 @@ import { git, revParse } from "../git/plumbing.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
+interface LogCommit {
+  sha: string;
+  subject: string;
+}
+
+interface LogStream {
+  name: string;
+  current: boolean;
+  ahead: number;
+  remote?: string;
+  remoteBranch?: string;
+  commits: LogCommit[];
+}
+
 /**
  * sd log — the smartlog (Phase A). A Sapling-style view of your streams and
  * their unpushed stacks, rather than the linear submitted-CL list (that stays
  * on `sd changes`). For each stream it reports the commits it is ahead of its
  * base: the upstream for the `default` stream, the fork point (merge-base with
  * the default branch) for a named stream. The current stream is marked.
+ *
+ * Each stream nests its unpushed stack: `data.streams[].commits[]`.
  */
 export function registerLog(globals: SdGlobalOpts) {
   return async () => {
@@ -23,10 +39,10 @@ export function registerLog(globals: SdGlobalOpts) {
         state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : "main");
       const defaultTip = revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
 
-      const rs = new ResultSet("log");
       const names = Object.keys(state.streams).sort((a, b) =>
         a === current ? -1 : b === current ? 1 : a < b ? -1 : a > b ? 1 : 0,
       );
+      const streams: LogStream[] = [];
       for (const name of names) {
         const isCurrent = name === current;
         const binding = name === DEFAULT_STREAM ? undefined : state.streams[name];
@@ -47,36 +63,20 @@ export function registerLog(globals: SdGlobalOpts) {
           base = remoteRef ?? mergeBase(ctx.repoRoot, defaultTip, tip);
         }
         const stack = stackCommits(ctx.repoRoot, base, tip);
-        const ahead = stack.length;
 
-        const tags = [
-          { tag: "kind", value: "stream" },
-          { tag: "name", value: name },
-          { tag: "current", value: isCurrent },
-          { tag: "ahead", value: ahead },
-        ];
+        const stream: LogStream = {
+          name,
+          current: isCurrent,
+          ahead: stack.length,
+          commits: stack.map((c) => ({ sha: c.sha, subject: c.subject })),
+        };
         if (binding?.remoteBranch) {
-          tags.push({ tag: "remote", value: binding.remote ?? "origin" });
-          tags.push({ tag: "remoteBranch", value: binding.remoteBranch });
+          stream.remote = binding.remote ?? "origin";
+          stream.remoteBranch = binding.remoteBranch;
         }
-        const bound = binding?.remoteBranch ? ` -> ${binding.remote ?? "origin"}/${binding.remoteBranch}` : "";
-        rs.addRecord(
-          tags,
-          `${isCurrent ? "@ " : "  "}${name}${ahead > 0 ? ` (${ahead} ahead)` : ""}${bound}`,
-        );
-        for (const c of stack) {
-          rs.addRecord(
-            [
-              { tag: "kind", value: "commit" },
-              { tag: "stream", value: name },
-              { tag: "sha", value: c.sha },
-              { tag: "subject", value: c.subject },
-            ],
-            `    ${c.sha.slice(0, 9)} ${c.subject}`,
-          );
-        }
+        streams.push(stream);
       }
-      return rs;
+      return new StructuredResult("log", { streams });
     });
   };
 }

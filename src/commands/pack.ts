@@ -1,5 +1,5 @@
 import path from "node:path";
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
@@ -87,21 +87,14 @@ export function registerPack(globals: SdGlobalOpts) {
         await writeArchive(outFile, [manifestEntry, ...entries]);
       });
 
-      const rs = new ResultSet("pack");
-      const lines: string[] = [`Packed change ${changeId} with ${records.length} file(s) to ${outFile}.`];
-      for (const r of records) {
-        lines.push(`${r.depotSpec}#${r.baseRev} - ${r.action}`);
-      }
-      rs.addRecord(
-        [
-          { tag: "cl", value: changeId },
-          { tag: "file", value: outFile },
-          { tag: "fileCount", value: records.length },
-          ...records.map((r) => ({ tag: "path" as const, value: depotToRepoRel(r.depotSpec) })),
-        ],
-        lines.join("\n"),
-      );
-      return rs;
+      return new StructuredResult("pack", [
+        {
+          cl: changeId,
+          file: outFile,
+          fileCount: records.length,
+          paths: records.map((r) => depotToRepoRel(r.depotSpec)),
+        },
+      ]);
     });
   };
 }

@@ -23,16 +23,25 @@ function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonR
   return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
 }
 
-function successData(stdout: string, command: string): JsonRecord[] {
+function openedRecords(stdout: string): JsonRecord[] {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
-  assert.equal(json.command, command);
-  assert.ok(Array.isArray(json.data));
-  return json.data;
-}
-
-function openedRecords(stdout: string): JsonRecord[] {
-  return successData(stdout, "opened");
+  assert.equal(json.command, "opened");
+  const data = json.data as unknown as {
+    changelists?: Array<{ cl: string; description?: string; files?: JsonRecord[] }>;
+    conflicts?: JsonRecord[];
+  };
+  const records: JsonRecord[] = [];
+  for (const cl of data.changelists ?? []) {
+    records.push({ kind: "changelist", cl: cl.cl, description: cl.description, fileCount: (cl.files ?? []).length });
+    for (const f of cl.files ?? []) {
+      records.push({ kind: "file", cl: cl.cl, ...f });
+    }
+  }
+  for (const c of data.conflicts ?? []) {
+    records.push({ kind: "conflict", ...c });
+  }
+  return records;
 }
 
 function openedFile(stdout: string, pathName: string): JsonRecord | undefined {
@@ -115,7 +124,11 @@ describe("auto-discovery / basic detection", () => {
       const o2 = r.runSd(["opened"]);
       assert.equal(o1.status, 0);
       assert.equal(o2.status, 0);
-      assert.equal(o1.stdout, o2.stdout, "second run should produce identical output");
+      assert.deepEqual(
+        openedRecords(o1.stdout),
+        openedRecords(o2.stdout),
+        "second run should produce identical opened data",
+      );
     } finally {
       r.destroy();
     }

@@ -45,7 +45,8 @@ function values(v: JsonScalar | JsonScalar[] | undefined): string[] {
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  return json(res).data.filter((r) => r.kind === "file");
+  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
 function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): string {
@@ -146,7 +147,7 @@ describe("sd pack / apply round-trip", () => {
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.equal(json(ap).data[0].fileCount, 1);
-      assert.deepEqual(values(json(ap).data[0].path), ["a.txt"]);
+      assert.deepEqual(values(json(ap).data[0].paths), ["a.txt"]);
       assert.equal(b.readFile("a.txt"), "v2-from-a\n");
 
       const op = b.runSd(["opened", "-a"]);
@@ -168,7 +169,7 @@ describe("sd pack / apply round-trip", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.deepEqual(values(json(ap).data[0].path), ["brand-new.txt"]);
+      assert.deepEqual(values(json(ap).data[0].paths), ["brand-new.txt"]);
       assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "brand-new.txt")?.action, "add");
       assert.equal(b.readFile("brand-new.txt"), "hello world\n");
     } finally {
@@ -187,7 +188,7 @@ describe("sd pack / apply round-trip", () => {
 
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
-      assert.deepEqual(values(json(ap).data[0].path), ["doomed.txt"]);
+      assert.deepEqual(values(json(ap).data[0].paths), ["doomed.txt"]);
       assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "doomed.txt")?.action, "delete");
       assert.ok(!b.exists("doomed.txt"), "delete must remove from working tree");
     } finally {
@@ -245,7 +246,7 @@ describe("sd pack / apply round-trip", () => {
       const ap = b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.equal(json(ap).data[0].fileCount, 3);
-      const paths = values(json(ap).data[0].path);
+      const paths = values(json(ap).data[0].paths);
       assert.ok(paths.includes("a.txt"));
       assert.ok(paths.includes("doomed.txt"));
       assert.ok(paths.includes("brand-new.txt"));
@@ -396,7 +397,7 @@ describe("sd pack / output stability", () => {
 
       const out = r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
       assert.equal(out.status, 0, out.stderr);
-      const paths = values(json(out).data[0].path);
+      const paths = values(json(out).data[0].paths);
       assert.deepEqual(paths, ["alpha.txt", "middle.txt", "zeta.txt"]);
     } finally {
       r.destroy();

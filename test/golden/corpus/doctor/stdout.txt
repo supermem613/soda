@@ -1,0 +1,1 @@
+{"ok":true,"command":"doctor","schemaVersion":2,"timingMs":<MS>,"data":[{"name":"node","ok":true,"detail":"Node <VER>"}]}

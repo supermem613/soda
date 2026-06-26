@@ -1,0 +1,1 @@
+{"ok":true,"command":"materialize","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"a.txt","cl":"default","action":"edit","type":"text","binary":false,"schemaVersion":2,"base":"one\ntwo\n","post":"one\nTWO\n","baseSize":8,"postSize":8,"baseSha":"<SHA40>","postSha":"<SHA40>"}]}

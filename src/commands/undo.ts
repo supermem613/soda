@@ -1,6 +1,6 @@
 import path from "node:path";
 import fs from "node:fs";
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
@@ -282,21 +282,13 @@ export function registerUndo(globals: SdGlobalOpts) {
         ch.updatedAt = now;
       });
 
-      const rs = new ResultSet("undo");
-      const lines: string[] = [`Change ${newCl} created with ${inverses.length} open file(s).`];
-      for (const inv of inverses) {
-        const rev = inv.currentBlob ? "head" : "1";
-        lines.push(`${inv.depotPath}#${rev} - opened for ${inv.inverse}`);
-      }
-      rs.addRecord(
-        [
-          { tag: "cl", value: newCl },
-          { tag: "undoOf", value: sha },
-          ...inverses.map((inv) => ({ tag: "path" as const, value: depotToRepoRel(inv.depotPath) })),
-        ],
-        lines.join("\n"),
-      );
-      return rs;
+      return new StructuredResult("undo", [
+        {
+          cl: newCl,
+          undoOf: sha,
+          paths: inverses.map((inv) => depotToRepoRel(inv.depotPath)),
+        },
+      ]);
     });
   };
 }

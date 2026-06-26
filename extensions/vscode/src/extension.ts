@@ -1414,7 +1414,7 @@ function isSchemaSummary(value: unknown): value is SchemaSummary {
   if (!isRecord(value)) {
     return false;
   }
-  return value.schemaVersion === 1 &&
+  return value.schemaVersion === 2 &&
     typeof value.cliVersion === "string" &&
     Array.isArray(value.commandPaths) &&
     value.commandPaths.every((pathParts) => Array.isArray(pathParts) && pathParts.every((part) => typeof part === "string"));

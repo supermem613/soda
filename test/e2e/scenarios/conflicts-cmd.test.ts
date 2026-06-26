@@ -38,7 +38,7 @@ describe("sd conflicts", () => {
         command: string;
         data: Array<{
           path?: string;
-          cl?: string;
+          cls?: string[];
           currentRef?: string | null;
           otherRef?: string | null;
           base?: string | null;
@@ -57,7 +57,7 @@ describe("sd conflicts", () => {
       assert.equal(js.command, "conflicts");
       const rec = js.data.find((d) => d.path === "conf.txt");
       assert.ok(rec, "conf.txt is listed as a conflict");
-      assert.equal(rec!.cl, "default");
+      assert.deepEqual(rec!.cls, ["default"]);
       // The command emits the structured sides as base64 bytes (the triple), not
       // just presence booleans, so an agent can read the conflict as data.
       assert.equal(rec!.ours, stored!.ours, "our side is emitted as the sidecar's exact base64 bytes");
@@ -97,11 +97,11 @@ describe("sd conflicts", () => {
       assert.ok(stored!.cls?.includes("feat"), "sidecar records the feat owner");
 
       const js = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as {
-        data: Array<{ path?: string; cl?: string | string[] }>;
+        data: Array<{ path?: string; cls?: string[] }>;
       };
       const rec = js.data.find((d) => d.path === "m.txt");
       assert.ok(rec, "m.txt is listed as a conflict");
-      const owners = ([] as string[]).concat(rec!.cl ?? []);
+      const owners = rec!.cls ?? [];
       assert.ok(owners.includes("default"), `default owner reported: ${JSON.stringify(rec)}`);
       assert.ok(owners.includes("feat"), `feat owner reported: ${JSON.stringify(rec)}`);
     } finally {
@@ -119,14 +119,17 @@ describe("sd status / sd opened surface carried conflicts", () => {
       const out = r.runSdRaw(["status"]);
       assert.equal(out.status, 0, out.stderr);
       const js = JSON.parse(out.stdout) as {
-        data: Array<{ kind?: string; path?: string; cl?: string; conflicts?: number }>;
+        data: {
+          branch: { conflicts?: number };
+          conflicts: Array<{ path: string; cls: string[] }>;
+        };
       };
-      const summary = js.data.find((d) => d.kind === "branch");
+      const summary = js.data.branch;
       assert.ok(summary, "branch summary present");
       assert.equal(summary!.conflicts, 1, "summary counts the carried conflict");
-      const rec = js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      const rec = js.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "conf.txt surfaced as a conflict record in sd status");
-      assert.equal(rec!.cl, "default", "owning changelist reported");
+      assert.deepEqual(rec!.cls, ["default"], "owning changelist reported");
     } finally {
       r.destroy();
     }
@@ -139,11 +142,11 @@ describe("sd status / sd opened surface carried conflicts", () => {
       const out = r.runSdRaw(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       const js = JSON.parse(out.stdout) as {
-        data: Array<{ kind?: string; path?: string; cl?: string }>;
+        data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
-      const rec = js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      const rec = js.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "conf.txt surfaced as a conflict record in sd opened");
-      assert.equal(rec!.cl, "default", "owning changelist reported");
+      assert.deepEqual(rec!.cls, ["default"], "owning changelist reported");
     } finally {
       r.destroy();
     }
@@ -160,14 +163,17 @@ describe("sd status / sd opened surface carried conflicts", () => {
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), headContent);
 
       const js = JSON.parse(r.runSdRaw(["status"]).stdout) as {
-        data: Array<{ kind?: string; path?: string; clean?: boolean; conflicts?: number }>;
+        data: {
+          branch: { clean?: boolean; conflicts?: number };
+          conflicts: Array<{ path: string; cls: string[] }>;
+        };
       };
-      const summary = js.data.find((d) => d.kind === "branch");
+      const summary = js.data.branch;
       assert.ok(summary, "branch summary present");
       assert.equal(summary!.conflicts, 1, "carried conflict still recorded");
       assert.equal(summary!.clean, false, "an unresolved carried conflict means the tree is not clean");
       assert.ok(
-        js.data.find((d) => d.kind === "conflict" && d.path === "conf.txt"),
+        js.data.conflicts.find((c) => c.path === "conf.txt"),
         "conf.txt still surfaced as a conflict",
       );
     } finally {
@@ -185,17 +191,17 @@ describe("sd status / sd opened surface carried conflicts", () => {
       assert.equal(r.runSd(["reopen", "-c", "feat", "conf.txt"]).status, 0);
 
       const scoped = JSON.parse(r.runSdRaw(["opened", "-c", "feat"]).stdout) as {
-        data: Array<{ kind?: string; path?: string; cl?: string }>;
+        data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
-      const rec = scoped.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      const rec = scoped.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "conflict surfaced under its live owning CL feat");
 
       const status = JSON.parse(r.runSdRaw(["status"]).stdout) as {
-        data: Array<{ kind?: string; path?: string; cl?: string }>;
+        data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
-      const srec = status.data.find((d) => d.kind === "conflict" && d.path === "conf.txt");
+      const srec = status.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(srec, "status surfaces the conflict");
-      assert.equal(srec!.cl, "feat", "status reports the live owning CL, not the stale one");
+      assert.deepEqual(srec!.cls, ["feat"], "status reports the live owning CL, not the stale one");
     } finally {
       r.destroy();
     }

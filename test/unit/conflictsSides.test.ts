@@ -38,18 +38,18 @@ describe("sd conflicts — structured sides in JSON", () => {
       writeConflictsDirect(dir, "wt", { version: 2, conflicts: [sampleConflict()] });
 
       const rs = buildConflictsResult(dir, "wt");
-      const rec = rs.records.find((r) => r.fields.some((f) => f.tag === "path" && f.value === "conf.txt"));
+      const data = rs.data as Array<Record<string, unknown>>;
+      const rec = data.find((r) => r.path === "conf.txt");
       assert.ok(rec, "a record for the conflicted path is emitted");
-      const fields = Object.fromEntries(rec!.fields.map((f) => [f.tag, f.value]));
 
       // The full triple is available as data, not just presence booleans.
-      assert.equal(fields.base, BASE, "base side is emitted as base64 bytes");
-      assert.equal(fields.ours, OURS, "our side is emitted as base64 bytes");
-      assert.equal(fields.theirs, null, "an absent side is null, preserving presence info");
+      assert.equal(rec!.base, BASE, "base side is emitted as base64 bytes");
+      assert.equal(rec!.ours, OURS, "our side is emitted as base64 bytes");
+      assert.equal(rec!.theirs, null, "an absent side is null, preserving presence info");
 
       // Both sides are named by identity so an agent knows what each side is.
-      assert.equal(fields.currentRef, "feature-b", "the current side's ref identity is named");
-      assert.equal(fields.otherRef, "origin/main", "the other side's ref identity is named");
+      assert.equal(rec!.currentRef, "feature-b", "the current side's ref identity is named");
+      assert.equal(rec!.otherRef, "origin/main", "the other side's ref identity is named");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

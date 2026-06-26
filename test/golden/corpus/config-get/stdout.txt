@@ -1,0 +1,1 @@
+{"ok":true,"command":"config","schemaVersion":2,"timingMs":<MS>,"data":[{"key":"pack.client","value":"SODA-CLIENT","scope":"workspace","sourceType":"workspace","sourcePath":"<CWD>/.sd/config.json"}]}

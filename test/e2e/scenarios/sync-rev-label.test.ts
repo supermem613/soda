@@ -23,11 +23,6 @@ interface ErrorEnvelope extends Envelope {
   error: string;
 }
 
-interface OpenedFile extends SdRecord {
-  kind: "file";
-  path: string;
-}
-
 function parseSd(res: SdResult): Envelope {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
   return JSON.parse(res.stdout) as Envelope;
@@ -51,20 +46,17 @@ function parseError(res: SdResult): ErrorEnvelope {
   return j as ErrorEnvelope;
 }
 
-function isOpenedFile(record: SdRecord): record is OpenedFile {
-  return record.kind === "file" && typeof record.path === "string";
-}
-
 function labelsFrom(res: SdResult): string[] {
   return parseSd(res).data
     .map((record) => record.label)
     .filter((label): label is string => typeof label === "string");
 }
 
-function openedFiles(res: SdResult): OpenedFile[] {
-  const j = parseSd(res);
+function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  const j = JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: SdRecord[] }> } };
   assert.equal(j.ok, true, res.stdout);
-  return j.data.filter(isOpenedFile);
+  return j.data.changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }
 
 describe("sync / no longer does revision time-travel", () => {

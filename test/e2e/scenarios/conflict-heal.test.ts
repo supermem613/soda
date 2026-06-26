@@ -244,10 +244,10 @@ describe("durable carry journal recovery (case 1)", () => {
         "the carried edit is restored to the worktree",
       );
       const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-        data: Array<{ kind?: string; path?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
-        opened.data.some((e) => e.kind === "file" && e.path === "conf.txt"),
+        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
         "the restored default-CL edit is re-opened after recovery, not stranded",
       );
       assert.equal(

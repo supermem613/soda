@@ -1,0 +1,1 @@
+{"ok":true,"command":"files","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"src/bar.ts"},{"path":"src/foo.ts"}]}

@@ -1,0 +1,1 @@
+{"ok":true,"command":"merge","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"conflicted","stream":"feature-b","source":"feature-a","current":"<SHA40>","incoming":"<SHA40>","conflicts":1},{"path":"conf.txt","status":"unresolved"}]}

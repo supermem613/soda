@@ -64,10 +64,10 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       );
       // And it is still opened (pending) — not lost, not committed.
       const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-        data: Array<{ kind?: string; path?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
-        opened.data.some((d) => d.kind === "file" && d.path === "carry.txt"),
+        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "carry.txt"),
         "carry.txt is still opened after the carry",
       );
     } finally {

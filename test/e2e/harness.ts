@@ -493,9 +493,26 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   }
   out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
   out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');
+  // timingMs is the per-command execution time stamped on every JSON envelope.
+  // It is non-deterministic, so scrub it to a stable token before comparison.
+  out = out.replace(/"timingMs":\d+/g, '"timingMs":<MS>');
+  // `sd schema` stamps the package version; it is stable within a release but
+  // changes every bump, so pin it to keep the catalog goldens release-proof.
+  out = out.replace(/"cliVersion":"\d+\.\d+\.\d+[^"]*"/g, '"cliVersion":"<VER>"');
+  // `sd doctor` reports the running Node version, which varies by machine.
+  // Scrub only the version that follows the literal "Node " label.
+  out = out.replace(/Node \d+\.\d+\.\d+/g, "Node <VER>");
+  // sd status freshness tokens are sha256 digests of volatile repo state. Scrub
+  // them so a status snapshot can be compared across machines and runs.
+  out = out.replace(/"(snapshotToken|gitStateToken|sodaStateToken)":"[0-9a-f]+"/g, '"$1":"<TOKEN>"');
   // CL prefixes derived from first-commit sha; normalize <hex>.<seq> after
   // Change/change keywords.
   out = out.replace(/\b([Cc]hange\s+)[0-9a-f]{4,12}(\.\d+)/g, "$1<CL>$2");
+  // Auto-minted changelist ids are "<4-hex-of-first-commit>.<seq>" (see
+  // workspace/counter.ts + clonePrefixFor). The 4-hex prefix is too short for
+  // the generic SHA scrubs below, so pin any quoted CL-id value (e.g. the new
+  // CL that `sd undo` / `sd apply` create) to a stable token.
+  out = out.replace(/"[0-9a-f]{4}\.\d+"/g, '"<CL>"');
   // Generic SHA placeholders.
   out = out.replace(/\b[0-9a-f]{40}\b/g, "<SHA40>");
   out = out.replace(/\b[0-9a-f]{12}\b/g, "<SHA12>");

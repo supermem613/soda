@@ -1,0 +1,1 @@
+{"ok":true,"command":"pull","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"up-to-date","branch":"main","upstream":"origin/main"}]}

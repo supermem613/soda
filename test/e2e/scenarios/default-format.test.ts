@@ -8,20 +8,18 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-interface JsonEnvelope {
-  ok: boolean;
-  command: string;
-  data: Array<Record<string, string | number | boolean>>;
-}
-
 describe("output format / JSON is the only format", () => {
   it("status emits a JSON envelope with a branch summary", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const js = JSON.parse(r.runSdRaw(["status"]).stdout) as JsonEnvelope;
+      const js = JSON.parse(r.runSdRaw(["status"]).stdout) as {
+        ok: boolean;
+        command: string;
+        data: { branch: Record<string, string | number | boolean> };
+      };
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
-      const summary = js.data.find((d) => d.kind === "branch");
+      const summary = js.data.branch;
       assert.ok(summary, "expected a branch summary record");
       assert.equal(summary.branch, "main");
     } finally {
@@ -29,18 +27,24 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("opened emits a kind-discriminated changelist+file JSON stream", { skip: skipAll }, () => {
+  it("opened emits a changelist-nested file JSON stream", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.open("edit", ["a.txt"]);
-      const js = JSON.parse(r.runSdRaw(["opened"]).stdout) as JsonEnvelope;
+      const js = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+        ok: boolean;
+        command: string;
+        data: { changelists: Array<{ cl: string; files: unknown[] }> };
+      };
       assert.equal(js.ok, true);
       assert.equal(js.command, "opened");
-      // opened groups files under their CL: a changelist header record then
-      // its file records, discriminated by `kind`.
-      const kinds = js.data.map((d) => d.kind);
-      assert.ok(kinds.includes("changelist"), `expected a changelist record: ${JSON.stringify(js.data)}`);
-      assert.ok(kinds.includes("file"), `expected a file record: ${JSON.stringify(js.data)}`);
+      // opened nests files under their owning changelist: data.changelists[]
+      // each carrying a files[] array.
+      assert.ok(js.data.changelists.length > 0, `expected a changelist record: ${JSON.stringify(js.data)}`);
+      assert.ok(
+        js.data.changelists.some((c) => c.files.length > 0),
+        `expected a file record: ${JSON.stringify(js.data)}`,
+      );
     } finally {
       r.destroy();
     }

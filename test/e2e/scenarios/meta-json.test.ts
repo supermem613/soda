@@ -38,4 +38,28 @@ describe("meta commands are JSON-only", () => {
       r.destroy();
     }
   });
+
+  it("stamps schemaVersion and timingMs on every envelope (success, structured, raw, and both error paths)", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
+    try {
+      // One case per emit site so a future missed site cannot pass silently:
+      // formatResult (doctor), formatStructured (status), the raw schema
+      // emitter, the commander parse-error emitter (--text), and the
+      // SodaError emitter formatErrorJson (diff on an unopened file).
+      const cases = [
+        r.runSdRaw(["doctor"]),
+        r.runSdRaw(["status"]),
+        r.runSdRaw(["schema"]),
+        r.runSdRaw(["doctor", "--text"]),
+        r.runSdRaw(["diff", "missing.txt"]),
+      ];
+      for (const res of cases) {
+        const env = JSON.parse(res.stdout) as { schemaVersion?: unknown; timingMs?: unknown };
+        assert.equal(env.schemaVersion, 2, `schemaVersion must be 2 on: ${res.stdout.slice(0, 80)}`);
+        assert.equal(typeof env.timingMs, "number", `timingMs must be a number on: ${res.stdout.slice(0, 80)}`);
+      }
+    } finally {
+      r.destroy();
+    }
+  });
 });

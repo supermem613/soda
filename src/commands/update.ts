@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { successEnvelope, formatRawError } from "../formatters/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -93,17 +94,13 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
   };
 }
 
-function writeJson(value: unknown): void {
-  process.stdout.write(JSON.stringify(value) + "\n");
-}
-
 export async function updateCommand(deps: UpdateDeps = {}): Promise<void> {
   try {
     const result = await runSelfUpdate(deps);
-    writeJson({ ok: true, command: "update", data: result });
+    process.stdout.write(successEnvelope("update", result));
   } catch (err: unknown) {
     const hint = err instanceof Error ? err.message : String(err);
-    writeJson({ ok: false, command: "update", error: "UPDATE_FAILED", hint });
+    process.stdout.write(formatRawError("update", "UPDATE_FAILED", hint));
     process.exitCode = 1;
   }
 }

@@ -39,7 +39,10 @@ function values(v: JsonScalar | JsonScalar[] | undefined): string[] {
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  return json(res).data.filter((r) => r.kind === "file");
+  const data = (JSON.parse(res.stdout) as {
+    data: { changelists: Array<{ cl: string; files: JsonRecord[] }> };
+  }).data;
+  return data.changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }
 
 // Helpers: many tests need to submit a CL and capture the resulting commit
@@ -85,8 +88,8 @@ describe("sd undo / contract", () => {
       const cl = seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "second");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.equal(values(json(undo).data[0].path).length, 1);
-      assert.deepEqual(values(json(undo).data[0].path), ["a.txt"]);
+      assert.equal(values(json(undo).data[0].paths).length, 1);
+      assert.deepEqual(values(json(undo).data[0].paths), ["a.txt"]);
       assert.equal(r.readFile("a.txt"), "v1\n", "working tree must hold parent content");
       const opened = r.runSd(["opened", "-a"]);
       assert.equal(openedFiles(opened).find((f) => f.path === "a.txt")?.action, "edit");
@@ -102,7 +105,7 @@ describe("sd undo / contract", () => {
       assert.ok(r.exists("new.txt"), "precondition: file present after add submit");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.deepEqual(values(json(undo).data[0].path), ["new.txt"]);
+      assert.deepEqual(values(json(undo).data[0].paths), ["new.txt"]);
       assert.ok(!r.exists("new.txt"), "file must be removed from working tree");
       const opened = r.runSd(["opened", "-a"]);
       assert.equal(openedFiles(opened).find((f) => f.path === "new.txt")?.action, "delete");
@@ -118,7 +121,7 @@ describe("sd undo / contract", () => {
       assert.ok(!r.exists("a.txt"), "precondition: deleted after submit");
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      assert.deepEqual(values(json(undo).data[0].path), ["a.txt"]);
+      assert.deepEqual(values(json(undo).data[0].paths), ["a.txt"]);
       assert.ok(r.exists("a.txt"));
       assert.equal(r.readFile("a.txt"), "orig\n");
       const opened = r.runSd(["opened", "-a"]);
@@ -148,7 +151,7 @@ describe("sd undo / contract", () => {
       );
       const undo = r.runSd(["undo", cl]);
       assert.equal(undo.status, 0, undo.stderr);
-      const paths = values(json(undo).data[0].path);
+      const paths = values(json(undo).data[0].paths);
       assert.ok(paths.includes("modme.txt"));
       assert.ok(paths.includes("killme.txt"));
       assert.ok(paths.includes("newfile.txt"));
@@ -456,7 +459,10 @@ describe("sd undo / pretty integration", () => {
       const newCl = String(json(undo).data[0].cl);
       const opened = r.runSd(["opened", "-a"]);
       assert.equal(opened.status, 0, opened.stderr);
-      assert.ok(json(opened).data.some((r) => r.kind === "changelist" && r.cl === newCl && r.fileCount === 1));
+      const openedData = (JSON.parse(opened.stdout) as {
+        data: { changelists: Array<{ cl: string; files: JsonRecord[] }> };
+      }).data;
+      assert.ok(openedData.changelists.some((c) => c.cl === newCl && c.files.length === 1));
       assert.ok(openedFiles(opened).some((f) => f.path === "a.txt" && f.cl === newCl));
     } finally {
       r.destroy();

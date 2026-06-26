@@ -1,16 +1,29 @@
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
 import { git } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
+interface FilelogRevision {
+  cl: string;
+  date: string;
+  description: string;
+}
+
+interface FilelogFile {
+  path: string;
+  revisions: FilelogRevision[];
+}
+
 /**
  * sd filelog [-m N] <files...> — show revision history for file(s).
+ *
+ * Each file nests its revisions: `data.files[].revisions[]`, newest first.
  */
 export function registerFilelog(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { m?: string }) => {
     return runCommand("filelog", globals, async (ctx) => {
-      const rs = new ResultSet("filelog");
       const max = cmdOpts.m ? parseInt(cmdOpts.m, 10) : 25;
+      const result: FilelogFile[] = [];
       for (const f of files) {
         const abs = resolveFileArg(f, ctx);
         const rel = repoRelative(abs, ctx);
@@ -19,24 +32,18 @@ export function registerFilelog(globals: SdGlobalOpts) {
         if (r.status !== 0) {
           continue;
         }
-        rs.addRecord([{ tag: "path", value: depotToRepoRel(depot) }], `${depot}`);
+        const revisions: FilelogRevision[] = [];
         for (const line of r.stdout.split(/\r?\n/)) {
           if (!line) {
             continue;
           }
           const [sha, subj, when] = line.split("\t");
-          const cl = sha;
-          rs.addRecord(
-            [
-              { tag: "cl", value: cl },
-              { tag: "date", value: when },
-              { tag: "description", value: subj },
-            ],
-            `... #${cl} change ${cl} edit on ${when} '${subj}'`,
-          );
+          revisions.push({ cl: sha, date: when, description: subj });
         }
+        result.push({ path: depotToRepoRel(depot), revisions });
       }
-      return rs;
+      return new StructuredResult("filelog", { files: result });
     });
   };
 }
+

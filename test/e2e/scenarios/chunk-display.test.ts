@@ -21,9 +21,13 @@ interface ChunkRecord {
   worktreeLines?: number;
 }
 
-function fileRecords(stdout: string): FileRecord[] {
-  const payload = JSON.parse(stdout) as { data: FileRecord[] };
-  return payload.data.filter((d) => d.kind === "file");
+function openedFileRecords(stdout: string): FileRecord[] {
+  const data = (JSON.parse(stdout) as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }).data;
+  return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
+}
+
+function statusFileRecords(stdout: string): FileRecord[] {
+  return (JSON.parse(stdout) as { data: { files?: FileRecord[] } }).data.files ?? [];
 }
 
 describe("chunk-display / opened shows per-chunk line ranges", () => {
@@ -37,7 +41,7 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       // cl-a owns the line-2 chunk; default owns the line-4 chunk.
-      const files = fileRecords(out.stdout);
+      const files = openedFileRecords(out.stdout);
       assert.equal(files.find((f) => f.path === "f.txt" && f.cl === a)?.chunks, "2");
       assert.equal(files.find((f) => f.path === "f.txt" && f.cl === "default")?.chunks, "4");
     } finally {
@@ -53,7 +57,7 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
       assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0);
       const out = r.runSd(["status"]);
       assert.equal(out.status, 0, out.stderr);
-      const files = fileRecords(out.stdout);
+      const files = statusFileRecords(out.stdout);
       assert.equal(files.find((f) => f.path === "f.txt" && f.cl === a)?.chunks, undefined);
       assert.equal(files.find((f) => f.path === "f.txt" && f.cl === "default")?.chunks, undefined);
     } finally {
