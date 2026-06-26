@@ -11,7 +11,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * sd shelve [-c <cl>] [-d] — back a pending CL up to a workspace DPK.
  *
  * Without -d: pack all opened files in the CL into
- * ~/.sd/repos/<id>/shelves/<cl>.dpk. Non-destructive: the working tree and the
+ * <repo>/.sd/shelves/<cl>.dpk. Non-destructive: the working tree and the
  * pending CL are untouched, so shelve is a safety snapshot the user can restore
  * later with `sd unshelve`. soda never writes to git stash.
  * With -d: delete the shelf DPK for the given CL.

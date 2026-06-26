@@ -9,7 +9,7 @@ import type { OpenAction } from "../domain/types.js";
 export { listShelves } from "./shelves-list.js";
 
 /**
- * Shelves are DPK archives under ~/.sd/repos/<id>/shelves/<cl>.dpk. soda uses
+ * Shelves are DPK archives under <repo>/.sd/shelves/<cl>.dpk. soda uses
  * the same archive format for pack/apply and shelve/unshelve so there is one
  * encoder and one round-trip contract. shelve is a local, workspace-backed
  * backup that never touches git stash: refs/stash collides with the user's own
