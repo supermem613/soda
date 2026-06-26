@@ -97,9 +97,9 @@ describe("submit is resilient to crashing between the commit and the pending cle
         `sd opened must succeed after a crashed submit: status=${openedRes.status} stderr=${openedRes.stderr} stdout=${openedRes.stdout}`,
       );
       const opened = JSON.parse(openedRes.stdout) as {
-        data: Array<{ kind?: string; path?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
-      const ghost = opened.data.find((d) => d.kind === "file" && d.path === "m.txt");
+      const ghost = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
       assert.ok(!ghost, `m.txt must not stay opened after a crashed submit: ${JSON.stringify(opened.data)}`);
     } finally {
       if (release) {

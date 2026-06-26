@@ -1,0 +1,1 @@
+{"ok":true,"command":"pack","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"default","file":"<CWD>/pack.dpk","fileCount":1,"paths":["a.txt"]}]}

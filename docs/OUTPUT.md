@@ -1,0 +1,221 @@
+# JSON output: the envelope and data-shape law
+
+This document is **normative**. Every `sd` command's output must follow it; a
+command that violates a rule here is a bug, not a style preference. It is the
+contract new commands learn from so the surface stays consistent and optimal for
+the agents that drive it.
+
+soda is **agent-first** and **JSON-only**. The only text surfaces are `--help`
+and the bare usage screen (produced by commander, not by command code). Every
+other byte a command writes to stdout is one JSON envelope.
+
+Companion docs: [`PRINCIPLES.md`](./PRINCIPLES.md) (engineering charter),
+[`DIFF.md`](./DIFF.md) (the one deliberately flat render stream).
+
+---
+
+## 1. The envelope
+
+Every command emits exactly one JSON envelope on stdout, terminated by `\n`.
+
+**Success:**
+
+```json
+{ "ok": true, "command": "opened", "schemaVersion": 2, "timingMs": 12, "data": ... }
+```
+
+**Error:**
+
+```json
+{ "ok": false, "command": "diff", "schemaVersion": 2, "timingMs": 8, "error": "soda: ...", "hint": "..." }
+```
+
+Field rules:
+
+- `ok` — `true` for success, `false` for error. Always first.
+- `command` — the invoked command name (e.g. `"opened"`). For commander parse
+  errors before a command resolves, it is `"sd"`.
+- `schemaVersion` — integer wire-contract version. See §4.
+- `timingMs` — integer command execution time. See §3. Appended last before
+  `data` so a snapshot diff of `data` stays stable.
+- `data` — the payload, present only on success. One of the three shapes in §5.
+- `error` / `hint` — present only on error. `error` is the user-facing message,
+  `hint` the next-step suggestion. Both are strings.
+
+The envelope key set is **frozen**. Do not add top-level fields. A future
+cross-cutting field (warnings, etc.) goes in a new `meta` object, not as a loose
+sibling — and that itself is a `schemaVersion` bump.
+
+## 2. One chokepoint, no exceptions
+
+There is exactly one place that builds each envelope. All command output routes
+through `src/formatters/index.ts`:
+
+| Function | Use |
+| --- | --- |
+| `formatResult(rs)` | a flat `ResultSet` → `data` is an array of records |
+| `formatStructured(r)` | a `StructuredResult` → `data` is set directly |
+| `formatResultOrStructured(r)` | the runtime dispatcher (`runCommand` uses this) |
+| `formatErrorJson(cmd, sodaError)` | a `SodaError` → error envelope |
+| `formatRawError(cmd, msg, hint)` | error sites with no `SodaError` in hand |
+| `successEnvelope(cmd, data)` | the shared success builder (e.g. self-update) |
+
+A new emit path **must** route through one of these. Stamping `schemaVersion`
+and `timingMs` is the proof obligation that a command is wired correctly — if a
+path can hand-write `JSON.stringify({ ok... })`, that path is the bug.
+
+The complete set of emit sites (keep this list whole when adding fields):
+
+1. `src/runtime.ts` `runCommand` → `formatResultOrStructured` (most commands)
+2. `formatErrorJson` (the `SodaError` funnel in `runCommand`)
+3. `src/commands/schema.ts` (the self-describing catalog; see §9)
+4. `src/commands/update.ts` (`successEnvelope` / `formatRawError`)
+5. `src/cli-main.ts` (commander parse error → `formatRawError`)
+6. `src/cli/route-runner.ts` (commander parse error → `formatRawError`)
+
+`sd schema` is the one envelope exception: it emits the catalog object directly
+(it *is* the schema), but still carries `schemaVersion` and `timingMs`.
+
+## 3. `timingMs`
+
+- It is `Math.round(performance.now())` read at the emit site. Because
+  `performance.now()` measures from process start, this is wall time from process
+  entry to output — no start timestamp is threaded anywhere.
+- It is **coarse and startup-dominated**: for a short command, fixed Node spawn
+  + module load is the majority of the number. Use it for *relative* perf
+  tracking across runs, not as a precise handler benchmark.
+- It is non-deterministic, so the golden normalizer scrubs it (§10).
+
+## 4. `schemaVersion`
+
+- Current value: `2` (the `SCHEMA_VERSION` constant in `src/formatters/index.ts`).
+- Bump it on **any** breaking change to the envelope or to any command's `data`
+  shape. soda has no backward-compatibility shim — breaking is allowed, but the
+  version must move so consumers can gate on it.
+- When you bump it, update every lockstep consumer (§11) and the catalog (§9).
+
+## 5. The three `data` shapes
+
+`data` is **command-shaped**, not universally an array. Pick the optimal one of
+exactly three sanctioned shapes:
+
+| Shape | `data` form | Use for |
+| --- | --- | --- |
+| **List** | `T[]` | homogeneous rows (`files`, `changes`, `labels`, `chunks`, `conflicts`) |
+| **Tree** | `{ <plural>: Node[] }` with child arrays on each node | parent→child data (`opened`, `status`, `log`, `filelog`) |
+| **Object** | `{ ... }` | a single structured result (`materialize`, `doctor` summary) |
+
+Examples in-tree:
+
+- `opened` → `{ changelists: [ { cl, description, files: [ { path, rev, action, type, chunks? } ] } ], conflicts: [ { path, cls } ] }`
+- `status` → `{ branch: { ... }, files: [ ... ], conflicts: [ { path, cls } ] }`
+- `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
+- `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
+
+A flat `ResultSet` (one record per row) renders to the **List** shape and is the
+right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**
+or **Object** shape. Build flat commands with `ResultSet`; build hierarchical or
+single-object commands with `StructuredResult` (`src/domain/StructuredResult.ts`).
+
+## 6. Nest hierarchical data; keep render streams flat
+
+**Nest when the data is a tree an agent consumes.** A flat `kind`-discriminated
+stream repeats the parent key and a `kind` tag on every child row; nesting drops
+both. For an agent measured in context tokens that is a real reduction, and the
+consumer addresses children directly instead of scanning-and-grouping. Do **not**
+emit a `kind`-discriminated flat stream as a command's default shape.
+
+**Keep flat when the payload is a render stream, not an agent tree.** `sd diff`
+and the merge bundle stay a flat record stream because their consumers are the
+vdiff browser viewer (`src/vdiff/html.ts`) and the VS Code SCM — renderers that
+walk a flat list, where the diff text dominates payload size and nesting buys
+nothing. See [`DIFF.md`](./DIFF.md). This is a deliberate, documented exception,
+not a license to flatten agent trees.
+
+## 7. Field naming and losslessness
+
+- **Plural arrays are named for their element:** `files`, `conflicts`, `commits`,
+  `changelists`, `paths`, `cls`.
+- **Never let a field's type vary by cardinality.** A value that can repeat is
+  **always** an explicit array, even with one element. The old tag-coalescing
+  habit produced `cl: string | string[]` and `path: string | string[]`, so a
+  consumer could not know cardinality from the key. Banned. Emit `cls: string[]`
+  / `paths: string[]`.
+- **`StructuredResult` is required for array-valued fields.** The flat
+  `ResultField` model only holds scalars, so any record needing an array field
+  (e.g. `conflicts` with `cls[]`, `apply`/`pack`/`undo` with `paths[]`) must use
+  `StructuredResult`, not repeated tags.
+- Derive, don't duplicate: drop redundant counters an agent can compute
+  (`files.length` replaced the old `fileCount`).
+
+## 8. Adding a new command — output checklist
+
+1. Decide the shape (§5). Flat list → `ResultSet`. Tree/object → `StructuredResult`.
+2. Return it from your `runCommand`/`runMutatingCommand` body. Never hand-write
+   an envelope; never `JSON.stringify` your own `{ ok... }`.
+3. If you must emit from a non-`runCommand` path, use `successEnvelope` /
+   `formatRawError` (§2). Do not add a 7th bespoke emit site.
+4. Use explicit arrays for repeatable fields (§7).
+5. Add/Update the command's `output.schema` and flags in `src/registry.ts` (§9).
+6. Add an exact-stdout golden scenario and any needed normalizer scrub (§10).
+7. If the shape is breaking, bump `SCHEMA_VERSION` and update consumers (§11).
+
+## 9. The `sd schema` catalog must tell the truth
+
+`src/registry.ts` is the machine-readable catalog (`sd schema`). It is a
+contract agents trust, so it must match reality:
+
+- `output.schema` for each command must describe the **real** shape: object vs
+  array container and the top-level field names (e.g.
+  `"{ streams: { name, current, ahead, commits: { sha, subject }[] }[] }"`), not
+  a stale free-text type name.
+- `envelope.successEnvelope` / `errorEnvelope` must list the **exact** keys the
+  formatter emits — no phantom fields.
+- Bump the catalog `schemaVersion` with the wire contract (§4).
+
+These are enforced by tests (§10); a drift is caught, not discovered later.
+
+## 10. Testing obligations
+
+Output is contract; it is tested as contract.
+
+- **Exact-stdout goldens.** Every feasible command has a scenario in
+  `test/golden/scenarios.ts`; `npm run update-goldens` captures
+  `test/golden/corpus/<name>/`. Non-deterministic fields are scrubbed by
+  `normalize()` in `test/e2e/harness.ts` (HOME/CWD, SHAs, dates, CL ids,
+  `timingMs`, status tokens, cliVersion, node version). Any **new**
+  non-deterministic field needs a new scrub rule there before its golden is
+  stable. Commands that cannot be made deterministic (`update`, `vdiff` serve)
+  are documented as exceptions; network commands golden their `-n` preview.
+- **Envelope parity.** `test/e2e/scenarios/envelope-contract.test.ts` asserts the
+  catalog's declared envelope keys equal a real success and error envelope.
+- **Shape parity.** `test/e2e/scenarios/schema-shape.test.ts` asserts each
+  reshaped command's declared `output.schema` container and keys match the actual
+  payload, and that `cls`/`paths` are real arrays.
+- **Universal fields.** `test/e2e/scenarios/meta-json.test.ts` asserts every
+  envelope type (success, structured, raw, both error paths) carries
+  `schemaVersion` and `timingMs`.
+
+## 11. Consumers move in lockstep
+
+A breaking output change is only safe if its consumers change with it in the
+same commit. Known in-repo consumers:
+
+| Consumer | Reads | On a shape change |
+| --- | --- | --- |
+| `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.branch` summary) | update the field path |
+| `extensions/vscode/src/extension.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | bump the version check; re-run its `tsc` |
+| `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
+
+The VS Code extension's `schemaVersion` pin is guarded by
+`test/integration/vscode-extension-build.test.ts`, which also typechecks the
+extension when its toolchain is installed.
+
+---
+
+## TL;DR for a new command
+
+Return a `ResultSet` (flat list) or `StructuredResult` (tree/object) from your
+`runCommand` body. Never write your own envelope. Use explicit plural arrays.
+Update `registry.ts` `output.schema`. Add a golden. Bump `SCHEMA_VERSION` only
+for breaking changes, and update the consumers when you do.

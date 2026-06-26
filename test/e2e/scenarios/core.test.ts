@@ -26,6 +26,24 @@ function successData(stdout: string, command: string): JsonRecord[] {
   return json.data;
 }
 
+interface OpenedData {
+  changelists: Array<{ cl: string; description?: string; files: JsonRecord[] }>;
+  conflicts: Array<{ path: string; cls: string[] }>;
+}
+
+function openedData(stdout: string): OpenedData {
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, "opened");
+  const data = json.data as unknown as OpenedData;
+  assert.ok(Array.isArray(data.changelists));
+  return data;
+}
+
+function openedFiles(stdout: string): Array<JsonRecord & { cl: string }> {
+  return openedData(stdout).changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
+}
+
 function errorMessage(stdout: string, command: string): string {
   const json = parseJson(stdout);
   assert.equal(json.ok, false);
@@ -35,7 +53,7 @@ function errorMessage(stdout: string, command: string): string {
 }
 
 function hasOpenedFile(stdout: string, pathName: string): boolean {
-  return successData(stdout, "opened").some((record) => record.kind === "file" && record.path === pathName);
+  return openedFiles(stdout).some((record) => record.path === pathName);
 }
 
 describe("fails outside a git repo", () => {
@@ -59,7 +77,7 @@ describe("opened", () => {
     try {
       const out = r.runSd(["opened"]);
       assert.equal(out.status, 0);
-      assert.equal(successData(out.stdout, "opened").length, 0, "nothing should be opened");
+      assert.equal(openedData(out.stdout).changelists.length, 0, "nothing should be opened");
     } finally {
       r.destroy();
     }
@@ -109,7 +127,7 @@ describe("submit", () => {
       assert.notEqual(headBefore, headAfter, "HEAD should advance");
       assert.match(r.runGit(["log", "--oneline"]).stdout, /add world/);
       // Opened should be empty after submit
-      assert.equal(successData(r.runSd(["opened"]).stdout, "opened").length, 0, "opened should be empty after submit");
+      assert.equal(openedData(r.runSd(["opened"]).stdout).changelists.length, 0, "opened should be empty after submit");
     } finally {
       r.destroy();
     }
@@ -201,7 +219,7 @@ describe("submit", () => {
       );
       // b.txt should still appear opened in the side CL (-a = all CLs).
       const opened = r.runSd(["opened", "-a"]);
-      const sideFile = successData(opened.stdout, "opened").find((record) => record.kind === "file" && record.path === "b.txt");
+      const sideFile = openedFiles(opened.stdout).find((record) => record.path === "b.txt");
       assert.equal(sideFile?.cl, sideCl);
     } finally {
       r.destroy();

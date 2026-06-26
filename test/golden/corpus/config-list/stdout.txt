@@ -1,0 +1,1 @@
+{"ok":true,"command":"config","schemaVersion":2,"timingMs":<MS>,"data":[{"key":"user.name","value":"tester"},{"key":"user.email","value":"t@t"},{"key":"pack.client","value":"SODA-CLIENT"}]}

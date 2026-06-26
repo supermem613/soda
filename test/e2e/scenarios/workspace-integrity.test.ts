@@ -12,32 +12,20 @@ type SdResult = ReturnType<TestRepo["runSd"]>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
-interface Envelope {
-  ok: boolean;
-  command: string;
-  data: SdRecord[];
-  error?: string;
-  hint?: string;
+interface OpenedData {
+  changelists: Array<{ cl: string; description?: string; files: SdRecord[] }>;
+  conflicts: Array<{ path: string; cls: string[] }>;
 }
 
-interface OpenedFile extends SdRecord {
-  kind: "file";
-  path: string;
-}
-
-function parseSd(res: SdResult): Envelope {
+function parseOpened(res: SdResult): OpenedData {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  return JSON.parse(res.stdout) as Envelope;
-}
-
-function isOpenedFile(record: SdRecord): record is OpenedFile {
-  return record.kind === "file" && typeof record.path === "string";
-}
-
-function openedFiles(res: SdResult): OpenedFile[] {
-  const j = parseSd(res);
+  const j = JSON.parse(res.stdout) as { ok: boolean; data: OpenedData };
   assert.equal(j.ok, true, res.stdout);
-  return j.data.filter(isOpenedFile);
+  return j.data;
+}
+
+function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
+  return parseOpened(res).changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }
 
 describe("workspace / pending corruption", () => {
@@ -61,14 +49,15 @@ describe("workspace / pending corruption", () => {
       if (legacyError === "") {
         assert.equal(out.stderr, "", `errors must be JSON on stdout only: ${out.stderr}`);
       }
-      const j: Envelope = legacyError === ""
-        ? JSON.parse(out.stdout) as Envelope
-        : { ok: false, command: "opened", data: [], error: legacyError };
+      const j: { ok: boolean; command: string; data?: OpenedData; error?: string } = legacyError === ""
+        ? JSON.parse(out.stdout) as { ok: boolean; command: string; data?: OpenedData; error?: string }
+        : { ok: false, command: "opened", data: undefined, error: legacyError };
       if (out.status !== 0) {
         assert.equal(j.ok, false, out.stdout);
         assert.match(j.error ?? "", /pending|json|corrupt|unreadable|parse|malformed/i);
       }
-      const silentlyReset = out.status === 0 && !j.data.some((x) => isOpenedFile(x) && x.path === "a.txt");
+      const aStillOpened = (j.data?.changelists ?? []).some((c) => c.files.some((f) => f.path === "a.txt"));
+      const silentlyReset = out.status === 0 && !aStillOpened;
       assert.ok(!silentlyReset,
         `pending.json corruption silently dropped user opened state. out=${out.stdout}`);
     } finally {

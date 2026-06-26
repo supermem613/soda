@@ -4,14 +4,14 @@ import { git, resolveCommit } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd describe [-s] <cls...> — describe one or more changelists (commits).
+ * sd describe <cls...> — describe one or more changelists (commits).
  *
  * Each argument is resolved with git rev-parse, so a full sha, short sha,
- * branch, tag, or HEAD~N all work. Always shows commit header + paths. -s
- * skips file list. The displayed change id is the full commit sha.
+ * branch, tag, or HEAD~N all work. Shows the commit header, the name-status
+ * file list, and the patch. The displayed change id is the full commit sha.
  */
 export function registerDescribe(globals: SdGlobalOpts) {
-  return async (cls: string[], cmdOpts: { s?: boolean }) => {
+  return async (cls: string[]) => {
     return runCommand("describe", globals, async (ctx) => {
       const rs = new ResultSet("describe");
 
@@ -24,7 +24,7 @@ export function registerDescribe(globals: SdGlobalOpts) {
           );
           continue;
         }
-        const r = git(["show", "--no-color", "--name-status", cmdOpts.s ? "--stat" : "--patch", sha], { cwd: ctx.repoRoot });
+        const r = git(["show", "--no-color", "--name-status", "--patch", sha], { cwd: ctx.repoRoot });
         if (r.status !== 0) {
           rs.addRecord(
             [{ tag: "error", value: `unknown changelist ${cl}` }],

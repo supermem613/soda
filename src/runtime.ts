@@ -2,7 +2,8 @@ import path from "node:path";
 import fs from "node:fs";
 import type { SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
-import { formatErrorJson, formatResult } from "./formatters/index.js";
+import { StructuredResult } from "./domain/StructuredResult.js";
+import { formatErrorJson, formatResultOrStructured } from "./formatters/index.js";
 import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
@@ -19,7 +20,7 @@ export { depotToRepoRel };
 export async function runCommand(
   name: string,
   globals: SdGlobalOpts,
-  fn: (ctx: SdContext) => Promise<ResultSet>,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
   let ctx: SdContext;
   try {
@@ -34,7 +35,7 @@ export async function runCommand(
 
   try {
     const rs = await fn(ctx);
-    process.stdout.write(formatResult(rs));
+    process.stdout.write(formatResultOrStructured(rs));
   } catch (err) {
     return handleError(name, err);
   }
@@ -51,7 +52,7 @@ export async function runMutatingCommand(
   name: string,
   globals: SdGlobalOpts,
   action: string,
-  fn: (ctx: SdContext) => Promise<ResultSet>,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
   return runCommand(name, globals, (ctx) =>
     guardedMutation(ctx.workspaceDir, ctx.wtName, action, () => fn(ctx)),

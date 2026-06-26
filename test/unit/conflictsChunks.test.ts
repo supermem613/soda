@@ -35,13 +35,7 @@ function twoConflictRecord(decisions?: CarryConflict["decisions"]): CarryConflic
 }
 
 function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<Record<string, unknown>> {
-  return rs.records.map((r) => {
-    const o: Record<string, unknown> = {};
-    for (const f of r.fields) {
-      o[f.tag] = o[f.tag] === undefined ? f.value : ([] as unknown[]).concat(o[f.tag] as unknown, f.value);
-    }
-    return o;
-  });
+  return rs.data as Array<Record<string, unknown>>;
 }
 
 describe("sd conflicts --chunks (per-conflict-region view)", () => {

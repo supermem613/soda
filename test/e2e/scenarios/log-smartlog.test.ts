@@ -8,22 +8,26 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
+interface LogCommit {
+  sha?: string;
+  subject?: string;
+}
+
 interface LogStream {
-  kind?: string;
   name?: string;
   current?: boolean;
   ahead?: number;
-  stream?: string;
-  sha?: string;
-  subject?: string;
+  remote?: string;
+  remoteBranch?: string;
+  commits?: LogCommit[];
 }
 
 function smartlog(r: TestRepo): LogStream[] {
   const out = r.runSdRaw(["log"]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { command: string; data: LogStream[] };
+  const payload = JSON.parse(out.stdout) as { command: string; data: { streams: LogStream[] } };
   assert.equal(payload.command, "log");
-  return payload.data;
+  return payload.data.streams;
 }
 
 describe("log / smartlog", () => {
@@ -36,7 +40,7 @@ describe("log / smartlog", () => {
       r.open("edit", ["a.txt"], { content: "2\n" });
       assert.equal(r.runSd(["submit", "-d", "s2"]).status, 0);
 
-      const list = smartlog(r).filter((d) => d.kind === "stream" || d.kind === undefined);
+      const list = smartlog(r);
       const fx = list.find((s) => s.name === "feature-x");
       assert.ok(fx, "feature-x appears in the smartlog");
       assert.equal(fx!.current, true, "feature-x is current");
@@ -59,7 +63,9 @@ describe("log / smartlog", () => {
       r.open("edit", ["a.txt"], { content: "2\n" });
       r.runSd(["submit", "-d", "second step"]);
 
-      const commits = smartlog(r).filter((d) => d.kind === "commit" && d.stream === "feature-x");
+      const fx = smartlog(r).find((s) => s.name === "feature-x");
+      assert.ok(fx, "feature-x appears in the smartlog");
+      const commits = fx!.commits ?? [];
       assert.equal(commits.length, 2, "both stack commits are listed");
       assert.equal(commits[0].subject, "second step", "newest commit first");
       assert.equal(commits[1].subject, "first step");

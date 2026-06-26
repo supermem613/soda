@@ -332,7 +332,9 @@ describe("integration sd sync reconcile", () => {
       fs.appendFileSync(path.join(a.dir, "log.jsonl"), "uncommitted\n");
       const open = sd(["opened"], a.dir, a.home);
       assert.equal(open.status, 0, `opened failed: ${open.stderr}`);
-      const openFiles = JSON.parse(open.stdout).data.filter((d: { kind?: string }) => d.kind === "file");
+      const openFiles = (JSON.parse(open.stdout).data.changelists ?? []).flatMap(
+        (c: { files?: Array<{ path?: string }> }) => c.files ?? [],
+      );
       assert.ok(
         openFiles.some((f: { path?: string }) => /log\.jsonl/.test(f.path ?? "")),
         `log.jsonl should be opened: ${open.stdout}`,

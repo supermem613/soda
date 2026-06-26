@@ -68,9 +68,9 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       // The file is committed and must NOT be ghost-opened anywhere.
       assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "v2\n", "m.txt was committed");
       const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-        data: Array<{ kind?: string; path?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
-      const ghost = opened.data.find((d) => d.kind === "file" && d.path === "m.txt");
+      const ghost = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
       assert.ok(!ghost, `m.txt must not stay opened after submit: ${JSON.stringify(opened.data)}`);
     } finally {
       if (release) {
@@ -113,9 +113,9 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.equal(child.exitCode, 0, "submit exited cleanly");
 
       assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "A\nB\nC\n", "full post-image committed");
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: Array<{ kind?: string; path?: string }> };
+      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
       assert.ok(
-        !opened.data.find((d) => d.kind === "file" && d.path === "m.txt"),
+        !opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt"),
         `consumed file must not stay opened: ${JSON.stringify(opened.data)}`,
       );
     } finally {
@@ -159,9 +159,9 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.equal(child.exitCode, 0, "submit exited cleanly");
 
       const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
-        data: Array<{ kind?: string; path?: string; cl?: string }>;
+        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
-      const entry = opened.data.find((d) => d.kind === "file" && d.path === "m.txt");
+      const entry = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
       assert.ok(entry, "the re-edited file must stay opened (new work, not stale)");
       assert.equal(fs.readFileSync(path.join(r.cwd, "m.txt"), "utf8"), "v3\n", "new content preserved");
     } finally {

@@ -36,14 +36,8 @@ interface ErrorEnvelope extends Envelope {
 }
 
 interface OpenedFile extends SdRecord {
-  kind: "file";
   path: string;
   type?: string;
-}
-
-function parseSd(res: SdResult): Envelope {
-  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  return JSON.parse(res.stdout) as Envelope;
 }
 
 function parseError(res: SdResult): ErrorEnvelope {
@@ -55,14 +49,11 @@ function parseError(res: SdResult): ErrorEnvelope {
   return j as ErrorEnvelope;
 }
 
-function isOpenedFile(record: SdRecord): record is OpenedFile {
-  return record.kind === "file" && typeof record.path === "string";
-}
-
 function openedFiles(res: SdResult): OpenedFile[] {
-  const j = parseSd(res);
+  assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
+  const j = JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: OpenedFile[] }> } };
   assert.equal(j.ok, true, res.stdout);
-  return j.data.filter(isOpenedFile);
+  return j.data.changelists.flatMap((c) => c.files);
 }
 
 describe("paths / boundary", () => {

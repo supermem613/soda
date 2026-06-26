@@ -11,6 +11,8 @@ change:
 - [`SCENARIOS.md`](./SCENARIOS.md) — the four core scenarios and their global
   invariants (the product north star).
 - [`MERGE.md`](./MERGE.md) — the conflict/merge design pillars.
+- [`OUTPUT.md`](./OUTPUT.md) — the JSON envelope and `data`-shape law every
+  command's output must follow.
 
 ---
 

@@ -1,12 +1,45 @@
 import type { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 
 type JsonScalar = string | number | boolean | null;
 
 /**
- * soda is JSON-only. Every command result is a `{ ok, command, data }`
- * envelope. There is no human / tagged / marshal rendering; `--help` and usage
- * screens are the sole text surface and are produced by commander, not here.
+ * Wire-contract version. Bump on any breaking change to the envelope or to any
+ * command's `data` shape so consumers can gate on it.
+ */
+export const SCHEMA_VERSION = 2;
+
+/**
+ * Milliseconds of command execution. `performance.now()` is measured from
+ * process start (its time origin), so reading it at the emit site yields the
+ * wall time from process entry to output without threading a start timestamp
+ * through every call. It is a coarse, startup-dominated number meant for
+ * relative perf tracking during testing, not a precise handler benchmark.
+ */
+function elapsedMs(): number {
+  return Math.round(performance.now());
+}
+
+/**
+ * The one success-envelope chokepoint. Every command that produces data routes
+ * through here so `schemaVersion` and `timingMs` are stamped uniformly. Both
+ * are appended after `command` so the trailing `data` stays the focus of a
+ * snapshot diff. `timingMs` is non-deterministic and is scrubbed by the golden
+ * normalizer.
+ */
+export function successEnvelope(command: string, data: unknown): string {
+  return (
+    JSON.stringify({ ok: true, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), data }) + "\n"
+  );
+}
+
+/**
+ * soda is JSON-only. A flat ResultSet renders to a `data` array of records;
+ * each record is an ordered list of `{ tag, value }` fields. Hierarchical
+ * commands return a StructuredResult instead and set `data` directly. `--help`
+ * and usage screens are the sole text surface and are produced by commander,
+ * not here.
  */
 export function formatResult(rs: ResultSet): string {
   const data = rs.records.map((rec) => {
@@ -29,7 +62,15 @@ export function formatResult(rs: ResultSet): string {
     }
     return obj;
   });
-  return JSON.stringify({ ok: true, command: rs.command, data }) + "\n";
+  return successEnvelope(rs.command, data);
+}
+
+export function formatStructured(result: StructuredResult): string {
+  return successEnvelope(result.command, result.data);
+}
+
+export function formatResultOrStructured(result: ResultSet | StructuredResult): string {
+  return result instanceof StructuredResult ? formatStructured(result) : formatResult(result);
 }
 
 export function formatErrorJson(command: string, error: SodaError): string {
@@ -37,8 +78,22 @@ export function formatErrorJson(command: string, error: SodaError): string {
     JSON.stringify({
       ok: false,
       command,
+      schemaVersion: SCHEMA_VERSION,
+      timingMs: elapsedMs(),
       error: error.sdMessage,
       hint: error.hint,
     }) + "\n"
+  );
+}
+
+/**
+ * Error envelope for the raw emit sites that do not have a SodaError in hand:
+ * commander parse failures and the self-update command. Keeps `schemaVersion`
+ * and `timingMs` consistent with the formatter chokepoint.
+ */
+export function formatRawError(command: string, message: string, hint: string): string {
+  return (
+    JSON.stringify({ ok: false, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), error: message, hint }) +
+    "\n"
   );
 }

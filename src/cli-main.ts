@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
+import { formatRawError } from "./formatters/index.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -289,7 +290,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   program
     .command("describe <cls...>")
     .description("Describe one or more changelists (submitted = commit)")
-    .option("-s", "short (no diff)")
     .action(lazyAction(async () => {
       const { registerDescribe } = await import("./commands/describe.js");
       return registerDescribe(globals) as CommandAction;
@@ -445,9 +445,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      process.stdout.write(
-        JSON.stringify({ ok: false, command: "sd", error: `soda: ${message}`, hint: "Run 'sd help' for usage." }) + "\n",
-      );
+      process.stdout.write(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
       process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.

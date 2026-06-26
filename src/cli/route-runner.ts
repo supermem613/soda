@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatRawError } from "../formatters/index.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
 export const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -58,9 +59,7 @@ export async function parseRouteProgram(program: Command, remaining: string[]): 
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      process.stdout.write(
-        JSON.stringify({ ok: false, command: "sd", error: `soda: ${message}`, hint: "Run 'sd help' for usage." }) + "\n",
-      );
+      process.stdout.write(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
       process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     const msg = err instanceof Error ? err.message : String(err);

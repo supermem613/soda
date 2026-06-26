@@ -78,9 +78,7 @@ describe("stream binding display (Phase C)", () => {
       r.runSd(["submit", "-d", "step"]);
       assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
 
-      const branch = (JSON.parse(r.runSdRaw(["status"]).stdout) as { data: Array<{ kind?: string; remoteBranch?: string; upstream?: string }> }).data.find(
-        (d) => d.kind === "branch",
-      );
+      const branch = (JSON.parse(r.runSdRaw(["status"]).stdout) as { data: { branch: { remoteBranch?: string; upstream?: string } } }).data.branch;
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
       assert.equal(branch?.upstream, "origin/feature-x", "status shows the binding as upstream");
     } finally {
@@ -97,16 +95,16 @@ describe("stream binding display (Phase C)", () => {
       assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
 
       // Fully published: the stream is 0 ahead of its remote branch.
-      const recPublished = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: Array<{ kind?: string; name?: string; remoteBranch?: string; ahead?: number }> }).data
-        .find((d) => d.kind === "stream" && d.name === "feature-x");
+      const recPublished = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
+        .streams.find((d) => d.name === "feature-x");
       assert.equal(recPublished?.remoteBranch, "feature-x", "smartlog shows the bound remote branch");
       assert.equal(recPublished?.ahead, 0, "0 unpushed commits after a full publish");
 
       // A new local commit is 1 unpushed relative to the bound branch.
       r.open("edit", ["a.txt"], { content: "more\n" });
       r.runSd(["submit", "-d", "next"]);
-      const recAhead = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: Array<{ kind?: string; name?: string; ahead?: number }> }).data
-        .find((d) => d.kind === "stream" && d.name === "feature-x");
+      const recAhead = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
+        .streams.find((d) => d.name === "feature-x");
       assert.equal(recAhead?.ahead, 1, "1 unpushed commit relative to the bound branch");
     } finally {
       r.destroy();

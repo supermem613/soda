@@ -1,0 +1,1 @@
+{"ok":true,"command":"goto","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"preview","rev":"<SHA40>","commit":"<SHA40>"}]}

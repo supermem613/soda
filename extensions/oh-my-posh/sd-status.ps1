@@ -122,13 +122,13 @@ function Set-EnvVar {
     }
 
     $response = [string]::Join("`n", @($raw)) | ConvertFrom-Json
-    $view = @($response.data | Where-Object { $_.kind -eq 'branch' } | Select-Object -First 1)
-    if ($view.Count -eq 0) {
+    $view = $response.data.branch
+    if ($null -eq $view) {
         return
     }
 
     Clear-SdPromptEnv
-    Set-SdPromptViewEnv -View $view[0]
+    Set-SdPromptViewEnv -View $view
 }
 
 New-Alias -Name 'Set-PoshContext' -Value 'Set-EnvVar' -Scope Global -Force

@@ -1,4 +1,4 @@
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { runCommand } from "../runtime.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readPending } from "../workspace/pending.js";
@@ -32,38 +32,37 @@ export function buildConflictsResult(
   workspaceDir: string,
   wtName: string,
   opts: { repoRoot?: string; chunks?: boolean } = {},
-): ResultSet {
-  const rs = new ResultSet("conflicts");
+): StructuredResult {
+  const records: Array<Record<string, unknown>> = [];
   const { conflicts } = readConflicts(workspaceDir, wtName);
   const pending = readPending(workspaceDir, wtName);
   for (const c of conflicts) {
     const owners = conflictOwners(pending, c);
     if (opts.chunks && opts.repoRoot !== undefined) {
-      addChunkRecords(rs, c, owners, opts.repoRoot);
+      addChunkRecords(records, c, owners, opts.repoRoot);
       continue;
     }
-    const fields = [
-      { tag: "path", value: c.path },
-      ...owners.map((cl) => ({ tag: "cl", value: cl })),
-      { tag: "currentRef", value: c.currentRef?.ref ?? null },
-      { tag: "otherRef", value: c.otherRef?.ref ?? null },
+    records.push({
+      path: c.path,
+      cls: owners,
+      currentRef: c.currentRef?.ref ?? null,
+      otherRef: c.otherRef?.ref ?? null,
       // The full three-way triple as base64 bytes (null = the side is absent), so
       // an agent can read the conflict as data instead of re-parsing worktree
       // markers. Presence is preserved by the null check.
-      { tag: "base", value: c.base },
-      { tag: "ours", value: c.ours },
-      { tag: "theirs", value: c.theirs },
-    ];
-    rs.addRecord(fields, `${c.path} (${owners.join(", ")})`);
+      base: c.base,
+      ours: c.ours,
+      theirs: c.theirs,
+    });
   }
-  return rs;
+  return new StructuredResult("conflicts", records);
 }
 
-/** Append one record per conflict chunk of `c`, derived on demand. A side whose
+/** Append one object per conflict chunk of `c`, derived on demand. A side whose
  *  file is absent (a delete/modify) is reported as null, reusing the same
  *  null-side convention as the whole-file `sd conflicts` view so an agent reads
  *  "this side deletes the file" without a separate flag. */
-function addChunkRecords(rs: ResultSet, c: CarryConflict, owners: string[], repoRoot: string): void {
+function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConflict, owners: string[], repoRoot: string): void {
   const { chunks } = chunksOf(repoRoot, c);
   let ordinal = 0;
   for (const chunk of chunks) {
@@ -71,22 +70,19 @@ function addChunkRecords(rs: ResultSet, c: CarryConflict, owners: string[], repo
       continue;
     }
     const decision = c.decisions?.[chunk.id];
-    rs.addRecord(
-      [
-        { tag: "path", value: c.path },
-        ...owners.map((cl) => ({ tag: "cl", value: cl })),
-        { tag: "chunk", value: chunk.id },
-        { tag: "ordinal", value: ordinal },
-        { tag: "currentRef", value: c.currentRef?.ref ?? null },
-        { tag: "otherRef", value: c.otherRef?.ref ?? null },
-        { tag: "base", value: sideB64(chunk.base) },
-        { tag: "ours", value: sideB64(chunk.ours) },
-        { tag: "theirs", value: sideB64(chunk.theirs) },
-        { tag: "status", value: decision ? "resolved" : "unresolved" },
-        ...(decision ? [{ tag: "accepted", value: decision.ref }] : []),
-      ],
-      `${c.path}#${ordinal} (${decision ? `resolved:${decision.ref}` : "unresolved"})`,
-    );
+    records.push({
+      path: c.path,
+      cls: owners,
+      chunk: chunk.id,
+      ordinal,
+      currentRef: c.currentRef?.ref ?? null,
+      otherRef: c.otherRef?.ref ?? null,
+      base: sideB64(chunk.base),
+      ours: sideB64(chunk.ours),
+      theirs: sideB64(chunk.theirs),
+      status: decision ? "resolved" : "unresolved",
+      ...(decision ? { accepted: decision.ref } : {}),
+    });
     ordinal++;
   }
 }

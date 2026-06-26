@@ -2,8 +2,8 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 
-import { ResultSet } from "../domain/ResultSet.js";
-import { formatErrorJson, formatResult } from "../formatters/index.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
+import { formatErrorJson, formatStructured } from "../formatters/index.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
@@ -29,7 +29,7 @@ export function registerStatus(globals: SdGlobalOpts) {
   return async () => {
     try {
       const rs = buildStatus(globals);
-      process.stdout.write(formatResult(rs));
+      process.stdout.write(formatStructured(rs));
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
         process.stdout.write(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
@@ -61,7 +61,7 @@ interface StatusFile {
   auto: boolean;
 }
 
-function buildStatus(globals: SdGlobalOpts): ResultSet {
+function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
@@ -96,64 +96,43 @@ function buildStatus(globals: SdGlobalOpts): ResultSet {
     sodaState: sodaStateToken,
   });
 
-  const rs = new ResultSet("status");
-  const summaryLines: string[] = [];
-  summaryLines.push(onStream ? `On stream ${stream}` : `On branch ${branch}`);
-  summaryLines.push(`HEAD ${head.sha ? head.sha.slice(0, 12) : "<unborn>"}`);
-  if (files.length > 0) {
-    summaryLines.push(`${files.length} file(s) opened.`);
-  }
-  if (conflicts > 0) {
-    summaryLines.push(`${conflicts} carried conflict(s) — see 'sd conflicts'.`);
-  }
-  if (clean) {
-    summaryLines.push("Working tree clean.");
-  }
-  rs.addRecord(
-    [
-      { tag: "kind", value: "branch" },
-      { tag: "schemaVersion", value: 2 },
-      { tag: "repoRoot", value: repoRoot },
-      { tag: "worktree", value: wtName },
-      { tag: "branch", value: branch },
-      { tag: "stream", value: stream },
-      { tag: "remoteBranch", value: binding?.remoteBranch ?? "" },
-      { tag: "head", value: head.sha ?? "" },
-      { tag: "upstream", value: upstream },
-      { tag: "ahead", value: gitState.ahead },
-      { tag: "behind", value: gitState.behind },
-      { tag: "clean", value: clean },
-      { tag: "changelists", value: changelists },
-      { tag: "defaultOpened", value: defaultOpened },
-      { tag: "opened", value: files.length },
-      { tag: "added", value: actions.added },
-      { tag: "changed", value: actions.changed },
-      { tag: "deleted", value: actions.deleted },
-      { tag: "conflicts", value: conflicts },
-      { tag: "shelves", value: shelves },
-      { tag: "snapshotToken", value: snapshotToken },
-      { tag: "gitStateToken", value: gitState.token },
-      { tag: "sodaStateToken", value: sodaStateToken },
-    ],
-    summaryLines.join("\n"),
-  );
+  const branchView = {
+    repoRoot,
+    worktree: wtName,
+    branch,
+    stream,
+    remoteBranch: binding?.remoteBranch ?? "",
+    head: head.sha ?? "",
+    upstream,
+    ahead: gitState.ahead,
+    behind: gitState.behind,
+    clean,
+    changelists,
+    defaultOpened,
+    opened: files.length,
+    added: actions.added,
+    changed: actions.changed,
+    deleted: actions.deleted,
+    conflicts,
+    shelves,
+    snapshotToken,
+    gitStateToken: gitState.token,
+    sodaStateToken,
+  };
 
-  for (const file of files) {
-    rs.addRecord(
-      [
-        { tag: "kind", value: "file" },
-        { tag: "cl", value: file.cl },
-        { tag: "action", value: file.action },
-        { tag: "path", value: file.path },
-        { tag: "type", value: file.type },
-        { tag: "auto", value: file.auto },
-      ],
-      `  ${file.action}\t${file.path}\t(${file.cl})`,
-    );
-  }
+  const fileRecords = files.map((file) => ({
+    cl: file.cl,
+    action: file.action,
+    path: file.path,
+    type: file.type,
+    auto: file.auto,
+  }));
 
-  addStatusConflictRecords(rs, carried, files);
-  return rs;
+  return new StructuredResult("status", {
+    branch: branchView,
+    files: fileRecords,
+    conflicts: buildStatusConflicts(carried, files),
+  });
 }
 
 function currentStatusFiles(
@@ -325,19 +304,11 @@ function countActions(files: Array<{ action: string }>): { added: number; change
   return { added, changed, deleted };
 }
 
-function addStatusConflictRecords(rs: ResultSet, conflicts: CarryConflict[], files: StatusFile[]): void {
-  for (const conflict of conflicts) {
+function buildStatusConflicts(conflicts: CarryConflict[], files: StatusFile[]): Array<{ path: string; cls: string[] }> {
+  return conflicts.map((conflict) => {
     const owners = liveConflictOwners(files, conflict.path);
-    const cls = owners.length > 0 ? owners : conflict.cls;
-    rs.addRecord(
-      [
-        { tag: "kind", value: "conflict" },
-        { tag: "path", value: conflict.path },
-        ...cls.map((cl) => ({ tag: "cl", value: cl })),
-      ],
-      `  conflict\t${conflict.path}\t(${cls.join(", ")})`,
-    );
-  }
+    return { path: conflict.path, cls: owners.length > 0 ? owners : conflict.cls };
+  });
 }
 
 function liveConflictOwners(files: StatusFile[], conflictPath: string): string[] {

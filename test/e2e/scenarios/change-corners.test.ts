@@ -32,7 +32,11 @@ function errorMessage(stdout: string, command: string): string {
 }
 
 function hasChangelist(stdout: string, cl: string): boolean {
-  return successData(stdout, "opened").some((record) => record.kind === "changelist" && record.cl === cl);
+  const json = parseJson(stdout);
+  assert.equal(json.ok, true);
+  assert.equal(json.command, "opened");
+  const data = json.data as unknown as { changelists?: Array<{ cl: string }> };
+  return (data.changelists ?? []).some((record) => record.cl === cl);
 }
 
 describe("change / -d delete", () => {
@@ -132,8 +136,8 @@ describe("change / named CL create (sd change <name>)", () => {
       const again = r.runSd(["change", "step-1"]);
       assert.equal(again.status, 0, again.stderr);
       assert.ok(successData(again.stdout, "change").some((record) => record.cl === "step-1" && record.action === "exists"));
-      const pending = successData(r.runSd(["opened"]).stdout, "opened");
-      const count = pending.filter((record) => record.cl === "step-1").length;
+      const data = parseJson(r.runSd(["opened"]).stdout).data as unknown as { changelists?: Array<{ cl: string }> };
+      const count = (data.changelists ?? []).filter((record) => record.cl === "step-1").length;
       assert.equal(count, 1, `expected step-1 listed once, saw ${count}`);
     } finally {
       r.destroy();

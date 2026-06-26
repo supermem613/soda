@@ -12,42 +12,20 @@ type SdResult = ReturnType<TestRepo["runSd"]>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
-interface Envelope {
-  ok: boolean;
-  command: string;
-  data: SdRecord[];
-  error?: string;
-  hint?: string;
+interface OpenedData {
+  changelists: Array<{ cl: string; description?: string; files: SdRecord[] }>;
+  conflicts: Array<{ path: string; cls: string[] }>;
 }
 
-interface OpenedFile extends SdRecord {
-  kind: "file";
-  path: string;
-}
-
-interface ChangelistRecord extends SdRecord {
-  kind: "changelist";
-  cl: string;
-  fileCount: number;
-}
-
-function parseSd(res: SdResult): Envelope {
+function parseOpened(res: SdResult): OpenedData {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  return JSON.parse(res.stdout) as Envelope;
-}
-
-function isOpenedFile(record: SdRecord): record is OpenedFile {
-  return record.kind === "file" && typeof record.path === "string";
-}
-
-function isChangelistRecord(record: SdRecord): record is ChangelistRecord {
-  return record.kind === "changelist" && typeof record.cl === "string" && typeof record.fileCount === "number";
-}
-
-function openedFiles(res: SdResult): OpenedFile[] {
-  const j = parseSd(res);
+  const j = JSON.parse(res.stdout) as { ok: boolean; data: OpenedData };
   assert.equal(j.ok, true, res.stdout);
-  return j.data.filter(isOpenedFile);
+  return j.data;
+}
+
+function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
+  return parseOpened(res).changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }
 
 describe("concurrency / parallel workspace writers, different files", () => {
@@ -118,11 +96,10 @@ describe("concurrency / parallel submit same CL", () => {
         `losing submit crashed internally: ${failing.stderr}`);
       // After the race, the CL still exists in pending but with 0 files
       // (submit clears the file list but doesn't auto-delete the CL).
-      const pending = parseSd(r.runSd(["opened"]));
-      assert.equal(pending.ok, true, JSON.stringify(pending));
-      const clRecord = pending.data.find((x) => isChangelistRecord(x) && x.cl === cl);
-      assert.ok(clRecord !== undefined, `CL ${cl} missing from pending: ${JSON.stringify(pending.data)}`);
-      assert.equal(clRecord.fileCount, 0,
+      const pending = parseOpened(r.runSd(["opened"]));
+      const clRecord = pending.changelists.find((c) => c.cl === cl);
+      assert.ok(clRecord !== undefined, `CL ${cl} missing from pending: ${JSON.stringify(pending.changelists)}`);
+      assert.equal(clRecord.files.length, 0,
         `submitted CL still has files: ${JSON.stringify(clRecord)}`);
     } finally {
       r.destroy();
