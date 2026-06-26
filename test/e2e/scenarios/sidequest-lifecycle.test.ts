@@ -57,7 +57,13 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const finish = r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
-      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "finish reports the finished status");
+      const finished = JSON.parse(finish.stdout).data[0];
+      assert.equal(finished.status, "finished", "finish reports the finished status");
+      // OUTPUT.md s7: a value that can repeat is an explicit array, never a
+      // cardinality-varying scalar. parents is the two merged tips.
+      assert.ok(Array.isArray(finished.parents), "finish emits parents as an explicit array");
+      assert.equal(finished.parents.length, 2, "parents lists both merged tips");
+      assert.ok(finished.parents.includes(mainBefore) && finished.parents.includes(featTip), "parents are the two tips");
 
       const mainAfter = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       assert.notEqual(mainAfter, mainBefore, "finish advanced main");
@@ -263,6 +269,39 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
       const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "feat").length, 1, "the sidequest is still registered");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("emits conflicts as a nested array when finishing a divergent sidequest", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      // The sidequest and the origin change the SAME line, so finish conflicts.
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
+      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"]).status, 0, "submit in sidequest");
+      fs.writeFileSync(path.join(r.cwd, "app.txt"), "origin\n");
+      assert.equal(r.runSd(["submit", "-d", "origin edit"]).status, 0, "origin advances on the same line");
+
+      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, "a conflicted finish records conflicts, it does not hard-fail");
+      const d = JSON.parse(finish.stdout).data[0] as { status: string; conflicts?: Array<{ path?: string }> };
+      assert.equal(d.status, "conflicted", "status is conflicted");
+      // OUTPUT.md s6: nest the conflict list, do not emit a kind-discriminated flat stream.
+      assert.ok(Array.isArray(d.conflicts), "conflicts is a nested array");
+      assert.ok(d.conflicts!.some((c) => c.path === "app.txt"), "the conflicted path is listed in the array");
+
+      // The sidequest survives (state: finishing) so the user can resolve + submit.
+      const listed = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; state?: string }> };
+      const entry = listed.data.find((x) => x.name === "feat");
+      assert.ok(entry, "the sidequest is still registered after a conflicted finish");
+      assert.equal(entry!.state, "finishing", "the sidequest is marked finishing");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

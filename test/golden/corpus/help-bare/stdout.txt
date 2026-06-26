@@ -55,7 +55,7 @@ Commands:
                                    (#have by default)
   materialize [options] <path>     Return base (HEAD) and changelist-owned
                                    post-image content for one file
-  describe [options] <cls...>      Describe one or more changelists (submitted =
+  describe <cls...>                Describe one or more changelists (submitted =
                                    commit)
   changes [options] [pattern...]   List submitted changelists matching
                                    pattern(s)

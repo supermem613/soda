@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { git, revParse, isAncestor, revListCount } from "../git/plumbing.js";
@@ -258,7 +259,7 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   });
 }
 
-async function finishSidequest(ctx: SdContext, name: string | undefined): Promise<ResultSet> {
+async function finishSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
   const entry = resolveFinishTarget(ctx, name);
 
   // Finish folds INTO the origin and prunes the sidequest, so it must run from
@@ -313,12 +314,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
     const pruned = await pruneSidequest(ctx, entry, { leaseTip: theirs, force: false });
-    return finishResult(
-      entry.name,
-      ours,
-      null,
-      pruned ? `sidequest ${entry.name} had no new commits; pruned` : `sidequest ${entry.name} advanced after the check; not pruned`,
-    );
+    return finishResult(entry.name, ours, null, pruned);
   }
 
   let targetRef: string;
@@ -365,21 +361,16 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
         s.sidequests[entry.name].state = "finishing";
       }
     });
-    const rs = new ResultSet("sidequest");
-    rs.addRecord(
-      [
-        { tag: "status", value: "conflicted" },
-        { tag: "name", value: entry.name },
-        { tag: "stream", value: entry.stream },
-        { tag: "conflicts", value: conflicts.length },
-      ],
-      `finishing sidequest ${entry.name}: ${conflicts.length} conflict(s). Resolve each ('sd resolve <file>'), ` +
-        `then 'sd submit', then 'sd sidequest abandon ${entry.name}'.`,
-    );
-    for (const c of conflicts) {
-      rs.addRecord([{ tag: "path", value: c.path }, { tag: "status", value: "unresolved" }], c.path);
-    }
-    return rs;
+    // Nest the conflict list (OUTPUT.md s6) rather than emitting a
+    // kind-discriminated flat stream of one summary record plus N path records.
+    return structured("sidequest", [
+      {
+        status: "conflicted",
+        name: entry.name,
+        stream: entry.stream,
+        conflicts: conflicts.map((c) => ({ path: c.path })),
+      },
+    ]);
   }
 
   // Clean merge: finalize the 2-parent commit now. The attached-branch guard in
@@ -396,9 +387,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
         s.sidequests[entry.name].state = "finishing";
       }
     });
-    return finishResult(entry.name, mergeCommit, [ours, theirs], `finished sidequest ${entry.name}; it advanced after the merge, not pruned`);
+    return finishResult(entry.name, mergeCommit, [ours, theirs], false);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], `finished sidequest ${entry.name} as a 2-parent merge and pruned it`);
+  return finishResult(entry.name, mergeCommit, [ours, theirs], true);
 }
 
 async function abandonSidequest(ctx: SdContext, name: string, force: boolean): Promise<ResultSet> {
@@ -507,17 +498,18 @@ function finishResult(
   name: string,
   commit: string | null,
   parents: [string, string] | null,
-  text: string,
-): ResultSet {
-  const rs = new ResultSet("sidequest");
-  const fields = [
-    { tag: "status", value: "finished" },
-    { tag: "name", value: name },
-    { tag: "commit", value: commit },
-  ];
-  if (parents) {
-    fields.push({ tag: "parents", value: `${parents[0]},${parents[1]}` });
-  }
-  rs.addRecord(fields, text);
-  return rs;
+  pruned: boolean,
+): StructuredResult {
+  // Single mutating result, List shape like submit/pack/undo. `parents` is an
+  // explicit array (never a cardinality-varying scalar, OUTPUT.md s7); it is the
+  // two merged tips, or empty when there was nothing to fold.
+  return structured("sidequest", [
+    {
+      status: "finished",
+      name,
+      commit,
+      parents: parents ?? [],
+      pruned,
+    },
+  ]);
 }
