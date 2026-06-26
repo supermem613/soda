@@ -9,9 +9,10 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("doctor")
     .description("Health check: verify environment and configuration")
+    .option("--fix", "reclaim stray sidequest worktree dirs not backed by a live sidequest")
     .action(lazyAction(async () => {
       const { doctorCommand } = await import("../commands/doctor.js");
-      return (() => doctorCommand()) as CommandAction;
+      return ((opts: unknown) => doctorCommand((opts ?? {}) as { fix?: boolean }, globals)) as CommandAction;
     }));
 
   program

@@ -16,6 +16,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { BLACKBOX_CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
 import { readRecords } from "../../src/blackbox/log.js";
+import { blackboxDir } from "../../src/blackbox/paths.js";
+import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -321,7 +323,12 @@ export class TestRepo {
       return;
     }
 
-    const records = readRecords(path.join(cwd, ".sd", "blackbox"));
+    let records: ReturnType<typeof readRecords> = [];
+    try {
+      records = readRecords(blackboxDir(repoWorkspaceDir(findRepoRoot(cwd))));
+    } catch {
+      records = [];
+    }
     const captured = records.some((record) => record.type === "begin" && record.command === command);
     if (!captured) {
       throw new Error(

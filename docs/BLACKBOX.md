@@ -39,7 +39,7 @@ exemptions:
 - `status`: deliberately ultra-light snapshot on the shell-prompt hot path.
 - `update`: self-update with git pull, npm install, and rebuild.
 - `schema`: static command catalog emit that does no repo work.
-- `doctor`: environment health check.
+- `doctor`: read-only health check records nothing; only `doctor --fix` mutates the sidequest root and is captured at runtime.
 - `help`: usage text handled by commander.
 - `blackbox`: reads the recorder and intentionally avoids self-noise.
 

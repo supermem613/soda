@@ -11,7 +11,7 @@ describe("doctor", () => {
 
   it("the node check passes on a supported Node (>=22, matching package.json engines)", async () => {
     const { runChecks } = await import("../../src/commands/doctor.js");
-    const node = (await runChecks()).find((c) => c.name === "node");
+    const node = (await runChecks({}, false)).find((c) => c.name === "node");
     assert.ok(node, "node check present");
     assert.equal(node!.ok, true, `node check must pass on the running supported Node ${process.versions.node}`);
   });

@@ -1,1 +1,1 @@
-{"ok":true,"command":"doctor","schemaVersion":2,"timingMs":<MS>,"data":[{"name":"node","ok":true,"detail":"Node <VER>"}]}
+{"ok":true,"command":"doctor","schemaVersion":2,"timingMs":<MS>,"data":[{"name":"node","ok":true,"detail":"Node <VER>"},{"name":"sidequest-root","ok":true,"detail":"no reclaimable sidequest dirs"}]}

@@ -285,8 +285,14 @@ export interface StreamsState {
  * only one allowed to finish it). `originStream`/`originRef` are where
  * `sd sidequest finish` folds the work back (the `default` stream/branch, or a
  * named stream) and the ref used to measure origin drift. `baseSha` is the fork
- * point. `state` gates prune: `active` until a finish starts, `finishing` once a
- * conflicted finish is recorded and awaits resolve + submit before abandon.
+ * point. `state` gates prune: `active` until a finish starts; `finishing` once a
+ * conflicted (or lease-failed) finish is recorded and awaits resolve + submit
+ * before abandon; `orphaned` is terminal: the fold (or abandon) completed and the
+ * stream ref + bookkeeping are gone, but the worktree directory could not be
+ * removed (e.g. a process cwd pins it). An orphaned husk is reclaimed
+ * best-effort at the next `sidequest start` or by `sd doctor --fix`. `mergedCommit`
+ * is set when the orphan came from a finish, so `list` can tell a merged husk
+ * (work is safe) from an abandoned husk (work was discarded).
  */
 export interface SidequestEntry {
   name: string;
@@ -297,8 +303,9 @@ export interface SidequestEntry {
   originStream: string;
   originRef: string;
   baseSha: string;
-  state: "active" | "finishing";
+  state: "active" | "finishing" | "orphaned";
   createdAt: string;
+  mergedCommit?: string;
 }
 
 /**

@@ -29,17 +29,23 @@ export interface CommandSpec {
 export const commandSpecs: CommandSpec[] = [
   {
     path: ["doctor"],
-    summary: "Verify environment and configuration.",
+    summary: "Verify environment and configuration; with --fix, reclaim stray sidequest worktree dirs.",
     effect: "read",
     input: {
       positionals: [],
-      flags: [],
+      flags: [
+        {
+          name: "--fix",
+          type: "boolean",
+          summary: "Reclaim sidequest worktree dirs under the root not backed by a live sidequest.",
+        },
+      ],
     },
     output: {
       documented: true,
       schema: "HealthCheckResult[]",
     },
-    examples: ["doctor"],
+    examples: ["doctor", "doctor --fix"],
   },
   {
     path: ["schema"],

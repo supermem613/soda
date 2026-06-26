@@ -175,6 +175,20 @@ nested inside the main worktree.
   conflicts, or a merge in progress. `sd sidequest abandon -f` is the explicit
   "discard it anyway" bypass.
 
+### When the worktree directory can't be removed
+
+Removing a sidequest's worktree directory can fail when another process pins it
+(on Windows, a CLI whose current directory is inside the sidequest). The fold is
+already committed and irreversible by then, so `finish` and `abandon` never roll
+back or throw on this. They delete the stream ref, tear down soda's bookkeeping,
+best-effort remove the directory, and if the directory survives they mark the
+entry `orphaned` (recording the `mergedCommit` for a finished fold). A retried
+`finish` on an `orphaned` entry is refused, so the work is never double-merged.
+
+Orphaned husks are reclaimed automatically: the next `sd sidequest start` sweeps
+this workspace's `orphaned` entries first, and `sd doctor --fix` scans the whole
+sidequest root and reclaims any directory not backed by a live sidequest.
+
 ---
 
 ## Command summary

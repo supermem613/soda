@@ -5,13 +5,13 @@ import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { git, revParse, isAncestor, revListCount } from "../git/plumbing.js";
-import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
+import { readHeadDirect, worktreeName } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readSidequests, mutateSidequests } from "../workspace/sidequests.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir } from "../workspace/paths.js";
-import { ConfigResolver } from "../config/resolver.js";
+import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
@@ -70,26 +70,11 @@ function requireName(verb: string, name: string | undefined): void {
   }
 }
 
-/**
- * Default sidequest location when neither --root nor `sidequest.root` is set: a
- * per-repo dir OUTSIDE the working tree, so a sidequest is never a checkout
- * nested inside the main worktree. Keyed off the MAIN repo root so every linked
- * worktree resolves the same place.
- */
-function defaultSidequestRoot(ctx: SdContext): string {
-  const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-  return path.join(path.dirname(mainRepoRoot), ".sd-sidequests", path.basename(mainRepoRoot));
-}
-
-function sidequestRoot(ctx: SdContext, rootOpt: string | undefined): string {
-  if (rootOpt) {
-    return path.resolve(rootOpt);
-  }
-  const configured = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir }).resolve("sidequest.root");
-  return configured ? path.resolve(configured.value) : defaultSidequestRoot(ctx);
-}
-
 async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined): Promise<ResultSet> {
+  // Reclaim any orphaned husk this workspace left behind before minting new work.
+  // Best-effort and registry-scoped: a still-pinned husk must never fail start.
+  await sweepOrphanedSidequests(ctx.repoRoot, ctx.workspaceDir);
+
   if (!isValidPendingClName(name)) {
     throw invalidPendingClName(name);
   }
@@ -121,7 +106,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
-  const root = sidequestRoot(ctx, rootOpt);
+  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt);
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
     throw new SodaError({
@@ -207,6 +192,7 @@ function listSidequests(ctx: SdContext): ResultSet {
         { tag: "stream", value: e.stream },
         { tag: "originStream", value: e.originStream },
         { tag: "state", value: e.state },
+        { tag: "mergedCommit", value: e.mergedCommit ?? null },
         { tag: "tip", value: tip },
         { tag: "originAhead", value: originAhead(ctx, e) },
       ],
@@ -262,6 +248,16 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
 async function finishSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
   const entry = resolveFinishTarget(ctx, name);
 
+  // An orphaned sidequest is terminal: its work was already folded (or
+  // discarded) and only the directory husk remains, awaiting reclaim. Re-running
+  // finish here must never re-merge; refuse with a clear pointer to reclaim.
+  if (entry.state === "orphaned") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} is orphaned; its work was already finished${entry.mergedCommit ? ` as ${entry.mergedCommit}` : ""}.`,
+      hint: "Its directory could not be removed earlier. Run 'sd doctor --fix', or start a new sidequest to reclaim it.",
+    });
+  }
+
   // Finish folds INTO the origin and prunes the sidequest, so it must run from
   // the origin worktree. Running it from inside the sidequest would self-prune
   // the worktree you stand in without folding back; running it from an unrelated
@@ -313,8 +309,12 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
-    const pruned = await pruneSidequest(ctx, entry, { leaseTip: theirs, force: false });
-    return finishResult(entry.name, ours, null, pruned);
+    const outcome = await pruneSidequest(ctx, entry, { leaseTip: theirs, mergedCommit: ours });
+    if (outcome === "leaseFailed") {
+      await markFinishing(ctx, entry.name);
+      return finishResult(entry.name, ours, null, false);
+    }
+    return finishResult(entry.name, ours, null, outcome === "removed");
   }
 
   let targetRef: string;
@@ -356,11 +356,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   if (conflicts.length > 0) {
     // Leave the sidequest alive and mark it finishing: the user resolves in the
     // origin worktree, runs 'sd submit', then 'sd sidequest abandon <name>'.
-    await mutateSidequests(ctx.workspaceDir, (s) => {
-      if (s.sidequests[entry.name]) {
-        s.sidequests[entry.name].state = "finishing";
-      }
-    });
+    await markFinishing(ctx, entry.name);
     // Nest the conflict list (OUTPUT.md s6) rather than emitting a
     // kind-discriminated flat stream of one summary record plus N path records.
     return structured("sidequest", [
@@ -379,17 +375,25 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   const mergeCommit = revParse("HEAD", ctx.repoRoot);
 
   // Prune under a source lease: the stream-ref delete is a CAS to the tip we
-  // merged, so a still-running agent's later commits are never destroyed.
-  const pruned = await pruneSidequest(ctx, entry, { leaseTip: theirs, force: false });
-  if (!pruned) {
-    await mutateSidequests(ctx.workspaceDir, (s) => {
-      if (s.sidequests[entry.name]) {
-        s.sidequests[entry.name].state = "finishing";
-      }
-    });
+  // merged, so a still-running agent's later commits are never destroyed. A
+  // lease failure means the sidequest advanced; keep it finishing for retry. A
+  // dir that cannot be removed leaves the entry orphaned (set inside prune), with
+  // the merge already committed and folded.
+  const outcome = await pruneSidequest(ctx, entry, { leaseTip: theirs, mergedCommit: mergeCommit });
+  if (outcome === "leaseFailed") {
+    await markFinishing(ctx, entry.name);
     return finishResult(entry.name, mergeCommit, [ours, theirs], false);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], true);
+  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed");
+}
+
+/** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
+async function markFinishing(ctx: SdContext, name: string): Promise<void> {
+  await mutateSidequests(ctx.workspaceDir, (s) => {
+    if (s.sidequests[name]) {
+      s.sidequests[name].state = "finishing";
+    }
+  });
 }
 
 async function abandonSidequest(ctx: SdContext, name: string, force: boolean): Promise<ResultSet> {
@@ -400,10 +404,17 @@ async function abandonSidequest(ctx: SdContext, name: string, force: boolean): P
   if (!force) {
     assertSidequestClean(ctx, entry, "abandon");
   }
-  await pruneSidequest(ctx, entry, { leaseTip: null, force });
+  const outcome = await pruneSidequest(ctx, entry, { leaseTip: null, mergedCommit: null });
 
   const rs = new ResultSet("sidequest");
-  rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: name }], `Abandoned sidequest ${name}.`);
+  if (outcome === "orphaned") {
+    rs.addRecord(
+      [{ tag: "status", value: "orphaned" }, { tag: "name", value: name }],
+      `Abandoned sidequest ${name}; its directory could not be removed and will be reclaimed later.`,
+    );
+  } else {
+    rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: name }], `Abandoned sidequest ${name}.`);
+  }
   return rs;
 }
 
@@ -436,62 +447,63 @@ function assertSidequestClean(ctx: SdContext, entry: SidequestEntry, verb: strin
   }
 }
 
+/** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */
+type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
+
 /**
- * Remove a sidequest: its git worktree, its stream ref, its soda state bucket,
- * and its registry/stream entries. When `leaseTip` is set (a finish prune), the
- * stream-ref delete is a CAS to that tip and is done FIRST: if the sidequest
- * advanced past it, the delete fails, nothing else is touched, and this returns
- * false so the caller reports "not pruned" instead of stranding live commits.
+ * Retire a sidequest: delete its stream ref, tear down its soda bookkeeping, and
+ * BEST-EFFORT remove its worktree directory. When `leaseTip` is set (a finish
+ * prune), the stream-ref delete is a CAS to that tip and is done FIRST: if the
+ * sidequest advanced past it the delete fails, nothing else is touched, and this
+ * returns `leaseFailed` instead of stranding live commits.
+ *
+ * Once the ref is deleted the fold is irreversible, so this never rolls back and
+ * never throws on a removal failure. A directory that cannot be removed (e.g. a
+ * process cwd pins it) leaves the entry `orphaned` with `mergedCommit` recorded;
+ * it is reclaimed later by `sidequest start` or `sd doctor --fix`. A clean
+ * removal drops the registry entry entirely and returns `removed`.
  */
 async function pruneSidequest(
   ctx: SdContext,
   entry: SidequestEntry,
-  opts: { leaseTip: string | null; force: boolean },
-): Promise<boolean> {
-  // Capture the ref tip first so we can restore it if the worktree removal
-  // below fails — otherwise a failed remove would leave a half-pruned sidequest
-  // (ref gone, worktree + registry still present).
-  const tipBefore = revParse(`refs/sd/streams/${entry.stream}`, ctx.repoRoot);
-
+  opts: { leaseTip: string | null; mergedCommit: string | null },
+): Promise<PruneOutcome> {
   if (opts.leaseTip) {
     const del = git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`, opts.leaseTip], { cwd: ctx.repoRoot });
     if (del.status !== 0) {
-      return false;
+      return "leaseFailed";
     }
   } else {
     git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`], { cwd: ctx.repoRoot });
   }
 
-  const removeArgs = opts.force
-    ? ["worktree", "remove", "--force", entry.path]
-    : ["worktree", "remove", entry.path];
-  const rm = git(removeArgs, { cwd: ctx.repoRoot });
-  if (rm.status !== 0) {
-    // The dir may already be gone (manual cleanup); reconcile git's admin record.
-    git(["worktree", "prune"], { cwd: ctx.repoRoot });
-    if (fs.existsSync(entry.path)) {
-      // Rollback the ref we just deleted so the sidequest stays fully intact and
-      // the abandon/finish is cleanly retryable, rather than half-pruned.
-      if (tipBefore) {
-        git(["update-ref", `refs/sd/streams/${entry.stream}`, tipBefore], { cwd: ctx.repoRoot });
-      }
-      throw new SodaError({
-        sdMessage: `soda: failed to remove sidequest worktree ${entry.path}: ${rm.stderr.trim()}`,
-        hint: "Resolve it manually, then 'sd sidequest abandon' again (or pass -f).",
-      });
-    }
-  }
-
+  // The stream is logically dead now. Tear down soda bookkeeping under <repo>/.sd
+  // (always removable) before the physical reclaim attempt.
   fs.rmSync(worktreeDir(ctx.workspaceDir, entry.wtName), { recursive: true, force: true });
-
   await mutateStreams(ctx.workspaceDir, (s) => {
     delete s.current[entry.wtName];
     delete s.streams[entry.stream];
   });
+
+  if (tryRemoveWorktreeDir(ctx.repoRoot, entry.path)) {
+    await mutateSidequests(ctx.workspaceDir, (s) => {
+      delete s.sidequests[entry.name];
+    });
+    return "removed";
+  }
+
+  // The directory is pinned. Keep the entry as a terminal orphan to reclaim later;
+  // do NOT roll back or throw — the merge already happened.
   await mutateSidequests(ctx.workspaceDir, (s) => {
-    delete s.sidequests[entry.name];
+    const e = s.sidequests[entry.name];
+    if (e) {
+      e.state = "orphaned";
+      if (opts.mergedCommit) {
+        e.mergedCommit = opts.mergedCommit;
+      }
+    }
   });
-  return true;
+  return "orphaned";
 }
 
 function finishResult(
