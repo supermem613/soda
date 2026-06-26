@@ -1,6 +1,5 @@
 import { readLatest, readRecords } from "../blackbox/log.js";
 import { blackboxDir } from "../blackbox/paths.js";
-import type { BlackboxRecord } from "../blackbox/types.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { SodaError } from "../errors.js";
@@ -33,51 +32,16 @@ export function runBlackbox(globals: SdGlobalOpts, op: string | undefined, opts:
   switch (op) {
     case "show": {
       const limit = parseLimit(opts.limit);
-      const records = readRecords(dir, limit).map(withRenderablePreview);
+      const records = readRecords(dir, limit);
       return new StructuredResult("blackbox", { count: records.length, records });
     }
-    case "latest": {
-      const record = readLatest(dir);
-      return new StructuredResult("blackbox", { record: record === null ? null : withRenderablePreview(record) });
-    }
+    case "latest":
+      return new StructuredResult("blackbox", { record: readLatest(dir) });
     default:
       throw new SodaError({
         sdMessage: `soda: unknown blackbox operation "${op ?? ""}".`,
         hint: "Use one of: show, latest.",
       });
-  }
-}
-
-type RenderableRecord = BlackboxRecord | (BlackboxRecord & { outputPreviewJson: unknown });
-
-const NOT_JSON = Symbol("not-json");
-
-/**
- * Expose a captured JSON command output as structured data so renderers can show
- * a tree instead of one truncated scalar line. The raw `outputPreview` string is
- * preserved for scripts and the raw-output contract; `outputPreviewJson` is added
- * only when the preview parses as a JSON object or array.
- */
-function withRenderablePreview(record: BlackboxRecord): RenderableRecord {
-  if (record.type !== "end" || record.outputPreview === undefined) {
-    return record;
-  }
-  const parsed = parseJsonPreview(record.outputPreview);
-  if (parsed === NOT_JSON) {
-    return record;
-  }
-  return { ...record, outputPreviewJson: parsed };
-}
-
-function parseJsonPreview(preview: string): unknown {
-  const trimmed = preview.trim();
-  if (trimmed.length === 0 || (trimmed[0] !== "{" && trimmed[0] !== "[")) {
-    return NOT_JSON;
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return NOT_JSON;
   }
 }
 

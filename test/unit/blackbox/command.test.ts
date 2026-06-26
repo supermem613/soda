@@ -45,10 +45,6 @@ function endRecord(eventId: string): EndRecord {
   };
 }
 
-function endRecordWithPreview(eventId: string, outputPreview: string): EndRecord {
-  return { ...endRecord(eventId), outputPreview };
-}
-
 describe("blackbox command", () => {
   it("shows recent records newest first with a limit", () => {
     withRepo((repoRoot) => {
@@ -88,38 +84,6 @@ describe("blackbox command", () => {
           err.sdMessage === 'soda: unknown blackbox operation "wat".' &&
           err.hint === "Use one of: show, latest.",
       );
-    });
-  });
-
-  it("exposes a parsed outputPreviewJson when the end record output is JSON", () => {
-    withRepo((repoRoot) => {
-      const dir = join(repoRoot, ".sd", "blackbox");
-      const preview = '{"ok":true,"command":"opened","data":[]}\n';
-      appendRecord(dir, beginRecord("event-1", repoRoot, "opened"));
-      appendRecord(dir, endRecordWithPreview("event-1", preview));
-
-      const latest = runBlackbox({ workingDir: repoRoot }, "latest", {});
-      const record = (latest.data as { record: Record<string, unknown> }).record;
-      // Raw preview is preserved for scripts; the structured field is added for renderers.
-      assert.equal(record.outputPreview, preview);
-      assert.deepEqual(record.outputPreviewJson, { ok: true, command: "opened", data: [] });
-
-      const shown = runBlackbox({ workingDir: repoRoot }, "show", {});
-      const records = (shown.data as { records: Array<Record<string, unknown>> }).records;
-      assert.deepEqual(records[0].outputPreviewJson, { ok: true, command: "opened", data: [] });
-    });
-  });
-
-  it("omits outputPreviewJson when the end record output is not JSON", () => {
-    withRepo((repoRoot) => {
-      const dir = join(repoRoot, ".sd", "blackbox");
-      appendRecord(dir, beginRecord("event-1", repoRoot, "opened"));
-      appendRecord(dir, endRecordWithPreview("event-1", "plain text, not json"));
-
-      const latest = runBlackbox({ workingDir: repoRoot }, "latest", {});
-      const record = (latest.data as { record: Record<string, unknown> }).record;
-      assert.equal(record.outputPreview, "plain text, not json");
-      assert.equal("outputPreviewJson" in record, false);
     });
   });
 });
