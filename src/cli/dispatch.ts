@@ -40,6 +40,7 @@ const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["log", "history"],
   ["print", "history"],
   ["undo", "history"],
+  ["blackbox", "meta"],
   ["config", "meta"],
   ["doctor", "meta"],
   ["schema", "meta"],

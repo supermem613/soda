@@ -1,0 +1,253 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+import { runCommand } from "../../src/runtime.js";
+import { registerConfig } from "../../src/commands/config.js";
+import { ResultSet } from "../../src/domain/ResultSet.js";
+import { SodaError } from "../../src/errors.js";
+import { readRecords } from "../../src/blackbox/log.js";
+import { blackboxDir } from "../../src/blackbox/paths.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import type { BlackboxRecord } from "../../src/blackbox/types.js";
+
+class ExitIntercept extends Error {
+  constructor(readonly code: string | number | null | undefined) {
+    super(`process.exit(${String(code)})`);
+  }
+}
+
+function tmpDir(prefix: string): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+function git(args: string[], cwd: string): void {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+}
+
+function gitStdout(args: string[], cwd: string): string {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+function tmpRepo(): string {
+  const repo = tmpDir("sd-blackbox-capture-");
+  git(["init", "-q", "-b", "main"], repo);
+  return repo;
+}
+
+function blackboxRecords(repo: string): BlackboxRecord[] {
+  return readRecords(blackboxDir(repoWorkspaceDir(repo))).reverse();
+}
+
+async function withProcessHarness<T>(
+  cwd: string,
+  argv: string[],
+  fn: (writes: { stdout: string; stderr: string }) => Promise<T>,
+): Promise<T> {
+  const originalCwd = process.cwd();
+  const originalArgv = [...process.argv];
+  const originalStdoutWrite = process.stdout.write;
+  const originalStderrWrite = process.stderr.write;
+  let stdout = "";
+  let stderr = "";
+
+  process.chdir(cwd);
+  process.argv.splice(0, process.argv.length, ...argv);
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    if (text.startsWith("{")) {
+      stdout += text;
+      return true;
+    }
+    return originalStdoutWrite.call(process.stdout, chunk);
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    if (text.startsWith("soda:")) {
+      stderr += text;
+      return true;
+    }
+    return originalStderrWrite.call(process.stderr, chunk);
+  }) as typeof process.stderr.write;
+
+  try {
+    return await fn({
+      get stdout() {
+        return stdout;
+      },
+      get stderr() {
+        return stderr;
+      },
+    });
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    process.argv.splice(0, process.argv.length, ...originalArgv);
+    process.chdir(originalCwd);
+  }
+}
+
+async function withExitIntercept<T>(fn: () => Promise<T>): Promise<T> {
+  const originalExit = process.exit;
+  process.exit = ((code?: string | number | null | undefined): never => {
+    throw new ExitIntercept(code);
+  }) as typeof process.exit;
+  try {
+    return await fn();
+  } finally {
+    process.exit = originalExit;
+  }
+}
+
+describe("blackbox capture in the command funnel", { concurrency: false }, () => {
+  it("records begin then ok end for a successful command with verbatim argv", async () => {
+    const repo = tmpRepo();
+    try {
+      await withProcessHarness(
+        repo,
+        ["node", "sd", "sample", "--token", "secret-value", "--safe", "visible"],
+        async () => {
+          await withExitIntercept(() => runCommand("sample", {}, async () => new ResultSet("sample")));
+        },
+      );
+
+      const records = blackboxRecords(repo);
+      assert.equal(records.length, 2);
+      assert.equal(records[0]?.type, "begin");
+      assert.equal(records[1]?.type, "end");
+      assert.equal(records[0]?.eventId, records[1]?.eventId);
+
+      const begin = records[0];
+      assert.equal(begin.type, "begin");
+      assert.equal(begin.command, "sample");
+      assert.deepEqual(begin.argv, ["sample", "--token", "secret-value", "--safe", "visible"]);
+
+      const end = records[1];
+      assert.equal(end.type, "end");
+      assert.equal(end.status, "ok");
+      assert.equal(end.exitCode, 0);
+      assert.equal(typeof end.durationMs, "number");
+
+      const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
+      assert.match(exclude, /^\/\.sd\/$/m);
+      assert.equal(gitStdout(["status", "--porcelain", "--", ".sd"], repo), "");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("captures the command output preview in the ok end record", async () => {
+    const repo = tmpRepo();
+    try {
+      let written = "";
+      await withProcessHarness(repo, ["node", "sd", "sample"], async (writes) => {
+        await withExitIntercept(() => runCommand("sample", {}, async () => new ResultSet("sample")));
+        written = writes.stdout;
+      });
+
+      assert.ok(written.startsWith("{"));
+      const records = blackboxRecords(repo);
+      const end = records[1];
+      assert.ok(end.type === "end");
+      assert.equal(end.outputPreview, written);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("records a SodaError end with the command exit code", async () => {
+    const repo = tmpRepo();
+    try {
+      await withProcessHarness(repo, ["node", "sd", "fail"], async () => {
+        await assert.rejects(
+          withExitIntercept(() =>
+            runCommand("fail", {}, async () => {
+              throw new SodaError({ sdMessage: "boom --token secret-value", exitCode: 7 });
+            }),
+          ),
+          (err: unknown) => err instanceof ExitIntercept && err.code === 7,
+        );
+      });
+
+      const records = blackboxRecords(repo);
+      assert.equal(records.length, 2);
+      assert.equal(records[0]?.type, "begin");
+      assert.equal(records[1]?.type, "end");
+      const end = records[1];
+      assert.equal(end.type, "end");
+      assert.equal(end.status, "error");
+      assert.equal(end.exitCode, 7);
+      assert.equal(end.errorMessage, "boom --token secret-value");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("writes begin before the command function resolves", async () => {
+    const repo = tmpRepo();
+    try {
+      await withProcessHarness(repo, ["node", "sd", "slow"], async () => {
+        await withExitIntercept(() =>
+          runCommand("slow", {}, async () => {
+            const records = blackboxRecords(repo);
+            assert.equal(records.length, 1);
+            assert.equal(records[0]?.type, "begin");
+            assert.equal(records[0]?.command, "slow");
+            return new ResultSet("slow");
+          }),
+        );
+      });
+
+      const records = blackboxRecords(repo);
+      assert.equal(records.length, 2);
+      assert.equal(records[1]?.type, "end");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("records begin then ok end for config list", async () => {
+    const repo = tmpRepo();
+    try {
+      await withProcessHarness(repo, ["node", "sd", "config", "list"], async () => {
+        await withExitIntercept(() => registerConfig({})("list", [], {}));
+      });
+
+      const records = blackboxRecords(repo);
+      const begin = records.find((record) => record.type === "begin" && record.command === "config");
+      assert.ok(begin, "config list produced no blackbox begin record");
+      const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
+      assert.ok(end, "config list produced no matching blackbox end record");
+      assert.equal(end.type, "end");
+      assert.equal(end.status, "ok");
+      assert.equal(end.exitCode, 0);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("skips capture without changing the existing not-in-repo failure", async () => {
+    const dir = tmpDir("sd-blackbox-not-repo-");
+    try {
+      await withProcessHarness(dir, ["node", "sd", "outside"], async (writes) => {
+        await assert.rejects(
+          withExitIntercept(() => runCommand("outside", {}, async () => new ResultSet("outside"))),
+          (err: unknown) => err instanceof ExitIntercept && err.code === 1,
+        );
+
+        assert.equal(writes.stderr, "");
+        const parsed = JSON.parse(writes.stdout);
+        assert.equal(parsed.ok, false);
+        assert.equal(parsed.command, "outside");
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -9,8 +9,20 @@ import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
 import { guardedMutation } from "./workspace/carryJournal.js";
+import { appendRecord } from "./blackbox/log.js";
+import { blackboxDir } from "./blackbox/paths.js";
+import { newEventId } from "./blackbox/eventId.js";
+import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord } from "./blackbox/types.js";
+import { ensureSdExcluded, findRepoRoot, repoWorkspaceDir } from "./workspace/paths.js";
+import { worktreeName } from "./git/head.js";
 
 export { depotToRepoRel };
+
+export interface BlackboxCapture {
+  dir: string;
+  eventId: string;
+  startedAtMs: number;
+}
 
 /**
  * Standardized command runner. Builds context, runs the command, formats
@@ -22,11 +34,12 @@ export async function runCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
+  const capture = beginBlackboxCapture(name, globals);
   let ctx: SdContext;
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
   } catch (err) {
-    return handleError(name, err);
+    return handleError(name, err, capture);
   }
 
   if (ctx.reconcileReport.message) {
@@ -35,9 +48,13 @@ export async function runCommand(
 
   try {
     const rs = await fn(ctx);
-    process.stdout.write(formatResultOrStructured(rs));
+    const out = formatResultOrStructured(rs);
+    process.stdout.write(out);
+    // Capture the output only AFTER it is already on stdout, so recording never
+    // delays the user-visible result. appendRecord caps it to stay space-bounded.
+    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
   } catch (err) {
-    return handleError(name, err);
+    return handleError(name, err, capture);
   }
 }
 
@@ -59,13 +76,82 @@ export async function runMutatingCommand(
   );
 }
 
-function handleError(name: string, err: unknown): void {
+export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): BlackboxCapture | null {
+  const startedAtMs = Date.now();
+  try {
+    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    const workspaceDir = repoWorkspaceDir(repoRoot);
+    ensureSdExcluded(repoRoot);
+    const dir = blackboxDir(workspaceDir);
+    const eventId = newEventId();
+    let worktree: string | null = null;
+    try {
+      worktree = worktreeName(repoRoot);
+    } catch {
+      worktree = null;
+    }
+
+    // This write must happen before context build. A hang there needs a durable
+    // begin without a matching end, and any capture failure must stay invisible.
+    const begin: BeginRecord = {
+      v: BLACKBOX_SCHEMA_VERSION,
+      type: "begin",
+      eventId,
+      ts: new Date().toISOString(),
+      command: name,
+      argv: process.argv.slice(2),
+      cwd: process.cwd(),
+      worktree,
+      pid: process.pid,
+    };
+    appendRecord(dir, begin);
+    return { dir, eventId, startedAtMs };
+  } catch {
+    return null;
+  }
+}
+
+export function writeBlackboxEnd(
+  capture: BlackboxCapture | null,
+  end: Pick<EndRecord, "status" | "exitCode" | "errorMessage" | "outputPreview">,
+): void {
+  if (capture === null) {
+    return;
+  }
+  try {
+    appendRecord(capture.dir, {
+      v: BLACKBOX_SCHEMA_VERSION,
+      type: "end",
+      eventId: capture.eventId,
+      ts: new Date().toISOString(),
+      status: end.status,
+      exitCode: end.exitCode,
+      durationMs: Date.now() - capture.startedAtMs,
+      errorMessage: end.errorMessage,
+      outputPreview: end.outputPreview,
+    });
+  } catch {
+    // Capture is local forensic data only. Command behavior wins over recording.
+  }
+}
+
+function handleError(name: string, err: unknown, capture: BlackboxCapture | null): void {
   if (err instanceof SodaError) {
     process.stdout.write(formatErrorJson(name, err));
+    writeBlackboxEnd(capture, {
+      status: "error",
+      exitCode: err.exitCode,
+      errorMessage: err.message,
+    });
     process.exit(err.exitCode);
   }
   const msg = err instanceof Error ? err.message : String(err);
   process.stderr.write(`soda: internal error: ${msg}\n`);
+  writeBlackboxEnd(capture, {
+    status: "error",
+    exitCode: 2,
+    errorMessage: msg,
+  });
   process.exit(2);
 }
 

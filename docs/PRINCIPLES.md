@@ -32,13 +32,15 @@ change:
 
 6. **Registry is the source of truth.** `src/registry.ts` drives `sd schema`, docs, help examples, and generated skill prompts. They stay in parity — never  edit one in isolation and let the others drift.
 
+7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
+
 ## Engineering discipline
 
-7. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
+8. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
 
-8. **No env-var reads in product code; lean deps.** `process.env` reads are  restricted to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing). Use explicit config files, CLI args, or constructor params for everything else. Adding a runtime dependency needs a clear, stated reason.
+9. **No env-var reads in product code; lean deps.** `process.env` reads are  restricted to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing). Use explicit config files, CLI args, or constructor params for everything else. Adding a runtime dependency needs a clear, stated reason.
 
-9. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
+10. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
 
 ---
 

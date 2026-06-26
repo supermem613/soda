@@ -40,6 +40,7 @@ Commands:
   status                           Fast local snapshot: branch, changelists,
                                    opened files, conflicts, and freshness tokens
   config [options] [op] [args...]  Get, set, list, and import soda configuration
+  blackbox [options] [op]          Inspect the local-only command event log
   branch [options] [name]          List, create, or delete branches
   switch [options] <name>          Switch to another branch (use -c to create it
                                    first)

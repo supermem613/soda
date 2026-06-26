@@ -14,6 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { BLACKBOX_CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
+import { readRecords } from "../../src/blackbox/log.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -92,7 +94,9 @@ export class TestRepo {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    const result = spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    this.assertBlackboxContract(args, result, this.cwd);
+    return result;
   }
 
   /**
@@ -103,7 +107,9 @@ export class TestRepo {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    const result = spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    this.assertBlackboxContract(args, result, this.cwd);
+    return result;
   }
 
   /**
@@ -115,7 +121,9 @@ export class TestRepo {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
-    return spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
+    const result = spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
+    this.assertBlackboxContract(args, result, cwd);
+    return result;
   }
 
   spawnSdRaw(args: string[]): ReturnType<typeof spawn> {
@@ -305,6 +313,21 @@ export class TestRepo {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
     }
     return spawnAsync("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+  }
+
+  private assertBlackboxContract(args: readonly string[], result: RunResult, cwd: string): void {
+    const command = args.find((arg) => !arg.startsWith("-"));
+    if (command === undefined || BLACKBOX_CAPTURE_EXEMPT.has(command) || result.status !== 0) {
+      return;
+    }
+
+    const records = readRecords(path.join(cwd, ".sd", "blackbox"));
+    const captured = records.some((record) => record.type === "begin" && record.command === command);
+    if (!captured) {
+      throw new Error(
+        `blackbox contract violation: command '${command}' ran successfully but produced no blackbox record and is not in BLACKBOX_CAPTURE_EXEMPT (src/blackbox/captureContract.ts). Route it through runCommand/runMutatingCommand, or add an explicit exemption with a reason.`,
+      );
+    }
   }
 
   destroy(): void {

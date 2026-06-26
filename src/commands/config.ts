@@ -7,6 +7,7 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { ConfigResolver, parseConfigKey } from "../config/resolver.js";
 import type { ConfigEntry, ConfigScope } from "../config/schema.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
 
 interface ConfigOptions {
   profile?: boolean;
@@ -18,16 +19,21 @@ interface ConfigOptions {
 
 export function registerConfig(globals: SdGlobalOpts) {
   return async (op: string | undefined, args: string[], opts: ConfigOptions) => {
+    const capture = beginBlackboxCapture("config", globals);
     try {
       const rs = await runConfig(globals, op, args, opts);
-      process.stdout.write(formatResult(rs));
+      const out = formatResult(rs);
+      process.stdout.write(out);
+      writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
     } catch (err) {
       if (err instanceof SodaError) {
         process.stdout.write(formatErrorJson("config", err));
+        writeBlackboxEnd(capture, { status: "error", exitCode: err.exitCode, errorMessage: err.message });
         process.exit(err.exitCode);
       }
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`soda: internal error: ${msg}\n`);
+      writeBlackboxEnd(capture, { status: "error", exitCode: 2, errorMessage: msg });
       process.exit(2);
     }
   };

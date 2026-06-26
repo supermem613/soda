@@ -45,5 +45,14 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerConfig(globals) as CommandAction;
     }));
 
+  program
+    .command("blackbox [op]")
+    .description("Inspect the local-only command event log")
+    .option("--limit <n>", "maximum records for show (default: 50)")
+    .action(lazyAction(async () => {
+      const { registerBlackbox } = await import("../commands/blackbox.js");
+      return registerBlackbox(globals) as CommandAction;
+    }));
+
   await parseRouteProgram(program, remaining);
 }

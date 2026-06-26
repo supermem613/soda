@@ -1,6 +1,14 @@
 export const CONFIG_VERSION = 1;
 
-export const CONFIG_KEYS = ["user.name", "user.email", "pack.client", "sidequest.root"] as const;
+export const CONFIG_KEYS = [
+  "user.name",
+  "user.email",
+  "pack.client",
+  "sidequest.root",
+  "blackbox.ringMaxBytes",
+  "blackbox.segmentMaxBytes",
+  "blackbox.outputPreviewCapBytes",
+] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
 export type ConfigScope = "profile" | "workspace";
@@ -17,6 +25,11 @@ export interface SodaConfigFile {
   };
   sidequest?: {
     root?: string;
+  };
+  blackbox?: {
+    ringMaxBytes?: string;
+    segmentMaxBytes?: string;
+    outputPreviewCapBytes?: string;
   };
 }
 
@@ -51,6 +64,12 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.pack?.client;
     case "sidequest.root":
       return config.sidequest?.root;
+    case "blackbox.ringMaxBytes":
+      return config.blackbox?.ringMaxBytes;
+    case "blackbox.segmentMaxBytes":
+      return config.blackbox?.segmentMaxBytes;
+    case "blackbox.outputPreviewCapBytes":
+      return config.blackbox?.outputPreviewCapBytes;
   }
 }
 
@@ -68,6 +87,15 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "sidequest.root":
       next.sidequest = { ...(next.sidequest ?? {}), root: value };
+      break;
+    case "blackbox.ringMaxBytes":
+      next.blackbox = { ...(next.blackbox ?? {}), ringMaxBytes: value };
+      break;
+    case "blackbox.segmentMaxBytes":
+      next.blackbox = { ...(next.blackbox ?? {}), segmentMaxBytes: value };
+      break;
+    case "blackbox.outputPreviewCapBytes":
+      next.blackbox = { ...(next.blackbox ?? {}), outputPreviewCapBytes: value };
       break;
   }
   return pruneConfig(next);
@@ -96,6 +124,21 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
         delete next.sidequest.root;
       }
       break;
+    case "blackbox.ringMaxBytes":
+      if (next.blackbox) {
+        delete next.blackbox.ringMaxBytes;
+      }
+      break;
+    case "blackbox.segmentMaxBytes":
+      if (next.blackbox) {
+        delete next.blackbox.segmentMaxBytes;
+      }
+      break;
+    case "blackbox.outputPreviewCapBytes":
+      if (next.blackbox) {
+        delete next.blackbox.outputPreviewCapBytes;
+      }
+      break;
   }
   return pruneConfig(next);
 }
@@ -108,7 +151,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "user", "pack", "sidequest"]);
+  const allowedRoot = new Set(["version", "user", "pack", "sidequest", "blackbox"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
@@ -162,6 +205,35 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
       out.sidequest.root = parseString(raw.sidequest.root, sourcePath, "sidequest.root");
     }
   }
+  if (raw.blackbox !== undefined) {
+    if (!isRecord(raw.blackbox)) {
+      throw new Error(`config file ${sourcePath} field "blackbox" must be an object.`);
+    }
+    const allowedBlackbox = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes"]);
+    for (const key of Object.keys(raw.blackbox)) {
+      if (!allowedBlackbox.has(key)) {
+        throw new Error(`config file ${sourcePath} has unknown blackbox key "${key}".`);
+      }
+    }
+    out.blackbox = {};
+    if (raw.blackbox.ringMaxBytes !== undefined) {
+      out.blackbox.ringMaxBytes = parseString(raw.blackbox.ringMaxBytes, sourcePath, "blackbox.ringMaxBytes");
+    }
+    if (raw.blackbox.segmentMaxBytes !== undefined) {
+      out.blackbox.segmentMaxBytes = parseString(
+        raw.blackbox.segmentMaxBytes,
+        sourcePath,
+        "blackbox.segmentMaxBytes",
+      );
+    }
+    if (raw.blackbox.outputPreviewCapBytes !== undefined) {
+      out.blackbox.outputPreviewCapBytes = parseString(
+        raw.blackbox.outputPreviewCapBytes,
+        sourcePath,
+        "blackbox.outputPreviewCapBytes",
+      );
+    }
+  }
   return pruneConfig(out);
 }
 
@@ -181,6 +253,7 @@ function cloneConfig(config: SodaConfigFile): SodaConfigFile {
     user: config.user ? { ...config.user } : undefined,
     pack: config.pack ? { ...config.pack } : undefined,
     sidequest: config.sidequest ? { ...config.sidequest } : undefined,
+    blackbox: config.blackbox ? { ...config.blackbox } : undefined,
   };
 }
 
@@ -194,6 +267,14 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   }
   if (next.sidequest && next.sidequest.root === undefined) {
     delete next.sidequest;
+  }
+  if (
+    next.blackbox &&
+    next.blackbox.ringMaxBytes === undefined &&
+    next.blackbox.segmentMaxBytes === undefined &&
+    next.blackbox.outputPreviewCapBytes === undefined
+  ) {
+    delete next.blackbox;
   }
   return next;
 }
