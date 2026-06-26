@@ -14,7 +14,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 /**
  * sd unshelve -s <source-cl> [-c <target-cl>] — restore a shelved DPK.
  *
- * Reads ~/.sd/repos/<id>/shelves/<source>.dpk, writes each shelved file's
+ * Reads <repo>/.sd/shelves/<source>.dpk, writes each shelved file's
  * content back into the workspace, and adds entries to the target pending CL.
  *
  * Safety guard: refuses to overwrite a workspace file only when it carries
