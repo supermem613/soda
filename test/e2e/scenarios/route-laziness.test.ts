@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const DIST_ROUTES = path.join(REPO_ROOT, "dist", "cli-routes");
-const ROUTES = ["artifacts", "change", "history", "meta", "repo", "worktree"];
+const ROUTES = ["artifacts", "change", "history", "meta", "repo", "sidequest", "worktree"];
 const distBuilt = fs.existsSync(path.join(DIST_ROUTES, "worktree.js"));
 
 /** Spawn a child that only imports `routeFile`, return its `dist/` module set. */

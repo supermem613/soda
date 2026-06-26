@@ -40,6 +40,7 @@ Known keys:
 | `user.name` | User name for pack metadata and Git commit identity. |
 | `user.email` | User email passed to Git commit creation. |
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
+| `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to a per-repo dir outside the working tree. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
 to see whether a value came from built-in defaults, profile config, workspace

@@ -1,0 +1,271 @@
+// Native sidequest lifecycle — the executable spec for `sd sidequest`.
+//
+// A sidequest is a named, disposable git linked worktree bound 1:1 to a stream:
+// an isolated unit of work an agent STARTS, then FINISHES (folds back into the
+// origin LOCAL repo with no remote, as a 2-parent merge) or ABANDONS (discards).
+// `sd sidequest path <name>` prints its worktree path (a CLI can't change the
+// caller's cwd). `sd sidequest list` reports how far the origin has advanced
+// since the fork point so an agent can decide to finish or rebase.
+
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { TestRepo, distAvailable } from "../harness.js";
+
+const skipAll = !distAvailable();
+
+function mkRoot(): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
+}
+
+describe("sd sidequest — native worktree lifecycle", () => {
+  it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const started = JSON.parse(start.stdout) as {
+        ok: boolean;
+        data: Array<{ name?: string; path?: string; stream?: string; status?: string }>;
+      };
+      assert.ok(started.ok, "start emits an ok envelope");
+      const rec = started.data.find((d) => d.name === "feat") ?? started.data[0];
+      assert.equal(rec.status, "started", "start reports the started status");
+      const sqPath = rec.path!;
+      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
+      assert.equal(
+        r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
+        mainBefore,
+        "the sidequest stream forks at the origin's current HEAD",
+      );
+      assert.equal(
+        r.runGit(["symbolic-ref", "--quiet", "HEAD"]).stdout.trim(),
+        "refs/heads/main",
+        "starting a sidequest leaves the origin worktree attached to main",
+      );
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
+      const sub = r.runSdIn(sqPath, ["submit", "-d", "feat work"]);
+      assert.equal(sub.status, 0, `submit inside the sidequest failed: ${sub.stderr || sub.stdout}`);
+      const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+      assert.notEqual(featTip, mainBefore, "the sidequest commit advanced the sidequest stream");
+
+      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "finish reports the finished status");
+
+      const mainAfter = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      assert.notEqual(mainAfter, mainBefore, "finish advanced main");
+      const parents = r
+        .runGit(["rev-list", "--parents", "-n", "1", mainAfter])
+        .stdout.trim()
+        .split(/\s+/)
+        .slice(1);
+      assert.equal(parents.length, 2, "finish builds a 2-parent merge commit");
+      assert.ok(parents.includes(mainBefore), "the previous main tip is a parent");
+      assert.ok(parents.includes(featTip), "the sidequest tip is the second parent");
+      assert.equal(r.runGit(["show", `${mainAfter}:app.txt`]).stdout, "v2\n", "the sidequest change is folded into main");
+      assert.equal(
+        r.runGit(["symbolic-ref", "--quiet", "HEAD"]).stdout.trim(),
+        "refs/heads/main",
+        "finishing into the default branch keeps HEAD attached",
+      );
+      assert.equal(r.runGit(["remote"]).stdout.trim(), "", "no remote exists or was touched");
+
+      assert.ok(!fs.existsSync(sqPath), "the sidequest worktree dir is removed");
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/feat"]).status,
+        0,
+        "the sidequest stream ref is deleted",
+      );
+      const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string }> };
+      assert.equal(list.data.filter((d) => d.name === "feat").length, 0, "the sidequest is removed from the registry");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to abandon a sidequest with uncommitted work unless forced, then prunes on -f", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "wip", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "wip\n");
+
+      const refused = r.runSd(["sidequest", "abandon", "wip"]);
+      assert.notEqual(refused.status, 0, "abandon refuses while the sidequest has uncommitted work");
+      assert.match(JSON.parse(refused.stdout).error, /uncommitted|unfinished/i, "abandon explains the gate");
+      assert.ok(fs.existsSync(sqPath), "the sidequest is left intact after a refused abandon");
+
+      const forced = r.runSd(["sidequest", "abandon", "wip", "-f"]);
+      assert.equal(forced.status, 0, `forced abandon failed: ${forced.stderr || forced.stdout}`);
+      assert.equal(JSON.parse(forced.stdout).data[0].status, "abandoned", "forced abandon reports abandoned");
+      assert.ok(!fs.existsSync(sqPath), "forced abandon removes the worktree dir");
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/wip"]).status,
+        0,
+        "forced abandon deletes the sidequest stream ref",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
+      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "feat work"]).status, 0, "submit in sidequest");
+      const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+
+      const finish = r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish from inside the sidequest is refused");
+      assert.match(JSON.parse(finish.stdout).error, /origin|inside|started/i, "the refusal explains where to run finish");
+
+      assert.ok(fs.existsSync(sqPath), "the sidequest worktree is intact after a refused finish");
+      assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "raw uncommitted\n");
+
+      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish refuses over undiscovered uncommitted work");
+      assert.match(JSON.parse(finish.stdout).error, /uncommitted|unfinished|dirty/i, "the refusal explains the dirty sidequest");
+      assert.equal(
+        fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"),
+        "raw uncommitted\n",
+        "the raw edit is preserved, not silently discarded",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prints a sidequest's worktree path with 'sidequest path' (the cd helper)", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const got = r.runSd(["sidequest", "path", "feat"]);
+      assert.equal(got.status, 0, `path failed: ${got.stderr || got.stdout}`);
+      const rec = (JSON.parse(got.stdout) as { data: Array<{ name?: string; path?: string }> }).data[0];
+      assert.equal(rec.name, "feat", "path names the sidequest");
+      assert.equal(rec.path, sqPath, "path returns the sidequest worktree absolute path");
+
+      const missing = r.runSd(["sidequest", "path", "nope"]);
+      assert.notEqual(missing.status, 0, "path on an unknown sidequest fails");
+      assert.match(JSON.parse(missing.stdout).error, /no such sidequest/i, "path explains the unknown name");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports how far the origin has advanced since the fork point via 'list' originAhead", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      assert.equal(r.runSd(["sidequest", "start", "feat", "--root", root]).status, 0, "start");
+
+      // Before the origin moves, the sidequest is level with its fork point.
+      const list0 = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const before = list0.data.find((d) => d.name === "feat")!;
+      assert.equal(before.originAhead, 0, "originAhead is 0 before the origin advances");
+
+      // Advance the origin (main) by two commits via plain git.
+      r.externalCommit("other.txt", "x\n", "origin c2");
+      r.externalCommit("other.txt", "y\n", "origin c3");
+
+      const list1 = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const after = list1.data.find((d) => d.name === "feat")!;
+      assert.equal(after.originAhead, 2, "originAhead counts the commits the origin gained since the fork point");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finishes the single sidequest of the current worktree when no name is given", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const start = r.runSd(["sidequest", "start", "solo", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
+      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "solo work"]).status, 0, "submit in sidequest");
+
+      // No name: there is exactly one sidequest for this origin, so finish it.
+      const finish = r.runSd(["sidequest", "finish"]);
+      assert.equal(finish.status, 0, `nameless finish failed: ${finish.stderr || finish.stdout}`);
+      const parents = r.runGit(["rev-list", "--parents", "-n", "1", "HEAD"]).stdout.trim().split(/\s+/).slice(1);
+      assert.equal(parents.length, 2, "nameless finish builds the 2-parent merge");
+      assert.ok(parents.includes(mainBefore), "the previous main tip is a parent");
+      assert.ok(!fs.existsSync(sqPath), "the sidequest is pruned after a nameless finish");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to finish when the origin worktree switched off the line the sidequest started on", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
+      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "feat work"]).status, 0, "submit in sidequest");
+      const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+
+      // The origin worktree (where feat was started, on the default stream) is
+      // switched to a different stream. feat must fold into its ORIGIN line, not
+      // wherever the worktree wandered to.
+      assert.equal(r.runSd(["stream", "other"]).status, 0, "origin switches to another stream");
+
+      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish refuses once the origin moved off the start line");
+      assert.match(JSON.parse(finish.stdout).error, /moved off|default|line|stream/i, "the refusal explains the moved origin");
+
+      // feat is untouched: not folded into 'other', not pruned.
+      assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
+      const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string }> };
+      assert.equal(list.data.filter((d) => d.name === "feat").length, 1, "the sidequest is still registered");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

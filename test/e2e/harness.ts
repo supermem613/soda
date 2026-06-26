@@ -106,6 +106,18 @@ export class TestRepo {
     return spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
+  /**
+   * Run the built sd binary with a custom working directory. Used to drive sd
+   * from inside a linked worktree (e.g. a sandbox dir created outside this.cwd)
+   * while still sharing this repo's sandboxed HOME and git config.
+   */
+  runSdIn(cwd: string, args: string[], opts: RunOptions = {}): RunResult {
+    if (!fs.existsSync(DIST_CLI)) {
+      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+    }
+    return spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
+  }
+
   spawnSdRaw(args: string[]): ReturnType<typeof spawn> {
     if (!fs.existsSync(DIST_CLI)) {
       throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);

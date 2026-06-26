@@ -58,7 +58,7 @@ export type ChunkOwnership = Record<string, ChunkAssignment[]>;
  * Who produced a carried conflict. Names the merge path so a surface can explain
  * the conflict and so finalize knows whether a merge transaction must be built.
  */
-export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge";
+export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge" | "sidequest-finish";
 
 /**
  * Identity of one side of a merge: a ref name (`origin/main`, a stream name, or a
@@ -276,6 +276,40 @@ export interface StreamsState {
   streams: Record<string, Stream>;
   current: Record<string, string>;
   defaultBranch?: string;
+}
+
+/**
+ * One sidequest: a named, disposable git linked worktree bound 1:1 to a stream.
+ * `path`/`wtName` are git's worktree dir and soda's per-worktree state key (both
+ * the worktree dir basename). `originWtName` is the worktree that started it (the
+ * only one allowed to finish it). `originStream`/`originRef` are where
+ * `sd sidequest finish` folds the work back (the `default` stream/branch, or a
+ * named stream) and the ref used to measure origin drift. `baseSha` is the fork
+ * point. `state` gates prune: `active` until a finish starts, `finishing` once a
+ * conflicted finish is recorded and awaits resolve + submit before abandon.
+ */
+export interface SidequestEntry {
+  name: string;
+  path: string;
+  wtName: string;
+  originWtName: string;
+  stream: string;
+  originStream: string;
+  originRef: string;
+  baseSha: string;
+  state: "active" | "finishing";
+  createdAt: string;
+}
+
+/**
+ * Workspace-shared sidequest registry, a sibling of `streams.json`. Sidequests
+ * are recoverable from git's own worktree list, so unlike streams this is
+ * convenience state; it is still versioned and fail-loud so a newer store is
+ * never misread.
+ */
+export interface SidequestRegistry {
+  version: 1;
+  sidequests: Record<string, SidequestEntry>;
 }
 
 export interface RepoMeta {

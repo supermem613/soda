@@ -1,6 +1,6 @@
 export const CONFIG_VERSION = 1;
 
-export const CONFIG_KEYS = ["user.name", "user.email", "pack.client"] as const;
+export const CONFIG_KEYS = ["user.name", "user.email", "pack.client", "sidequest.root"] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
 export type ConfigScope = "profile" | "workspace";
@@ -14,6 +14,9 @@ export interface SodaConfigFile {
   };
   pack?: {
     client?: string;
+  };
+  sidequest?: {
+    root?: string;
   };
 }
 
@@ -46,6 +49,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.user?.email;
     case "pack.client":
       return config.pack?.client;
+    case "sidequest.root":
+      return config.sidequest?.root;
   }
 }
 
@@ -60,6 +65,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "pack.client":
       next.pack = { ...(next.pack ?? {}), client: value };
+      break;
+    case "sidequest.root":
+      next.sidequest = { ...(next.sidequest ?? {}), root: value };
       break;
   }
   return pruneConfig(next);
@@ -83,6 +91,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
         delete next.pack.client;
       }
       break;
+    case "sidequest.root":
+      if (next.sidequest) {
+        delete next.sidequest.root;
+      }
+      break;
   }
   return pruneConfig(next);
 }
@@ -95,7 +108,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "user", "pack"]);
+  const allowedRoot = new Set(["version", "user", "pack", "sidequest"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
@@ -134,6 +147,21 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
       out.pack.client = parseString(raw.pack.client, sourcePath, "pack.client");
     }
   }
+  if (raw.sidequest !== undefined) {
+    if (!isRecord(raw.sidequest)) {
+      throw new Error(`config file ${sourcePath} field "sidequest" must be an object.`);
+    }
+    const allowedSidequest = new Set(["root"]);
+    for (const key of Object.keys(raw.sidequest)) {
+      if (!allowedSidequest.has(key)) {
+        throw new Error(`config file ${sourcePath} has unknown sidequest key "${key}".`);
+      }
+    }
+    out.sidequest = {};
+    if (raw.sidequest.root !== undefined) {
+      out.sidequest.root = parseString(raw.sidequest.root, sourcePath, "sidequest.root");
+    }
+  }
   return pruneConfig(out);
 }
 
@@ -152,6 +180,7 @@ function cloneConfig(config: SodaConfigFile): SodaConfigFile {
     version: CONFIG_VERSION,
     user: config.user ? { ...config.user } : undefined,
     pack: config.pack ? { ...config.pack } : undefined,
+    sidequest: config.sidequest ? { ...config.sidequest } : undefined,
   };
 }
 
@@ -162,6 +191,9 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   }
   if (next.pack && next.pack.client === undefined) {
     delete next.pack;
+  }
+  if (next.sidequest && next.sidequest.root === undefined) {
+    delete next.sidequest;
   }
   return next;
 }

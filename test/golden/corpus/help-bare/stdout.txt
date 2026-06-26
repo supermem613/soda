@@ -75,3 +75,6 @@ Commands:
                                    archive
   apply [options] <file>           Apply a .dpk archive into a new pending
                                    changelist
+  sidequest [options] [op] [name]  Start, list, finish, abandon, or locate a
+                                   sidequest (a disposable worktree bound to a
+                                   stream)

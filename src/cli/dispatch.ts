@@ -1,7 +1,7 @@
 import { preprocessArgv } from "../grammar/preprocess.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
-export type CliRoute = "artifacts" | "change" | "history" | "meta" | "repo" | "worktree";
+export type CliRoute = "artifacts" | "change" | "history" | "meta" | "repo" | "sidequest" | "worktree";
 
 export interface MainDispatch {
   kind: "main";
@@ -53,6 +53,7 @@ const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["stream", "repo"],
   ["switch", "repo"],
   ["sync", "repo"],
+  ["sidequest", "sidequest"],
   ["opened", "worktree"],
   ["status", "worktree"],
   ["diff", "worktree"],
@@ -85,6 +86,8 @@ export async function loadCliRoute(route: CliRoute): Promise<{
       return import("../cli-routes/meta.js");
     case "repo":
       return import("../cli-routes/repo.js");
+    case "sidequest":
+      return import("../cli-routes/sidequest.js");
     case "worktree":
       return import("../cli-routes/worktree.js");
   }

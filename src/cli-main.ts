@@ -385,6 +385,16 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerApply(globals) as CommandAction;
     }));
 
+  program
+    .command("sidequest [op] [name]")
+    .description("Start, list, finish, abandon, or locate a sidequest (a disposable worktree bound to a stream)")
+    .option("--root <dir>", "directory to create the sidequest worktree under")
+    .option("-f", "force abandon even if the sidequest has uncommitted work")
+    .action(lazyAction(async () => {
+      const { registerSidequest } = await import("./commands/sidequest.js");
+      return registerSidequest(globals) as CommandAction;
+    }));
+
   return program;
 }
 

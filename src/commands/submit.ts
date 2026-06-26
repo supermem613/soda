@@ -543,10 +543,18 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     const newSha = ct.stdout.trim();
 
     updateRefCas(t.targetRef, newSha, t.currentCommit, ctx.repoRoot);
-    // The stream HEAD is detached at the tip; repoint it at the merge commit.
-    const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
-    if (mv.status !== 0) {
-      throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+    // HEAD handling depends on whether the target is this worktree's attached
+    // branch. For a named stream the worktree HEAD is DETACHED at the stream tip,
+    // so repoint it at the merge commit. For an attached branch target (a
+    // sidequest finishing into the default branch), HEAD is a symref to the
+    // branch we just advanced via CAS, so it already resolves to the merge
+    // commit; repointing it with --no-deref here would silently detach it.
+    const head = readHeadDirect(ctx.repoRoot);
+    if (head.ref !== t.targetRef) {
+      const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+      if (mv.status !== 0) {
+        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+      }
     }
 
     // The merge is durable; drop the transaction.
