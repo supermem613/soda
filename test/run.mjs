@@ -61,6 +61,10 @@ function usage() {
 
 Options:
   --fail-fast                 Stop scheduling new files after the first failing file
+  --corpus <name>             Run a named corpus from test/pal-manifest.json
+                              (memoryOk | dual | realRequired) instead of a glob
+  --pal <name>                Force the PAL (production | memory). Overrides the
+                              SODA_TEST_PAL env var for this run and its children
   --name <pattern>            Run tests whose names match the node:test pattern
   --slow-threshold <ms>       Override the slow-test reporting threshold
   --concurrency <n>           Override file-level concurrency
@@ -74,8 +78,10 @@ function parseArgs(argv) {
   const opts = {
     budgetsPath: DEFAULT_BUDGETS,
     concurrency: null,
+    corpus: null,
     failFast: false,
     namePattern: null,
+    pal: null,
     patterns: [],
     reportPath: DEFAULT_REPORT,
     slowThresholdMs: null,
@@ -91,6 +97,10 @@ function parseArgs(argv) {
       process.exit(0);
     } else if (key === "--fail-fast") {
       opts.failFast = true;
+    } else if (key === "--corpus") {
+      opts.corpus = valueAfterEquals ?? argv[++i];
+    } else if (key === "--pal") {
+      opts.pal = valueAfterEquals ?? argv[++i];
     } else if (key === "--name") {
       opts.namePattern = valueAfterEquals ?? argv[++i];
     } else if (key === "--slow-threshold") {
@@ -275,13 +285,38 @@ function printSection(title, rows) {
   }
 }
 
+/**
+ * Resolve an explicit corpus from the PAL manifest. Lets CI run exactly the
+ * curated dual or real-required file lists without encoding paths in the
+ * workflow. Returns null when no --corpus was requested.
+ */
+function resolveCorpus(name) {
+  if (!name) {
+    return null;
+  }
+  const keyByName = { memoryOk: "memoryOkE2e", dual: "dual", realRequired: "realRequiredCorpus" };
+  const key = keyByName[name];
+  if (!key) {
+    console.error(`Unknown corpus '${name}'. Expected one of: ${Object.keys(keyByName).join(", ")}`);
+    process.exit(2);
+  }
+  const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+  return manifest[key] ?? [];
+}
+
 const opts = parseArgs(process.argv.slice(2));
+if (opts.pal) {
+  // Make --pal authoritative for this process and every per-file child it
+  // spawns (the harness reads SODA_TEST_PAL at import time in each child).
+  process.env.SODA_TEST_PAL = opts.pal === "memory" ? "memory" : "production";
+}
 const budgets = loadBudgets(opts.budgetsPath);
 const palFilter = resolvePalFilter();
-const allFiles = discoverFiles(opts.patterns).filter(palFilter.accepts);
+const corpus = resolveCorpus(opts.corpus);
+const allFiles = (corpus ?? discoverFiles(opts.patterns)).filter(palFilter.accepts);
 
 if (allFiles.length === 0) {
-  console.error(`No test files found matching: ${opts.patterns.join(", ")}`);
+  console.error(`No test files found matching: ${opts.corpus ? `corpus ${opts.corpus}` : opts.patterns.join(", ")}`);
   process.exit(1);
 }
 

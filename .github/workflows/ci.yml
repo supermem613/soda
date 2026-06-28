@@ -1,16 +1,66 @@
 name: CI
 
-# Automatic CI is paused. The push/pull_request triggers are intentionally
-# disabled so GitHub does not run tests for now. Re-enable by restoring:
-#   push:
-#     branches: [main]
-#   pull_request:
-#     branches: [main]
+# Dual-PAL test strategy to keep GitHub Actions quota bounded:
+#   - memory-fast: the whole in-memory PAL corpus on every PR. Sub-minute, no
+#     real git, so it is cheap enough to gate every change.
+#   - parity: the dual corpus on both PALs, asserting the in-memory backend
+#     stays behaviorally equivalent to real git.
+#   - real-corpus: a small, curated set of real-required scenarios on the
+#     production PAL. This is the ONLY job that spends real-git CI minutes per
+#     PR, and it runs a bounded file list (test/pal-manifest.json
+#     realRequiredCorpus), not the full suite.
+#   - full-production: the entire suite across the OS/Node matrix. Manual only
+#     (workflow_dispatch) so the expensive full sweep is opt-in.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
-  test:
+  memory-fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run test:memory
+
+  parity:
+    runs-on: ubuntu-latest
+    needs: memory-fast
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:parity
+
+  real-corpus:
+    runs-on: ubuntu-latest
+    needs: memory-fast
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:real-corpus
+
+  full-production:
+    # Expensive full-fidelity sweep across the support matrix. Manual only.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
