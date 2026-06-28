@@ -2,6 +2,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { formatResult } from "../formatters/index.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
+import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/audit.js";
+import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 
@@ -31,9 +33,104 @@ function checkNode(): CheckResult {
   return { name: "node", ok: true, detail: `Node ${process.versions.node}` };
 }
 
+async function checkProfileSdStructure(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  void globals;
+  const audit = auditProfileSd();
+  if (!audit.available) {
+    return { name: "profile-.sd-structure", ok: true, detail: "profile ~/.sd layout not present; skipped" };
+  }
+  if (!fix) {
+    if (audit.issues.length === 0) {
+      return { name: "profile-.sd-structure", ok: true, detail: "profile ~/.sd layout is healthy" };
+    }
+    return {
+      name: "profile-.sd-structure",
+      ok: false,
+      detail: `${audit.issues.length} profile ~/.sd structure issue(s)`,
+      hint: "run `sd doctor --fix` to remove safe stray directories",
+    };
+  }
+  const repair = await repairProfileSd(audit);
+  const ok = repair.retained.length === 0 && repair.skipped.length === 0;
+  const result: CheckResult = {
+    name: "profile-.sd-structure",
+    ok,
+    detail: `profile ~/.sd structure: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`,
+  };
+  if (!ok) {
+    result.hint = "some profile ~/.sd structure issues could not be removed safely";
+  }
+  return result;
+}
+
+async function checkRepoSdStructure(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "repo-.sd-structure", ok: true, detail: "not in a repo; skipped" };
+  }
+  const audit = auditRepoSd(repoRoot);
+  if (!audit.available) {
+    return { name: "repo-.sd-structure", ok: true, detail: "repo .sd workspace not present; skipped" };
+  }
+  if (!fix) {
+    if (audit.issues.length === 0) {
+      return { name: "repo-.sd-structure", ok: true, detail: "repo .sd layout is healthy" };
+    }
+    return {
+      name: "repo-.sd-structure",
+      ok: false,
+      detail: `${audit.issues.length} repo .sd structure issue(s)`,
+      hint: "run `sd doctor --fix` to remove safe stray directories",
+    };
+  }
+  const repair = await repairRepoSd(audit);
+  const ok = repair.retained.length === 0 && repair.skipped.length === 0;
+  const result: CheckResult = {
+    name: "repo-.sd-structure",
+    ok,
+    detail: `repo .sd structure: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`,
+  };
+  if (!ok) {
+    result.hint = "some repo .sd structure issues could not be removed safely";
+  }
+  return result;
+}
+
+async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  void globals;
+  const audit = auditBrokenSidequests();
+  if (!fix) {
+    if (audit.issues.length === 0) {
+      return { name: "sidequest-integrity", ok: true, detail: "no broken active sidequest worktree bookkeeping" };
+    }
+    return {
+      name: "sidequest-integrity",
+      ok: false,
+      detail: `${audit.issues.length} broken active sidequest worktree issue(s)`,
+      hint: "run `sd doctor --fix` to remove stale sidequest bookkeeping",
+    };
+  }
+  const repair = await repairBrokenSidequests(audit);
+  const ok = repair.retained.length === 0 && repair.skipped.length === 0;
+  const result: CheckResult = {
+    name: "sidequest-integrity",
+    ok,
+    detail: `active sidequest worktree integrity: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`,
+  };
+  if (!ok) {
+    result.hint = "some broken sidequest entries could not be removed safely";
+  }
+  return result;
+}
+
 export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
   return [
     checkNode(),
+    await checkProfileSdStructure(globals, fix),
+    await checkRepoSdStructure(globals, fix),
+    await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
     // Add more checks here. Pattern: each check is a pure function returning
     // CheckResult. Failures should always carry a `hint` with remediation.

@@ -1,0 +1,231 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { profileBlackboxDir, profileDir, profileSidequestsRoot } from "../config/paths.js";
+import { git } from "../git/plumbing.js";
+import { findRepoRoot, repoWorkspaceDir, shelvesRoot, worktreesRoot } from "../workspace/paths.js";
+import { readGlobalSidequests } from "../workspace/globalSidequests.js";
+import type { SidequestEntry } from "../domain/types.js";
+
+export interface AuditIssue {
+  kind: "unknown-directory" | "missing-path" | "missing-git" | "missing-worktree";
+  path: string;
+  detail: string;
+  safeToFix: boolean;
+}
+
+export interface ProfileSdAudit {
+  root: string;
+  available: boolean;
+  issues: AuditIssue[];
+}
+
+export interface RepoSdAudit {
+  root: string | null;
+  available: boolean;
+  issues: AuditIssue[];
+}
+
+export interface SidequestIntegrityIssue extends AuditIssue {
+  entryName: string;
+  repoRoot: string;
+  state: SidequestEntry["state"];
+}
+
+export interface SidequestIntegrityAudit {
+  issues: SidequestIntegrityIssue[];
+}
+
+function sortIssues(issues: AuditIssue[]): AuditIssue[] {
+  return [...issues].sort((a, b) => {
+    const byPath = a.path.localeCompare(b.path);
+    if (byPath !== 0) {
+      return byPath;
+    }
+    return a.kind.localeCompare(b.kind);
+  });
+}
+
+function collectStructuralIssues(root: string, canonicalDirs: string[]): AuditIssue[] {
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  const stat = fs.statSync(root);
+  if (!stat.isDirectory()) {
+    return [];
+  }
+  const dirents = fs.readdirSync(root, { withFileTypes: true });
+  const canonicalSet = new Set(canonicalDirs);
+  const issues: AuditIssue[] = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) {
+      continue;
+    }
+    if (canonicalSet.has(dirent.name)) {
+      continue;
+    }
+    const absPath = path.resolve(root, dirent.name);
+    let childNames: string[] = [];
+    try {
+      childNames = fs.readdirSync(absPath);
+    } catch {
+      childNames = [];
+    }
+    issues.push({
+      kind: "unknown-directory",
+      path: absPath,
+      detail: `unknown noncanonical directory ${dirent.name}`,
+      safeToFix: childNames.length === 0,
+    });
+  }
+  return sortIssues(issues);
+}
+
+function resolveRepoRoot(repoRoot?: string): string | null {
+  const start = repoRoot ?? process.cwd();
+  try {
+    return findRepoRoot(start);
+  } catch {
+    return null;
+  }
+}
+
+function isEmptyDir(absPath: string): boolean {
+  if (!fs.existsSync(absPath)) {
+    return true;
+  }
+  try {
+    const stat = fs.statSync(absPath);
+    if (!stat.isDirectory()) {
+      return false;
+    }
+    return fs.readdirSync(absPath).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildSidequestIssue(
+  entry: SidequestEntry,
+  kind: AuditIssue["kind"],
+  detail: string,
+): SidequestIntegrityIssue {
+  return {
+    kind,
+    path: path.resolve(entry.path),
+    detail,
+    safeToFix: isEmptyDir(path.resolve(entry.path)),
+    entryName: entry.name,
+    repoRoot: path.resolve(entry.repoRoot),
+    state: entry.state,
+  };
+}
+
+function readGitWorktreePaths(repoRoot: string): Set<string> {
+  if (!fs.existsSync(repoRoot)) {
+    return new Set<string>();
+  }
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    return new Set<string>();
+  }
+  const result = git(["worktree", "list", "--porcelain"], { cwd: repoRoot });
+  if (result.status !== 0) {
+    return new Set<string>();
+  }
+  const worktrees = new Set<string>();
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("worktree ")) {
+      continue;
+    }
+    worktrees.add(path.resolve(trimmed.substring("worktree ".length).trim()));
+  }
+  return worktrees;
+}
+
+export function auditProfileSd(homeDir?: string): ProfileSdAudit {
+  const root = profileDir(homeDir ?? os.homedir());
+  const available = fs.existsSync(root) && fs.statSync(root).isDirectory();
+  const canonicalDirs = [path.basename(profileSidequestsRoot(homeDir)), path.basename(profileBlackboxDir(homeDir))];
+  return {
+    root,
+    available,
+    issues: collectStructuralIssues(root, canonicalDirs),
+  };
+}
+
+export async function auditProfileSdAsync(homeDir?: string): Promise<ProfileSdAudit> {
+  return auditProfileSd(homeDir);
+}
+
+export const auditProfileDotSd = auditProfileSd;
+
+export function auditRepoSd(repoRoot?: string): RepoSdAudit {
+  const resolvedRepoRoot = resolveRepoRoot(repoRoot);
+  if (!resolvedRepoRoot) {
+    return { root: null, available: false, issues: [] };
+  }
+  let workspaceDir: string;
+  try {
+    workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
+  } catch {
+    return { root: null, available: false, issues: [] };
+  }
+  const canonicalDirs = [path.basename(worktreesRoot(workspaceDir)), path.basename(shelvesRoot(workspaceDir))];
+  return {
+    root: workspaceDir,
+    available: true,
+    issues: collectStructuralIssues(workspaceDir, canonicalDirs),
+  };
+}
+
+export async function auditRepoSdAsync(repoRoot?: string): Promise<RepoSdAudit> {
+  return auditRepoSd(repoRoot);
+}
+
+export const auditRepoDotSd = auditRepoSd;
+
+export function auditBrokenSidequests(homeDir?: string): SidequestIntegrityAudit {
+  let registry;
+  try {
+    registry = readGlobalSidequests(homeDir);
+  } catch {
+    return { issues: [] };
+  }
+  const issues: SidequestIntegrityIssue[] = [];
+  const entries = Object.values(registry.sidequests).filter((entry) => entry.state === "active" || entry.state === "finishing");
+  for (const entry of entries) {
+    const resolvedPath = path.resolve(entry.path);
+    if (!fs.existsSync(resolvedPath)) {
+      issues.push(
+        buildSidequestIssue(entry, "missing-path", `sidequest worktree path is missing: ${entry.path}`),
+      );
+      continue;
+    }
+    const dotGit = path.join(resolvedPath, ".git");
+    if (!fs.existsSync(dotGit)) {
+      issues.push(
+        buildSidequestIssue(entry, "missing-git", `sidequest worktree is missing .git: ${entry.path}`),
+      );
+      continue;
+    }
+    const repoRoot = path.resolve(entry.repoRoot);
+    if (!fs.existsSync(repoRoot) || !fs.existsSync(path.join(repoRoot, ".git"))) {
+      continue;
+    }
+    const worktreePaths = readGitWorktreePaths(repoRoot);
+    if (!worktreePaths.has(resolvedPath)) {
+      issues.push(
+        buildSidequestIssue(entry, "missing-worktree", `sidequest worktree is absent from git worktree list: ${entry.path}`),
+      );
+    }
+  }
+  return { issues: sortIssues(issues) as SidequestIntegrityIssue[] };
+}
+
+export async function auditBrokenSidequestsAsync(homeDir?: string): Promise<SidequestIntegrityAudit> {
+  return auditBrokenSidequests(homeDir);
+}
+
+export const auditBrokenActiveSidequests = auditBrokenSidequests;
+export const auditSidequestIntegrity = auditBrokenSidequests;
