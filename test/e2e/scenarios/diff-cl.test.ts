@@ -47,7 +47,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <submitted-sha> shows the submitted changelist patch", { skip: skipAll }, () => {
+  it("sd diff -c <submitted-sha> emits canonical committed bundle records", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       const cl = r.newCl("submitted a");
@@ -55,19 +55,29 @@ describe("sd diff changelist scope", () => {
       assert.equal(edit.status, 0, edit.stderr);
       const submit = r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
       assert.equal(submit.status, 0, submit.stderr);
-      // A submitted change is referenced by its commit sha, not the old
-      // pending CL name.
       const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
-      const out = r.runSd(["diff", "-c", sha]);
+      const out = r.runSdRaw(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
-      const data = diffData(out.stdout);
-      const submitted = data[0];
-      assert.equal(submitted.cl, sha);
-      assert.equal(submitted.commit, sha);
-      assert.match(submitted.diff!, /diff --git/);
-      assert.match(submitted.diff!, /a\.txt/);
-      assert.match(submitted.diff!, /a2/);
+      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const meta = payload.data.find((d) => d.kind === "meta");
+      const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt");
+      assert.ok(meta, "meta record present");
+      assert.equal((meta as { kind?: string }).kind, "meta");
+      assert.equal((meta as { head?: string }).head, sha);
+      assert.ok(rec, "a.txt file record present");
+      assert.equal((rec as { kind?: string }).kind, "file");
+      assert.equal((rec as { path?: string }).path, "a.txt");
+      assert.equal((rec as { action?: string }).action, "edit");
+      assert.equal((rec as { cl?: string }).cl, sha);
+      assert.equal((rec as { oldPath?: string }).oldPath, "a.txt");
+      assert.equal((rec as { newPath?: string }).newPath, "a.txt");
+      assert.equal((rec as { format?: string }).format, "unified");
+      assert.equal((rec as { readOnly?: boolean }).readOnly, true);
+      const orig = (rec as { orig?: { content?: string } }).orig;
+      const changed = (rec as { changed?: { content?: string } }).changed;
+      assert.equal(orig?.content, "a1\n");
+      assert.equal(changed?.content, "a2\n");
     } finally {
       r.destroy();
     }

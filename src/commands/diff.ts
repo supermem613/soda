@@ -10,6 +10,7 @@ import { readHeadDirect } from "../git/head.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
+import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import type { SdContext } from "../context.js";
 
 /**
@@ -29,12 +30,12 @@ export function registerDiff(globals: SdGlobalOpts) {
   };
 }
 
-export function buildDiffResultSet(
+export async function buildDiffResultSet(
   ctx: SdContext,
   files: string[],
   cmdOpts: { c?: string },
   bundle: boolean,
-): ResultSet {
+): Promise<ResultSet> {
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
 
@@ -50,18 +51,40 @@ export function buildDiffResultSet(
       if (!submittedSha) {
         throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
       }
-      const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
-      if (r.status !== 0) {
-        throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+      const diffTargets = await buildCommittedDiffTargets(ctx, submittedSha);
+      if (bundle) {
+        const head = readHeadDirect(ctx.repoRoot);
+        rs.addRecord(
+          [{ tag: "kind", value: "meta" }, { tag: "head", value: head.sha ?? "" }],
+          `head ${head.sha ?? ""}`,
+        );
       }
-      rs.addRecord(
-        [
-          { tag: "cl", value: submittedSha },
-          { tag: "commit", value: submittedSha },
-          { tag: "diff", value: r.stdout },
-        ],
-        `Change ${submittedSha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
-      );
+      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
+        rendered.readOnly = true;
+        const recordFields = [
+          ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+          { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+          { tag: "action", value: rendered.action },
+          ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+          { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+          { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+          { tag: "format", value: rendered.format },
+          { tag: "additions", value: rendered.additions },
+          { tag: "deletions", value: rendered.deletions },
+          { tag: "diff", value: rendered.diff },
+          ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+          ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+          ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+          ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+          ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+          ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+          ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+          ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+          ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+          ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+        ];
+        rs.addRecord(recordFields, rendered.display);
+      }
       return rs;
     }
     for (const [index, f] of ch.files.entries()) {
@@ -209,6 +232,29 @@ export function buildDiffResultSet(
     }
   }
   return rs;
+}
+
+async function buildCommittedDiffTargets(ctx: SdContext, commitSha: string): Promise<ClDiffTarget[]> {
+  const parent = git(["rev-parse", "--verify", `${commitSha}^`], { cwd: ctx.repoRoot });
+  const baseTree = parent.status === 0 ? parent.stdout.trim() : await makeEmptyTree(ctx.repoRoot);
+  const items = await enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, commitSha);
+  return items.map((item): ClDiffTarget => ({
+    depotPath: item.repoRel,
+    workspacePath: item.repoRel,
+    action: item.action,
+    type: item.type,
+    baseBlob: item.oldBlob ?? undefined,
+    targetBlob: item.newBlob ?? undefined,
+    change: commitSha,
+  }));
+}
+
+async function makeEmptyTree(repoRoot: string): Promise<string> {
+  const r = git(["mktree"], { cwd: repoRoot, stdin: "" });
+  if (r.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: could not construct an empty tree for ${repoRoot}: ${r.stderr.trim()}` });
+  }
+  return r.stdout.trim();
 }
 
 function asResultValue(value: unknown): string | number | boolean | null {

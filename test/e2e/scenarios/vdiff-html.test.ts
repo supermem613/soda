@@ -136,6 +136,34 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+  it("renders standalone HTML for committed bundles as read-only canonical records", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
+    try {
+      const cl = r.newCl("committed content");
+      const edit = r.open("edit", ["f.txt"], { cl, content: "after\n" });
+      assert.equal(edit.status, 0, edit.stderr);
+      const submit = r.runSd(["submit", "-c", cl, "-d", "committed content"]);
+      assert.equal(submit.status, 0, submit.stderr);
+      const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
+
+      const outFile = path.join(r.cwd, "committed-vdiff.html");
+      const out = r.runSdRaw(["vdiff", "-c", sha, "--html", outFile]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /data-sd-vdiff-data/);
+      assert.match(html, /oldContent/);
+      assert.match(html, /newContent/);
+      assert.match(html, /"kind":"meta"/);
+      assert.match(html, /"kind":"file"/);
+      assert.match(html, /"readOnly":true/);
+      assert.match(html, /before/);
+      assert.match(html, /after/);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("documents the app-window launcher without serve-only switches", { skip: skipAll }, () => {
     const out = spawnSync(process.execPath, [distCli, "schema"], {
       cwd: here,

@@ -18,6 +18,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("vdiff")
     .description("Serve or write the standalone visual diff surface")
+    .option("-c <commit>", "show a committed change as a read-only bundle")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--bundle <file>", "deprecated alias for --from-diff")

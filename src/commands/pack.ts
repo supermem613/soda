@@ -4,21 +4,15 @@ import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
-import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
+import { git, resolveCommit } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
-import {
-  encodeManifest,
-  facetNames,
-  facetStem,
-  type PackRecord,
-  type PackAction,
-  type PackType,
-} from "../pack/manifest.js";
+import { encodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { writeArchive, type DpkEntry } from "../pack/zip.js";
 import { buildMeta, buildPendingArchive } from "../pack/pending.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
+import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
@@ -120,102 +114,38 @@ async function collectSubmittedRecords(
   }
   const parent = parts[1];
 
-  const diff = git(["diff", "-z", "--name-status", "--no-renames", `${parent}..${sha}`], { cwd: repoRoot });
-  if (diff.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: diff ${parent}..${sha} failed: ${diff.stderr.trim()}` });
-  }
-  const items = parseDiffNameStatusZ(diff.stdout);
-  // Lexicographic order keeps the output deterministic across runs.
-  items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+  const items = await enumerateCommittedHistoryItems(repoRoot, parent, sha);
 
   let seq = 0;
   for (const it of items) {
     const depot = `//depot/${it.repoRel}`;
-    let action: PackAction;
-    let ocd: string;
-    let baseRev: number;
-    switch (it.status) {
-      case "A": action = "add"; ocd = "_c_"; baseRev = 0; break;
-      case "M": action = "edit"; ocd = "oc_"; baseRev = 1; break;
-      case "D": action = "delete"; baseRev = 1;
-        // Type from parent blob; if missing fall back to text.
-        ocd = "o__";
-        break;
-      default:
-        throw new SodaError({ sdMessage: `${depot} - unsupported diff status "${it.status}".` });
-    }
-    // Type detection uses the parent blob for delete/edit, the new
-    // blob for add. Read once and reuse.
-    const newBlob = action === "delete" ? null : await readBlobBuf(repoRoot, sha, it.repoRel);
-    const oldBlob = action === "add" ? null : await readBlobBuf(repoRoot, parent, it.repoRel);
-    const probe = newBlob ?? oldBlob ?? Buffer.alloc(0);
-    const type: PackType = isBinaryBuf(probe) ? "binary" : "text";
-    if (action === "delete" && type === "binary") {
-      ocd = "___";
-    }
-
     const record: PackRecord = {
       seqno: seq,
-      action,
-      type,
-      ocd,
+      action: it.action,
+      type: it.type,
+      ocd: it.ocd,
       depotSpec: depot,
-      baseRev,
+      baseRev: it.baseRev,
       mappedSpec: depot,
     };
     records.push(record);
 
-    const stem = facetStem(seq, depot, baseRev);
+    const stem = facetStem(seq, depot, it.baseRev);
     const names = facetNames(stem);
 
-    if (ocd.charAt(0) === "o" && oldBlob !== null) {
-      entries.push({ name: names.orig, data: oldBlob });
+    if (it.ocd.charAt(0) === "o" && it.oldBlob !== null) {
+      entries.push({ name: names.orig, data: it.oldBlob });
     }
-    if (ocd.charAt(1) === "c" && newBlob !== null) {
-      entries.push({ name: names.changed, data: newBlob });
+    if (it.ocd.charAt(1) === "c" && it.newBlob !== null) {
+      entries.push({ name: names.changed, data: it.newBlob });
     }
     seq++;
   }
 }
 
-interface DiffItem {
-  status: "A" | "M" | "D";
-  repoRel: string;
-}
-
-function parseDiffNameStatusZ(stdout: string): DiffItem[] {
-  const out: DiffItem[] = [];
-  // Format: <status>\0<path>\0<status>\0<path>\0...
-  const tokens = stdout.split("\0");
-  for (let i = 0; i + 1 < tokens.length; i += 2) {
-    const status = tokens[i];
-    const repoRel = tokens[i + 1];
-    if (status === "A" || status === "M" || status === "D") {
-      out.push({ status, repoRel });
-    }
-  }
-  return out;
-}
-
-async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Promise<Buffer | null> {
-  const r = gitBuf(["show", `${sha}:${repoRel}`], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout;
-}
-
 async function loadSubmittedDescription(submittedSha: string, repoRoot: string): Promise<string> {
   const r = git(["log", "-1", "--format=%B", submittedSha], { cwd: repoRoot });
   return r.status === 0 ? r.stdout.replace(/\n+$/, "") : "";
-}
-
-function isBinaryBuf(buf: Buffer): boolean {
-  // Same heuristic as edit.detectFileType for buffers we already have
-  // in memory. Detect NUL byte in first 8KB; that catches all the
-  // executable / image / archive cases we encounter in practice.
-  const probe = buf.subarray(0, Math.min(buf.length, 8192));
-  return probe.indexOf(0) >= 0;
 }
 
 // Re-exported only so the test harness can use the same path-mapping
