@@ -1,0 +1,51 @@
+{
+  "comment": "PAL test corpus policy. The harness picks a Platform Abstraction Layer from SODA_TEST_PAL: 'production' (real git, full fidelity, default) or 'memory' (in-memory git backend, no subprocess, fast). This manifest tells test/run.mjs which e2e scenario files are safe to run on the memory PAL. Unit and golden tests are PAL-independent and always run on both. Everything under test/e2e/scenarios not listed in memoryOkE2e is real-required and runs only on the production PAL.",
+  "memoryOkE2e": [
+    "test/e2e/scenarios/blackbox-coverage.test.ts",
+    "test/e2e/scenarios/blackbox.test.ts",
+    "test/e2e/scenarios/change-corners.test.ts",
+    "test/e2e/scenarios/changes-flags.test.ts",
+    "test/e2e/scenarios/chunk-cleanup.test.ts",
+    "test/e2e/scenarios/chunk-display.test.ts",
+    "test/e2e/scenarios/chunk-extra.test.ts",
+    "test/e2e/scenarios/chunk-rebind.test.ts",
+    "test/e2e/scenarios/chunk.test.ts",
+    "test/e2e/scenarios/chunks-list.test.ts",
+    "test/e2e/scenarios/cli-parsing.test.ts",
+    "test/e2e/scenarios/core.test.ts",
+    "test/e2e/scenarios/default-format.test.ts",
+    "test/e2e/scenarios/diff-bundle.test.ts",
+    "test/e2e/scenarios/diff-contract.test.ts",
+    "test/e2e/scenarios/doctor-fix.test.ts",
+    "test/e2e/scenarios/envelope-contract.test.ts",
+    "test/e2e/scenarios/harness.test.ts",
+    "test/e2e/scenarios/meta-json.test.ts",
+    "test/e2e/scenarios/oh-my-posh.test.ts",
+    "test/e2e/scenarios/pack-streaming.test.ts",
+    "test/e2e/scenarios/path-safety.test.ts",
+    "test/e2e/scenarios/reopen-corners.test.ts",
+    "test/e2e/scenarios/revert-corners.test.ts",
+    "test/e2e/scenarios/route-laziness.test.ts",
+    "test/e2e/scenarios/status-startup.test.ts",
+    "test/e2e/scenarios/wildcards-revspec.test.ts",
+    "test/e2e/scenarios/workspace-integrity.test.ts",
+    "test/e2e/scenarios/workspace-location.test.ts"
+  ],
+  "dual": [
+    "test/e2e/scenarios/core.test.ts",
+    "test/e2e/scenarios/change-corners.test.ts",
+    "test/e2e/scenarios/revert-corners.test.ts",
+    "test/e2e/scenarios/diff-contract.test.ts",
+    "test/e2e/scenarios/chunk.test.ts",
+    "test/e2e/scenarios/pack-streaming.test.ts"
+  ],
+  "realRequiredCorpus": [
+    "test/e2e/scenarios/merge-stream.test.ts",
+    "test/e2e/scenarios/pull-stream-rebase.test.ts",
+    "test/e2e/scenarios/stream-publish.test.ts",
+    "test/e2e/scenarios/conflicts-cmd.test.ts",
+    "test/e2e/scenarios/resolution-cache.test.ts",
+    "test/e2e/scenarios/sidequest-lifecycle.test.ts",
+    "test/e2e/scenarios/submit-corners.test.ts"
+  ]
+}

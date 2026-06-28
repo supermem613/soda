@@ -21,6 +21,40 @@ import { spawn } from "node:child_process";
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
+const PAL_MANIFEST = "test/pal-manifest.json";
+
+/**
+ * Resolve the active PAL and the file filter it implies. On the memory PAL the
+ * harness routes git through the in-memory backend, so only PAL-independent
+ * suites (unit, golden) and the e2e scenarios proven memory-clean in
+ * test/pal-manifest.json may run. Every other e2e scenario is real-required and
+ * runs only on the production PAL. The production PAL runs everything.
+ */
+function resolvePalFilter() {
+  const pal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+  if (pal === "production") {
+    return { pal, accepts: () => true };
+  }
+  let memoryOkE2e = new Set();
+  try {
+    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+    memoryOkE2e = new Set(manifest.memoryOkE2e ?? []);
+  } catch (err) {
+    if (!(err && err.code === "ENOENT")) {
+      throw err;
+    }
+  }
+  const accepts = (file) => {
+    const f = file.split("\\").join("/");
+    if (f.startsWith("test/e2e/")) {
+      return memoryOkE2e.has(f);
+    }
+    // Golden scenarios validate byte-exact output against real git through the
+    // harness, so they are production-only. Only unit suites are PAL-independent.
+    return f.startsWith("test/unit/");
+  };
+  return { pal, accepts };
+}
 
 function usage() {
   console.log(`Usage: node test/run.mjs [options] [glob...]
@@ -243,7 +277,8 @@ function printSection(title, rows) {
 
 const opts = parseArgs(process.argv.slice(2));
 const budgets = loadBudgets(opts.budgetsPath);
-const allFiles = discoverFiles(opts.patterns);
+const palFilter = resolvePalFilter();
+const allFiles = discoverFiles(opts.patterns).filter(palFilter.accepts);
 
 if (allFiles.length === 0) {
   console.error(`No test files found matching: ${opts.patterns.join(", ")}`);
@@ -338,7 +373,7 @@ try {
   console.log("");
   console.log("# Test Summary");
   console.log(`#   files ${results.length}/${allFiles.length} | tests ${totalTests} | pass ${totalPass} | fail ${totalFail} | skip ${totalSkip}`);
-  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | concurrency ${fileConcurrency} | report ${opts.reportPath}`);
+  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | pal ${palFilter.pal} | concurrency ${fileConcurrency} | report ${opts.reportPath}`);
   if (opts.namePattern) {
     console.log(`#   name pattern ${opts.namePattern}`);
   }
