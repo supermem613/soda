@@ -6,15 +6,14 @@
 // because it is a stateless temp-file function whose output must match byte for
 // byte.
 
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
-import { runRemote } from "./bridge.js";
 import { mergeFile } from "./mergefile.js";
 import { diffNoIndex, diffHunks } from "./diff.js";
 import { rebaseOnto } from "./rebase.js";
+import { push as remotePush, fetch as remoteFetch, lsRemote } from "./remotes.js";
 
 export interface BackendResult {
   status: number;
@@ -158,10 +157,15 @@ export class MemGitBackend {
     if (sub === "rebase") {
       return this.rebase(this.repoFor(opts.cwd), args, opts);
     }
-    // Remote verbs bridge to real git against the worktree's real .git so the
-    // git wire protocol is exercised for real, not emulated.
-    if (sub === "push" || sub === "fetch" || sub === "pull" || sub === "clone" || sub === "ls-remote" || sub === "remote") {
-      return runRemote(this.repoFor(opts.cwd), args, opts.cwd, opts.stdin);
+    // Remote verbs operate in-process on the bare remote's loose object DB --
+    // no git subprocess. The remote is a real on-disk bare repo the test made.
+    if (sub === "push" || sub === "fetch" || sub === "ls-remote" || sub === "remote") {
+      return this.remoteVerb(this.repoFor(opts.cwd), args);
+    }
+    if (sub === "pull" || sub === "clone") {
+      // soda integrates pulls itself (fetch + rebase); the tests clone via a
+      // direct git call, not through soda. Neither reaches the backend.
+      return fail(`memgit: '${sub}' is not used through the in-memory PAL.`, 128);
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
@@ -685,16 +689,69 @@ export class MemGitBackend {
     return ok();
   }
 
+  /**
+   * In-process git remotes against the bare remote's loose object DB. Remote
+   * names resolve through the in-memory config (remote.<name>.url, set by
+   * `git remote add`); push enforces fast-forward and --force-with-lease.
+   */
+  private remoteVerb(repo: MemGitRepo, args: string[]): BackendResult {
+    const sub = args[0];
+    if (sub === "remote") {
+      if (args[1] === "add") {
+        this.configForRepo(repo).set(`remote.${args[2]}.url`, args[3]);
+      }
+      return ok();
+    }
+    if (sub === "ls-remote") {
+      const rest = args.slice(1).filter((a) => !a.startsWith("-"));
+      return lsRemote(this.resolveRemote(repo, rest[0]), rest[1]);
+    }
+    if (sub === "fetch") {
+      const rest = args.slice(1).filter((a) => !a.startsWith("-"));
+      const remoteName = rest[0];
+      return remoteFetch(repo, remoteName, this.resolveRemote(repo, remoteName), rest[1]);
+    }
+    // push [--force-with-lease=<ref>:<old>] <remote> <sha>:refs/heads/<branch>
+    let lease: { ref: string; old: string } | undefined;
+    let remoteName: string | undefined;
+    let refspec: string | undefined;
+    for (const a of args.slice(1)) {
+      if (a.startsWith("--force-with-lease=")) {
+        const v = a.slice("--force-with-lease=".length);
+        const idx = v.lastIndexOf(":");
+        lease = { ref: v.slice(0, idx), old: v.slice(idx + 1) };
+      } else if (a.startsWith("-")) {
+        continue;
+      } else if (!remoteName) {
+        remoteName = a;
+      } else {
+        refspec = a;
+      }
+    }
+    if (!remoteName || !refspec) {
+      return fail("memgit: unsupported push form\n", 128);
+    }
+    // refspec is either <src>:<dst> or a bare ref name (src == dst branch).
+    const colon = refspec.indexOf(":");
+    const src = colon === -1 ? refspec : refspec.slice(0, colon);
+    const dst = colon === -1 ? `refs/heads/${refspec}` : refspec.slice(colon + 1);
+    const branch = dst.replace("refs/heads/", "");
+    const sha = repo.tryResolveOid(src);
+    if (!sha) {
+      return fail(`fatal: bad revision '${src}'\n`, 128);
+    }
+    return remotePush(repo, this.resolveRemote(repo, remoteName), sha, branch, lease);
+  }
+
+  /** Resolve a remote name to its bare-repo path via in-memory config. */
+  private resolveRemote(repo: MemGitRepo, name: string): string {
+    return this.configForRepo(repo).get(`remote.${name}.url`) ?? name;
+  }
+
   private config(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    void opts;
     const cfg = this.configForRepo(repo);
     const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get");
-    // Remote and upstream config lives in the real .git/config, written there by
-    // `git remote add` through the bridge. Delegate those keys to real git so
-    // reads and writes stay consistent with the on-disk remote state.
-    if ((rest[0] ?? "").startsWith("remote.") || (rest[0] ?? "").startsWith("branch.")) {
-      const r = spawnSync("git", args, { cwd: opts.cwd });
-      return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
-    }
     if (rest.length >= 2) {
       // set: config [--local] <key> <value>
       cfg.set(rest[0], rest[1]);
