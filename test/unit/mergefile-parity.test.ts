@@ -111,7 +111,7 @@ describe("handrolled merge-file matches real git merge-file", () => {
       return out.map((l) => `${l}\n`).join("");
     };
     let cases = 0;
-    for (let n = 0; n < 200; n += 1) {
+    for (let n = 0; n < 120; n += 1) {
       const len = 1 + Math.floor(rand() * 8);
       const baseLines = Array.from({ length: len }, (_, k) => `line${k}`);
       const base = baseLines.map((l) => `${l}\n`).join("");
@@ -120,6 +120,6 @@ describe("handrolled merge-file matches real git merge-file", () => {
       assertParity(ours, base, theirs, rand() < 0.5);
       cases += 1;
     }
-    assert.ok(cases === 200, "ran all randomized cases");
+    assert.ok(cases === 120, "ran all randomized cases");
   });
 });

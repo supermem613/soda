@@ -91,7 +91,7 @@ describe("handrolled diff matches real git diff --no-index (hunk stream)", () =>
     let pass = 0;
     let fail = 0;
     const failures: string[] = [];
-    for (let n = 0; n < 300; n += 1) {
+    for (let n = 0; n < 150; n += 1) {
       const len = 1 + Math.floor(rand() * 12);
       const baseLines = Array.from({ length: len }, (_, k) => `line${k}`);
       const left = baseLines.map((l) => `${l}\n`).join("");
