@@ -11,6 +11,7 @@ import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
+import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 import type { SdContext } from "../context.js";
 
@@ -22,8 +23,11 @@ import type { SdContext } from "../context.js";
  * holding the have-rev blob.
  */
 export function registerDiff(globals: SdGlobalOpts) {
-  return async (files: string[], cmdOpts: { c?: string; stream?: string }) => {
+  return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
+      if (cmdOpts.fromDpk) {
+        return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
+      }
       // JSON-only: the structured bundle (meta + file + chunk records) is the
       // sole diff output. The old lean --text patch path is gone.
       return buildDiffResultSet(ctx, files, cmdOpts, true);

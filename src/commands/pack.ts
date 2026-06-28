@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
@@ -13,6 +14,7 @@ import { buildMeta, buildPendingArchive } from "../pack/pending.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
+import { transformDiffBundleToDpk } from "../diff/dpkTransform.js";
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
@@ -29,8 +31,33 @@ import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
 export function registerPack(globals: SdGlobalOpts) {
-  return async (cl: string | undefined, cmdOpts: { o?: string }) => {
+  return async (cl: string | undefined, cmdOpts: { o?: string; fromDiff?: string; [key: string]: unknown }) => {
     return runCommand("pack", globals, async (ctx) => {
+      const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+      if (fromDiff) {
+        const bundlePath = path.resolve(process.cwd(), fromDiff);
+        if (!fs.existsSync(bundlePath)) {
+          throw new SodaError({ sdMessage: `soda: cannot open ${fromDiff}: file not found` });
+        }
+        const transform = transformDiffBundleToDpk(bundlePath);
+        if (transform.records.length === 0) {
+          throw new SodaError({ sdMessage: `soda: diff bundle ${fromDiff} has no files; nothing to pack.` });
+        }
+        const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${path.basename(bundlePath, path.extname(bundlePath))}.dpk`);
+        const meta = await buildMeta(ctx.repoRoot, transform.description ?? `Pack of canonical diff bundle ${path.basename(bundlePath)}`, ctx.workspaceDir);
+        const manifestText = encodeManifest(meta, transform.records);
+        const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
+        await writeArchive(outFile, [manifestEntry, ...transform.entries]);
+        return new StructuredResult("pack", [
+          {
+            cl: path.basename(bundlePath, path.extname(bundlePath)),
+            file: outFile,
+            fileCount: transform.records.length,
+            paths: transform.records.map((r) => depotToRepoRel(r.depotSpec)),
+          },
+        ]);
+      }
+
       if (!cl) {
         throw new SodaError({ sdMessage: "Usage: pack <change> [-o <file.dpk>]" });
       }
