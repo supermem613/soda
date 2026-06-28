@@ -8,12 +8,12 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
 import { runRemote, runRebase, runDiffReal, rebaseInProgress } from "./bridge.js";
 import { mergeFile } from "./mergefile.js";
+import { diffNoIndex, diffHunks } from "./diff.js";
 
 export interface BackendResult {
   status: number;
@@ -107,10 +107,9 @@ export class MemGitBackend {
       return mergeFile(args);
     }
     if (sub === "diff" && args.includes("--no-index")) {
-      // Stateless: still delegate `diff --no-index` to real git for byte-
-      // identical unified output. The in-process diff is a later phase.
-      const r = spawnSync("git", args, { cwd: opts.cwd, input: opts.stdin });
-      return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
+      // Handrolled in-process unified diff (zero-IO PAL). Validated byte-for-byte
+      // against real git by test/unit/diff-parity.test.ts.
+      return diffNoIndex(args);
     }
     // Porcelain the harness/tests use for setup and assertions.
     switch (sub) {
@@ -895,58 +894,30 @@ export class MemGitBackend {
   }
 
   /**
-   * Unified patch between two commits, per changed file. The hunk bodies come
-   * from real `git diff --no-index` on materialized blobs (byte-identical hunk
-   * math), with the temp-file header lines rewritten to git's a/<path>,
-   * b/<path> form so consumers see commit-relative paths.
+   * Unified patch between two commits, per changed file, fully in-process. The
+   * hunk bodies come from the handrolled diff (diffHunks); the file header is
+   * the standard diff --git / --- / +++ shell with commit-relative paths.
    */
   private renderPatch(repo: MemGitRepo, oldCommit: string | null, newCommit: string): string {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "memgit-patch-"));
-    try {
-      let out = "";
-      for (const e of this.treeNameStatus(repo, oldCommit, newCommit)) {
-        const oldOid = oldCommit ? repo.lookupBlobAt(oldCommit, e.path) : null;
-        const newOid = repo.lookupBlobAt(newCommit, e.path);
-        const aPath = oldOid ? path.join(tmp, "a") : os.platform() === "win32" ? "nul" : "/dev/null";
-        const bPath = newOid ? path.join(tmp, "b") : os.platform() === "win32" ? "nul" : "/dev/null";
-        if (oldOid) {
-          fs.writeFileSync(path.join(tmp, "a"), repo.readObject(oldOid).body);
-        }
-        if (newOid) {
-          fs.writeFileSync(path.join(tmp, "b"), repo.readObject(newOid).body);
-        }
-        const r = spawnSync("git", ["diff", "--no-index", "--no-color", "--", aPath, bPath], { cwd: tmp });
-        const body = (r.stdout ?? Buffer.alloc(0)).toString("utf8");
-        out += this.rewritePatchHeader(body, e.path, oldOid !== null, newOid !== null);
+    let out = "";
+    for (const e of this.treeNameStatus(repo, oldCommit, newCommit)) {
+      const oldOid = oldCommit ? repo.lookupBlobAt(oldCommit, e.path) : null;
+      const newOid = repo.lookupBlobAt(newCommit, e.path);
+      const oldBuf = oldOid ? repo.readObject(oldOid).body : Buffer.alloc(0);
+      const newBuf = newOid ? repo.readObject(newOid).body : Buffer.alloc(0);
+      const hunks = diffHunks(oldBuf, newBuf);
+      if (!hunks) {
+        continue;
       }
-      return out;
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      out += `diff --git a/${e.path} b/${e.path}\n`;
+      out += oldOid ? `--- a/${e.path}\n` : "--- /dev/null\n";
+      out += newOid ? `+++ b/${e.path}\n` : "+++ /dev/null\n";
+      out += hunks;
     }
+    return out;
   }
 
   /** Rewrite `git diff --no-index` temp-path headers to a/<path> b/<path>. */
-  private rewritePatchHeader(body: string, rel: string, hadOld: boolean, hasNew: boolean): string {
-    if (!body) {
-      return "";
-    }
-    const lines = body.split("\n");
-    const out: string[] = [`diff --git a/${rel} b/${rel}`];
-    for (const ln of lines) {
-      if (ln.startsWith("diff --git ")) {
-        continue;
-      }
-      if (ln.startsWith("--- ")) {
-        out.push(hadOld ? `--- a/${rel}` : "--- /dev/null");
-      } else if (ln.startsWith("+++ ")) {
-        out.push(hasNew ? `+++ b/${rel}` : "+++ /dev/null");
-      } else {
-        out.push(ln);
-      }
-    }
-    return out.join("\n").replace(/\n$/, "") + "\n";
-  }
-
   private diffVerb(repo: MemGitRepo, args: string[], cwd: string): BackendResult {
     // Staged-index guard: `diff --cached --quiet HEAD -- <path>`. Exit 0 when
     // the index matches HEAD for the path (soda never stages into the main
