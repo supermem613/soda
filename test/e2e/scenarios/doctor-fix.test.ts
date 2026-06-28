@@ -45,6 +45,140 @@ function blackboxCommands(repo: TestRepo): string[] {
     });
 }
 
+function findDoctorCheck(records: DoctorRecord[], matcher: (record: DoctorRecord) => boolean): DoctorRecord | undefined {
+  return records.find(matcher);
+}
+
+function findStructuralCheck(records: DoctorRecord[], scope: "profile" | "repo"): DoctorRecord | undefined {
+  const scopeTokens = scope === "profile" ? ["profile", "~/.sd", "home", "global"] : ["repo", ".sd", "workspace"];
+  return findDoctorCheck(records, (record) => {
+    const haystack = `${record.name} ${record.detail}`.toLowerCase();
+    return scopeTokens.some((token) => haystack.includes(token.toLowerCase())) && /struct|layout|corrupt|broken/.test(haystack);
+  });
+}
+
+describe("sd doctor health checks", () => {
+  it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const start = r.runSd(["sidequest", "start", "broken-worktree"]);
+      assert.equal(start.status, 0, "sidequest start");
+
+      const registryPath = path.join(r.home, ".sd", "sidequests.json");
+      const beforeRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
+      const entry = beforeRegistry.sidequests["broken-worktree"];
+      assert.ok(entry, "sidequest start wrote a registry entry");
+
+      const worktreePath = entry.path;
+      fs.rmSync(path.join(worktreePath, ".git"), { recursive: true, force: true });
+
+      const read = r.runSd(["doctor"]);
+      assert.equal(read.status, 1, "plain doctor should report the broken active sidequest");
+      const record = findDoctorCheck(doctorData(read.stdout), (check) => {
+        const haystack = `${check.name} ${check.detail}`.toLowerCase();
+        return haystack.includes("worktree") && haystack.includes("active") && haystack.includes("sidequest");
+      });
+      assert.ok(record, "doctor includes a broken active-sidequest worktree check");
+      assert.equal(record!.ok, false, "the broken worktree is reported as unhealthy");
+
+      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
+      assert.deepEqual(afterRegistry, beforeRegistry, "plain doctor does not mutate the global sidequest registry");
+      assert.ok(fs.existsSync(worktreePath), "plain doctor does not remove the sidequest worktree directory");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reports structural problems in both the profile and repo .sd locations without fixing them", { skip: skipDist }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
+      const profileIssueDir = path.join(r.home, ".sd", "profile-structural-issue");
+      const repoIssueDir = path.join(r.workspaceRepoDir(), "repo-structural-issue");
+      fs.mkdirSync(profileIssueDir, { recursive: true });
+      fs.writeFileSync(path.join(profileIssueDir, "note.txt"), "profile\n");
+      fs.mkdirSync(repoIssueDir, { recursive: true });
+      fs.writeFileSync(path.join(repoIssueDir, "note.txt"), "repo\n");
+
+      const read = r.runSd(["doctor"]);
+      assert.equal(read.status, 1, "plain doctor should report structural issues");
+
+      const profileCheck = findStructuralCheck(doctorData(read.stdout), "profile");
+      assert.ok(profileCheck, "doctor includes a profile .sd structural check");
+      assert.equal(profileCheck!.ok, false, "the profile .sd structural issue is reported as unhealthy");
+      assert.ok(fs.existsSync(profileIssueDir), "plain doctor does not remove the profile structural issue");
+
+      const repoCheck = findStructuralCheck(doctorData(read.stdout), "repo");
+      assert.ok(repoCheck, "doctor includes a repo .sd structural check");
+      assert.equal(repoCheck!.ok, false, "the repo .sd structural issue is reported as unhealthy");
+      assert.ok(fs.existsSync(repoIssueDir), "plain doctor does not remove the repo structural issue");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("repairs only safe structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
+      const profileSafeIssueDir = path.join(r.home, ".sd", "safe-profile-issue");
+      const repoSafeIssueDir = path.join(r.workspaceRepoDir(), "safe-repo-issue");
+      fs.mkdirSync(profileSafeIssueDir, { recursive: true });
+      fs.mkdirSync(repoSafeIssueDir, { recursive: true });
+
+      const profileUnsafeIssueDir = path.join(r.home, ".sd", "unsafe-profile-issue");
+      const repoUnsafeIssueDir = path.join(r.workspaceRepoDir(), "unsafe-repo-issue");
+      fs.mkdirSync(profileUnsafeIssueDir, { recursive: true });
+      fs.writeFileSync(path.join(profileUnsafeIssueDir, "keep.txt"), "keep\n");
+      fs.mkdirSync(repoUnsafeIssueDir, { recursive: true });
+      fs.writeFileSync(path.join(repoUnsafeIssueDir, "keep.txt"), "keep\n");
+
+      const registryPath = path.join(r.home, ".sd", "sidequests.json");
+      fs.writeFileSync(
+        registryPath,
+        JSON.stringify(
+          {
+            version: 2,
+            sidequests: {
+              "empty-bookkeeping": {
+                name: "empty-bookkeeping",
+                path: path.join(r.home, ".sd", "sidequests", "empty-bookkeeping"),
+                wtName: "empty-bookkeeping",
+                originWtName: "main",
+                repoRoot: r.cwd,
+                stream: "empty-bookkeeping",
+                originStream: "main",
+                originRef: "refs/heads/main",
+                baseSha: "deadbeef",
+                state: "active",
+                createdAt: new Date(0).toISOString(),
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const fix = r.runSd(["doctor", "--fix"]);
+      assert.equal(fix.status, 1, "doctor --fix should fail when unsafe structural issues remain retained");
+
+      assert.ok(!fs.existsSync(profileSafeIssueDir), "doctor --fix removes the safe profile structural issue");
+      assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor --fix removes the safe repo structural issue");
+      assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor --fix removes empty sidequest bookkeeping");
+
+      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
+      assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor --fix removes broken empty sidequest bookkeeping");
+
+      assert.ok(fs.existsSync(profileUnsafeIssueDir), "doctor --fix leaves unsafe profile structural issues alone");
+      assert.ok(fs.existsSync(repoUnsafeIssueDir), "doctor --fix leaves unsafe repo structural issues alone");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("sd doctor --fix sidequest root reclaim", () => {
   it("flags a stray sidequest-root dir on read, then reclaims it under --fix", { skip: skipDist }, () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
