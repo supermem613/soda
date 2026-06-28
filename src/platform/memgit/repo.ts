@@ -66,6 +66,20 @@ export class MemGitRepo {
     return this.writeObject("blob", content);
   }
 
+  /** Blob oid without storing the object (git hash-object without -w). */
+  hashBlobNoWrite(content: Buffer): string {
+    return hashObject("blob", content).oid;
+  }
+
+  /** Resolve a string to a stored object oid: a full oid, or a rev expression. */
+  tryResolveOid(spec: string): string | null {
+    if (/^[0-9a-f]{40}$/.test(spec) && this.objects.has(spec)) {
+      return spec;
+    }
+    const commit = this.resolveRevToCommit(spec);
+    return commit ?? null;
+  }
+
   // --- refs ---------------------------------------------------------------
 
   setRef(name: string, oid: string): void {
@@ -106,18 +120,26 @@ export class MemGitRepo {
   /** Seed the index from a tree, recursively, mirroring `git read-tree`. */
   readTree(treeOid: string): void {
     this.index.clear();
-    this.readTreeInto(treeOid, "");
+    for (const e of this.readTreeEntries(treeOid)) {
+      this.index.set(e.path, e);
+    }
   }
 
-  private readTreeInto(treeOid: string, prefix: string): void {
-    for (const e of this.parseTree(treeOid)) {
-      const full = prefix ? `${prefix}/${e.name}` : e.name;
-      if (e.mode === "40000") {
-        this.readTreeInto(e.oid, full);
-      } else {
-        this.index.set(full, { mode: e.mode, oid: e.oid, path: full });
+  /** Flatten a tree object to flat index entries (recursive). */
+  readTreeEntries(treeOid: string): IndexEntry[] {
+    const out: IndexEntry[] = [];
+    const walk = (tree: string, prefix: string): void => {
+      for (const e of this.parseTree(tree)) {
+        const full = prefix ? `${prefix}/${e.name}` : e.name;
+        if (e.mode === "40000") {
+          walk(e.oid, full);
+        } else {
+          out.push({ mode: e.mode, oid: e.oid, path: full });
+        }
       }
-    }
+    };
+    walk(treeOid, "");
+    return out;
   }
 
   updateIndexAdd(path: string, mode: string, oid: string): void {
@@ -134,8 +156,13 @@ export class MemGitRepo {
 
   /** Build nested trees from the flat index and return the root tree oid. */
   writeTree(): string {
+    return this.writeTreeFromEntries(this.indexEntries());
+  }
+
+  /** Build nested trees from an arbitrary flat entry set and return the oid. */
+  writeTreeFromEntries(entries: readonly IndexEntry[]): string {
     const root = emptyNode();
-    for (const entry of this.index.values()) {
+    for (const entry of entries) {
       const parts = entry.path.split("/");
       let node = root;
       for (let i = 0; i < parts.length - 1; i += 1) {
@@ -150,6 +177,18 @@ export class MemGitRepo {
       node.files.set(parts[parts.length - 1], { mode: entry.mode, oid: entry.oid });
     }
     return this.writeNode(root);
+  }
+
+  /** All refs whose name starts with `prefix` (default: every ref). */
+  listRefs(prefix = ""): Array<{ name: string; oid: string }> {
+    const out: Array<{ name: string; oid: string }> = [];
+    for (const [name, oid] of this.refs) {
+      if (name.startsWith(prefix)) {
+        out.push({ name, oid });
+      }
+    }
+    out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return out;
   }
 
   private writeNode(node: TreeNode): string {
