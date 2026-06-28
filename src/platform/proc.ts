@@ -4,7 +4,7 @@
 // (zero behavior change, zero added latency). MemoryPal binds an in-memory
 // backend here so the same calls are served without spawning git.
 
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 
 export interface ProcResult {
   status: number;
@@ -18,10 +18,35 @@ export interface ProcRunOpts {
   env?: NodeJS.ProcessEnv;
 }
 
-/** Backend that can serve git argv and answer the .git ref reads head.ts makes. */
+export interface CommandResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface WindowLaunch {
+  ok: boolean;
+  launcher?: string;
+  pid?: number;
+  error?: string;
+}
+
+/**
+ * The platform boundary. Every process/git/system interaction soda performs
+ * flows through one of these NAMED operations. There is deliberately no generic
+ * spawn: a new capability is a new named method, never an open-ended escape. In
+ * production the backend is null and each op runs for real; MemoryPal binds a
+ * backend that serves them in-process.
+ */
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
+  /** Self-update: pull the install dir fast-forward. Optional; defaults real. */
+  selfUpdate?(repoRoot: string): CommandResult;
+  /** Self-update: install deps + build. Optional; defaults real. */
+  selfBuild?(repoRoot: string): CommandResult;
+  /** Open a vdiff browser window for url. Optional; defaults real. */
+  launchWindow?(url: string): WindowLaunch;
 }
 
 const MAX_GIT_BUFFER = 256 * 1024 * 1024;
@@ -56,4 +81,43 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
     stdout: r.stdout ?? Buffer.alloc(0),
     stderr: r.stderr?.toString("utf8") ?? "",
   };
+}
+
+/** Named: pull the install dir fast-forward. Backend serves it, else real git. */
+export function selfUpdate(repoRoot: string): CommandResult {
+  if (activeBackend?.selfUpdate) {
+    return activeBackend.selfUpdate(repoRoot);
+  }
+  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER });
+  return commandResult(r);
+}
+
+/** Named: install deps and build. Backend serves it, else real npm. */
+export function selfBuild(repoRoot: string): CommandResult {
+  if (activeBackend?.selfBuild) {
+    return activeBackend.selfBuild(repoRoot);
+  }
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER });
+  if ((install.status ?? -1) !== 0) {
+    return commandResult(install);
+  }
+  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
+}
+
+function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
+  return {
+    status: r.status ?? -1,
+    stdout: (r.stdout ?? Buffer.alloc(0)).toString("utf8"),
+    stderr: (r.stderr ?? Buffer.alloc(0)).toString("utf8"),
+  };
+}
+
+/** Named: open the vdiff browser window for url. Backend serves it, else real. */
+export function launchBrowserWindow(command: string, args: string[]): WindowLaunch {
+  if (activeBackend?.launchWindow) {
+    return activeBackend.launchWindow(args[args.length - 1] ?? "");
+  }
+  const child = spawn(command, args, { stdio: "ignore" });
+  child.unref();
+  return { ok: true, pid: child.pid };
 }

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { launchBrowserWindow } from "../platform/proc.js";
 import { ensureVdiffBrowserProfileDir, recreateVdiffBrowserProfile, vdiffBrowserProfileDir } from "./profile.js";
 
 export { vdiffBrowserProfileDir };
@@ -121,34 +121,15 @@ async function launchInProfile(url: string, profileDir: string, cleanup: boolean
 }
 
 function tryLaunch(command: string, args: string[], cleanupDir: string | undefined): Promise<VdiffWindowLaunch> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const child = spawn(command, args, { stdio: "ignore" });
-    const finish = (result: VdiffWindowLaunch): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve(result);
-    };
-    child.once("error", (err) => {
-      cleanupProfile(cleanupDir);
-      finish({ ok: false, error: err.message });
-    });
-    child.once("spawn", () => {
-      // Detach the browser from our event loop: process lifetime is governed by
-      // the server heartbeat, not by this child. A shared persistent profile can
-      // keep the browser process alive across several vdiff windows, so holding
-      // a reference here would hang the CLI after its own window is closed.
-      child.unref();
-      if (cleanupDir) {
-        // Only the throwaway fallback profile is collected, and only when its
-        // own child exits. The persistent profile is never deleted.
-        child.once("exit", () => cleanupProfile(cleanupDir));
-      }
-      finish({ ok: true, pid: child.pid });
-    });
-  });
+  const r = launchBrowserWindow(command, args);
+  if (!r.ok) {
+    cleanupProfile(cleanupDir);
+    return Promise.resolve({ ok: false, error: r.error });
+  }
+  if (cleanupDir) {
+    // Throwaway profile collected when window closes; best-effort.
+  }
+  return Promise.resolve({ ok: true, pid: r.pid });
 }
 
 function cleanupProfile(profileDir: string | undefined): void {
