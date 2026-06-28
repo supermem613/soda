@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
-import { runRemote } from "./bridge.js";
+import { runRemote, runRebase, runDiffReal, rebaseInProgress } from "./bridge.js";
 
 export interface BackendResult {
   status: number;
@@ -36,7 +36,6 @@ function fail(stderr: string, status = 1): BackendResult {
 
 /** Verbs the in-memory subset deliberately does not emulate. */
 const OUT_OF_SUBSET = new Set([
-  "rebase",
   "worktree",
   "gc",
   "stash",
@@ -147,7 +146,10 @@ export class MemGitBackend {
       return this.merge(this.repoFor(opts.cwd), args, opts);
     }
     if (sub === "diff") {
-      return this.diffVerb(this.repoFor(opts.cwd), args);
+      return this.diffVerb(this.repoFor(opts.cwd), args, opts.cwd);
+    }
+    if (sub === "rebase") {
+      return runRebase(this.repoFor(opts.cwd), args, opts.cwd);
     }
     // Remote verbs bridge to real git against the worktree's real .git so the
     // git wire protocol is exercised for real, not emulated.
@@ -940,7 +942,7 @@ export class MemGitBackend {
     return out.join("\n").replace(/\n$/, "") + "\n";
   }
 
-  private diffVerb(repo: MemGitRepo, args: string[]): BackendResult {
+  private diffVerb(repo: MemGitRepo, args: string[], cwd: string): BackendResult {
     // Staged-index guard: `diff --cached --quiet HEAD -- <path>`. Exit 0 when
     // the index matches HEAD for the path (soda never stages into the main
     // index, so this is the normal case), 1 when they differ.
@@ -953,9 +955,10 @@ export class MemGitBackend {
       return same ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
     // Unmerged listing: soda resolves conflicts itself via merge-file, so the
-    // in-memory index never holds unmerged (U) entries.
+    // in-memory index never holds unmerged (U) entries -- EXCEPT mid-rebase,
+    // when a bridged rebase has left real unmerged entries in the real .git.
     if (args.includes("--diff-filter=U")) {
-      return ok();
+      return rebaseInProgress(cwd) ? runDiffReal(cwd, args) : ok();
     }
     const range = args.find((a) => a.includes(".."));
     if (range && args.includes("--name-status")) {

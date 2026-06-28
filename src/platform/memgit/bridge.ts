@@ -121,3 +121,65 @@ export function runRemote(
     stderr: r.stderr?.toString("utf8") ?? "",
   };
 }
+
+/** True when the real .git is mid-rebase (conflict or interactive stop). */
+export function rebaseInProgress(cwd: string): boolean {
+  const g = path.join(cwd, ".git");
+  return fs.existsSync(path.join(g, "rebase-merge")) || fs.existsSync(path.join(g, "rebase-apply"));
+}
+
+/**
+ * Run a rebase against the real .git with full real-git conflict detection.
+ * soda cleans the worktree before rebasing, so flushing then a hard reset to
+ * HEAD gives real git a clean tree to replay onto. On a clean finish the
+ * rewritten history is imported; on a conflict the real .git is left mid-rebase
+ * so the follow-up `diff --diff-filter=U` and `rebase --abort` operate on it,
+ * and the post-abort state is imported once the rebase is no longer in progress.
+ */
+export function runRebase(
+  repo: MemGitRepo,
+  args: string[],
+  cwd: string,
+): { status: number; stdout: Buffer; stderr: string } {
+  const starting = !args.includes("--abort") && !args.includes("--continue") && !args.includes("--skip");
+  if (starting) {
+    flushToDisk(repo, cwd);
+    spawnSync("git", ["reset", "-q", "--hard", "HEAD"], { cwd, maxBuffer: MAX_BUFFER });
+  }
+  const r = spawnSync("git", args, { cwd, maxBuffer: MAX_BUFFER });
+  if (!rebaseInProgress(cwd)) {
+    importFromDisk(repo, cwd);
+    importHead(repo, cwd);
+  }
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? Buffer.alloc(0),
+    stderr: r.stderr?.toString("utf8") ?? "",
+  };
+}
+
+/** Read the real .git HEAD into memory and sync the index to its tree. */
+function importHead(repo: MemGitRepo, cwd: string): void {
+  const headFile = path.join(cwd, ".git", "HEAD");
+  if (!fs.existsSync(headFile)) {
+    return;
+  }
+  repo.setHead(fs.readFileSync(headFile, "utf8").trim());
+  const c = repo.resolveHead();
+  if (c) {
+    repo.readTree(repo.parseCommit(c).tree);
+  }
+}
+
+/** Real `git diff` against the real .git, used while a rebase is in progress. */
+export function runDiffReal(
+  cwd: string,
+  args: string[],
+): { status: number; stdout: Buffer; stderr: string } {
+  const r = spawnSync("git", args, { cwd, maxBuffer: MAX_BUFFER });
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? Buffer.alloc(0),
+    stderr: r.stderr?.toString("utf8") ?? "",
+  };
+}
