@@ -249,7 +249,7 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
 
   it("hard-fails out-of-subset verbs with a real-required hint", () => {
     const be = new MemGitBackend();
-    for (const verb of ["rebase", "fetch", "push", "pull", "worktree", "clone", "gc", "diff", "stash", "cherry-pick", "blame"]) {
+    for (const verb of ["rebase", "fetch", "push", "pull", "worktree", "clone", "gc", "stash", "cherry-pick", "blame"]) {
       const r = be.run([verb], { cwd: "/x" });
       assert.notEqual(r.status, 0, `${verb} should fail`);
       assert.match(r.stderr, /real-required/);
@@ -369,6 +369,67 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
 
       const body = be.run(["log", "-1", "--format=%B"], { cwd: dir }).stdout.toString("utf8").trim();
       assert.equal(body, "c3");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("diff -z --name-status <a>..<b> matches git's A/M/D records", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      const commit = (file: string, body: string, msg: string): string => {
+        fs.writeFileSync(path.join(dir, file), body);
+        be.run(["add", "."], { cwd: dir });
+        be.run(["commit", "-m", msg], { cwd: dir });
+        return be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString("utf8").trim();
+      };
+      const c1 = commit("a.txt", "a\n", "c1");
+      fs.writeFileSync(path.join(dir, "a.txt"), "a\nb\n");
+      fs.writeFileSync(path.join(dir, "new.txt"), "n\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "c2"], { cwd: dir });
+      const c2 = be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString("utf8").trim();
+
+      const out = be
+        .run(["diff", "-z", "--name-status", "--no-renames", `${c1}..${c2}`], { cwd: dir })
+        .stdout.toString("utf8");
+      const parts = out.split("\0").filter((p) => p.length > 0);
+      assert.deepEqual(parts, ["M", "a.txt", "A", "new.txt"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("show --patch of a commit emits a unified diff with a/ b/ headers", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "c1"], { cwd: dir });
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\nworld\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "c2"], { cwd: dir });
+      const sha = be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString("utf8").trim();
+
+      const patch = be.run(["show", "--no-color", "--patch", sha], { cwd: dir }).stdout.toString("utf8");
+      assert.match(patch, /diff --git a\/a\.txt b\/a\.txt/);
+      assert.match(patch, /\+world/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("diff --cached --quiet HEAD reports a clean index as exit 0", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "c1"], { cwd: dir });
+      const r = be.run(["diff", "--cached", "--quiet", "HEAD", "--", "a.txt"], { cwd: dir });
+      assert.equal(r.status, 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

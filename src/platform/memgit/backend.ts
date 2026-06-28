@@ -8,6 +8,7 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
@@ -41,7 +42,6 @@ const OUT_OF_SUBSET = new Set([
   "worktree",
   "clone",
   "gc",
-  "diff",
   "stash",
   "cherry-pick",
   "blame",
@@ -149,6 +149,9 @@ export class MemGitBackend {
     if (sub === "merge") {
       return this.merge(this.repoFor(opts.cwd), args, opts);
     }
+    if (sub === "diff") {
+      return this.diffVerb(this.repoFor(opts.cwd), args);
+    }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
         `memgit: '${sub}' is not supported by the in-memory PAL. Tag this test 'real-required' to run it on the production PAL.`,
@@ -246,10 +249,19 @@ export class MemGitBackend {
       }
       return ok(repo.readObject(oid).type + "\n");
     }
-    // cat-file <type> <sha> or cat-file blob <sha>
-    const oid = repo.tryResolveOid(args[2]);
+    // cat-file <type> <sha>, cat-file blob <sha>, or cat-file blob <rev>:<path>
+    const spec = args[2];
+    const colon = spec.indexOf(":");
+    if (colon !== -1) {
+      const blobOid = repo.lookupBlobAt(spec.slice(0, colon), spec.slice(colon + 1));
+      if (!blobOid) {
+        return fail(`fatal: Not a valid object name ${spec}\n`, 128);
+      }
+      return ok(repo.readObject(blobOid).body);
+    }
+    const oid = repo.tryResolveOid(spec);
     if (!oid) {
-      return fail(`fatal: Not a valid object name ${args[2]}\n`, 128);
+      return fail(`fatal: Not a valid object name ${spec}\n`, 128);
     }
     return ok(repo.readObject(oid).body);
   }
@@ -535,6 +547,15 @@ export class MemGitBackend {
 
   private checkout(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const rest = args.slice(1);
+    // `checkout -b/-B <name>`: create the branch at HEAD and switch to it. The
+    // worktree tree is unchanged, so no materialize is needed.
+    const bIdx = rest.findIndex((a) => a === "-b" || a === "-B");
+    if (bIdx !== -1) {
+      const name = rest[bIdx + 1] ?? "";
+      repo.setRef(`refs/heads/${name}`, repo.resolveHead() ?? "");
+      repo.setHead(`ref: refs/heads/${name}`);
+      return ok();
+    }
     const dash = rest.indexOf("--");
     if (dash !== -1) {
       const relPath = rest[dash + 1]?.split(path.sep).join("/") ?? "";
@@ -809,9 +830,153 @@ export class MemGitBackend {
       }
       return ok(repo.readObject(oid).body);
     }
-    // `git show <commit>` patch/name-status output is out of subset.
+    // `git show <commit>`: emit the commit's patch (and optional name-status),
+    // synthesized as the parent->commit tree diff.
+    const sha = repo.tryResolveOid(spec);
+    if (!sha) {
+      return fail(`fatal: bad revision '${spec}'\n`, 128);
+    }
+    const parent = repo.parseCommit(sha).parents[0] ?? null;
+    let out = "";
+    if (args.includes("--name-status")) {
+      out += this.treeNameStatus(repo, parent, sha)
+        .map((e) => `${e.status}\t${e.path}\n`)
+        .join("");
+    }
+    if (args.includes("--patch") || args.includes("-p")) {
+      out += this.renderPatch(repo, parent, sha);
+    }
+    return ok(out);
+  }
+
+  /** A/M/D name-status between two commits (or the empty tree when null). */
+  private treeNameStatus(
+    repo: MemGitRepo,
+    oldCommit: string | null,
+    newCommit: string,
+  ): Array<{ status: "A" | "M" | "D"; path: string }> {
+    const oldMap = new Map<string, string>();
+    if (oldCommit) {
+      for (const e of repo.lsTreeRecursive(oldCommit)) {
+        oldMap.set(e.path, e.oid);
+      }
+    }
+    const newMap = new Map<string, string>();
+    for (const e of repo.lsTreeRecursive(newCommit)) {
+      newMap.set(e.path, e.oid);
+    }
+    const out: Array<{ status: "A" | "M" | "D"; path: string }> = [];
+    for (const [p, oid] of newMap) {
+      if (!oldMap.has(p)) {
+        out.push({ status: "A", path: p });
+      } else if (oldMap.get(p) !== oid) {
+        out.push({ status: "M", path: p });
+      }
+    }
+    for (const p of oldMap.keys()) {
+      if (!newMap.has(p)) {
+        out.push({ status: "D", path: p });
+      }
+    }
+    out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return out;
+  }
+
+  /**
+   * Unified patch between two commits, per changed file. The hunk bodies come
+   * from real `git diff --no-index` on materialized blobs (byte-identical hunk
+   * math), with the temp-file header lines rewritten to git's a/<path>,
+   * b/<path> form so consumers see commit-relative paths.
+   */
+  private renderPatch(repo: MemGitRepo, oldCommit: string | null, newCommit: string): string {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "memgit-patch-"));
+    try {
+      let out = "";
+      for (const e of this.treeNameStatus(repo, oldCommit, newCommit)) {
+        const oldOid = oldCommit ? repo.lookupBlobAt(oldCommit, e.path) : null;
+        const newOid = repo.lookupBlobAt(newCommit, e.path);
+        const aPath = oldOid ? path.join(tmp, "a") : os.platform() === "win32" ? "nul" : "/dev/null";
+        const bPath = newOid ? path.join(tmp, "b") : os.platform() === "win32" ? "nul" : "/dev/null";
+        if (oldOid) {
+          fs.writeFileSync(path.join(tmp, "a"), repo.readObject(oldOid).body);
+        }
+        if (newOid) {
+          fs.writeFileSync(path.join(tmp, "b"), repo.readObject(newOid).body);
+        }
+        const r = spawnSync("git", ["diff", "--no-index", "--no-color", "--", aPath, bPath], { cwd: tmp });
+        const body = (r.stdout ?? Buffer.alloc(0)).toString("utf8");
+        out += this.rewritePatchHeader(body, e.path, oldOid !== null, newOid !== null);
+      }
+      return out;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  /** Rewrite `git diff --no-index` temp-path headers to a/<path> b/<path>. */
+  private rewritePatchHeader(body: string, rel: string, hadOld: boolean, hasNew: boolean): string {
+    if (!body) {
+      return "";
+    }
+    const lines = body.split("\n");
+    const out: string[] = [`diff --git a/${rel} b/${rel}`];
+    for (const ln of lines) {
+      if (ln.startsWith("diff --git ")) {
+        continue;
+      }
+      if (ln.startsWith("--- ")) {
+        out.push(hadOld ? `--- a/${rel}` : "--- /dev/null");
+      } else if (ln.startsWith("+++ ")) {
+        out.push(hasNew ? `+++ b/${rel}` : "+++ /dev/null");
+      } else {
+        out.push(ln);
+      }
+    }
+    return out.join("\n").replace(/\n$/, "") + "\n";
+  }
+
+  private diffVerb(repo: MemGitRepo, args: string[]): BackendResult {
+    // Staged-index guard: `diff --cached --quiet HEAD -- <path>`. Exit 0 when
+    // the index matches HEAD for the path (soda never stages into the main
+    // index, so this is the normal case), 1 when they differ.
+    if (args.includes("--cached") && args.includes("--quiet")) {
+      const dash = args.indexOf("--");
+      const rel = dash !== -1 ? (args[dash + 1] ?? "").split(path.sep).join("/") : "";
+      const headOid = repo.lookupBlobAt("HEAD", rel);
+      const idx = repo.indexEntries().find((e) => e.path === rel);
+      const same = (headOid ?? null) === (idx ? idx.oid : null);
+      return same ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+    }
+    // Unmerged listing: soda resolves conflicts itself via merge-file, so the
+    // in-memory index never holds unmerged (U) entries.
+    if (args.includes("--diff-filter=U")) {
+      return ok();
+    }
+    const range = args.find((a) => a.includes(".."));
+    if (range && args.includes("--name-status")) {
+      const [a, b] = range.split("..");
+      const oldC = a ? repo.tryResolveOid(a) : null;
+      const newC = b ? repo.tryResolveOid(b) : null;
+      if (!newC) {
+        return fail(`fatal: bad revision '${range}'\n`, 128);
+      }
+      const entries = this.treeNameStatus(repo, oldC, newC);
+      if (args.includes("-z")) {
+        return ok(entries.map((e) => `${e.status}\0${e.path}\0`).join(""));
+      }
+      return ok(entries.map((e) => `${e.status}\t${e.path}\n`).join(""));
+    }
+    if (range) {
+      const [a, b] = range.split("..");
+      const oldC = a ? repo.tryResolveOid(a) : null;
+      const newC = b ? repo.tryResolveOid(b) : null;
+      if (!newC) {
+        return fail(`fatal: bad revision '${range}'\n`, 128);
+      }
+      return ok(this.renderPatch(repo, oldC, newC));
+    }
     return fail(
-      "memgit: 'show <commit>' (patch/name-status) is not supported by the in-memory PAL. Tag this test 'real-required'.\n",
+      `memgit: 'diff ${args.slice(1).join(" ")}' is not supported by the in-memory PAL.\n`,
       128,
     );
   }
