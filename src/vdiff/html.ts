@@ -359,7 +359,7 @@ function showFile(f,link){
   if(activeEl)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   if(link)link.classList.add('active');
-  activeEditUnlocked=!!editLocks[fileKey(f)];
+  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
@@ -521,6 +521,14 @@ function wholeFileAccept(m,ref){
   }
 }
 
+function isRecordEditable(f){
+  return !isRecordReadOnly(f);
+}
+
+function isRecordReadOnly(f){
+  return !!(f&&f.readOnly===true);
+}
+
 function getRecordDiff(f){
   var diff=typeof f.diff==='string'?f.diff:'';
   if(diff)return diff;
@@ -529,7 +537,13 @@ function getRecordDiff(f){
   if(oldText==null&&newText==null)return '';
   if(oldText==null)oldText='';
   if(newText==null)newText='';
-  return buildCanonicalDiff(oldText,newText);
+  return buildCanonicalDiff(oldText,newText,hasFullContentRecord(f));
+}
+
+function hasFullContentRecord(f){
+  return typeof f.oldContent==='string' || typeof f.newContent==='string' ||
+    (f.orig&&typeof f.orig==='object'&&typeof f.orig.content==='string') ||
+    (f.changed&&typeof f.changed==='object'&&typeof f.changed.content==='string');
 }
 
 function getCanonicalText(f,names){
@@ -538,12 +552,20 @@ function getCanonicalText(f,names){
     if(typeof value==='string'){return value;}
     if(value!=null&&value!==''){return String(value);}
   }
+  if(names[0]&&String(names[0]).toLowerCase().indexOf('old')===0){
+    var oldRef=f.orig;
+    if(oldRef&&typeof oldRef==='object'&&typeof oldRef.content==='string')return oldRef.content;
+  }else if(names[0]&&String(names[0]).toLowerCase().indexOf('new')===0){
+    var newRef=f.changed;
+    if(newRef&&typeof newRef==='object'&&typeof newRef.content==='string')return newRef.content;
+  }
   return null;
 }
 
-function buildCanonicalDiff(oldText,newText){
+function buildCanonicalDiff(oldText,newText,fullContext){
   var oldLines=splitContentLines(oldText);
   var newLines=splitContentLines(newText);
+  if(fullContext){return buildFullContextDiff(oldLines,newLines);}
   var prefix=0;
   while(prefix<oldLines.length&&prefix<newLines.length&&oldLines[prefix]===newLines[prefix])prefix++;
   var oldLen=oldLines.length-prefix;
@@ -557,6 +579,37 @@ function buildCanonicalDiff(oldText,newText){
   var out=[header];
   for(var i=0;i<oldMiddle.length;i++)out.push('-'+oldMiddle[i]);
   for(var j=0;j<newMiddle.length;j++)out.push('+'+newMiddle[j]);
+  return out.join('\n');
+}
+
+function buildFullContextDiff(oldLines,newLines){
+  var memo=Array.from({length:oldLines.length+1},function(){return Array(newLines.length+1).fill(0);});
+  for(var i=oldLines.length-1;i>=0;i--){
+    for(var j=newLines.length-1;j>=0;j--){
+      if(oldLines[i]===newLines[j])memo[i][j]=memo[i+1][j+1]+1;
+      else memo[i][j]=Math.max(memo[i+1][j],memo[i][j+1]);
+    }
+  }
+  var ops=[];
+  var i=0,j=0;
+  while(i<oldLines.length||j<newLines.length){
+    if(i<oldLines.length&&j<newLines.length&&oldLines[i]===newLines[j]){
+      ops.push({kind:'ctx',text:newLines[j]});
+      i++;j++;
+    }else if(j<newLines.length&&(i===oldLines.length||memo[i][j+1]>=memo[i+1][j])){
+      ops.push({kind:'add',text:newLines[j]});
+      j++;
+    }else if(i<oldLines.length){
+      ops.push({kind:'del',text:oldLines[i]});
+      i++;
+    }
+  }
+  var header='@@ -1,'+oldLines.length+' +1,'+newLines.length+' @@';
+  var out=[header];
+  for(var k=0;k<ops.length;k++){
+    var op=ops[k];
+    out.push((op.kind==='add'?'+':op.kind==='del'?'-':' ')+op.text);
+  }
   return out.join('\n');
 }
 
@@ -644,7 +697,7 @@ function buildRow(row,f,lang,group){
   var ln=document.createElement('td');ln.className='ln';ln.textContent=String(row.line||'');
   var mk=document.createElement('td');mk.className='mk';mk.textContent=mark;
   var tx=document.createElement('td');tx.className='tx';
-  if(chg&&activeEditUnlocked){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
+  if(chg&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
   return tr;
@@ -801,9 +854,11 @@ function fileKey(f){
 function updateEditLock(){
   var btn=document.getElementById('edit-lock');
   if(!btn)return;
+  var readOnly=isRecordReadOnly(activeFile);
+  btn.disabled=readOnly;
   btn.setAttribute('data-edit-state',activeEditUnlocked?'unlocked':'locked');
-  btn.setAttribute('aria-label',activeEditUnlocked?'Lock editing':'Unlock editing');
-  btn.title=activeEditUnlocked?'Lock editing':'Unlock editing';
+  btn.setAttribute('aria-label',readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing'));
+  btn.title=readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing');
 }
 
 var viewBtns=document.querySelectorAll('.view-btn');
@@ -941,8 +996,8 @@ function changelistAction(action,cl){
 }
 
 function executeAction(action){
-  if(activeEditUnlocked){
-    toast('Lock editing before action');
+  if(activeEditUnlocked||isRecordReadOnly(activeFile)){
+    toast(activeEditUnlocked?'Lock editing before action':'Read-only record');
     return;
   }
   fetch(liveActionUrl,{

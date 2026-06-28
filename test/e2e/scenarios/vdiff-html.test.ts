@@ -131,6 +131,10 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /newContent/);
       assert.match(html, /before/);
       assert.match(html, /after/);
+      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /contenteditable/);
+      assert.match(html, /Revert file/);
+      assert.match(html, /Submit changelist/);
     } finally {
       r.destroy();
     }
@@ -157,6 +161,45 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /"kind":"meta"/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
+      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /before/);
+      assert.match(html, /after/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("renders standalone HTML for stream canonical bundles as read-only when metadata is present", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
+    try {
+      const cl = r.newCl("stream content");
+      const edit = r.open("edit", ["f.txt"], { cl, content: "after\n" });
+      assert.equal(edit.status, 0, edit.stderr);
+
+      const diff = r.runSdRaw(["diff", "-c", cl]);
+      assert.equal(diff.status, 0, diff.stderr);
+
+      const payload = JSON.parse(diff.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      for (const record of payload.data) {
+        if (record.kind === "file") {
+          record.readOnly = true;
+        }
+      }
+
+      const outFile = path.join(r.cwd, "stream-vdiff.html");
+      const out = spawnSync(process.execPath, [distCli, "vdiff", "--stdin", "--html", outFile], {
+        cwd: r.cwd,
+        encoding: "utf8",
+        input: JSON.stringify(payload),
+      });
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /data-sd-vdiff-data/);
+      assert.match(html, /oldContent/);
+      assert.match(html, /newContent/);
+      assert.match(html, /"readOnly":true/);
+      assert.match(html, /data-edit-lock-toggle/);
       assert.match(html, /before/);
       assert.match(html, /after/);
     } finally {

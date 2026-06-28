@@ -16,6 +16,7 @@ export interface ClDiffTarget {
   targetBlob?: Buffer;
   change?: string;
   header?: string;
+  readOnly?: boolean;
 }
 
 export interface RenderedClDiff {
@@ -36,6 +37,8 @@ export interface RenderedClDiff {
   mappedSpec?: string;
   orig?: SdDiffContentReference | null;
   changed?: SdDiffContentReference | null;
+  oldContent?: string | null;
+  newContent?: string | null;
   source?: SdDiffSourceMetadata;
   readOnly?: boolean;
   context?: SdDiffContext;
@@ -73,13 +76,15 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
         mappedSpec: target.workspacePath,
         orig: buildContentReference(baseBytes, target.depotPath, target.action === "delete" ? target.workspacePath : target.depotPath),
         changed: buildContentReference(targetBytes, target.depotPath, target.workspacePath),
+        oldContent: toTextContent(baseBytes),
+        newContent: toTextContent(targetBytes),
         source: {
           kind: "sd-diff",
           formatVersion: 1,
           origin: target.change ?? "pending",
           producedAt: new Date().toISOString(),
         },
-        readOnly: false,
+        readOnly: target.readOnly ?? false,
         context: {
           recordIndex: index,
           pendingCl: target.change,
@@ -119,6 +124,13 @@ function buildContentReference(bytes: Buffer | undefined, depotPath: string, fal
     sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
     size: bytes.length,
   };
+}
+
+function toTextContent(bytes: Buffer | undefined): string | null {
+  if (!bytes || bytes.includes(0)) {
+    return null;
+  }
+  return bytes.toString("utf8");
 }
 
 function renderDiffBody(
