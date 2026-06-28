@@ -37,7 +37,7 @@ export function registerApply(globals: SdGlobalOpts) {
       if (!file) {
         throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>]" });
       }
-      const absPath = path.resolve(process.cwd(), file);
+      const absPath = path.resolve(ctx.globals.workingDir ?? process.cwd(), file);
       if (!fs.existsSync(absPath)) {
         throw new SodaError({ sdMessage: `soda: ${absPath} does not exist.` });
       }

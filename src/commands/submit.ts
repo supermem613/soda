@@ -229,7 +229,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     }
     const tree = wt.stdout.trim();
 
-    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir });
+    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
     const args = [...resolver.gitConfigArgs(), "commit-tree", tree, "-m", description];
     if (head.sha) {
       args.push("-p", head.sha);
@@ -531,7 +531,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     }
     const tree = wt.stdout.trim();
 
-    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir });
+    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
     const description = cmdOpts.d ?? mergeDescription(t);
     const ct = git(
       [...resolver.gitConfigArgs(), "commit-tree", tree, "-p", t.currentCommit, "-p", t.incomingCommit, "-m", description],

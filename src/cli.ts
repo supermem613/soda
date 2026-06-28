@@ -1,13 +1,7 @@
 #!/usr/bin/env node
 
-import { classifyCliDispatch, loadCliRoute } from "./cli/dispatch.js";
+import { runCli } from "./cli/runCli.js";
+import { productionHost } from "./platform/host.js";
 
-const dispatch = classifyCliDispatch(process.argv.slice(2));
-
-if (dispatch.kind === "route") {
-  const { runCliRoute } = await loadCliRoute(dispatch.route);
-  await runCliRoute(dispatch.globals, dispatch.remaining);
-} else {
-  const { runMainCli } = await import("./cli-main.js");
-  await runMainCli(dispatch.globals, dispatch.remaining);
-}
+const code = await runCli(process.argv.slice(2), productionHost);
+process.exitCode = code;

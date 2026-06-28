@@ -52,7 +52,7 @@ export function registerPack(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
       }
       const changeId = submittedSha ?? cl;
-      const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${changeId}.dpk`);
+      const outFile = path.resolve(ctx.globals.workingDir ?? process.cwd(), cmdOpts.o ?? `${changeId}.dpk`);
 
       const records: PackRecord[] = [];
       const entries: DpkEntry[] = [];

@@ -2,6 +2,7 @@ import fs from "node:fs";
 
 import { buildContext, type SdContext } from "../context.js";
 import { ResultSet } from "../domain/ResultSet.js";
+import { productionHost } from "../platform/host.js";
 import { SodaError } from "../errors.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { ConfigResolver, parseConfigKey } from "../config/resolver.js";
@@ -20,21 +21,22 @@ interface ConfigOptions {
 export function registerConfig(globals: SdGlobalOpts) {
   return async (op: string | undefined, args: string[], opts: ConfigOptions) => {
     const capture = beginBlackboxCapture("config", globals);
+    const io = globals.host ?? productionHost;
     try {
       const rs = await runConfig(globals, op, args, opts);
       const out = formatResult(rs);
-      process.stdout.write(out);
+      io.out(out);
       writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
     } catch (err) {
       if (err instanceof SodaError) {
-        process.stdout.write(formatErrorJson("config", err));
+        io.out(formatErrorJson("config", err));
         writeBlackboxEnd(capture, { status: "error", exitCode: err.exitCode, errorMessage: err.message });
-        process.exit(err.exitCode);
+        io.exit(err.exitCode);
       }
       const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`soda: internal error: ${msg}\n`);
+      io.err(`soda: internal error: ${msg}\n`);
       writeBlackboxEnd(capture, { status: "error", exitCode: 2, errorMessage: msg });
-      process.exit(2);
+      io.exit(2);
     }
   };
 }
@@ -49,7 +51,8 @@ async function runConfig(
   const scope = selectedScope(opts);
   const needsWorkspace = command === "migrate" || scope === "workspace" || (scope === null && command !== "path");
   const ctx = needsWorkspace ? await buildContext({ cwd: process.cwd(), globals }) : null;
-  const resolver = makeResolver(ctx);
+  const homeDir = (globals.host ?? productionHost).homeDir();
+  const resolver = makeResolver(ctx, homeDir);
 
   switch (command) {
     case "get":
@@ -72,8 +75,8 @@ async function runConfig(
   }
 }
 
-function makeResolver(ctx: SdContext | null): ConfigResolver {
-  return new ConfigResolver(ctx ? { repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir } : {});
+function makeResolver(ctx: SdContext | null, homeDir: string): ConfigResolver {
+  return new ConfigResolver({ ...(ctx ? { repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir } : {}), homeDir });
 }
 
 function selectedScope(opts: ConfigOptions): ConfigScope | null {

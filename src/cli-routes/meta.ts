@@ -2,6 +2,7 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
+import { productionHost } from "../platform/host.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -22,7 +23,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("../commands/schema.js");
       return ((pathArgs: unknown, opts: unknown) =>
-        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION)) as CommandAction;
+        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
   program
@@ -55,5 +56,5 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerBlackbox(globals) as CommandAction;
     }));
 
-  await parseRouteProgram(program, remaining);
+  await parseRouteProgram(program, remaining, globals);
 }

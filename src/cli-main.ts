@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError } from "./formatters/index.js";
 import { formatTopLevelHelp } from "./cli/help-format.js";
+import { productionHost } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -47,7 +48,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("./commands/schema.js");
       return ((pathArgs: unknown, opts: unknown) =>
-        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION)) as CommandAction;
+        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
   program
@@ -410,15 +411,16 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 }
 
 export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented
   // text exemption (same class as `--help`). It exits non-zero because SD treats
   // a command-less invocation as an error, with the usage as the "what next".
-    process.stdout.write(`sd v${VERSION} (soda)\n\n`);
-    program.outputHelp();
-    process.exit(1);
+    host.out(`sd v${VERSION} (soda)\n\n`);
+    host.out(program.helpInformation());
+    host.exit(1);
   }
 
   // soda is JSON-only. Help and version are the text-exempt usage screens, so
@@ -431,7 +433,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     "commander.version",
   ]);
   const jsonOutput = {
-    writeOut: (str: string) => process.stdout.write(str),
+    writeOut: (str: string) => host.out(str),
     // Suppress commander's human error text; the catch below emits JSON instead.
     writeErr: () => {},
   };
@@ -452,17 +454,17 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
     // Help / version text was already written to stdout by commander.
-      process.exit(e.exitCode ?? 0);
+      host.exit(e.exitCode ?? 0);
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      process.stdout.write(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
-      process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+      host.out(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
+      host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.
     // Mirror runtime.ts: report it as an internal error on stderr, exit 2.
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`soda: internal error: ${msg}\n`);
-    process.exit(2);
+    host.err(`soda: internal error: ${msg}\n`);
+    host.exit(2);
   });
 }

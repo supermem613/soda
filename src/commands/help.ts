@@ -1,23 +1,25 @@
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { productionHost } from "../platform/host.js";
 
 /**
  * sd help [topic] shows help for a command or topic. Help and usage screens
  * are the one text surface soda keeps. The root command owns the top-level
  * layout, and commander still renders per-command help.
  */
-export function registerHelp(_globals: SdGlobalOpts, program: Command) {
+export function registerHelp(globals: SdGlobalOpts, program: Command) {
   return async (topic: string | undefined) => {
+    const io = globals.host ?? productionHost;
     if (!topic) {
-      process.stdout.write(program.helpInformation());
+      io.out(program.helpInformation());
       return;
     }
     const sub = program.commands.find((c) => c.name() === topic);
     if (!sub) {
-      process.stderr.write(`unknown topic: ${topic}\n`);
-      process.exitCode = 1;
+      io.err(`unknown topic: ${topic}\n`);
+      io.setExitCode(1);
       return;
     }
-    process.stdout.write(sub.helpInformation());
+    io.out(sub.helpInformation());
   };
 }

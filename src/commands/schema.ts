@@ -1,3 +1,4 @@
+import { type PlatformHost } from "../platform/host.js";
 import { buildSchema } from "../registry.js";
 
 /**
@@ -7,7 +8,7 @@ import { buildSchema } from "../registry.js";
  * its execution time. timingMs is appended last and is scrubbed by the golden
  * normalizer.
  */
-export async function schemaCommand(pathArgs: string[], opts: { summary?: boolean }, cliVersion: string): Promise<void> {
+export async function schemaCommand(pathArgs: string[], opts: { summary?: boolean }, cliVersion: string, host: PlatformHost): Promise<void> {
   const catalog = buildSchema(cliVersion, pathArgs, opts.summary ?? false);
-  process.stdout.write(JSON.stringify({ ...catalog, timingMs: Math.round(performance.now()) }) + "\n");
+  host.out(JSON.stringify({ ...catalog, timingMs: Math.round(performance.now()) }) + "\n");
 }

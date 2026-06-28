@@ -6,6 +6,7 @@ import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import { retireConsumedOpened } from "./reconcile/selfHeal.js";
+import { productionHost } from "./platform/host.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 
 /**
@@ -24,6 +25,7 @@ export interface SdContext {
   wtName: string;
   meta: RepoMeta;
   globals: SdGlobalOpts;
+  homeDir: string;
   reconcileReport: ReconcileReport;
 }
 
@@ -78,6 +80,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     wtName,
     meta,
     globals: opts.globals,
+    homeDir: (opts.globals.host ?? productionHost).homeDir(),
     reconcileReport,
   };
 }

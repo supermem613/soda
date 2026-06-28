@@ -8,6 +8,7 @@ import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
+import { productionHost, type PlatformHost } from "./platform/host.js";
 import { guardedMutation } from "./workspace/carryJournal.js";
 import { appendRecord } from "./blackbox/log.js";
 import { blackboxDir } from "./blackbox/paths.js";
@@ -36,27 +37,28 @@ export async function runCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
+  const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
   let ctx: SdContext;
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
   } catch (err) {
-    return handleError(name, err, capture);
+    return handleError(name, err, capture, io);
   }
-
+ 
   if (ctx.reconcileReport.message) {
-    process.stderr.write(`${ctx.reconcileReport.message}\n`);
+    io.err(`${ctx.reconcileReport.message}\n`);
   }
-
+ 
   try {
     const rs = await fn(ctx);
     const out = formatResultOrStructured(rs);
-    process.stdout.write(out);
+    io.out(out);
     // Capture the output only AFTER it is already on stdout, so recording never
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
     writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
   } catch (err) {
-    return handleError(name, err, capture);
+    return handleError(name, err, capture, io);
   }
 }
 
@@ -89,15 +91,16 @@ export async function runGlobalCommand(
   globals: SdGlobalOpts,
   fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
+  const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);
     const out = formatResultOrStructured(rs);
-    process.stdout.write(out);
+    io.out(out);
     writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
   } catch (err) {
-    return handleError(name, err, capture);
+    return handleError(name, err, capture, io);
   }
 }
 
@@ -124,7 +127,7 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
     } else {
       // No repo to anchor to (a global sidequest verb run from outside any repo):
       // record into the profile blackbox so principle 7 still holds.
-      dir = profileBlackboxDir();
+      dir = profileBlackboxDir((globals.host ?? productionHost).homeDir());
     }
     const eventId = newEventId();
     // This write must happen before context build. A hang there needs a durable
@@ -136,7 +139,7 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
       ts: new Date().toISOString(),
       command: name,
       argv: process.argv.slice(2),
-      cwd: process.cwd(),
+      cwd: globals.workingDir ?? process.cwd(),
       worktree,
       pid: process.pid,
     };
@@ -171,24 +174,24 @@ export function writeBlackboxEnd(
   }
 }
 
-function handleError(name: string, err: unknown, capture: BlackboxCapture | null): void {
+function handleError(name: string, err: unknown, capture: BlackboxCapture | null, io: PlatformHost): void {
   if (err instanceof SodaError) {
-    process.stdout.write(formatErrorJson(name, err));
+    io.out(formatErrorJson(name, err));
     writeBlackboxEnd(capture, {
       status: "error",
       exitCode: err.exitCode,
       errorMessage: err.message,
     });
-    process.exit(err.exitCode);
+    io.exit(err.exitCode);
   }
   const msg = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`soda: internal error: ${msg}\n`);
+  io.err(`soda: internal error: ${msg}\n`);
   writeBlackboxEnd(capture, {
     status: "error",
     exitCode: 2,
     errorMessage: msg,
   });
-  process.exit(2);
+  io.exit(2);
 }
 
 /**
@@ -205,7 +208,7 @@ export function resolveFileArg(arg: string, ctx: SdContext): string {
   if (path.isAbsolute(arg)) {
     return arg;
   }
-  return path.resolve(process.cwd(), arg);
+  return path.resolve(ctx.globals.workingDir ?? process.cwd(), arg);
 }
 
 export function toDepotPath(absPath: string, ctx: SdContext): string {

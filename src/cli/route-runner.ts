@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatRawError } from "../formatters/index.js";
+import { productionHost } from "../platform/host.js";
+import type { SdGlobalOpts } from "../domain/types.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
 export const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -33,14 +35,15 @@ export function createRouteProgram(): Command {
   return program;
 }
 
-export async function parseRouteProgram(program: Command, remaining: string[]): Promise<void> {
+export async function parseRouteProgram(program: Command, remaining: string[], globals: SdGlobalOpts): Promise<void> {
+  const host = globals.host ?? productionHost;
   const textExemptCodes = new Set([
     "commander.help",
     "commander.helpDisplayed",
     "commander.version",
   ]);
   const jsonOutput = {
-    writeOut: (str: string) => process.stdout.write(str),
+    writeOut: (str: string) => host.out(str),
     writeErr: () => {},
   };
 
@@ -55,15 +58,15 @@ export async function parseRouteProgram(program: Command, remaining: string[]): 
     const e = err as { code?: string; exitCode?: number; message?: string };
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && textExemptCodes.has(e.code!)) {
-      process.exit(e.exitCode ?? 0);
+      host.exit(e.exitCode ?? 0);
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      process.stdout.write(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
-      process.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+      host.out(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
+      host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`soda: internal error: ${msg}\n`);
-    process.exit(2);
+    host.err(`soda: internal error: ${msg}\n`);
+    host.exit(2);
   });
 }

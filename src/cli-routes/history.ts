@@ -85,5 +85,5 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerUndo(globals) as CommandAction;
     }));
 
-  await parseRouteProgram(program, remaining);
+  await parseRouteProgram(program, remaining, globals);
 }

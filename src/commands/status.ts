@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, formatStructured } from "../formatters/index.js";
+import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { git } from "../git/plumbing.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
@@ -27,18 +28,19 @@ import type { PendingState, SdGlobalOpts } from "../domain/types.js";
  */
 export function registerStatus(globals: SdGlobalOpts) {
   return async () => {
+    const io = globals.host ?? productionHost;
     try {
       const rs = buildStatus(globals);
-      process.stdout.write(formatStructured(rs));
+      io.out(formatStructured(rs));
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
-        process.stdout.write(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
-        process.exitCode = 1;
+        io.out(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
+        io.setExitCode(1);
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`soda: internal error: ${msg}\n`);
-      process.exitCode = 2;
+      io.err(`soda: internal error: ${msg}\n`);
+      io.setExitCode(2);
     }
   };
 }

@@ -25,6 +25,7 @@ export interface ConfigResolverOptions {
   repoRoot?: string;
   workspaceDir?: string;
   profileRoot?: string;
+  homeDir?: string;
   cliOverrides?: Partial<Record<ConfigKey, string>>;
 }
 
@@ -37,7 +38,7 @@ export class ConfigResolver {
   constructor(opts: ConfigResolverOptions = {}) {
     this.repoRoot = opts.repoRoot;
     this.workspaceDir = opts.workspaceDir;
-    this.profileRoot = opts.profileRoot ?? profileDir();
+    this.profileRoot = opts.profileRoot ?? profileDir(opts.homeDir);
     this.cliOverrides = opts.cliOverrides ?? {};
   }
 

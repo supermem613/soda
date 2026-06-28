@@ -328,6 +328,8 @@ export interface SidequestRegistry {
 /** A v1 per-repo registry entry, before the global move added `repoRoot`. */
 export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 
+import type { PlatformHost } from "../platform/host.js";
+
 export interface RepoMeta {
   version: 1;
   repoId: string;
@@ -345,6 +347,7 @@ export interface SdGlobalOpts {
   port?: string;
   password?: string;
   workingDir?: string;
+  host?: PlatformHost;
   iniFile?: string;
   maxResults?: number;
   verbose?: boolean;
