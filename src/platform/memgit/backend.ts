@@ -39,14 +39,9 @@ const OUT_OF_SUBSET = new Set([
   "push",
   "pull",
   "worktree",
-  "reset",
-  "checkout",
-  "merge",
   "clone",
   "gc",
   "diff",
-  "branch",
-  "tag",
   "stash",
   "cherry-pick",
   "blame",
@@ -138,6 +133,21 @@ export class MemGitBackend {
     }
     if (sub === "config") {
       return this.config(this.repoFor(opts.cwd), args);
+    }
+    if (sub === "branch") {
+      return this.branch(this.repoFor(opts.cwd), args);
+    }
+    if (sub === "tag") {
+      return this.tag(this.repoFor(opts.cwd), args);
+    }
+    if (sub === "checkout") {
+      return this.checkout(this.repoFor(opts.cwd), args, opts);
+    }
+    if (sub === "reset") {
+      return this.gitReset(this.repoFor(opts.cwd), args, opts);
+    }
+    if (sub === "merge") {
+      return this.merge(this.repoFor(opts.cwd), args, opts);
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
@@ -454,6 +464,157 @@ export class MemGitBackend {
     repo.writeObject("commit", body);
     void opts;
     return ok(oid + "\n");
+  }
+
+  private materializeWorktree(repo: MemGitRepo, ref: string, cwd: string): void {
+    const entries = repo.lsTreeRecursive(ref);
+    const targetPaths = new Set(entries.map((e) => e.path));
+    for (const entry of entries) {
+      const abs = path.join(cwd, entry.path);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, repo.readObject(entry.oid).body);
+    }
+    for (const rel of this.walkWorktree(cwd)) {
+      if (!targetPaths.has(rel)) {
+        fs.rmSync(path.join(cwd, rel));
+      }
+    }
+  }
+
+  /**
+   * Update the worktree from oldCommit to newCommit the way `git checkout` and
+   * a fast-forward `git merge` do: apply only the old->new tree diff. Files
+   * changed or added between the two commits are written, files removed are
+   * deleted, and files identical between the two are LEFT UNTOUCHED so the
+   * user's uncommitted edits survive the move. A hard overwrite would discard
+   * pending work and diverge from real git.
+   */
+  private applyTreeDiff(repo: MemGitRepo, oldCommit: string | null, newCommit: string, cwd: string): void {
+    const oldMap = new Map<string, string>();
+    if (oldCommit) {
+      for (const e of repo.lsTreeRecursive(oldCommit)) {
+        oldMap.set(e.path, e.oid);
+      }
+    }
+    const newMap = new Map<string, string>();
+    for (const e of repo.lsTreeRecursive(newCommit)) {
+      newMap.set(e.path, e.oid);
+    }
+    for (const [rel, oid] of newMap) {
+      if (oldMap.get(rel) !== oid) {
+        const abs = path.join(cwd, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, repo.readObject(oid).body);
+      }
+    }
+    for (const rel of oldMap.keys()) {
+      if (!newMap.has(rel)) {
+        const abs = path.join(cwd, rel);
+        if (fs.existsSync(abs)) {
+          fs.rmSync(abs);
+        }
+      }
+    }
+  }
+
+  private branch(repo: MemGitRepo, args: string[]): BackendResult {
+    if (args[1] === "-d") {
+      repo.deleteRef(`refs/heads/${args[2]}`);
+      return ok();
+    }
+    repo.setRef(`refs/heads/${args[1]}`, repo.resolveHead() ?? "");
+    return ok();
+  }
+
+  private tag(repo: MemGitRepo, args: string[]): BackendResult {
+    if (args[1] === "-d") {
+      repo.deleteRef(`refs/tags/${args[2]}`);
+    }
+    return ok();
+  }
+
+  private checkout(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const rest = args.slice(1);
+    const dash = rest.indexOf("--");
+    if (dash !== -1) {
+      const relPath = rest[dash + 1]?.split(path.sep).join("/") ?? "";
+      const ref = rest[dash - 1] ?? rest[0] ?? "";
+      const oid = repo.lookupBlobAt(ref, relPath);
+      if (!oid) {
+        return fail(`fatal: path '${relPath}' does not exist in '${ref}'\n`, 128);
+      }
+      const abs = path.join(opts.cwd, relPath);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, repo.readObject(oid).body);
+      return ok();
+    }
+    const target = rest.find((a) => !a.startsWith("-")) ?? "";
+    if (rest.includes("--detach")) {
+      const c = repo.tryResolveOid(target);
+      if (!c) {
+        return fail(`fatal: invalid reference: ${target}\n`, 128);
+      }
+      const old = repo.resolveHead();
+      repo.setHead(c);
+      repo.readTree(repo.parseCommit(c).tree);
+      this.applyTreeDiff(repo, old, c, opts.cwd);
+      return ok();
+    }
+    const branchRef = `refs/heads/${target}`;
+    if (repo.getRef(branchRef) !== null) {
+      const old = repo.resolveHead();
+      repo.setHead(`ref: ${branchRef}`);
+      const commit = repo.resolveHead();
+      if (!commit) {
+        return ok();
+      }
+      repo.readTree(repo.parseCommit(commit).tree);
+      this.applyTreeDiff(repo, old, commit, opts.cwd);
+      return ok();
+    }
+    const c = repo.tryResolveOid(target);
+    if (!c) {
+      return fail(`fatal: invalid reference: ${target}\n`, 128);
+    }
+    const old = repo.resolveHead();
+    repo.setHead(c);
+    repo.readTree(repo.parseCommit(c).tree);
+    this.applyTreeDiff(repo, old, c, opts.cwd);
+    return ok();
+  }
+
+  private gitReset(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const target = args[2];
+    const c = repo.tryResolveOid(target);
+    if (!c) {
+      return fail(`fatal: invalid reference: ${target}\n`, 128);
+    }
+    const raw = repo.headRaw();
+    if (raw.startsWith("ref: ")) {
+      repo.setRef(raw.slice(5).trim(), c);
+    } else {
+      repo.setHead(c);
+    }
+    repo.readTree(repo.parseCommit(c).tree);
+    this.materializeWorktree(repo, c, opts.cwd);
+    return ok();
+  }
+
+  private merge(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const head = repo.resolveHead();
+    const c = repo.tryResolveOid(args[2]);
+    if (!head || !c || !repo.isAncestor(head, c)) {
+      return fail("fatal: Not possible to fast-forward, aborting.\n", 128);
+    }
+    const raw = repo.headRaw();
+    if (raw.startsWith("ref: ")) {
+      repo.setRef(raw.slice(5).trim(), c);
+    } else {
+      repo.setHead(c);
+    }
+    repo.readTree(repo.parseCommit(c).tree);
+    this.applyTreeDiff(repo, head, c, opts.cwd);
+    return ok();
   }
 
   private config(repo: MemGitRepo, args: string[]): BackendResult {

@@ -26,6 +26,21 @@ function mkRepo(): string {
   return dir;
 }
 
+function configIdentity(dir: string, be: MemGitBackend): void {
+  assert.equal(realGit(dir, ["config", "user.name", "Tester"]).status, 0);
+  assert.equal(realGit(dir, ["config", "user.email", "tester@example.com"]).status, 0);
+  assert.equal(be.run(["config", "user.name", "Tester"], { cwd: dir }).status, 0);
+  assert.equal(be.run(["config", "user.email", "tester@example.com"], { cwd: dir }).status, 0);
+}
+
+function commitMirror(dir: string, be: MemGitBackend, rel: string, content: string, message: string): void {
+  fs.writeFileSync(path.join(dir, rel), content);
+  assert.equal(realGit(dir, ["add", "."]).status, 0);
+  assert.equal(realGit(dir, ["commit", "-m", message]).status, 0);
+  assert.equal(be.run(["add", "."], { cwd: dir }).status, 0);
+  assert.equal(be.run(["commit", "-m", message], { cwd: dir }).status, 0);
+}
+
 describe("MemGitBackend matches real git for the plumbing subset", () => {
   it("hash-object (-w and no-write) matches git", () => {
     const dir = mkRepo();
@@ -133,9 +148,108 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
     }
   });
 
+  it("checkout --detach moves HEAD to an earlier commit and materializes the tree", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
+      configIdentity(dir, be);
+      commitMirror(dir, be, "a.txt", "one\n", "one");
+      commitMirror(dir, be, "a.txt", "two\n", "two");
+
+      const realTarget = realGit(dir, ["rev-parse", "HEAD~1"]).stdout.trim();
+      assert.equal(realGit(dir, ["checkout", "--detach", realTarget]).status, 0);
+      const expectedHead = realGit(dir, ["rev-parse", "HEAD"]).stdout.trim();
+      const expectedContent = fs.readFileSync(path.join(dir, "a.txt"), "utf8");
+
+      const memTarget = be.run(["rev-parse", "HEAD~1"], { cwd: dir }).stdout.toString().trim();
+      assert.equal(be.run(["checkout", "--detach", memTarget], { cwd: dir }).status, 0);
+      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), expectedContent);
+      assert.equal(be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim(), memTarget);
+      assert.equal(expectedHead, realGit(dir, ["rev-parse", "HEAD"]).stdout.trim());
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reset --hard rewinds HEAD and materializes the tree", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
+      configIdentity(dir, be);
+      commitMirror(dir, be, "a.txt", "one\n", "one");
+      commitMirror(dir, be, "a.txt", "two\n", "two");
+
+      const realTarget = realGit(dir, ["rev-parse", "HEAD~1"]).stdout.trim();
+      assert.equal(realGit(dir, ["reset", "--hard", realTarget]).status, 0);
+      const expectedHead = realGit(dir, ["rev-parse", "HEAD"]).stdout.trim();
+      const expectedContent = fs.readFileSync(path.join(dir, "a.txt"), "utf8");
+
+      const memTarget = be.run(["rev-parse", "HEAD~1"], { cwd: dir }).stdout.toString().trim();
+      assert.equal(be.run(["reset", "--hard", memTarget], { cwd: dir }).status, 0);
+      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), expectedContent);
+      assert.equal(be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim(), memTarget);
+      assert.equal(expectedHead, realGit(dir, ["rev-parse", "HEAD"]).stdout.trim());
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("merge --ff-only fast-forwards main to a branch tip", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
+      configIdentity(dir, be);
+      commitMirror(dir, be, "a.txt", "base\n", "base");
+
+      assert.equal(realGit(dir, ["branch", "feature"]).status, 0);
+      assert.equal(be.run(["branch", "feature"], { cwd: dir }).status, 0);
+      assert.equal(realGit(dir, ["checkout", "feature"]).status, 0);
+      assert.equal(be.run(["checkout", "feature"], { cwd: dir }).status, 0);
+      commitMirror(dir, be, "a.txt", "feature\n", "feature");
+      assert.equal(realGit(dir, ["checkout", "main"]).status, 0);
+      assert.equal(be.run(["checkout", "main"], { cwd: dir }).status, 0);
+
+      const expectedContent = "feature\n";
+      assert.equal(realGit(dir, ["merge", "--ff-only", "feature"]).status, 0);
+      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), expectedContent);
+
+      assert.equal(be.run(["merge", "--ff-only", "feature"], { cwd: dir }).status, 0);
+      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), expectedContent);
+      assert.equal(be.run(["symbolic-ref", "HEAD"], { cwd: dir }).stdout.toString().trim(), "refs/heads/main");
+      assert.equal(realGit(dir, ["symbolic-ref", "HEAD"]).stdout.trim(), "refs/heads/main");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("branch create-and-delete mirrors real git ref updates", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
+      configIdentity(dir, be);
+      commitMirror(dir, be, "a.txt", "one\n", "one");
+
+      assert.equal(realGit(dir, ["branch", "feature"]).status, 0);
+      assert.equal(be.run(["branch", "feature"], { cwd: dir }).status, 0);
+      assert.equal(realGit(dir, ["rev-parse", "--verify", "--quiet", "refs/heads/feature"]).status, 0);
+      assert.equal(be.run(["rev-parse", "--verify", "--quiet", "refs/heads/feature"], { cwd: dir }).status, 0);
+
+      assert.equal(realGit(dir, ["branch", "-d", "feature"]).status, 0);
+      assert.equal(be.run(["branch", "-d", "feature"], { cwd: dir }).status, 0);
+      assert.notEqual(realGit(dir, ["rev-parse", "--verify", "--quiet", "refs/heads/feature"]).status, 0);
+      assert.notEqual(be.run(["rev-parse", "--verify", "--quiet", "refs/heads/feature"], { cwd: dir }).status, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("hard-fails out-of-subset verbs with a real-required hint", () => {
     const be = new MemGitBackend();
-    for (const verb of ["rebase", "fetch", "push", "worktree", "reset", "checkout"]) {
+    for (const verb of ["rebase", "fetch", "push", "pull", "worktree", "clone", "gc", "diff", "stash", "cherry-pick", "blame"]) {
       const r = be.run([verb], { cwd: "/x" });
       assert.notEqual(r.status, 0, `${verb} should fail`);
       assert.match(r.stderr, /real-required/);
