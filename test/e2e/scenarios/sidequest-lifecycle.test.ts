@@ -190,6 +190,57 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
+  it("refuses local-only publish and reconcile commands from inside an active sidequest", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
+
+      const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+
+      for (const args of [
+        ["push"],
+        ["push", "-n"],
+        ["push", "remote-branch"],
+      ] as Array<string[]>) {
+        const result = r.runSdIn(sqPath, args);
+        assert.notEqual(result.status, 0, `sd ${args.join(" ")} should be refused from inside the sidequest`);
+        const error = JSON.parse(result.stdout).error as string;
+        assert.match(error, /sidequests are local-only/i, "the refusal says sidequests are local-only");
+        assert.match(error, /sd push/i, "the refusal mentions sd push");
+        assert.equal(
+          r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
+          streamBefore,
+          `sd ${args.join(" ")} leaves the sidequest stream intact`,
+        );
+      }
+
+      const sync = r.runSdIn(sqPath, ["sync"]);
+      assert.notEqual(sync.status, 0, "sd sync should be refused from inside the sidequest");
+      const syncError = JSON.parse(sync.stdout).error as string;
+      assert.match(syncError, /sidequests are local-only/i, "sync refusal says sidequests are local-only");
+      assert.match(syncError, /sd sync/i, "sync refusal mentions sd sync");
+
+      const pull = r.runSdIn(sqPath, ["pull"]);
+      assert.notEqual(pull.status, 0, "sd pull should be refused from inside the sidequest");
+      const pullError = JSON.parse(pull.stdout).error as string;
+      assert.match(pullError, /sidequests are local-only/i, "pull refusal says sidequests are local-only");
+      assert.match(pullError, /sd pull/i, "pull refusal mentions sd pull");
+
+      assert.equal(
+        r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
+        streamBefore,
+        "the sidequest stream ref is unchanged after push/sync/pull guards",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
