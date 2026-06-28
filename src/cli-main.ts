@@ -396,7 +396,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("sidequest [op] [name]")
-    .description("Start, list, finish, abandon, or locate a sidequest (a disposable worktree bound to a stream)")
+    .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable worktree bound to a stream)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {

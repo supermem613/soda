@@ -43,14 +43,17 @@ import type { SdContext, GlobalCtx } from "../context.js";
 export function registerSidequest(globals: SdGlobalOpts) {
   return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean }) => {
     const verb = op ?? "list";
-    if (verb === "start" || verb === "finish") {
+    if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
         if (verb === "start") {
           requireName(verb, name);
           return startSidequest(ctx, name!, cmdOpts.root);
         }
-        return finishSidequest(ctx, name);
+        if (verb === "finish") {
+          return finishSidequest(ctx, name);
+        }
+        return refreshSidequest(ctx, name);
       });
     }
     return runGlobalCommand("sidequest", globals, async (gctx) => {
@@ -69,7 +72,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest finish [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -275,6 +278,108 @@ function pathSidequest(name: string): ResultSet {
     entry.path,
   );
   return rs;
+}
+
+function resolveRefreshTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
+  const registry = readGlobalSidequests();
+  const here = mainRepoRootOf(ctx.repoRoot);
+  if (name) {
+    const entry = registry.sidequests[name];
+    if (!entry || entry.repoRoot !== here) {
+      throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+    }
+    return entry;
+  }
+  const mine = Object.values(registry.sidequests).filter((e) => e.repoRoot === here && e.wtName === ctx.wtName);
+  if (mine.length === 1) {
+    return mine[0];
+  }
+  if (mine.length === 0) {
+    throw new SodaError({
+      sdMessage: "soda: no sidequest of this worktree to refresh.",
+      hint: "Start one with 'sd sidequest start <name>', or name the sidequest to refresh.",
+    });
+  }
+  throw new SodaError({
+    sdMessage: `soda: ${mine.length} sidequests of this worktree; name the one to refresh.`,
+    hint: `Run 'sd sidequest refresh <name>'. 'sd sidequest' lists them.`,
+  });
+}
+
+async function refreshSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
+  const entry = resolveRefreshTarget(ctx, name);
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  if (!originTip) {
+    throw new SodaError({ sdMessage: `soda: could not resolve origin ref ${entry.originRef} for sidequest ${entry.name}.` });
+  }
+  const streamRef = `refs/sd/streams/${entry.stream}`;
+  const currentTip = revParse(streamRef, entry.repoRoot);
+  if (!currentTip) {
+    throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits.` });
+  }
+  if (originTip === entry.baseSha) {
+    return structured("sidequest", [{ status: "up-to-date", name: entry.name, stream: entry.stream }]);
+  }
+
+  if (currentTip === entry.baseSha) {
+    const updateRef = git(["update-ref", streamRef, originTip], { cwd: entry.repoRoot });
+    if (updateRef.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: failed to move sidequest stream ${entry.stream} to ${originTip}: ${updateRef.stderr.trim()}` });
+    }
+    const checkout = git(["checkout", "--detach", originTip], { cwd: entry.path });
+    if (checkout.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: failed to move sidequest worktree ${entry.name} to ${originTip}: ${checkout.stderr.trim()}` });
+    }
+    await mutateGlobalSidequests(undefined, (s) => {
+      const e = s.sidequests[entry.name];
+      if (e) {
+        e.baseSha = originTip;
+      }
+    });
+    return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
+  }
+
+  const rebase = git(["rebase", "--onto", originTip, entry.baseSha], { cwd: entry.path });
+  if (rebase.status === 0) {
+    const rebasedTip = revParse("HEAD", entry.path);
+    if (!rebasedTip) {
+      throw new SodaError({ sdMessage: `soda: refresh rebase completed but could not resolve the new sidequest tip.` });
+    }
+    const updateRef = git(["update-ref", streamRef, rebasedTip], { cwd: entry.repoRoot });
+    if (updateRef.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: failed to update sidequest stream ${entry.stream} to ${rebasedTip}: ${updateRef.stderr.trim()}` });
+    }
+    await mutateGlobalSidequests(undefined, (s) => {
+      const e = s.sidequests[entry.name];
+      if (e) {
+        e.baseSha = originTip;
+      }
+    });
+    return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
+  }
+
+  const conflicts = git(["diff", "--name-only", "--diff-filter=U"], { cwd: entry.path }).stdout
+    .split(/\r?\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const abort = git(["rebase", "--abort"], { cwd: entry.path });
+  if (abort.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: refresh hit a conflict and rebase abort failed: ${abort.stderr.trim()}` });
+  }
+  const rebaseMessage = `${rebase.stdout}\n${rebase.stderr}`;
+  const isConflict = /Resolve all conflicts manually|CONFLICT|could not apply/i.test(rebaseMessage);
+  if (isConflict) {
+    return structured("sidequest", [
+      {
+        status: "conflicted",
+        name: entry.name,
+        stream: entry.stream,
+        conflicts: conflicts.length > 0 ? conflicts.map((pathValue) => ({ path: pathValue })) : [{ path: "<unknown>" }],
+      },
+    ]);
+  }
+
+  throw new SodaError({ sdMessage: `soda: refresh failed: ${rebase.stderr.trim() || rebase.stdout.trim()}` });
 }
 
 /** Resolve the sidequest a nameless `finish` targets: the lone one for this worktree. */
