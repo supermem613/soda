@@ -9,10 +9,10 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("output format / JSON is the only format", () => {
-  it("status emits a JSON envelope with a branch summary", { skip: skipAll }, () => {
+  it("status emits a JSON envelope with a branch summary", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const js = JSON.parse(r.runSdRaw(["status"]).stdout) as {
+      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         ok: boolean;
         command: string;
         data: { branch: Record<string, string | number | boolean> };
@@ -27,11 +27,11 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("opened emits a changelist-nested file JSON stream", { skip: skipAll }, () => {
+  it("opened emits a changelist-nested file JSON stream", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]);
-      const js = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      await r.open("edit", ["a.txt"]);
+      const js = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         ok: boolean;
         command: string;
         data: { changelists: Array<{ cl: string; files: unknown[] }> };
@@ -50,10 +50,10 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("a SodaError surfaces as a JSON error envelope", { skip: skipAll }, () => {
+  it("a SodaError surfaces as a JSON error envelope", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSdRaw(["submit", "-d", "nothing"]);
+      const out = await r.runSdRaw(["submit", "-d", "nothing"]);
       assert.notEqual(out.status, 0);
       const js = JSON.parse(out.stdout) as { ok: boolean; command: string; error: string };
       assert.equal(js.ok, false);
@@ -64,10 +64,10 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("a removed format flag like --text surfaces as a JSON error envelope", { skip: skipAll }, () => {
+  it("a removed format flag like --text surfaces as a JSON error envelope", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSdRaw(["--text", "status"]);
+      const out = await r.runSdRaw(["--text", "status"]);
       assert.notEqual(out.status, 0, "--text is no longer a valid flag");
       const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);
@@ -78,10 +78,10 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("the removed prompt command surfaces as a shared command error", { skip: skipAll }, () => {
+  it("the removed prompt command surfaces as a shared command error", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSdRaw(["prompt"]);
+      const out = await r.runSdRaw(["prompt"]);
       assert.notEqual(out.status, 0);
       const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);

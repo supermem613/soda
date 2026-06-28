@@ -28,26 +28,26 @@ function gitIn(cwd: string, args: string[]): { status: number; stdout: string; s
 }
 
 describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
-  it("carries a clean pending default-CL edit across the rebase instead of refusing", { skip: skipAll }, () => {
+  it("carries a clean pending default-CL edit across the rebase instead of refusing", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["carry.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream and give it a commit (edits base.txt).
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Advance the default branch with a disjoint new file.
-      r.runSd(["stream", "default"]);
-      r.open("add", ["mainonly.txt"], { content: "main\n" });
-      assert.equal(r.runSd(["submit", "-d", "main edit"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("add", ["mainonly.txt"], { content: "main\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
       const x2 = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
       // Back on the stream, make a pending uncommitted edit to a disjoint file.
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "carry.txt"), "orig\nPENDING\n");
 
       // Pull must carry the pending edit across the rebase, not refuse.
-      const pull = r.runSd(["pull"]);
+      const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
 
       // The stream was rebased onto the advanced default.
@@ -63,7 +63,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
         "pending edit carried across the rebase",
       );
       // And it is still opened (pending) — not lost, not committed.
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
@@ -75,27 +75,27 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("materializes a conflicting pending edit as worktree markers and reports it, without aborting", { skip: skipAll }, () => {
+  it("materializes a conflicting pending edit as worktree markers and reports it, without aborting", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream with a disjoint commit.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Advance the default branch by changing conf.txt's only line.
-      r.runSd(["stream", "default"]);
-      r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
-      assert.equal(r.runSd(["submit", "-d", "main edit"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
       const x2 = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
       // On the stream, make a conflicting pending edit to the same line.
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING-CHANGE\n");
 
       // Pull rebases (the stream's commits are disjoint and rebase cleanly) and
       // the conflicting pending edit is materialized, not aborted or dropped.
-      const pull = r.runSdRaw(["pull"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `carry conflict must not hard-fail: ${pull.stderr}`);
 
       const json = JSON.stringify(JSON.parse(pull.stdout));
@@ -119,23 +119,23 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves both sides of an add/add carry conflict (lossless)", { skip: skipAll }, () => {
+  it("preserves both sides of an add/add carry conflict (lossless)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // The default branch adds same.txt.
-      r.runSd(["stream", "default"]);
-      r.open("add", ["same.txt"], { content: "from-main\n" });
-      assert.equal(r.runSd(["submit", "-d", "main add"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("add", ["same.txt"], { content: "from-main\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main add"])).status, 0);
 
       // The stream pends a conflicting add of the same path.
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "same.txt"), "from-stream\n");
 
-      const pull = r.runSdRaw(["pull"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
       const json = JSON.stringify(JSON.parse(pull.stdout));
       assert.match(json, /conflicted/, "add/add is reported as a conflict");
@@ -150,23 +150,23 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves the rebased side of a delete/modify carry conflict (lossless)", { skip: skipAll }, () => {
+  it("preserves the rebased side of a delete/modify carry conflict (lossless)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["del.txt", "orig\nmore\n", "c2"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // The default branch modifies del.txt.
-      r.runSd(["stream", "default"]);
-      r.open("edit", ["del.txt"], { content: "orig\nMODIFIED\n" });
-      assert.equal(r.runSd(["submit", "-d", "main edit"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("edit", ["del.txt"], { content: "orig\nMODIFIED\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
 
       // The stream pends a delete of del.txt.
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       fs.rmSync(path.join(r.cwd, "del.txt"));
 
-      const pull = r.runSdRaw(["pull"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
       const json = JSON.stringify(JSON.parse(pull.stdout));
       assert.match(json, /conflicted/, "delete/modify is reported as a conflict");
@@ -181,7 +181,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("re-merges an unresolved conflict from its stored sides so repeated pulls do not nest markers", { skip: skipAll }, () => {
+  it("re-merges an unresolved conflict from its stored sides so repeated pulls do not nest markers", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-nest-")));
     try {
@@ -191,9 +191,9 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
       // Fork a stream with a disjoint commit.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // A clone advances origin/main by changing conf.txt's only line.
       const up = path.join(tmp, "up");
@@ -210,14 +210,14 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       // Stream pends a conflicting edit; first pull conflicts.
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
       advanceMain("BASE-1\n");
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
       const afterFirst = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
       assert.equal((afterFirst.match(/<{7}/g) ?? []).length, 1, "first pull yields a single-level conflict");
 
       // Advance origin/main AGAIN and pull WITHOUT resolving the markers, on the
       // same stream.
       advanceMain("BASE-2\n");
-      const pull2 = r.runSdRaw(["pull"]);
+      const pull2 = await r.runSdRaw(["pull"]);
       assert.equal(pull2.status, 0, pull2.stderr);
 
       const afterSecond = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
@@ -233,7 +233,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves edits the user made into the markered file across a later pull", { skip: skipAll }, () => {
+  it("preserves edits the user made into the markered file across a later pull", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-edit-")));
     try {
@@ -242,9 +242,9 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       const up = path.join(tmp, "up");
       assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
@@ -259,7 +259,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
 
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
       advanceMain("BASE-1\n");
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
 
       // The user starts working in the markered file, keeping the markers.
       const markered = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
@@ -267,7 +267,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
 
       // A later pull must NOT throw away that hand edit.
       advanceMain("BASE-2\n");
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
       assert.match(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
         /USER-NOTE/,
@@ -279,22 +279,22 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("treats an identical add/add as a clean carry, not a conflict", { skip: skipAll }, () => {
+  it("treats an identical add/add as a clean carry, not a conflict", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Default and stream add the SAME path with byte-identical content.
-      r.runSd(["stream", "default"]);
-      r.open("add", ["same.txt"], { content: "identical\n" });
-      assert.equal(r.runSd(["submit", "-d", "main add"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("add", ["same.txt"], { content: "identical\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main add"])).status, 0);
 
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "same.txt"), "identical\n");
 
-      const pull = r.runSdRaw(["pull"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
       assert.doesNotMatch(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "identical add/add is not a conflict");
       const content = fs.readFileSync(path.join(r.cwd, "same.txt"), "utf8");
@@ -304,7 +304,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("keeps a named-CL chunk assignment across a clean carry", { skip: skipAll }, () => {
+  it("keeps a named-CL chunk assignment across a clean carry", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"], ["other.txt", "x\n", "c2"]],
     });
@@ -316,16 +316,16 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
       // Fork a stream with a disjoint commit.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["other.txt"], { content: "x2\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["other.txt"], { content: "x2\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Pending: edit two separate regions of m.txt, then assign the second to a
       // named CL.
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "A\nb\nc\nd\nE\n");
-      assert.equal(r.runSd(["change", "feat"]).status, 0);
-      assert.equal(r.runSd(["chunk", "-c", "feat", "m.txt:5-5"]).status, 0);
-      const before = JSON.parse(r.runSdRaw(["chunks", "m.txt"]).stdout) as {
+      assert.equal((await r.runSd(["change", "feat"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", "feat", "m.txt:5-5"])).status, 0);
+      const before = JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
         data: Array<{ cl?: string }>;
       };
       assert.ok(before.data.some((d) => d.cl === "feat"), "the chunk is assigned to feat before the carry");
@@ -340,10 +340,10 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       gitIn(up, ["commit", "-qm", "origin work"]);
       assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
 
       // The named-CL chunk ownership survives the rebase.
-      const after = JSON.parse(r.runSdRaw(["chunks", "m.txt"]).stdout) as {
+      const after = JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
         data: Array<{ cl?: string }>;
       };
       assert.ok(after.data.some((d) => d.cl === "feat"), "the chunk is still assigned to feat after the carry");

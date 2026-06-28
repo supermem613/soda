@@ -26,14 +26,14 @@ function seedRepo(): TestRepo {
  * Drive conf.txt into a carried conflict the same way conflicts-cmd does, but
  * leave the final `sd pull` to the caller so a barrier can freeze it.
  */
-function arrangeConflict(r: TestRepo): void {
-  r.runSd(["stream", "feature-x"]);
-  r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-  assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
-  r.runSd(["stream", "default"]);
-  r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
-  assert.equal(r.runSd(["submit", "-d", "main edit"]).status, 0);
-  r.runSd(["stream", "feature-x"]);
+async function arrangeConflict(r: TestRepo): Promise<void> {
+  await r.runSd(["stream", "feature-x"]);
+  await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+  assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
+  await r.runSd(["stream", "default"]);
+  await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
+  assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
+  await r.runSd(["stream", "feature-x"]);
   fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
 }
 
@@ -56,7 +56,7 @@ describe("sd pull writes the conflict record before the worktree markers", () =>
     const r = seedRepo();
     let release: (() => void) | null = null;
     try {
-      arrangeConflict(r);
+      await arrangeConflict(r);
       const workspace = r.workspaceRepoDir();
       const barrier = path.join(workspace, ".conflict-barrier");
       const conflictsJson = path.join(r.workspaceWorktreeDir(), "conflicts.json");
@@ -110,7 +110,7 @@ describe("a concurrent reader cannot finalize a file mid-reconcile", () => {
     const r = seedRepo();
     let release: (() => void) | null = null;
     try {
-      arrangeConflict(r);
+      await arrangeConflict(r);
       const workspace = r.workspaceRepoDir();
       const barrier = path.join(workspace, ".conflict-barrier");
 

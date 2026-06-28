@@ -49,20 +49,20 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
-function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): string {
+async function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): Promise<string> {
   const outPath = path.join(r.cwd, name);
-  const result = r.runSd(["pack", cl, "-o", outPath]);
+  const result = await r.runSd(["pack", cl, "-o", outPath]);
   assert.equal(result.status, 0, `pack failed: ${result.stderr || result.stdout}`);
   assert.ok(fs.existsSync(outPath), `expected ${outPath} to exist`);
   return outPath;
 }
 
 describe("sd pack / basic", () => {
-  it("packs a single-file pending edit", { skip: skipAll }, () => {
+  it("packs a single-file pending edit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = packToTemp(r, "default");
+      await r.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(r, "default");
       const buf = fs.readFileSync(dpk);
       assert.equal(buf.slice(0, 4).toString("hex"), "504b0304", "expected PKZIP magic");
       assert.ok(buf.length > 50);
@@ -71,10 +71,10 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("refuses to pack a CL with no files", { skip: skipAll }, () => {
+  it("refuses to pack a CL with no files", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      const result = r.runSd(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
+      const result = await r.runSd(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
       assert.notEqual(result.status, 0);
       assert.match(json(result).error ?? "", /no files/i);
     } finally {
@@ -82,7 +82,7 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs a numbered pending CL with mixed actions", { skip: skipAll }, () => {
+  it("packs a numbered pending CL with mixed actions", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a1\n", "init a"],
@@ -90,12 +90,12 @@ describe("sd pack / basic", () => {
       ],
     });
     try {
-      const cl = r.newCl("mixed CL");
-      r.open("edit", ["a.txt"], { cl, content: "a2\n" });
-      r.open("add", ["c.txt"], { cl, content: "c-new\n" });
-      r.open("delete", ["b.txt"], { cl });
+      const cl = await r.newCl("mixed CL");
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      await r.open("add", ["c.txt"], { cl, content: "c-new\n" });
+      await r.open("delete", ["b.txt"], { cl });
 
-      const dpk = packToTemp(r, cl);
+      const dpk = await packToTemp(r, cl);
       const stat = fs.statSync(dpk);
       assert.ok(stat.size > 0);
     } finally {
@@ -103,16 +103,16 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs a submitted CL", { skip: skipAll }, () => {
+  it("packs a submitted CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "init"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "a2\n" });
-      const sub = r.runSd(["submit", "-d", "second"]);
+      await r.open("edit", ["a.txt"], { content: "a2\n" });
+      const sub = await r.runSd(["submit", "-d", "second"]);
       assert.equal(sub.status, 0, sub.stderr);
       const cl = String(json(sub).data[0].submittedChange);
       assert.match(cl, /^[0-9a-f]{7,40}$/);
 
-      const dpk = packToTemp(r, cl);
+      const dpk = await packToTemp(r, cl);
       const out = fs.readFileSync(dpk);
       assert.equal(out.slice(0, 4).toString("hex"), "504b0304");
     } finally {
@@ -120,15 +120,15 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs binary files without mangling", { skip: skipAll }, () => {
+  it("packs binary files without mangling", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
     try {
       const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
       r.writeBytes("doc.bin", bytes);
       // Binary content cannot go through open()'s string content path. Write
       // the bytes, then force auto-discovery to open the file before packing.
-      r.runSd(["opened"]);
-      packToTemp(r, "default");
+      await r.runSd(["opened"]);
+      await packToTemp(r, "default");
     } finally {
       r.destroy();
     }
@@ -136,21 +136,21 @@ describe("sd pack / basic", () => {
 });
 
 describe("sd pack / apply round-trip", () => {
-  it("round-trips a single edit between two clones", { skip: skipAll }, () => {
+  it("round-trips a single edit between two clones", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.open("edit", ["a.txt"], { content: "v2-from-a\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("edit", ["a.txt"], { content: "v2-from-a\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.equal(json(ap).data[0].fileCount, 1);
       assert.deepEqual(values(json(ap).data[0].paths), ["a.txt"]);
       assert.equal(b.readFile("a.txt"), "v2-from-a\n");
 
-      const op = b.runSd(["opened", "-a"]);
+      const op = await b.runSd(["opened", "-a"]);
       const files = openedFiles(op);
       assert.ok(files.some((f) => f.path === "a.txt" && f.action === "edit"));
     } finally {
@@ -159,18 +159,18 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips an add", { skip: skipAll }, () => {
+  it("round-trips an add", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.open("add", ["brand-new.txt"], { content: "hello world\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("add", ["brand-new.txt"], { content: "hello world\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.deepEqual(values(json(ap).data[0].paths), ["brand-new.txt"]);
-      assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "brand-new.txt")?.action, "add");
+      assert.equal(openedFiles(await b.runSd(["opened", "-a"])).find((f) => f.path === "brand-new.txt")?.action, "add");
       assert.equal(b.readFile("brand-new.txt"), "hello world\n");
     } finally {
       a.destroy();
@@ -178,18 +178,18 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a delete", { skip: skipAll }, () => {
+  it("round-trips a delete", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     const b = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     try {
-      a.open("delete", ["doomed.txt"]);
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("delete", ["doomed.txt"]);
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.deepEqual(values(json(ap).data[0].paths), ["doomed.txt"]);
-      assert.equal(openedFiles(b.runSd(["opened", "-a"])).find((f) => f.path === "doomed.txt")?.action, "delete");
+      assert.equal(openedFiles(await b.runSd(["opened", "-a"])).find((f) => f.path === "doomed.txt")?.action, "delete");
       assert.ok(!b.exists("doomed.txt"), "delete must remove from working tree");
     } finally {
       a.destroy();
@@ -197,7 +197,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a binary file byte-for-byte", { skip: skipAll }, () => {
+  it("round-trips a binary file byte-for-byte", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     try {
@@ -208,11 +208,11 @@ describe("sd pack / apply round-trip", () => {
       a.writeBytes("img.bin", payload);
       // Binary content cannot go through open()'s string content path. Write
       // the bytes, then force auto-discovery to open the file before packing.
-      a.runSd(["opened"]);
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.runSd(["opened"]);
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       const got = b.readBytes("img.bin");
       assert.equal(got.length, payload.length);
@@ -223,7 +223,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a multi-file mixed CL", { skip: skipAll }, () => {
+  it("round-trips a multi-file mixed CL", { skip: skipAll }, async () => {
     const a = new TestRepo({
       seed: [
         ["a.txt", "a1\n", "init a"],
@@ -237,13 +237,13 @@ describe("sd pack / apply round-trip", () => {
       ],
     });
     try {
-      a.open("edit", ["a.txt"], { content: "a2\n" });
-      a.open("delete", ["doomed.txt"]);
-      a.open("add", ["brand-new.txt"], { content: "hi\n" });
+      await a.open("edit", ["a.txt"], { content: "a2\n" });
+      await a.open("delete", ["doomed.txt"]);
+      await a.open("add", ["brand-new.txt"], { content: "hi\n" });
 
-      const dpk = packToTemp(a, "default", "out.dpk");
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.equal(json(ap).data[0].fileCount, 3);
       const paths = values(json(ap).data[0].paths);
@@ -261,17 +261,17 @@ describe("sd pack / apply round-trip", () => {
 });
 
 describe("sd apply / refusals", () => {
-  it("refuses to apply when target file is already opened", { skip: skipAll }, () => {
+  it("refuses to apply when target file is already opened", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      b.open("edit", ["a.txt"], { content: "b-local\n" });
+      await b.open("edit", ["a.txt"], { content: "b-local\n" });
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
       assert.match(json(ap).error ?? "", /already opened/i);
       // Working tree untouched by preflight failure: b's own opened content
@@ -283,16 +283,16 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply add when target already exists", { skip: skipAll }, () => {
+  it("refuses to apply add when target already exists", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.open("add", ["new.txt"], { content: "hello\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("add", ["new.txt"], { content: "hello\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
       b.writeFile("new.txt", "squat\n");
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
       // Either the auto-discovery marks the squatter as opened for add
       // (already opened error) or the add-target-exists guard fires.
@@ -305,23 +305,23 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply edit when base-rev mismatches; -f bypasses", { skip: skipAll }, () => {
+  it("refuses to apply edit when base-rev mismatches; -f bypasses", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
-      a.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
       // Diverge b's HEAD blob from the pack's orig.
       b.externalCommit("a.txt", "v1-different\n", "diverge");
 
-      const fail = b.runSd(["apply", "in.dpk"]);
+      const fail = await b.runSd(["apply", "in.dpk"]);
       assert.notEqual(fail.status, 0);
       assert.match(json(fail).error ?? "", /base revision mismatch/i);
       assert.equal(b.readFile("a.txt"), "v1-different\n", "tree untouched on refusal");
 
-      const force = b.runSd(["apply", "-f", "in.dpk"]);
+      const force = await b.runSd(["apply", "-f", "in.dpk"]);
       assert.equal(force.status, 0, force.stderr);
       assert.equal(b.readFile("a.txt"), "v2\n");
     } finally {
@@ -330,15 +330,15 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply edit when target does not exist", { skip: skipAll }, () => {
+  it("refuses to apply edit when target does not exist", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
-      a.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = packToTemp(a, "default", "out.dpk");
+      await a.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.notEqual(ap.status, 0);
       assert.match(json(ap).error ?? "", /does not exist/i);
     } finally {
@@ -347,7 +347,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses a corrupt archive (missing _MANIFEST)", { skip: skipAll }, () => {
+  it("refuses a corrupt archive (missing _MANIFEST)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const bogus = path.join(r.cwd, "bogus.dpk");
@@ -361,7 +361,7 @@ describe("sd apply / refusals", () => {
         0, 0,
       ]);
       fs.writeFileSync(bogus, eocd);
-      const ap = r.runSd(["apply", bogus]);
+      const ap = await r.runSd(["apply", bogus]);
       assert.notEqual(ap.status, 0);
       assert.match(json(ap).error ?? "", /_MANIFEST|valid \.dpk|invalid/i);
     } finally {
@@ -369,10 +369,10 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply a non-existent .dpk file", { skip: skipAll }, () => {
+  it("refuses to apply a non-existent .dpk file", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      const ap = r.runSd(["apply", path.join(r.cwd, "nope.dpk")]);
+      const ap = await r.runSd(["apply", path.join(r.cwd, "nope.dpk")]);
       assert.notEqual(ap.status, 0);
       assert.match(json(ap).error ?? "", /does not exist/i);
     } finally {
@@ -382,7 +382,7 @@ describe("sd apply / refusals", () => {
 });
 
 describe("sd pack / output stability", () => {
-  it("emits deterministic seqno order via lexicographic sort", { skip: skipAll }, () => {
+  it("emits deterministic seqno order via lexicographic sort", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["zeta.txt", "z\n", "init z"],
@@ -391,11 +391,11 @@ describe("sd pack / output stability", () => {
       ],
     });
     try {
-      r.open("edit", ["zeta.txt"], { content: "z2\n" });
-      r.open("edit", ["alpha.txt"], { content: "a2\n" });
-      r.open("edit", ["middle.txt"], { content: "m2\n" });
+      await r.open("edit", ["zeta.txt"], { content: "z2\n" });
+      await r.open("edit", ["alpha.txt"], { content: "a2\n" });
+      await r.open("edit", ["middle.txt"], { content: "m2\n" });
 
-      const out = r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
+      const out = await r.runSd(["pack", "default", "-o", path.join(r.cwd, "first.dpk")]);
       assert.equal(out.status, 0, out.stderr);
       const paths = values(json(out).data[0].paths);
       assert.deepEqual(paths, ["alpha.txt", "middle.txt", "zeta.txt"]);
@@ -408,11 +408,11 @@ describe("sd pack / output stability", () => {
 describe("sd apply -c <cl>", () => {
   // Build a source repo, pack default, then in a fresh repo apply into a
   // chosen target. Use the source-repo file content as a verified payload.
-  function makeSourceDpk(): { dpk: string; cleanup: () => void } {
+  async function makeSourceDpk(): Promise<{ dpk: string; cleanup: () => void }> {
     const src = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
-    src.open("edit", ["payload.txt"], { content: "v2\n" });
+    await src.open("edit", ["payload.txt"], { content: "v2\n" });
     const dpk = path.join(src.cwd, "src.dpk");
-    const out = src.runSd(["pack", "default", "-o", dpk]);
+    const out = await src.runSd(["pack", "default", "-o", dpk]);
     assert.equal(out.status, 0, out.stderr);
     const buf = fs.readFileSync(dpk);
     const stash = path.join(src.cwd, "stash.dpk");
@@ -420,15 +420,15 @@ describe("sd apply -c <cl>", () => {
     return { dpk: stash, cleanup: () => src.destroy() };
   }
 
-  it("applies into default CL and reports 'updated'", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("applies into default CL and reports 'updated'", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
-      const out = dst.runSd(["apply", "-c", "default", src.dpk]);
+      const out = await dst.runSd(["apply", "-c", "default", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(json(out).data[0].cl, "default");
       assert.equal(json(out).data[0].fileCount, 1);
-      const opened = dst.runSd(["opened", "-c", "default"]);
+      const opened = await dst.runSd(["opened", "-c", "default"]);
       assert.equal(opened.status, 0);
       assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
@@ -437,20 +437,20 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("applies into a named pending CL, minting it if absent", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("applies into a named pending CL, minting it if absent", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
       // Mint a throwaway CL just to discover this repo's clonePrefix,
       // then target a fresh number that has not yet been allocated.
-      const probe = dst.newCl("probe");
+      const probe = await dst.newCl("probe");
       const prefix = probe.split(".")[0];
       const cl = `${prefix}.999`;
-      const out = dst.runSd(["apply", "-c", cl, src.dpk]);
+      const out = await dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(json(out).data[0].cl, cl);
       assert.equal(json(out).data[0].fileCount, 1);
-      const opened = dst.runSd(["opened", "-c", cl]);
+      const opened = await dst.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0);
       assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
@@ -459,15 +459,15 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("applies into a named (non-numeric) CL", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("applies into a named (non-numeric) CL", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
-      const out = dst.runSd(["apply", "-c", "fix-auth", src.dpk]);
+      const out = await dst.runSd(["apply", "-c", "fix-auth", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(json(out).data[0].cl, "fix-auth");
       assert.equal(json(out).data[0].fileCount, 1);
-      const opened = dst.runSd(["opened", "-c", "fix-auth"]);
+      const opened = await dst.runSd(["opened", "-c", "fix-auth"]);
       assert.equal(opened.status, 0);
       assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
     } finally {
@@ -476,8 +476,8 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("appends into an already-existing pending CL alongside its prior files", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("appends into an already-existing pending CL alongside its prior files", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({
       seed: [
         ["payload.txt", "v1\n", "init"],
@@ -485,16 +485,16 @@ describe("sd apply -c <cl>", () => {
       ],
     });
     try {
-      const cl = dst.newCl("handcrafted CL");
+      const cl = await dst.newCl("handcrafted CL");
 
-      dst.open("edit", ["other.txt"], { cl });
+      await dst.open("edit", ["other.txt"], { cl });
 
-      const out = dst.runSd(["apply", "-c", cl, src.dpk]);
+      const out = await dst.runSd(["apply", "-c", cl, src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(json(out).data[0].cl, cl);
       assert.equal(json(out).data[0].fileCount, 1);
 
-      const opened = dst.runSd(["opened", "-c", cl]);
+      const opened = await dst.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0);
       const paths = openedFiles(opened).map((f) => f.path);
       assert.ok(paths.includes("payload.txt"));
@@ -505,8 +505,8 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses a commit sha as a -c apply target (not a pending CL)", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("refuses a commit sha as a -c apply target (not a pending CL)", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({
       seed: [
         ["payload.txt", "v1\n", "init"],
@@ -514,15 +514,15 @@ describe("sd apply -c <cl>", () => {
       ],
     });
     try {
-      dst.open("edit", ["other.txt"], { content: "x2\n" });
-      const submit = dst.runSd(["submit", "-d", "submitted CL"]);
+      await dst.open("edit", ["other.txt"], { content: "x2\n" });
+      const submit = await dst.runSd(["submit", "-d", "submitted CL"]);
       assert.equal(submit.status, 0, submit.stderr);
       const submittedSha = String(json(submit).data[0].submittedChange);
       assert.match(submittedSha, /^[0-9a-f]{7,40}$/);
 
       // A submitted change is identified by its commit sha, which has no dot
       // and so cannot match the `-c` pending-CL name shape. apply must refuse.
-      const out = dst.runSd(["apply", "-c", submittedSha, src.dpk]);
+      const out = await dst.runSd(["apply", "-c", submittedSha, src.dpk]);
       assert.notEqual(out.status, 0);
       assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
     } finally {
@@ -531,8 +531,8 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses an UPPERCASE / mixed-case commit-sha as a -c apply target and mints nothing", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("refuses an UPPERCASE / mixed-case commit-sha as a -c apply target and mints nothing", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
       // git emits lowercase shas, but an agent or a re-cased pack manifest can
@@ -544,10 +544,10 @@ describe("sd apply -c <cl>", () => {
         "F".repeat(64),
       ];
       for (const sha of shas) {
-        const out = dst.runSd(["apply", "-c", sha, src.dpk]);
+        const out = await dst.runSd(["apply", "-c", sha, src.dpk]);
         assert.notEqual(out.status, 0, `apply -c ${sha} must be rejected`);
         assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
-        const opened = dst.runSd(["opened", "-c", sha]);
+        const opened = await dst.runSd(["opened", "-c", sha]);
         assert.equal(openedFiles(opened).some((f) => f.path === "payload.txt"), false, `sha-shaped CL ${sha} must not be created`);
       }
     } finally {
@@ -556,11 +556,11 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses a malformed -c value", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("refuses a malformed -c value", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
-      const out = dst.runSd(["apply", "-c", "not a cl", src.dpk]);
+      const out = await dst.runSd(["apply", "-c", "not a cl", src.dpk]);
       assert.notEqual(out.status, 0);
       assert.match(json(out).error ?? "", /not a valid pending changelist name/i);
     } finally {
@@ -569,11 +569,11 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("defaults still mint a fresh CL when -c is omitted", { skip: skipAll }, () => {
-    const src = makeSourceDpk();
+  it("defaults still mint a fresh CL when -c is omitted", { skip: skipAll }, async () => {
+    const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
-      const out = dst.runSd(["apply", src.dpk]);
+      const out = await dst.runSd(["apply", src.dpk]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(json(out).data[0].fileCount, 1);
       assert.ok(json(out).data[0].cl);
@@ -593,8 +593,8 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
   it("emits //depot/ depot+mapped specs in the _MANIFEST", async () => {
     const r = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
     try {
-      r.open("edit", ["src/foo.txt"], { content: "v2\n" });
-      const dpk = packToTemp(r, "default", "wire.dpk");
+      await r.open("edit", ["src/foo.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(r, "default", "wire.dpk");
 
       const entries = await readArchive(dpk);
       const manifest = entries.get("_MANIFEST");
@@ -614,8 +614,8 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
 
   it("round-trips the wire-format records through pack -> apply -> repack unchanged", async () => {
     const src = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });
-    src.open("edit", ["src/foo.txt"], { content: "v2\n" });
-    const firstDpk = packToTemp(src, "default", "first.dpk");
+    await src.open("edit", ["src/foo.txt"], { content: "v2\n" });
+    const firstDpk = await packToTemp(src, "default", "first.dpk");
     const firstBytes = fs.readFileSync(firstDpk);
     const firstManifest = (await readArchive(firstDpk)).get("_MANIFEST");
     assert.ok(firstManifest, "first archive must contain a _MANIFEST");
@@ -626,10 +626,10 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
     try {
       const stash = path.join(dst.cwd, "in.dpk");
       fs.writeFileSync(stash, firstBytes);
-      const ap = dst.runSd(["apply", "-c", "roundtrip", stash]);
+      const ap = await dst.runSd(["apply", "-c", "roundtrip", stash]);
       assert.equal(ap.status, 0, ap.stderr);
 
-      const secondDpk = packToTemp(dst, "roundtrip", "second.dpk");
+      const secondDpk = await packToTemp(dst, "roundtrip", "second.dpk");
       const secondManifest = (await readArchive(secondDpk)).get("_MANIFEST");
       assert.ok(secondManifest, "repacked archive must contain a _MANIFEST");
       const secondRecords = decodeManifest(secondManifest.toString("utf8")).records;

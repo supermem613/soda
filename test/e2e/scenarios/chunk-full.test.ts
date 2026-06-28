@@ -23,22 +23,22 @@ function makeRepo(): TestRepo {
 }
 
 describe("chunk-full / submit drains across changelists", () => {
-  it("splits three changes across two named CLs and default, submitting each", { skip: skipAll }, () => {
+  it("splits three changes across two named CLs and default, submitting each", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      const b = r.newCl("cl-b");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0); // B -> cl-a
-      assert.equal(r.runSd(["chunk", "-c", b, "f.txt:4-4"]).status, 0); // D -> cl-b
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0); // B -> cl-a
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:4-4"])).status, 0); // D -> cl-b
       // line 6 (F) stays in default.
 
-      assert.equal(r.runSd(["submit", "-c", a]).status, 0);
+      assert.equal((await r.runSd(["submit", "-c", a])).status, 0);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\n4\n5\n6\n7\n");
 
-      assert.equal(r.runSd(["submit", "-c", b]).status, 0);
+      assert.equal((await r.runSd(["submit", "-c", b])).status, 0);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\nD\n5\n6\n7\n");
 
-      assert.equal(r.runSd(["submit"]).status, 0); // default: F
+      assert.equal((await r.runSd(["submit"])).status, 0); // default: F
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\nD\n5\nF\n7\n");
     } finally {
       r.destroy();
@@ -47,17 +47,17 @@ describe("chunk-full / submit drains across changelists", () => {
 });
 
 describe("chunk-full / pack and apply round-trip", () => {
-  it("packs only a CL's chunk and applies it into a clean clone", { skip: skipAll }, () => {
+  it("packs only a CL's chunk and applies it into a clean clone", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0);
+      const a = await r.newCl("cl-a");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       const dpk = r.abs("a.dpk");
-      assert.equal(r.runSd(["pack", a, "-o", dpk]).status, 0);
+      assert.equal((await r.runSd(["pack", a, "-o", dpk])).status, 0);
 
       const dst = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n6\n7\n", "init"]] });
       try {
-        assert.equal(dst.runSd(["apply", dpk]).status, 0);
+        assert.equal((await dst.runSd(["apply", dpk])).status, 0);
         assert.equal(dst.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
       } finally {
         dst.destroy();
@@ -69,17 +69,17 @@ describe("chunk-full / pack and apply round-trip", () => {
 });
 
 describe("chunk-full / shelve and unshelve", () => {
-  it("shelves a chunk-split CL and unshelves only its chunk into a fresh CL", { skip: skipAll }, () => {
+  it("shelves a chunk-split CL and unshelves only its chunk into a fresh CL", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0);
-      assert.equal(r.runSd(["shelve", "-c", a]).status, 0);
+      const a = await r.newCl("cl-a");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["shelve", "-c", a])).status, 0);
 
       // Reset the worktree, then unshelve: only cl-a's chunk (line 2) returns.
       r.runGit(["checkout", "--", "f.txt"]);
-      const dst = r.newCl("cl-restore");
-      assert.equal(r.runSd(["unshelve", "-s", a, "-c", dst]).status, 0);
+      const dst = await r.newCl("cl-restore");
+      assert.equal((await r.runSd(["unshelve", "-s", a, "-c", dst])).status, 0);
       assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
@@ -88,12 +88,12 @@ describe("chunk-full / shelve and unshelve", () => {
 });
 
 describe("chunk-full / diff is chunk-scoped", () => {
-  it("sd diff -c shows only the changelist's chunk, not sibling chunks", { skip: skipAll }, () => {
+  it("sd diff -c shows only the changelist's chunk, not sibling chunks", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0); // B -> cl-a
-      const out = r.runSd(["diff", "-c", a]);
+      const a = await r.newCl("cl-a");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0); // B -> cl-a
+      const out = await r.runSd(["diff", "-c", a]);
       assert.equal(out.status, 0, out.stderr);
       const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
       const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
@@ -107,13 +107,13 @@ describe("chunk-full / diff is chunk-scoped", () => {
 });
 
 describe("chunk-full / revert is chunk-scoped", () => {
-  it("sd revert -c drops only that CL's chunk and keeps the others", { skip: skipAll }, () => {
+  it("sd revert -c drops only that CL's chunk and keeps the others", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0); // B -> cl-a
+      const a = await r.newCl("cl-a");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0); // B -> cl-a
       // Revert cl-a: line 2 returns to HEAD (2), but default's D and F stay.
-      const rev = r.runSd(["revert", "-c", a, "f.txt"]);
+      const rev = await r.runSd(["revert", "-c", a, "f.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       assert.equal(r.readFile("f.txt"), "1\n2\n3\nD\n5\nF\n7\n");
     } finally {
@@ -123,17 +123,17 @@ describe("chunk-full / revert is chunk-scoped", () => {
 });
 
 describe("chunk-full / reassign a chunk between changelists", () => {
-  it("moving a chunk to another CL submits it under the new owner", { skip: skipAll }, () => {
+  it("moving a chunk to another CL submits it under the new owner", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
-      const a = r.newCl("cl-a");
-      const b = r.newCl("cl-b");
-      assert.equal(r.runSd(["chunk", "-c", a, "f.txt:2-2"]).status, 0);
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       // Reassign the same chunk to cl-b.
-      assert.equal(r.runSd(["chunk", "-c", b, "f.txt:2-2"]).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
 
       // cl-b now owns line 2; cl-a no longer contributes it.
-      assert.equal(r.runSd(["submit", "-c", b]).status, 0);
+      assert.equal((await r.runSd(["submit", "-c", b])).status, 0);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();

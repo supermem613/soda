@@ -56,11 +56,11 @@ function loadedDistModules(covDir: string): Set<string> {
 }
 
 describe("sd status startup module graph", () => {
-  it("answers without loading the chunk / merge / diff engines", { skip: skipAll }, () => {
+  it("answers without loading the chunk / merge / diff engines", { skip: skipAll }, async () => {
     const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     const covDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-status-cov-")));
     try {
-      const res = repo.runSd(["status"], { extraEnv: { NODE_V8_COVERAGE: covDir } });
+      const res = await repo.runSd(["status"], { extraEnv: { NODE_V8_COVERAGE: covDir } });
       assert.equal(res.status, 0, res.stderr || res.stdout);
 
       const loaded = loadedDistModules(covDir);

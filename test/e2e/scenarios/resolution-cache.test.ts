@@ -22,24 +22,24 @@ const skipAll = !distAvailable();
  * common base "orig\n" (triple = orig|BBB|AAA), then a resolve --accept feature-a
  * records the resolution (-> AAA) into the content-addressed cache.
  */
-function teachCache(r: TestRepo): void {
-  r.runSd(["stream", "feature-a"]);
-  r.open("edit", ["conf.txt"], { content: "AAA\n" });
-  assert.equal(r.runSd(["submit", "-d", "a edit"]).status, 0);
+async function teachCache(r: TestRepo): Promise<void> {
+  await r.runSd(["stream", "feature-a"]);
+  await r.open("edit", ["conf.txt"], { content: "AAA\n" });
+  assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
 
-  r.runSd(["stream", "default"]);
-  r.runSd(["stream", "feature-b"]);
-  r.open("edit", ["conf.txt"], { content: "BBB\n" });
-  assert.equal(r.runSd(["submit", "-d", "b edit"]).status, 0);
+  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "feature-b"]);
+  await r.open("edit", ["conf.txt"], { content: "BBB\n" });
+  assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
 
-  assert.equal(r.runSdRaw(["merge", "feature-a"]).status, 0, "round 1 merge records the overlap");
+  assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "round 1 merge records the overlap");
   assert.equal(
-    (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data.length,
+    (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data.length,
     1,
     "round 1 has one conflict to resolve (the cache is empty)",
   );
-  assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"]).status, 0, "round 1 resolve clears");
-  assert.equal(r.runSdRaw(["submit", "-d", "merge a"]).status, 0, "round 1 finalizes");
+  assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"])).status, 0, "round 1 resolve clears");
+  assert.equal((await r.runSdRaw(["submit", "-d", "merge a"])).status, 0, "round 1 finalizes");
 }
 
 /**
@@ -47,33 +47,33 @@ function teachCache(r: TestRepo): void {
  * (orig|BBB|AAA) on a DIFFERENT path. Leaves the worktree on feature-d. Returns
  * the two stream tips.
  */
-function forkRecurringPair(r: TestRepo): { tipC: string; tipD: string } {
-  r.runSd(["stream", "default"]);
-  r.runSd(["stream", "feature-c"]);
-  r.open("edit", ["conf2.txt"], { content: "AAA\n" });
-  assert.equal(r.runSd(["submit", "-d", "c edit"]).status, 0);
+async function forkRecurringPair(r: TestRepo): Promise<{ tipC: string; tipD: string }> {
+  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "feature-c"]);
+  await r.open("edit", ["conf2.txt"], { content: "AAA\n" });
+  assert.equal((await r.runSd(["submit", "-d", "c edit"])).status, 0);
   const tipC = r.runGit(["rev-parse", "refs/sd/streams/feature-c"]).stdout.trim();
 
-  r.runSd(["stream", "default"]);
-  r.runSd(["stream", "feature-d"]);
-  r.open("edit", ["conf2.txt"], { content: "BBB\n" });
-  assert.equal(r.runSd(["submit", "-d", "d edit"]).status, 0);
+  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "feature-d"]);
+  await r.open("edit", ["conf2.txt"], { content: "BBB\n" });
+  assert.equal((await r.runSd(["submit", "-d", "d edit"])).status, 0);
   const tipD = r.runGit(["rev-parse", "refs/sd/streams/feature-d"]).stdout.trim();
 
   return { tipC, tipD };
 }
 
 describe("#moat resolution cache (rerere)", () => {
-  it("auto-applies a cached resolution so a recurring identical conflict needs no resolve and finalizes", { skip: skipAll }, () => {
+  it("auto-applies a cached resolution so a recurring identical conflict needs no resolve and finalizes", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
     });
     try {
-      teachCache(r);
-      const { tipC, tipD } = forkRecurringPair(r);
+      await teachCache(r);
+      const { tipC, tipD } = await forkRecurringPair(r);
 
       // Merge feature-c into feature-d: same triple -> cached resolution auto-applies.
-      const merge = r.runSdRaw(["merge", "feature-c"]);
+      const merge = await r.runSdRaw(["merge", "feature-c"]);
       assert.equal(merge.status, 0, `round 2 merge must succeed: ${merge.stderr || merge.stdout}`);
       const mergeJson = JSON.stringify(JSON.parse(merge.stdout));
       assert.doesNotMatch(mergeJson, /conflicted/, "the recurring conflict is reported as merged, not conflicted");
@@ -81,7 +81,7 @@ describe("#moat resolution cache (rerere)", () => {
       // THE MOAT: nothing left to resolve, and the worktree already holds the
       // cached resolution bytes with no markers.
       assert.deepEqual(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data,
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "a cached resolution leaves no conflict to resolve",
       );
@@ -90,7 +90,7 @@ describe("#moat resolution cache (rerere)", () => {
       assert.equal((merged.match(/<{7}/g) ?? []).length, 0, "no conflict markers are materialized");
 
       // Submit finalizes straight through with no resolve step.
-      const submit = r.runSdRaw(["submit", "-d", "merge c"]);
+      const submit = await r.runSdRaw(["submit", "-d", "merge c"]);
       assert.equal(submit.status, 0, `finalize must succeed with no resolve step: ${submit.stderr || submit.stdout}`);
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-d"]).stdout.trim();
       const parents = r
@@ -110,16 +110,16 @@ describe("#moat resolution cache (rerere)", () => {
     }
   });
 
-  it("commits the cached resolution from the durable merge tree even if the worktree bytes are lost before finalize", { skip: skipAll }, () => {
+  it("commits the cached resolution from the durable merge tree even if the worktree bytes are lost before finalize", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
     });
     try {
-      teachCache(r);
-      const { tipC, tipD } = forkRecurringPair(r);
+      await teachCache(r);
+      const { tipC, tipD } = await forkRecurringPair(r);
 
       // The merge auto-applies the cached resolution (conf2.txt -> AAA in the worktree).
-      assert.equal(r.runSdRaw(["merge", "feature-c"]).status, 0, "round 2 merge auto-resolves");
+      assert.equal((await r.runSdRaw(["merge", "feature-c"])).status, 0, "round 2 merge auto-resolves");
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf2.txt"), "utf8"), "AAA\n", "auto-applied to the worktree");
 
       // Simulate a crash that interrupted the worktree flush: the auto-applied
@@ -128,7 +128,7 @@ describe("#moat resolution cache (rerere)", () => {
       // commit AAA, never the lost/stale worktree bytes.
       fs.writeFileSync(path.join(r.cwd, "conf2.txt"), "BBB\n");
 
-      const submit = r.runSdRaw(["submit", "-d", "merge c"]);
+      const submit = await r.runSdRaw(["submit", "-d", "merge c"]);
       assert.equal(submit.status, 0, `finalize must succeed: ${submit.stderr || submit.stdout}`);
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-d"]).stdout.trim();
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
@@ -146,34 +146,34 @@ describe("#moat resolution cache (rerere)", () => {
 
   // POSIX only: exec bits are untracked on Windows, so the mode dimension of the
   // cache key cannot differ there.
-  it("does not auto-apply a byte-identical resolution when the exec bit differs (POSIX)", { skip: skipAll || process.platform === "win32" }, () => {
+  it("does not auto-apply a byte-identical resolution when the exec bit differs (POSIX)", { skip: skipAll || process.platform === "win32" }, async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
     });
     try {
       // Teach the cache at mode 100644 (conf.txt sides are non-executable).
-      teachCache(r);
+      await teachCache(r);
 
       // Round 2 forms the SAME byte triple on conf2.txt, but both sides are
       // EXECUTABLE (100755). The mode is part of the cache key, so this is a
       // distinct conflict identity and the 100644 resolution must NOT auto-apply.
-      r.runSd(["stream", "default"]);
-      r.runSd(["stream", "feature-c"]);
-      r.open("edit", ["conf2.txt"], { content: "AAA\n" });
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "feature-c"]);
+      await r.open("edit", ["conf2.txt"], { content: "AAA\n" });
       fs.chmodSync(path.join(r.cwd, "conf2.txt"), 0o755);
-      assert.equal(r.runSd(["submit", "-d", "c edit"]).status, 0);
+      assert.equal((await r.runSd(["submit", "-d", "c edit"])).status, 0);
 
-      r.runSd(["stream", "default"]);
-      r.runSd(["stream", "feature-d"]);
-      r.open("edit", ["conf2.txt"], { content: "BBB\n" });
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "feature-d"]);
+      await r.open("edit", ["conf2.txt"], { content: "BBB\n" });
       fs.chmodSync(path.join(r.cwd, "conf2.txt"), 0o755);
-      assert.equal(r.runSd(["submit", "-d", "d edit"]).status, 0);
+      assert.equal((await r.runSd(["submit", "-d", "d edit"])).status, 0);
 
-      assert.equal(r.runSdRaw(["merge", "feature-c"]).status, 0, "the merge is recorded");
+      assert.equal((await r.runSdRaw(["merge", "feature-c"])).status, 0, "the merge is recorded");
       // A real, unresolved conflict is recorded — the exec-bit-different recurrence
       // is not silently auto-resolved by the 100644 cache entry.
       assert.equal(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> }).data.filter(
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> }).data.filter(
           (c) => c.path === "conf2.txt",
         ).length,
         1,

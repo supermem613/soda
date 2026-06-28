@@ -59,10 +59,10 @@ function assertCaptured(command: string, records: readonly BlackboxRecord[]): vo
 
 describe("blackbox command coverage", () => {
   for (const [command, argv] of CAPTURED_SAMPLES) {
-    it(`records begin and end for ${command}`, () => {
+    it(`records begin and end for ${command}`, async () => {
       const repo = new TestRepo({ seed: SEED });
       try {
-        repo.runSd([...argv]);
+        await repo.runSd([...argv]);
         assertCaptured(command, readBlackboxRecords(repo));
       } finally {
         repo.destroy();
@@ -77,10 +77,10 @@ describe("blackbox command coverage", () => {
 
     const argv = EXEMPT_SAMPLES.get(command);
     assert.ok(argv, `exempt command '${command}' needs an e2e sample or an explicit skip`);
-    it(`does not record exempt command ${command}`, () => {
+    it(`does not record exempt command ${command}`, async () => {
       const repo = new TestRepo({ seed: SEED });
       try {
-        repo.runSd([...argv]);
+        await repo.runSd([...argv]);
         const recordedCommands = readBlackboxRecords(repo)
           .filter((record) => record.type === "begin")
           .map((record) => record.command);

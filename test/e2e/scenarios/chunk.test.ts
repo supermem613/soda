@@ -12,15 +12,15 @@ function parseEnvelope(stdout: string): { data: Array<Record<string, unknown>>; 
 }
 
 describe("chunk / split one file across changelists", () => {
-  it("submits only the assigned chunk, leaving the rest for default", { skip: skipAll }, () => {
+  it("submits only the assigned chunk, leaving the rest for default", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       // Two independent changes: line 2 (->B) and line 4 (->D).
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
-      const cl = r.newCl("fix");
+      const cl = await r.newCl("fix");
 
       // Assign only line 2's chunk to the named changelist.
-      const assign = r.runSd(["chunk", "-c", cl, "f.txt:2-2"]);
+      const assign = await r.runSd(["chunk", "-c", cl, "f.txt:2-2"]);
       assert.equal(assign.status, 0, assign.stderr);
       const assigned = parseEnvelope(assign.stdout).data[0];
       assert.equal(assigned.path, "f.txt");
@@ -28,12 +28,12 @@ describe("chunk / split one file across changelists", () => {
       assert.equal(assigned.chunkCount, 1);
 
       // Submitting the named CL commits HEAD + only line 2's change.
-      const subFix = r.runSd(["submit", "-c", cl]);
+      const subFix = await r.runSd(["submit", "-c", cl]);
       assert.equal(subFix.status, 0, subFix.stderr);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\n4\n5\n");
 
       // Line 4's change is still pending in default and submits on its own.
-      const subDef = r.runSd(["submit"]);
+      const subDef = await r.runSd(["submit"]);
       assert.equal(subDef.status, 0, subDef.stderr);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\nD\n5\n");
     } finally {
@@ -41,22 +41,22 @@ describe("chunk / split one file across changelists", () => {
     }
   });
 
-  it("packs only the assigned chunk's bytes for the named CL", { skip: skipAll }, () => {
+  it("packs only the assigned chunk's bytes for the named CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
-      const cl = r.newCl("fix");
-      assert.equal(r.runSd(["chunk", "-c", cl, "f.txt:2-2"]).status, 0);
+      const cl = await r.newCl("fix");
+      assert.equal((await r.runSd(["chunk", "-c", cl, "f.txt:2-2"])).status, 0);
 
       // Apply the packed CL into a fresh clone of the original and confirm the
       // worktree shows ONLY line 2's change, proving the changed facet was the
       // reconstructed chunk blob and not the whole dirty file.
       const dpk = r.abs("fix.dpk");
-      assert.equal(r.runSd(["pack", cl, "-o", dpk]).status, 0);
+      assert.equal((await r.runSd(["pack", cl, "-o", dpk])).status, 0);
 
       const dst = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
       try {
-        const applied = dst.runSd(["apply", dpk]);
+        const applied = await dst.runSd(["apply", dpk]);
         assert.equal(applied.status, 0, applied.stderr);
         assert.equal(dst.readFile("f.txt"), "1\nB\n3\n4\n5\n");
       } finally {
@@ -69,12 +69,12 @@ describe("chunk / split one file across changelists", () => {
 });
 
 describe("chunk / guards", () => {
-  it("refuses a range with no changed lines", { skip: skipAll }, () => {
+  it("refuses a range with no changed lines", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n");
-      const cl = r.newCl("fix");
-      const out = r.runSd(["chunk", "-c", cl, "f.txt:3-3"]);
+      const cl = await r.newCl("fix");
+      const out = await r.runSd(["chunk", "-c", cl, "f.txt:3-3"]);
       assert.notEqual(out.status, 0);
       assert.equal(out.stderr, "");
       assert.match(parseEnvelope(out.stdout).error!, /no changed lines/i);
@@ -83,12 +83,12 @@ describe("chunk / guards", () => {
     }
   });
 
-  it("refuses assigning chunks to the default changelist", { skip: skipAll }, () => {
+  it("refuses assigning chunks to the default changelist", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n");
-      r.runSd(["opened"]);
-      const out = r.runSd(["chunk", "-c", "default", "f.txt:2-2"]);
+      await r.runSd(["opened"]);
+      const out = await r.runSd(["chunk", "-c", "default", "f.txt:2-2"]);
       assert.notEqual(out.status, 0);
       assert.equal(out.stderr, "");
       assert.match(parseEnvelope(out.stdout).error!, /default/i);

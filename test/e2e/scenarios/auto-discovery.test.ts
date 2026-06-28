@@ -64,11 +64,11 @@ function assertNotOpenedFile(stdout: string, pathName: string, message?: string)
 }
 
 describe("auto-discovery / basic detection", () => {
-  it("an untracked file shows in sd opened as 'add' in default change", { skip: skipAll }, () => {
+  it("an untracked file shows in sd opened as 'add' in default change", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "new content\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "new.txt", "add", "default");
     } finally {
@@ -76,11 +76,11 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("a modified tracked file shows in sd opened as 'edit'", { skip: skipAll }, () => {
+  it("a modified tracked file shows in sd opened as 'edit'", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "a.txt", "edit", "default");
     } finally {
@@ -88,11 +88,11 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("a tracked file deleted from worktree shows in sd opened as 'delete'", { skip: skipAll }, () => {
+  it("a tracked file deleted from worktree shows in sd opened as 'delete'", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "a.txt", "delete");
     } finally {
@@ -100,13 +100,13 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("multiple workspace changes all appear in sd opened with correct actions", { skip: skipAll }, () => {
+  it("multiple workspace changes all appear in sd opened with correct actions", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "f1"], ["b.txt", "b\n", "f2"], ["c.txt", "c\n", "f3"]] });
     try {
       r.writeFile("a.txt", "modified\n");
       r.writeFile("new.txt", "fresh\n");
       fs.unlinkSync(path.join(r.cwd, "c.txt"));
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "a.txt", "edit");
       assertOpenedFile(out.stdout, "new.txt", "add");
@@ -116,12 +116,12 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("repeated sd opened invocations are idempotent (same output)", { skip: skipAll }, () => {
+  it("repeated sd opened invocations are idempotent (same output)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      const o1 = r.runSd(["opened"]);
-      const o2 = r.runSd(["opened"]);
+      const o1 = await r.runSd(["opened"]);
+      const o2 = await r.runSd(["opened"]);
       assert.equal(o1.status, 0);
       assert.equal(o2.status, 0);
       assert.deepEqual(
@@ -136,18 +136,18 @@ describe("auto-discovery / basic detection", () => {
 });
 
 describe("auto-discovery / sd opened shows ALL CLs by default", () => {
-  it("sd opened (no flags) lists files in numbered CLs alongside default", { skip: skipAll }, () => {
+  it("sd opened (no flags) lists files in numbered CLs alongside default", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       // Promote b.txt to a numbered CL via explicit reopen -c.
       r.writeFile("b.txt", "v2\n");
-      const reopened = r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      const reopened = await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
       assert.equal(reopened.status, 0, reopened.stderr);
 
       // Modify a.txt so it ends up as auto-edit in default.
       r.writeFile("a.txt", "v2\n");
 
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "a.txt", "edit", "default");
       assertOpenedFile(out.stdout, "b.txt", "edit", "1234.0");
@@ -156,14 +156,14 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
     }
   });
 
-  it("sd opened -c <cl> still scopes to that CL", { skip: skipAll }, () => {
+  it("sd opened -c <cl> still scopes to that CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
       r.writeFile("a.txt", "v2\n");
 
-      const out = r.runSd(["opened", "-c", "1234.0"]);
+      const out = await r.runSd(["opened", "-c", "1234.0"]);
       assert.equal(out.status, 0, out.stderr);
       assertOpenedFile(out.stdout, "b.txt");
       assertNotOpenedFile(out.stdout, "a.txt", "scoped -c output must not include other CLs");
@@ -174,14 +174,14 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
 });
 
 describe("auto-discovery / cleanup", () => {
-  it("modify then git restore removes the auto entry from sd opened", { skip: skipAll }, () => {
+  it("modify then git restore removes the auto entry from sd opened", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      assertOpenedFile(r.runSd(["opened"]).stdout, "a.txt");
+      assertOpenedFile((await r.runSd(["opened"])).stdout, "a.txt");
 
       r.runGit(["restore", "a.txt"]);
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assertNotOpenedFile(out.stdout, "a.txt", "restored file should be cleaned up");
     } finally {
@@ -189,41 +189,41 @@ describe("auto-discovery / cleanup", () => {
     }
   });
 
-  it("untracked then rm removes the auto entry from sd opened", { skip: skipAll }, () => {
+  it("untracked then rm removes the auto entry from sd opened", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      assertOpenedFile(r.runSd(["opened"]).stdout, "new.txt");
+      assertOpenedFile((await r.runSd(["opened"])).stdout, "new.txt");
 
       fs.unlinkSync(path.join(r.cwd, "new.txt"));
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertNotOpenedFile(out.stdout, "new.txt");
     } finally {
       r.destroy();
     }
   });
 
-  it("modify then git restore then re-modify shows entry again", { skip: skipAll }, () => {
+  it("modify then git restore then re-modify shows entry again", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
       r.runGit(["restore", "a.txt"]);
       r.writeFile("a.txt", "v3\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "a.txt", "edit");
     } finally {
       r.destroy();
     }
   });
 
-  it("changing action (modify then rm) updates the entry", { skip: skipAll }, () => {
+  it("changing action (modify then rm) updates the entry", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      assertOpenedFile(r.runSd(["opened"]).stdout, "a.txt", "edit");
+      assertOpenedFile((await r.runSd(["opened"])).stdout, "a.txt", "edit");
 
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "a.txt", "delete");
     } finally {
       r.destroy();
@@ -232,31 +232,31 @@ describe("auto-discovery / cleanup", () => {
 });
 
 describe("auto-discovery / explicit promotion preserves entries", () => {
-  it("sd reopen -c <cl> on an auto entry clears auto; git restore no longer drops it", { skip: skipAll }, () => {
+  it("sd reopen -c <cl> on an auto entry clears auto; git restore no longer drops it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
       // Auto-discover and then promote.
-      const re = r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      const re = await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
       assert.equal(re.status, 0, re.stderr);
 
       // Now restore the file in git. Numbered-CL entry should persist.
       r.runGit(["restore", "a.txt"]);
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "a.txt", "edit", "1234.0");
     } finally {
       r.destroy();
     }
   });
 
-  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", { skip: skipAll }, () => {
+  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      const a = r.runSd(["reopen", "-c", "1234.0", "new.txt"]);
+      const a = await r.runSd(["reopen", "-c", "1234.0", "new.txt"]);
       assert.equal(a.status, 0, `sd reopen -c on auto entry should succeed, got: ${a.stderr}`);
 
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "new.txt", "add", "1234.0");
     } finally {
       r.destroy();
@@ -265,15 +265,15 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
 });
 
 describe("auto-discovery / explicit-in-numbered wins over auto", () => {
-  it("a file explicitly in a numbered CL is NOT also auto-discovered into default", { skip: skipAll }, () => {
+  it("a file explicitly in a numbered CL is NOT also auto-discovered into default", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
 
       // Make a further modification — it must NOT cause a second default entry.
       r.writeFile("a.txt", "v3\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
 
       const matches = openedRecords(out.stdout).filter((record) => record.kind === "file" && record.path === "a.txt");
       assert.equal(matches.length, 1, `a.txt should appear exactly once, got ${matches.length}: ${out.stdout}`);
@@ -285,33 +285,33 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
 });
 
 describe("auto-discovery / submit picks up auto entries", () => {
-  it("sd submit -d <msg> with only auto-discovered files commits successfully", { skip: skipAll }, () => {
+  it("sd submit -d <msg> with only auto-discovered files commits successfully", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      const sub = r.runSd(["submit", "-d", "v2"]);
+      const sub = await r.runSd(["submit", "-d", "v2"]);
       assert.equal(sub.status, 0, `submit should succeed on auto entries, got: ${sub.stderr}`);
 
       // After submit, file matches HEAD; auto-discovery should not re-add it.
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertNotOpenedFile(opened.stdout, "a.txt", "submitted file should be cleaned up");
     } finally {
       r.destroy();
     }
   });
 
-  it("sd submit -c <cl> only submits explicit files in that CL, not auto defaults", { skip: skipAll }, () => {
+  it("sd submit -c <cl> only submits explicit files in that CL, not auto defaults", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
 
-      const sub = r.runSd(["submit", "-c", "1234.0", "-d", "b-only"]);
+      const sub = await r.runSd(["submit", "-c", "1234.0", "-d", "b-only"]);
       assert.equal(sub.status, 0, sub.stderr);
 
       // a.txt was auto in default and should remain modified + opened.
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertOpenedFile(opened.stdout, "a.txt");
       assertNotOpenedFile(opened.stdout, "b.txt");
     } finally {
@@ -321,64 +321,64 @@ describe("auto-discovery / submit picks up auto entries", () => {
 });
 
 describe("auto-discovery / revert plays nicely", () => {
-  it("sd revert <file> on auto-edit restores workspace and removes entry", { skip: skipAll }, () => {
+  it("sd revert <file> on auto-edit restores workspace and removes entry", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      const rv = r.runSd(["revert", "a.txt"]);
+      const rv = await r.runSd(["revert", "a.txt"]);
       assert.equal(rv.status, 0, rv.stderr);
       assert.equal(r.readFile("a.txt"), "v1\n", "workspace should be restored");
 
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertNotOpenedFile(opened.stdout, "a.txt");
     } finally {
       r.destroy();
     }
   });
 
-  it("sd revert <file> on auto-add (untracked) deletes the file", { skip: skipAll }, () => {
+  it("sd revert <file> on auto-add (untracked) deletes the file", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      const rv = r.runSd(["revert", "new.txt"]);
+      const rv = await r.runSd(["revert", "new.txt"]);
       assert.equal(rv.status, 0, rv.stderr);
 
       assert.equal(fs.existsSync(path.join(r.cwd, "new.txt")), false, "untracked file should be deleted");
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertNotOpenedFile(opened.stdout, "new.txt");
     } finally {
       r.destroy();
     }
   });
 
-  it("sd revert <file> on auto-delete (rm'd file) restores it from HEAD", { skip: skipAll }, () => {
+  it("sd revert <file> on auto-delete (rm'd file) restores it from HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
-      const rv = r.runSd(["revert", "a.txt"]);
+      const rv = await r.runSd(["revert", "a.txt"]);
       assert.equal(rv.status, 0, rv.stderr);
 
       assert.equal(r.readFile("a.txt"), "v1\n", "deleted file should be restored");
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertNotOpenedFile(opened.stdout, "a.txt");
     } finally {
       r.destroy();
     }
   });
 
-  it("sd revert -a reverts all auto + explicit entries", { skip: skipAll }, () => {
+  it("sd revert -a reverts all auto + explicit entries", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
 
-      const rv = r.runSd(["revert", "-a"]);
+      const rv = await r.runSd(["revert", "-a"]);
       assert.equal(rv.status, 0, rv.stderr);
 
       assert.equal(r.readFile("a.txt"), "v1\n");
       assert.equal(r.readFile("b.txt"), "v1\n");
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assertNotOpenedFile(opened.stdout, "a.txt");
       assertNotOpenedFile(opened.stdout, "b.txt");
     } finally {
@@ -388,11 +388,11 @@ describe("auto-discovery / revert plays nicely", () => {
 });
 
 describe("auto-discovery / path safety", () => {
-  it("modifications inside .git/ are not auto-discovered", { skip: skipAll }, () => {
+  it("modifications inside .git/ are not auto-discovered", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       fs.writeFileSync(path.join(r.cwd, ".git", "junk.txt"), "should-not-appear\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertNotOpenedFile(out.stdout, ".git/junk.txt");
       assert.equal(openedRecords(out.stdout).some((record) => record.kind === "file" && record.path === "junk.txt"), false);
     } finally {
@@ -400,7 +400,7 @@ describe("auto-discovery / path safety", () => {
     }
   });
 
-  it("gitignored files are not auto-discovered", { skip: skipAll }, () => {
+  it("gitignored files are not auto-discovered", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile(".gitignore", "ignored.txt\n");
@@ -408,19 +408,19 @@ describe("auto-discovery / path safety", () => {
       r.runGit(["commit", "-qm", "ignore"]);
 
       r.writeFile("ignored.txt", "secret\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertNotOpenedFile(out.stdout, "ignored.txt");
     } finally {
       r.destroy();
     }
   });
 
-  it("untracked directories themselves do not appear as entries", { skip: skipAll }, () => {
+  it("untracked directories themselves do not appear as entries", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, "newdir"));
       r.writeFile("newdir/inner.txt", "x\n");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       // We want the file, not the directory itself.
       assertOpenedFile(out.stdout, "newdir/inner.txt", "add");
       assertNotOpenedFile(out.stdout, "newdir", "directory entry should not appear");
@@ -431,7 +431,7 @@ describe("auto-discovery / path safety", () => {
 });
 
 describe("auto-discovery / edge cases", () => {
-  it("unmerged conflict files are skipped with a stderr warning", { skip: skipAll }, () => {
+  it("unmerged conflict files are skipped with a stderr warning", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       // Create a merge conflict on a.txt.
@@ -446,7 +446,7 @@ describe("auto-discovery / edge cases", () => {
       // Expect merge to fail with conflict; otherwise the scenario isn't reproducing.
       assert.notEqual(merge.status, 0, "merge should produce a conflict");
 
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       // a.txt is unmerged; should NOT appear in opened.
       assertNotOpenedFile(out.stdout, "a.txt", "unmerged file must not be auto-discovered");
       assert.match(out.stderr, /unmerged|conflict/i, "should warn about the unmerged path");
@@ -455,14 +455,14 @@ describe("auto-discovery / edge cases", () => {
     }
   });
 
-  it("explicit numbered CL entry plus modification of a DIFFERENT file: both shown, no dup", { skip: skipAll }, () => {
+  it("explicit numbered CL entry plus modification of a DIFFERENT file: both shown, no dup", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
       r.writeFile("b.txt", "v2\n");
 
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "a.txt", "edit", "1234.0");
       assertOpenedFile(out.stdout, "b.txt", "edit", "default");
     } finally {
@@ -470,14 +470,14 @@ describe("auto-discovery / edge cases", () => {
     }
   });
 
-  it("symlink to a regular file is auto-discovered as add", { skip: skipAll }, () => {
+  it("symlink to a regular file is auto-discovered as add", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "target\n", "first"]] });
     try {
       if (!canSymlink(r)) {
         return;
       }
       r.mkSymlink("link.txt", "a.txt");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "link.txt", "add");
     } finally {
       r.destroy();
@@ -486,11 +486,11 @@ describe("auto-discovery / edge cases", () => {
 });
 
 describe("auto-discovery / no spurious writes", () => {
-  it("clean workspace: sd opened does not modify pending.json mtime", { skip: skipAll }, () => {
+  it("clean workspace: sd opened does not modify pending.json mtime", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       // Prime the workspace (first run creates pending.json).
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       const pendingPath = r.workspacePendingPath();
       const before = fs.existsSync(pendingPath) ? fs.statSync(pendingPath).mtimeMs : 0;
 
@@ -499,7 +499,7 @@ describe("auto-discovery / no spurious writes", () => {
       while (Date.now() - start < 50) {
         // busy-spin small amount
       }
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       const after = fs.existsSync(pendingPath) ? fs.statSync(pendingPath).mtimeMs : 0;
       assert.equal(after, before, "clean-workspace opened should not rewrite pending.json");
     } finally {

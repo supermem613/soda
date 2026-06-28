@@ -18,7 +18,7 @@ import { canSymlink, TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
@@ -57,10 +57,10 @@ function openedFiles(res: SdResult): OpenedFile[] {
 }
 
 describe("paths / boundary", () => {
-  it("refuses opening a path that traverses out of repo (../../etc/passwd)", { skip: skipAll }, () => {
+  it("refuses opening a path that traverses out of repo (../../etc/passwd)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["reopen", "-c", "esc", "../../etc/passwd"]);
+      const out = await r.runSd(["reopen", "-c", "esc", "../../etc/passwd"]);
       assert.notEqual(out.status, 0, "traversal reopen must be refused");
       assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
     } finally {
@@ -68,7 +68,7 @@ describe("paths / boundary", () => {
     }
   });
 
-  it("refuses opening a sibling directory with shared prefix", { skip: skipAll }, () => {
+  it("refuses opening a sibling directory with shared prefix", { skip: skipAll }, async () => {
     // The duck flagged that workspaceToDepot uses lowercased startsWith,
     // so a sibling dir whose name starts the same as the repo root can
     // pass the boundary check.
@@ -87,7 +87,7 @@ describe("paths / boundary", () => {
         fs.mkdirSync(sibling, { recursive: true });
         const victim = path.join(sibling, "victim.txt");
         fs.writeFileSync(victim, "victim\n");
-        const out = r.runSd(["reopen", "-c", "esc", victim]);
+        const out = await r.runSd(["reopen", "-c", "esc", victim]);
         assert.notEqual(out.status, 0,
           `boundary slip: reopen of sibling-with-prefix succeeded; depot path would escape repo. stdout=${out.stdout}`);
         assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
@@ -102,10 +102,10 @@ describe("paths / boundary", () => {
 });
 
 describe("paths / .git refusal", () => {
-  it("refuses opening .git/config", { skip: skipAll }, () => {
+  it("refuses opening .git/config", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["reopen", "-c", "g", ".git/config"]);
+      const out = await r.runSd(["reopen", "-c", "g", ".git/config"]);
       assert.notEqual(out.status, 0, "must refuse .git/config");
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -113,10 +113,10 @@ describe("paths / .git refusal", () => {
     }
   });
 
-  it("refuses opening paths under .git/", { skip: skipAll }, () => {
+  it("refuses opening paths under .git/", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["reopen", "-c", "g", ".git/objects/info/packs"]);
+      const out = await r.runSd(["reopen", "-c", "g", ".git/objects/info/packs"]);
       assert.notEqual(out.status, 0);
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -124,11 +124,11 @@ describe("paths / .git refusal", () => {
     }
   });
 
-  it("refuses opening a file written under .git/", { skip: skipAll }, () => {
+  it("refuses opening a file written under .git/", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile(".git/sneak.txt", "evil\n");
-      const out = r.runSd(["reopen", "-c", "g", ".git/sneak.txt"]);
+      const out = await r.runSd(["reopen", "-c", "g", ".git/sneak.txt"]);
       assert.notEqual(out.status, 0);
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -138,40 +138,40 @@ describe("paths / .git refusal", () => {
 });
 
 describe("paths / normalization", () => {
-  it("normalizes a/b/../c.txt to a/c.txt for opened-file lookup", { skip: skipAll }, () => {
+  it("normalizes a/b/../c.txt to a/c.txt for opened-file lookup", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/c.txt", "y\n");
-      const re = r.runSd(["reopen", "-c", "norm", "a/b/../c.txt"]);
+      const re = await r.runSd(["reopen", "-c", "norm", "a/b/../c.txt"]);
       assert.equal(re.status, 0, re.stderr);
-      const files = openedFiles(r.runSd(["opened"]));
+      const files = openedFiles(await r.runSd(["opened"]));
       assert.ok(files.some((f) => f.path === "a/c.txt"), `//depot/a/c.txt missing from opened data: ${JSON.stringify(files)}`);
       // Second open via canonical path must be a no-op, not duplicate.
-      r.runSd(["reopen", "-c", "norm", "a/c.txt"]);
-      const matches = openedFiles(r.runSd(["opened", "-a"])).filter((f) => f.path === "a/c.txt").length;
+      await r.runSd(["reopen", "-c", "norm", "a/c.txt"]);
+      const matches = openedFiles(await r.runSd(["opened", "-a"])).filter((f) => f.path === "a/c.txt").length;
       assert.equal(matches, 1, "duplicate entry created from non-canonical path");
     } finally {
       r.destroy();
     }
   });
 
-  it("collapses double slashes in a/b//c.txt", { skip: skipAll }, () => {
+  it("collapses double slashes in a/b//c.txt", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a/b/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/b/c.txt", "y\n");
-      const re = r.runSd(["reopen", "-c", "norm", "a/b//c.txt"]);
+      const re = await r.runSd(["reopen", "-c", "norm", "a/b//c.txt"]);
       assert.equal(re.status, 0, re.stderr);
-      const files = openedFiles(r.runSd(["opened"]));
+      const files = openedFiles(await r.runSd(["opened"]));
       assert.ok(files.some((f) => f.path === "a/b/c.txt"), `//depot/a/b/c.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
   });
 
-  it("rejects opening a path that names a directory", { skip: skipAll }, () => {
+  it("rejects opening a path that names a directory", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
-      const out = r.runSd(["reopen", "-c", "d", "a/"]);
+      const out = await r.runSd(["reopen", "-c", "d", "a/"]);
       assert.notEqual(out.status, 0, "directory reopen must be refused");
       assert.match(parseError(out).error, /directory|not a file|invalid|not opened|not a tracked/i);
     } finally {
@@ -184,11 +184,11 @@ describe("paths / windows-specific", () => {
   it(
     "rejects Windows reserved names like CON, NUL, PRN",
     { skip: skipAll || process.platform !== "win32" },
-    () => {
+    async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       try {
         for (const reserved of ["CON", "PRN", "NUL"]) {
-          const out = r.runSd(["reopen", "-c", "w", reserved]);
+          const out = await r.runSd(["reopen", "-c", "w", reserved]);
           assert.notEqual(out.status, 0, `${reserved} must be refused`);
           assert.match(parseError(out).error, /reserved|invalid|not a file|no such|not opened/i);
         }
@@ -201,7 +201,7 @@ describe("paths / windows-specific", () => {
   it(
     "handles a very long path (>260 chars) without producing partial workspace entries",
     { skip: skipAll || process.platform !== "win32" },
-    () => {
+    async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       try {
         const longSegment = "x".repeat(80);
@@ -212,7 +212,7 @@ describe("paths / windows-specific", () => {
           // OS refused to write the long path itself — nothing to test.
           return;
         }
-        const out = r.runSd(["reopen", "-c", "w", rel]);
+        const out = await r.runSd(["reopen", "-c", "w", rel]);
         // Either success or clear failure — must not crash with internal error.
         assert.notEqual(out.status, 2, `internal error on long path: ${out.stderr}`);
         if (out.status !== 0) {
@@ -227,15 +227,15 @@ describe("paths / windows-specific", () => {
   it(
     "case-insensitive dedup on Windows: reopen Foo.txt; reopen FOO.TXT no-ops",
     { skip: skipAll || process.platform !== "win32" },
-    () => {
+    async () => {
       const r = new TestRepo({ seed: [["Foo.txt", "x\n", "first"]] });
       try {
         r.writeFile("Foo.txt", "y\n");
-        const first = r.runSd(["reopen", "-c", "case", "Foo.txt"]);
+        const first = await r.runSd(["reopen", "-c", "case", "Foo.txt"]);
         assert.equal(first.status, 0, first.stderr);
-        const second = r.runSd(["reopen", "-c", "case", "FOO.TXT"]);
+        const second = await r.runSd(["reopen", "-c", "case", "FOO.TXT"]);
         assert.equal(second.status, 0, second.stderr);
-        const matches = openedFiles(r.runSd(["opened", "-a"])).filter((f) => f.path.toLowerCase() === "foo.txt").length;
+        const matches = openedFiles(await r.runSd(["opened", "-a"])).filter((f) => f.path.toLowerCase() === "foo.txt").length;
         assert.equal(matches, 1, "case-only re-open created duplicate entry");
       } finally {
         r.destroy();
@@ -248,7 +248,7 @@ describe("paths / unicode", () => {
   it(
     "treats NFC and NFD spellings of the same filename as equivalent",
     { skip: skipAll || process.platform === "linux" },
-    () => {
+    async () => {
       // HFS+/APFS and Windows normalize differently. On Linux NFC and NFD
       // really are two files. We only assert dedup on macOS/Windows.
       const r = new TestRepo();
@@ -259,8 +259,8 @@ describe("paths / unicode", () => {
         r.runGit(["add", "--", nfc]);
         r.runGit(["commit", "-qm", "init"]);
         r.writeFile(nfc, "y\n");
-        r.runSd(["reopen", "-c", "u", nfc]);
-        const second = r.runSd(["reopen", "-c", "u", nfd]);
+        await r.runSd(["reopen", "-c", "u", nfc]);
+        const second = await r.runSd(["reopen", "-c", "u", nfd]);
         // On NFC-normalizing filesystems the second call is a no-op or a
         // success that points at the same depot path. We require no
         // duplicate workspace entry.
@@ -275,7 +275,7 @@ describe("paths / unicode", () => {
 });
 
 describe("paths / symlinks", () => {
-  it("does not dereference a symlink as text when auto-discovering it", { skip: skipAll }, () => {
+  it("does not dereference a symlink as text when auto-discovering it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       if (!canSymlink(r)) {
@@ -288,7 +288,7 @@ describe("paths / symlinks", () => {
       // The new untracked symlink is auto-discovered. We forbid soda
       // silently following the link and treating it as a regular text file
       // (the bytes of target.txt).
-      const files = openedFiles(r.runSd(["opened"]));
+      const files = openedFiles(await r.runSd(["opened"]));
       const link = files.find((f) => f.path === "link.txt");
       assert.ok(link, `symlink should be discovered: ${JSON.stringify(files)}`);
       assert.notEqual(link.type, "text", `symlink reported as text: ${JSON.stringify(link)}`);

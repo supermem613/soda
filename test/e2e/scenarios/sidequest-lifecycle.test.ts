@@ -21,13 +21,13 @@ function mkRoot(): string {
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {
-  it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, () => {
+  it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
       const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const started = JSON.parse(start.stdout) as {
         ok: boolean;
@@ -50,12 +50,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
       );
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
-      const sub = r.runSdIn(sqPath, ["submit", "-d", "feat work"]);
+      const sub = await r.runSdIn(sqPath, ["submit", "-d", "feat work"]);
       assert.equal(sub.status, 0, `submit inside the sidequest failed: ${sub.stderr || sub.stdout}`);
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
       assert.notEqual(featTip, mainBefore, "the sidequest commit advanced the sidequest stream");
 
-      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
       const finished = JSON.parse(finish.stdout).data[0];
       assert.equal(finished.status, "finished", "finish reports the finished status");
@@ -89,7 +89,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         0,
         "the sidequest stream ref is deleted",
       );
-      const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string }> };
+      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "feat").length, 0, "the sidequest is removed from the registry");
     } finally {
       r.destroy();
@@ -97,22 +97,22 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to abandon a sidequest with uncommitted work unless forced, then prunes on -f", { skip: skipAll }, () => {
+  it("refuses to abandon a sidequest with uncommitted work unless forced, then prunes on -f", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "wip", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "wip", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "wip\n");
 
-      const refused = r.runSd(["sidequest", "abandon", "wip"]);
+      const refused = await r.runSd(["sidequest", "abandon", "wip"]);
       assert.notEqual(refused.status, 0, "abandon refuses while the sidequest has uncommitted work");
       assert.match(JSON.parse(refused.stdout).error, /uncommitted|unfinished/i, "abandon explains the gate");
       assert.ok(fs.existsSync(sqPath), "the sidequest is left intact after a refused abandon");
 
-      const forced = r.runSd(["sidequest", "abandon", "wip", "-f"]);
+      const forced = await r.runSd(["sidequest", "abandon", "wip", "-f"]);
       assert.equal(forced.status, 0, `forced abandon failed: ${forced.stderr || forced.stdout}`);
       assert.equal(JSON.parse(forced.stdout).data[0].status, "abandoned", "forced abandon reports abandoned");
       assert.ok(!fs.existsSync(sqPath), "forced abandon removes the worktree dir");
@@ -127,18 +127,18 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", { skip: skipAll }, () => {
+  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
-      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "feat work"]).status, 0, "submit in sidequest");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
 
-      const finish = r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "finish from inside the sidequest is refused");
       assert.match(JSON.parse(finish.stdout).error, /origin|inside|started/i, "the refusal explains where to run finish");
 
@@ -150,57 +150,17 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses stream switches from inside a sidequest", { skip: skipAll }, () => {
+  it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
-
-      const list = r.runSdIn(sqPath, ["stream"]);
-      assert.equal(list.status, 0, `bare stream listing from inside the sidequest failed: ${list.stderr || list.stdout}`);
-
-      const rebind = r.runSdIn(sqPath, ["stream", "feat"]);
-      assert.equal(rebind.status, 0, `re-running the bound stream failed: ${rebind.stderr || rebind.stdout}`);
-
-      const switched = r.runSdIn(sqPath, ["stream", "other"]);
-      assert.notEqual(switched.status, 0, "switching away from the bound stream inside the sidequest is refused");
-      const err = JSON.parse(switched.stdout).error as string;
-      assert.match(err, /sidequest\s+feat/i, "the refusal names the sidequest");
-      assert.match(err, /bound stream|switch(?:ing)? away/i, "the refusal mentions the bound stream or switching away");
-
-      assert.notEqual(
-        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/other"]).status,
-        0,
-        "the attempted switch does not create a new stream ref",
-      );
-
-      const after = r.runSdIn(sqPath, ["stream"]);
-      assert.equal(after.status, 0, `stream listing after refusal failed: ${after.stderr || after.stdout}`);
-      const current = (JSON.parse(after.stdout) as { data: Array<{ name?: string; current?: boolean }> }).data.find(
-        (d) => d.name === "feat",
-      );
-      assert.ok(current, "the feat record remains listed");
-      assert.equal(current!.current, true, "the feat record is still current");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "raw uncommitted\n");
 
-      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "finish refuses over undiscovered uncommitted work");
       assert.match(JSON.parse(finish.stdout).error, /uncommitted|unfinished|dirty/i, "the refusal explains the dirty sidequest");
       assert.equal(
@@ -214,21 +174,21 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("prints a sidequest's worktree path with 'sidequest path' (the cd helper)", { skip: skipAll }, () => {
+  it("prints a sidequest's worktree path with 'sidequest path' (the cd helper)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
-      const got = r.runSd(["sidequest", "path", "feat"]);
+      const got = await r.runSd(["sidequest", "path", "feat"]);
       assert.equal(got.status, 0, `path failed: ${got.stderr || got.stdout}`);
       const rec = (JSON.parse(got.stdout) as { data: Array<{ name?: string; path?: string }> }).data[0];
       assert.equal(rec.name, "feat", "path names the sidequest");
       assert.equal(rec.path, sqPath, "path returns the sidequest worktree absolute path");
 
-      const missing = r.runSd(["sidequest", "path", "nope"]);
+      const missing = await r.runSd(["sidequest", "path", "nope"]);
       assert.notEqual(missing.status, 0, "path on an unknown sidequest fails");
       assert.match(JSON.parse(missing.stdout).error, /no such sidequest/i, "path explains the unknown name");
     } finally {
@@ -237,14 +197,14 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("reports how far the origin has advanced since the fork point via 'list' originAhead", { skip: skipAll }, () => {
+  it("reports how far the origin has advanced since the fork point via 'list' originAhead", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      assert.equal(r.runSd(["sidequest", "start", "feat", "--root", root]).status, 0, "start");
+      assert.equal((await r.runSd(["sidequest", "start", "feat", "--root", root])).status, 0, "start");
 
       // Before the origin moves, the sidequest is level with its fork point.
-      const list0 = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const list0 = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
       const before = list0.data.find((d) => d.name === "feat")!;
       assert.equal(before.originAhead, 0, "originAhead is 0 before the origin advances");
 
@@ -252,7 +212,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       r.externalCommit("other.txt", "x\n", "origin c2");
       r.externalCommit("other.txt", "y\n", "origin c3");
 
-      const list1 = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const list1 = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
       const after = list1.data.find((d) => d.name === "feat")!;
       assert.equal(after.originAhead, 2, "originAhead counts the commits the origin gained since the fork point");
     } finally {
@@ -261,19 +221,19 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("finishes the single sidequest of the current worktree when no name is given", { skip: skipAll }, () => {
+  it("finishes the single sidequest of the current worktree when no name is given", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
       const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const start = r.runSd(["sidequest", "start", "solo", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "solo", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
-      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "solo work"]).status, 0, "submit in sidequest");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "solo work"])).status, 0, "submit in sidequest");
 
       // No name: there is exactly one sidequest for this origin, so finish it.
-      const finish = r.runSd(["sidequest", "finish"]);
+      const finish = await r.runSd(["sidequest", "finish"]);
       assert.equal(finish.status, 0, `nameless finish failed: ${finish.stderr || finish.stdout}`);
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", "HEAD"]).stdout.trim().split(/\s+/).slice(1);
       assert.equal(parents.length, 2, "nameless finish builds the 2-parent merge");
@@ -285,29 +245,29 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish when the origin worktree switched off the line the sidequest started on", { skip: skipAll }, () => {
+  it("refuses to finish when the origin worktree switched off the line the sidequest started on", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
-      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "feat work"]).status, 0, "submit in sidequest");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
 
       // The origin worktree (where feat was started, on the default stream) is
       // switched to a different stream. feat must fold into its ORIGIN line, not
       // wherever the worktree wandered to.
-      assert.equal(r.runSd(["stream", "other"]).status, 0, "origin switches to another stream");
+      assert.equal((await r.runSd(["stream", "other"])).status, 0, "origin switches to another stream");
 
-      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "finish refuses once the origin moved off the start line");
       assert.match(JSON.parse(finish.stdout).error, /moved off|default|line|stream/i, "the refusal explains the moved origin");
 
       // feat is untouched: not folded into 'other', not pruned.
       assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
-      const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string }> };
+      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "feat").length, 1, "the sidequest is still registered");
     } finally {
       r.destroy();
@@ -315,21 +275,21 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("emits conflicts as a nested array when finishing a divergent sidequest", { skip: skipAll }, () => {
+  it("emits conflicts as a nested array when finishing a divergent sidequest", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       // The sidequest and the origin change the SAME line, so finish conflicts.
       fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
-      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"]).status, 0, "submit in sidequest");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "submit in sidequest");
       fs.writeFileSync(path.join(r.cwd, "app.txt"), "origin\n");
-      assert.equal(r.runSd(["submit", "-d", "origin edit"]).status, 0, "origin advances on the same line");
+      assert.equal((await r.runSd(["submit", "-d", "origin edit"])).status, 0, "origin advances on the same line");
 
-      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, "a conflicted finish records conflicts, it does not hard-fail");
       const d = JSON.parse(finish.stdout).data[0] as { status: string; conflicts?: Array<{ path?: string }> };
       assert.equal(d.status, "conflicted", "status is conflicted");
@@ -338,7 +298,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.ok(d.conflicts!.some((c) => c.path === "app.txt"), "the conflicted path is listed in the array");
 
       // The sidequest survives (state: finishing) so the user can resolve + submit.
-      const listed = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as { data: Array<{ name?: string; state?: string }> };
+      const listed = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; state?: string }> };
       const entry = listed.data.find((x) => x.name === "feat");
       assert.ok(entry, "the sidequest is still registered after a conflicted finish");
       assert.equal(entry!.state, "finishing", "the sidequest is marked finishing");

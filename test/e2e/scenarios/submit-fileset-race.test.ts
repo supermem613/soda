@@ -33,9 +33,9 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
     try {
       // Open m.txt and promote it to a named CL so it is user-promised
       // (auto=false) and survives auto-discovery after the commit.
-      r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal(r.runSd(["change", "cl1"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl1", "m.txt"]).status, 0);
+      await r.open("edit", ["m.txt"], { content: "v2\n" });
+      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
@@ -57,8 +57,8 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       assert.ok(committed, "submit committed and reached the barrier");
 
       // Concurrently move the just-committed file into a different CL.
-      assert.equal(r.runSd(["change", "cl2"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl2", "m.txt"]).status, 0);
+      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
 
       release();
       release = null;
@@ -67,7 +67,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
 
       // The file is committed and must NOT be ghost-opened anywhere.
       assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "v2\n", "m.txt was committed");
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       const ghost = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
@@ -88,8 +88,8 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       // file is "split" (has chunk ownership) yet cl1 owns all changes, so the
       // submit writes the full post-image to HEAD and the file is consumed.
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "A\nB\nC\n");
-      assert.equal(r.runSd(["change", "cl1"]).status, 0);
-      assert.equal(r.runSd(["chunk", "-c", "cl1", "m.txt:1-3"]).status, 0);
+      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", "cl1", "m.txt:1-3"])).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
@@ -105,15 +105,15 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
         "submit committed and reached the barrier",
       );
 
-      assert.equal(r.runSd(["change", "cl2"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl2", "m.txt"]).status, 0);
+      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
       release();
       release = null;
       assert.ok(await pollUntil(() => child.exitCode !== null, 20_000), "submit finished");
       assert.equal(child.exitCode, 0, "submit exited cleanly");
 
       assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "A\nB\nC\n", "full post-image committed");
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
       assert.ok(
         !opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt"),
         `consumed file must not stay opened: ${JSON.stringify(opened.data)}`,
@@ -130,9 +130,9 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     let release: (() => void) | null = null;
     try {
-      r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal(r.runSd(["change", "cl1"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl1", "m.txt"]).status, 0);
+      await r.open("edit", ["m.txt"], { content: "v2\n" });
+      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
@@ -151,14 +151,14 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
       // Re-edit the file to NEW content and reopen it elsewhere: this is genuine
       // new pending work against the just-submitted HEAD and must survive.
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "v3\n");
-      assert.equal(r.runSd(["change", "cl2"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl2", "m.txt"]).status, 0);
+      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
       release();
       release = null;
       assert.ok(await pollUntil(() => child.exitCode !== null, 20_000), "submit finished");
       assert.equal(child.exitCode, 0, "submit exited cleanly");
 
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       const entry = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");

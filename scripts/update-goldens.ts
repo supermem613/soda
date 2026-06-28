@@ -31,7 +31,7 @@ for (const sc of scenarios) {
   const dir = path.join(CORPUS, sc.name);
   fs.mkdirSync(dir, { recursive: true });
 
-  const { repo, result } = sc.run();
+  const { repo, result } = await sc.run();
   try {
     const ctx = { cwd: repo.cwd, home: repo.home };
     const stdout = normalize(result.stdout, ctx);

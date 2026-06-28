@@ -25,7 +25,7 @@ function expectedGitAddBlob(r: TestRepo, rel: string): string {
 }
 
 describe("portability / autocrlf", () => {
-  it("with core.autocrlf=true, submit stores the same blob git add would store", { skip: skipAll }, () => {
+  it("with core.autocrlf=true, submit stores the same blob git add would store", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("core.autocrlf", "true");
@@ -33,7 +33,7 @@ describe("portability / autocrlf", () => {
       // Auto-discovery opens the changed file; submit promotes it.
       r.writeBytes("a.txt", Buffer.from("hello\r\nworld\r\n", "utf8"));
       const expectedBlob = expectedGitAddBlob(r, "a.txt");
-      const sub = r.runSd(["submit", "-d", "crlf"]);
+      const sub = await r.runSd(["submit", "-d", "crlf"]);
       assert.equal(sub.status, 0, `submit failed under autocrlf=true: ${sub.stderr}`);
       const actualBlob = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
       assert.equal(actualBlob, expectedBlob);
@@ -44,7 +44,7 @@ describe("portability / autocrlf", () => {
 });
 
 describe("portability / clean filter", () => {
-  it("with a clean filter configured, submit stores the same blob git add would store", { skip: skipAll }, () => {
+  it("with a clean filter configured, submit stores the same blob git add would store", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const filterScript = "upper-filter.cjs";
@@ -61,7 +61,7 @@ describe("portability / clean filter", () => {
       r.runGit(["commit", "-qm", "gitattrs"]);
       r.writeFile("a.txt", "lowercase\n");
       const expectedBlob = expectedGitAddBlob(r, "a.txt");
-      const sub = r.runSd(["submit", "-d", "filter-test"]);
+      const sub = await r.runSd(["submit", "-d", "filter-test"]);
       assert.equal(sub.status, 0, sub.stderr);
       const actualBlob = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
       assert.equal(actualBlob, expectedBlob);
@@ -72,12 +72,12 @@ describe("portability / clean filter", () => {
 });
 
 describe("portability / gpgsign", () => {
-  it("with commit.gpgsign=true but no key, submit succeeds via commit-tree", { skip: skipAll }, () => {
+  it("with commit.gpgsign=true but no key, submit succeeds via commit-tree", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("commit.gpgsign", "true");
       r.writeFile("a.txt", "edited\n");
-      const sub = r.runSd(["submit", "-d", "gpg-noop"]);
+      const sub = await r.runSd(["submit", "-d", "gpg-noop"]);
       // soda should be using `git commit-tree` (which ignores commit.gpgsign).
       // If submit fails because we touched `git commit`, that's a portability
       // bug to flag.

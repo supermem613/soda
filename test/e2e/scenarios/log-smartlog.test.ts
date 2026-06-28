@@ -22,8 +22,8 @@ interface LogStream {
   commits?: LogCommit[];
 }
 
-function smartlog(r: TestRepo): LogStream[] {
-  const out = r.runSdRaw(["log"]);
+async function smartlog(r: TestRepo): Promise<LogStream[]> {
+  const out = await r.runSdRaw(["log"]);
   assert.equal(out.status, 0, out.stderr);
   const payload = JSON.parse(out.stdout) as { command: string; data: { streams: LogStream[] } };
   assert.equal(payload.command, "log");
@@ -31,16 +31,16 @@ function smartlog(r: TestRepo): LogStream[] {
 }
 
 describe("log / smartlog", () => {
-  it("reports each stream's commits ahead of its base, marking the current one", { skip: skipAll }, () => {
+  it("reports each stream's commits ahead of its base, marking the current one", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "1\n" });
-      assert.equal(r.runSd(["submit", "-d", "s1"]).status, 0);
-      r.open("edit", ["a.txt"], { content: "2\n" });
-      assert.equal(r.runSd(["submit", "-d", "s2"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "1\n" });
+      assert.equal((await r.runSd(["submit", "-d", "s1"])).status, 0);
+      await r.open("edit", ["a.txt"], { content: "2\n" });
+      assert.equal((await r.runSd(["submit", "-d", "s2"])).status, 0);
 
-      const list = smartlog(r);
+      const list = await smartlog(r);
       const fx = list.find((s) => s.name === "feature-x");
       assert.ok(fx, "feature-x appears in the smartlog");
       assert.equal(fx!.current, true, "feature-x is current");
@@ -54,16 +54,16 @@ describe("log / smartlog", () => {
     }
   });
 
-  it("lists each stream's unpushed commits, newest first", { skip: skipAll }, () => {
+  it("lists each stream's unpushed commits, newest first", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "1\n" });
-      r.runSd(["submit", "-d", "first step"]);
-      r.open("edit", ["a.txt"], { content: "2\n" });
-      r.runSd(["submit", "-d", "second step"]);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "1\n" });
+      await r.runSd(["submit", "-d", "first step"]);
+      await r.open("edit", ["a.txt"], { content: "2\n" });
+      await r.runSd(["submit", "-d", "second step"]);
 
-      const fx = smartlog(r).find((s) => s.name === "feature-x");
+      const fx = (await smartlog(r)).find((s) => s.name === "feature-x");
       assert.ok(fx, "feature-x appears in the smartlog");
       const commits = fx!.commits ?? [];
       assert.equal(commits.length, 2, "both stack commits are listed");
@@ -75,12 +75,12 @@ describe("log / smartlog", () => {
     }
   });
 
-  it("does not change sd changes (the linear submitted-CL list is intact)", { skip: skipAll }, () => {
+  it("does not change sd changes (the linear submitted-CL list is intact)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "b\n" });
-      r.runSd(["submit", "-d", "one"]);
-      const changes = r.runSdRaw(["changes"]);
+      await r.open("edit", ["a.txt"], { content: "b\n" });
+      await r.runSd(["submit", "-d", "one"]);
+      const changes = await r.runSdRaw(["changes"]);
       assert.equal(changes.status, 0, changes.stderr);
       const payload = JSON.parse(changes.stdout) as { command: string };
       assert.equal(payload.command, "changes", "sd changes still lists submitted changelists");

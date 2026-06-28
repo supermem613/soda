@@ -21,7 +21,7 @@ function data(stdout: string): JsonRecord[] {
 }
 
 describe("changes / -m and -u", () => {
-  it("respects -m count limit", { skip: skipAll }, () => {
+  it("respects -m count limit", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -30,7 +30,7 @@ describe("changes / -m and -u", () => {
       ],
     });
     try {
-      const out = r.runSd(["changes", "-m", "2"]);
+      const out = await r.runSd(["changes", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(data(out.stdout).length, 2, `expected 2 changes: ${out.stdout}`);
     } finally {
@@ -38,7 +38,7 @@ describe("changes / -m and -u", () => {
     }
   });
 
-  it("filters by -u <author-substring>", { skip: skipAll }, () => {
+  it("filters by -u <author-substring>", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Set a distinctive identity for one of the commits.
@@ -52,12 +52,12 @@ describe("changes / -m and -u", () => {
       r.writeFile("a.txt", "a3\n");
       r.runGit(["commit", "-aqm", "bob change"]);
 
-      const all = r.runSd(["changes"]);
+      const all = await r.runSd(["changes"]);
       const allDescriptions = data(all.stdout).map((record) => record.description);
       assert.ok(allDescriptions.includes("alice change"));
       assert.ok(allDescriptions.includes("bob change"));
 
-      const onlyAlice = r.runSd(["changes", "-u", "alice"]);
+      const onlyAlice = await r.runSd(["changes", "-u", "alice"]);
       assert.equal(onlyAlice.status, 0, onlyAlice.stderr);
       const onlyAliceDescriptions = data(onlyAlice.stdout).map((record) => record.description);
       assert.ok(onlyAliceDescriptions.includes("alice change"));

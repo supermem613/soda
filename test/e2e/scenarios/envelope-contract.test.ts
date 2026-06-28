@@ -19,10 +19,10 @@ function declaredEnvelopes(): { success: string[]; error: string[] } {
 }
 
 describe("envelope contract: schema declaration matches actual output", () => {
-  it("a success envelope has exactly the declared successEnvelope keys", { skip: skipAll }, () => {
+  it("a success envelope has exactly the declared successEnvelope keys", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
-      const res = r.runSd(["opened"]);
+      const res = await r.runSd(["opened"]);
       assert.equal(res.status, 0, res.stderr);
       const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
       assert.equal(parsed.ok, true);
@@ -37,12 +37,12 @@ describe("envelope contract: schema declaration matches actual output", () => {
     }
   });
 
-  it("an error envelope has exactly the declared errorEnvelope keys", { skip: skipAll }, () => {
+  it("an error envelope has exactly the declared errorEnvelope keys", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       // A commander parse error routes through formatRawError, which always
       // sets `hint`, so every declared error key is present.
-      const res = r.runSd(["doctor", "--text"]);
+      const res = await r.runSd(["doctor", "--text"]);
       assert.notEqual(res.status, 0, "--text is not a valid flag");
       const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
       assert.equal(parsed.ok, false);

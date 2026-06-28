@@ -20,7 +20,7 @@ describe("pack engine streams worktree facets", () => {
   it("emits a file-backed changed facet for a whole-file add", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["seed.txt", "x\n", "c1"]] });
     try {
-      r.open("add", ["big.txt"], { content: "A".repeat(4096) + "\n" });
+      await r.open("add", ["big.txt"], { content: "A".repeat(4096) + "\n" });
       const built = await buildPendingArchive(r.workspaceRepoDir(), wtNameOf(r), r.cwd, "default");
       const changed = built.entries.find((e) => e.name.endsWith("_changed") && e.name.includes("big.txt"));
       assert.ok(changed, `expected a changed facet for big.txt: ${JSON.stringify(built.entries.map((e) => e.name))}`);
@@ -33,11 +33,11 @@ describe("pack engine streams worktree facets", () => {
   it("keeps a chunk-split text edit buffer-backed (synthesized, not on disk)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
-      r.open("edit", ["m.txt"], { content: "A\nb\nc\nd\nE\n" });
+      await r.open("edit", ["m.txt"], { content: "A\nb\nc\nd\nE\n" });
       // Assign only one of the two changed regions to a named CL; the default CL
       // now owns a strict subset, so its changed facet is synthesized.
-      assert.equal(r.runSd(["change", "feat"]).status, 0);
-      assert.equal(r.runSd(["chunk", "-c", "feat", "m.txt:5-5"]).status, 0);
+      assert.equal((await r.runSd(["change", "feat"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", "feat", "m.txt:5-5"])).status, 0);
 
       const built = await buildPendingArchive(r.workspaceRepoDir(), wtNameOf(r), r.cwd, "default");
       const changed = built.entries.find((e) => e.name.endsWith("_changed") && e.name.includes("m.txt"));
@@ -48,7 +48,7 @@ describe("pack engine streams worktree facets", () => {
     }
   });
 
-  it("round-trips a multi-megabyte streamed add byte-for-byte through pack + apply", { skip: skipAll }, () => {
+  it("round-trips a multi-megabyte streamed add byte-for-byte through pack + apply", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
@@ -56,13 +56,13 @@ describe("pack engine streams worktree facets", () => {
       // streamed file-backed facet path, binary so deflate can't mask a defect.
       const big = crypto.randomBytes(3 * 1024 * 1024);
       fs.writeFileSync(path.join(a.cwd, "big.bin"), big);
-      assert.equal(a.runSd(["opened", "-a"]).status, 0); // force auto-discovery
+      assert.equal((await a.runSd(["opened", "-a"])).status, 0); // force auto-discovery
 
       const dpk = path.join(a.cwd, "out.dpk");
-      assert.equal(a.runSd(["pack", "default", "-o", dpk]).status, 0);
+      assert.equal((await a.runSd(["pack", "default", "-o", dpk])).status, 0);
       fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
 
-      const ap = b.runSd(["apply", "in.dpk"]);
+      const ap = await b.runSd(["apply", "in.dpk"]);
       assert.equal(ap.status, 0, ap.stderr);
       assert.ok(fs.readFileSync(path.join(b.cwd, "big.bin")).equals(big), "streamed 3MB add must round-trip byte-for-byte");
     } finally {

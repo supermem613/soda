@@ -23,10 +23,10 @@ function nonRepoDir(): string {
 }
 
 describe("sd sidequest — global, repo-free verbs", () => {
-  it("defaults a started sidequest's worktree into the global ~/.sd/sidequests dir", { skip: skipAll }, () => {
+  it("defaults a started sidequest's worktree into the global ~/.sd/sidequests dir", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      const start = r.runSd(["sidequest", "start", "feat"]);
+      const start = await r.runSd(["sidequest", "start", "feat"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const rec = JSON.parse(start.stdout).data.find((d: { name?: string }) => d.name === "feat");
       const expected = path.join(r.home, ".sd", "sidequests", "feat");
@@ -41,17 +41,17 @@ describe("sd sidequest — global, repo-free verbs", () => {
     }
   });
 
-  it("lists, locates, and abandons sidequests from outside any repo", { skip: skipAll }, () => {
+  it("lists, locates, and abandons sidequests from outside any repo", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const elsewhere = nonRepoDir();
     try {
-      const start = r.runSd(["sidequest", "start", "feat"]);
+      const start = await r.runSd(["sidequest", "start", "feat"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = JSON.parse(start.stdout).data.find((d: { name?: string }) => d.name === "feat").path;
 
       // list from a directory that is not a git repo: it must succeed (no
       // notInRepo error) and surface the sidequest with its repoRoot backlink.
-      const list = r.runSdIn(elsewhere, ["sidequest"]);
+      const list = await r.runSdIn(elsewhere, ["sidequest"]);
       assert.equal(list.status, 0, `list outside a repo failed: ${list.stderr || list.stdout}`);
       const listed = JSON.parse(list.stdout) as {
         ok: boolean;
@@ -63,17 +63,17 @@ describe("sd sidequest — global, repo-free verbs", () => {
       assert.equal(entry!.repoRoot, r.cwd, "the listed entry backlinks to its origin repo root");
 
       // path from outside a repo resolves the worktree location.
-      const loc = r.runSdIn(elsewhere, ["sidequest", "path", "feat"]);
+      const loc = await r.runSdIn(elsewhere, ["sidequest", "path", "feat"]);
       assert.equal(loc.status, 0, `path outside a repo failed: ${loc.stderr || loc.stdout}`);
       assert.equal(JSON.parse(loc.stdout).data[0].path, sqPath, "path returns the worktree path from anywhere");
 
       // abandon from outside a repo removes the worktree and the registry entry.
-      const abandon = r.runSdIn(elsewhere, ["sidequest", "abandon", "feat"]);
+      const abandon = await r.runSdIn(elsewhere, ["sidequest", "abandon", "feat"]);
       assert.equal(abandon.status, 0, `abandon outside a repo failed: ${abandon.stderr || abandon.stdout}`);
       assert.equal(JSON.parse(abandon.stdout).data[0].status, "abandoned", "abandon reports the abandoned status");
       assert.ok(!fs.existsSync(sqPath), "the abandoned worktree is gone from disk");
 
-      const after = r.runSdIn(elsewhere, ["sidequest"]);
+      const after = await r.runSdIn(elsewhere, ["sidequest"]);
       assert.equal(after.status, 0, "list still succeeds outside a repo after abandon");
       assert.equal(
         JSON.parse(after.stdout).data.find((d: { name: string }) => d.name === "feat"),
@@ -86,12 +86,12 @@ describe("sd sidequest — global, repo-free verbs", () => {
     }
   });
 
-  it("rejects a sidequest name already in use anywhere (global uniqueness)", { skip: skipAll }, () => {
+  it("rejects a sidequest name already in use anywhere (global uniqueness)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal(r.runSd(["sidequest", "start", "feat"]).status, 0, "first start with a fresh name succeeds");
+      assert.equal((await r.runSd(["sidequest", "start", "feat"])).status, 0, "first start with a fresh name succeeds");
 
-      const dup = r.runSd(["sidequest", "start", "feat"]);
+      const dup = await r.runSd(["sidequest", "start", "feat"]);
       assert.notEqual(dup.status, 0, "a second start with the same name fails");
       const err = JSON.parse(dup.stdout) as { ok: boolean; error: string };
       assert.equal(err.ok, false, "the duplicate start emits an error envelope");

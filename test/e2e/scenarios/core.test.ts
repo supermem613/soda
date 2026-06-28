@@ -57,12 +57,12 @@ function hasOpenedFile(stdout: string, pathName: string): boolean {
 }
 
 describe("fails outside a git repo", () => {
-  it("fails outside any git repo with a clear error", { skip: skipAll }, () => {
+  it("fails outside any git repo with a clear error", { skip: skipAll }, async () => {
     const r = new TestRepo();
     try {
       // brand-new repo created in constructor; rip out .git to leave a bare dir
       fs.rmSync(path.join(r.cwd, ".git"), { recursive: true, force: true });
-      const out = r.runSd(["status"]);
+      const out = await r.runSd(["status"]);
       assert.notEqual(out.status, 0, "sd status should fail without a git repo");
       assert.match(errorMessage(out.stdout, "status"), /not a git repo|no git|repo|error/i);
     } finally {
@@ -72,10 +72,10 @@ describe("fails outside a git repo", () => {
 });
 
 describe("opened", () => {
-  it("returns the canonical empty message when nothing is open", { skip: skipAll }, () => {
+  it("returns the canonical empty message when nothing is open", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0);
       assert.equal(openedData(out.stdout).changelists.length, 0, "nothing should be opened");
     } finally {
@@ -85,13 +85,13 @@ describe("opened", () => {
 });
 
 describe("revert", () => {
-  it("removes a file from the pending CL and restores the workspace", { skip: skipAll }, () => {
+  it("removes a file from the pending CL and restores the workspace", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "DIRTY\n" });
-      const rev = r.runSd(["revert", "a.txt"]);
+      await r.open("edit", ["a.txt"], { content: "DIRTY\n" });
+      const rev = await r.runSd(["revert", "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assert.equal(hasOpenedFile(opened.stdout, "a.txt"), false, "file should not be opened after revert");
     } finally {
       r.destroy();
@@ -100,11 +100,11 @@ describe("revert", () => {
 });
 
 describe("diff", () => {
-  it("shows unified diff between have and workspace for edited file", { skip: skipAll }, () => {
+  it("shows unified diff between have and workspace for edited file", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
-      const diff = r.runSd(["diff"]);
+      await r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
+      const diff = await r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
       const fileDiff = successData(diff.stdout, "diff").find((record) => record.kind === "file" && record.path === "a.txt");
       assert.ok(typeof fileDiff?.diff === "string");
@@ -116,28 +116,28 @@ describe("diff", () => {
 });
 
 describe("submit", () => {
-  it("submits the default CL, advances HEAD, and produces a git commit", { skip: skipAll }, () => {
+  it("submits the default CL, advances HEAD, and produces a git commit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
-      const submit = r.runSd(["submit", "-d", "add world"]);
+      await r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
+      const submit = await r.runSd(["submit", "-d", "add world"]);
       assert.equal(submit.status, 0, submit.stderr);
       const headAfter = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       assert.notEqual(headBefore, headAfter, "HEAD should advance");
       assert.match(r.runGit(["log", "--oneline"]).stdout, /add world/);
       // Opened should be empty after submit
-      assert.equal(openedData(r.runSd(["opened"]).stdout).changelists.length, 0, "opened should be empty after submit");
+      assert.equal(openedData((await r.runSd(["opened"])).stdout).changelists.length, 0, "opened should be empty after submit");
     } finally {
       r.destroy();
     }
   });
 
-  it("submitting an add creates the new file in the next commit", { skip: skipAll }, () => {
+  it("submitting an add creates the new file in the next commit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("add", ["new.txt"], { content: "fresh\n" });
-      const submit = r.runSd(["submit", "-d", "add new"]);
+      await r.open("add", ["new.txt"], { content: "fresh\n" });
+      const submit = await r.runSd(["submit", "-d", "add new"]);
       assert.equal(submit.status, 0, submit.stderr);
       const lsTree = r.runGit(["ls-tree", "-r", "HEAD", "--name-only"]).stdout;
       assert.match(lsTree, /new\.txt/);
@@ -146,11 +146,11 @@ describe("submit", () => {
     }
   });
 
-  it("submitting a delete removes the file in the next commit", { skip: skipAll }, () => {
+  it("submitting a delete removes the file in the next commit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"], ["b.txt", "b\n", "second"]] });
     try {
-      r.open("delete", ["a.txt"]);
-      const submit = r.runSd(["submit", "-d", "remove a"]);
+      await r.open("delete", ["a.txt"]);
+      const submit = await r.runSd(["submit", "-d", "remove a"]);
       assert.equal(submit.status, 0, submit.stderr);
       const lsTree = r.runGit(["ls-tree", "-r", "HEAD", "--name-only"]).stdout;
       assert.doesNotMatch(lsTree, /^a\.txt$/m);
@@ -159,10 +159,10 @@ describe("submit", () => {
     }
   });
 
-  it("submit with no pending files fails clearly", { skip: skipAll }, () => {
+  it("submit with no pending files fails clearly", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const submit = r.runSd(["submit", "-d", "nothing"]);
+      const submit = await r.runSd(["submit", "-d", "nothing"]);
       assert.notEqual(submit.status, 0, "empty submit should fail");
       assert.match(errorMessage(submit.stdout, "submit"), /nothing to submit|no files|empty/i);
     } finally {
@@ -170,11 +170,11 @@ describe("submit", () => {
     }
   });
 
-  it("submit renumbers the default CL to a real CL", { skip: skipAll }, () => {
+  it("submit renumbers the default CL to a real CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "modified\n" });
-      const out = r.runSd(["submit", "-d", "x"]);
+      await r.open("edit", ["a.txt"], { content: "modified\n" });
+      const out = await r.runSd(["submit", "-d", "x"]);
       assert.equal(out.status, 0, out.stderr);
       const submitted = successData(out.stdout, "submit")[0];
       assert.ok(typeof submitted.submittedChange === "string");
@@ -187,7 +187,7 @@ describe("submit", () => {
     }
   });
 
-  it("submitting default CL preserves WIP in other CLs", { skip: skipAll }, () => {
+  it("submitting default CL preserves WIP in other CLs", { skip: skipAll }, async () => {
     // Regression: previously `sd submit` ran `git read-tree --reset -u`
     // against the real .git/index, which clobbered worktree files that
     // belonged to OTHER pending CLs because the new commit's tree had
@@ -200,13 +200,13 @@ describe("submit", () => {
     });
     try {
       // Open a.txt in default CL with WIP.
-      r.open("edit", ["a.txt"], { content: "a-default-wip\n" });
+      await r.open("edit", ["a.txt"], { content: "a-default-wip\n" });
       // Create a numbered CL, open b.txt into it with WIP.
-      const sideCl = r.newCl("side work");
-      r.open("edit", ["b.txt"], { cl: sideCl, content: "b-side-wip\n" });
+      const sideCl = await r.newCl("side work");
+      await r.open("edit", ["b.txt"], { cl: sideCl, content: "b-side-wip\n" });
 
       // Submit default CL only.
-      const submit = r.runSd(["submit", "-d", "default only"]);
+      const submit = await r.runSd(["submit", "-d", "default only"]);
       assert.equal(submit.status, 0, submit.stderr);
 
       // a.txt should be at submitted content (worktree matches committed tree).
@@ -218,7 +218,7 @@ describe("submit", () => {
         "submit of default CL clobbered b.txt WIP in side CL",
       );
       // b.txt should still appear opened in the side CL (-a = all CLs).
-      const opened = r.runSd(["opened", "-a"]);
+      const opened = await r.runSd(["opened", "-a"]);
       const sideFile = openedFiles(opened.stdout).find((record) => record.path === "b.txt");
       assert.equal(sideFile?.cl, sideCl);
     } finally {

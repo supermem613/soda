@@ -22,7 +22,7 @@ function successData(stdout: string, command: string): JsonRecord[] {
 }
 
 describe("files", () => {
-  it("lists tracked files matching a glob", { skip: skipAll }, () => {
+  it("lists tracked files matching a glob", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["src/foo.ts", "x\n", "first"],
@@ -31,7 +31,7 @@ describe("files", () => {
       ],
     });
     try {
-      const out = r.runSd(["files", "src/..."]);
+      const out = await r.runSd(["files", "src/..."]);
       assert.equal(out.status, 0, out.stderr);
       const paths = successData(out.stdout, "files").map((record) => record.path);
       assert.ok(paths.includes("src/foo.ts"));
@@ -45,10 +45,10 @@ describe("files", () => {
 });
 
 describe("print", () => {
-  it("prints file contents at HEAD", { skip: skipAll }, () => {
+  it("prints file contents at HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\nthere\n", "first"]] });
     try {
-      const out = r.runSd(["print", "a.txt"]);
+      const out = await r.runSd(["print", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
       const printed = successData(out.stdout, "print").find((record) => record.path === "a.txt");
       assert.equal(printed?.content, "hello\nthere\n");
@@ -59,10 +59,10 @@ describe("print", () => {
 });
 
 describe("describe", () => {
-  it("describes HEAD with description and file list", { skip: skipAll }, () => {
+  it("describes HEAD with description and file list", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "initial commit message"]] });
     try {
-      const out = r.runSd(["describe", "HEAD"]);
+      const out = await r.runSd(["describe", "HEAD"]);
       assert.equal(out.status, 0, out.stderr);
       const description = successData(out.stdout, "describe")[0]?.body;
       assert.ok(typeof description === "string");
@@ -75,7 +75,7 @@ describe("describe", () => {
 });
 
 describe("changes", () => {
-  it("lists historical CLs with -m N limit", { skip: skipAll }, () => {
+  it("lists historical CLs with -m N limit", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -84,7 +84,7 @@ describe("changes", () => {
       ],
     });
     try {
-      const out = r.runSd(["changes", "-m", "2"]);
+      const out = await r.runSd(["changes", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(successData(out.stdout, "changes").length, 2, "expected 2 changes");
     } finally {
@@ -94,11 +94,11 @@ describe("changes", () => {
 });
 
 describe("opened / pending CL view", () => {
-  it("lists current pending CLs", { skip: skipAll }, () => {
+  it("lists current pending CLs", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]);
-      const out = r.runSd(["opened"]);
+      await r.open("edit", ["a.txt"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       const json = parseJson(out.stdout);
       assert.equal(json.ok, true);
@@ -112,7 +112,7 @@ describe("opened / pending CL view", () => {
 });
 
 describe("filelog", () => {
-  it("returns the per-file revision history", { skip: skipAll }, () => {
+  it("returns the per-file revision history", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "v1\n", "first"],
@@ -120,7 +120,7 @@ describe("filelog", () => {
       ],
     });
     try {
-      const out = r.runSd(["filelog", "a.txt"]);
+      const out = await r.runSd(["filelog", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
       const payload = JSON.parse(out.stdout) as {
         data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> };
@@ -135,21 +135,21 @@ describe("filelog", () => {
 });
 
 describe("shelve + unshelve", () => {
-  it("round-trips a pending CL through shelve/unshelve", { skip: skipAll }, () => {
+  it("round-trips a pending CL through shelve/unshelve", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
-      const cl = r.newCl("to shelve");
+      const cl = await r.newCl("to shelve");
 
-      const ed = r.open("edit", ["a.txt"], { cl, content: "shelved version\n" });
+      const ed = await r.open("edit", ["a.txt"], { cl, content: "shelved version\n" });
       assert.equal(ed.status, 0, ed.stderr);
 
-      const shelve = r.runSd(["shelve", "-c", cl]);
+      const shelve = await r.runSd(["shelve", "-c", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
       // revert local changes
-      r.runSd(["revert", "a.txt"]);
+      await r.runSd(["revert", "a.txt"]);
       r.writeFile("a.txt", "hello\n");
 
-      const unshelve = r.runSd(["unshelve", "-s", cl]);
+      const unshelve = await r.runSd(["unshelve", "-s", cl]);
       assert.equal(unshelve.status, 0, unshelve.stderr);
       assert.match(r.readFile("a.txt"), /shelved version/);
     } finally {
@@ -159,10 +159,10 @@ describe("shelve + unshelve", () => {
 });
 
 describe("sync", () => {
-  it("sync with no args is a no-op when HEAD is current", { skip: skipAll }, () => {
+  it("sync with no args is a no-op when HEAD is current", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["sync"]);
+      const out = await r.runSd(["sync"]);
       assert.equal(out.status, 0, out.stderr);
     } finally {
       r.destroy();
@@ -171,10 +171,10 @@ describe("sync", () => {
 });
 
 describe("help", () => {
-  it("sd help lists commands", { skip: skipAll }, () => {
+  it("sd help lists commands", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["help"]);
+      const out = await r.runSd(["help"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout + out.stderr, /status|submit|diff/);
     } finally {
@@ -182,10 +182,10 @@ describe("help", () => {
     }
   });
 
-  it("sd help <command> shows per-command help", { skip: skipAll }, () => {
+  it("sd help <command> shows per-command help", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["help", "submit"]);
+      const out = await r.runSd(["help", "submit"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stdout + out.stderr, /submit/i);
     } finally {

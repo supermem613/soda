@@ -39,9 +39,9 @@ describe("submit is resilient to crashing between the commit and the pending cle
     try {
       // Promote an edit into a named CL so it is user-promised (auto=false) and
       // would normally survive auto-discovery after the commit.
-      r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal(r.runSd(["change", "cl1"]).status, 0);
-      assert.equal(r.runSd(["reopen", "-c", "cl1", "m.txt"]).status, 0);
+      await r.open("edit", ["m.txt"], { content: "v2\n" });
+      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
+      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
       const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
@@ -90,7 +90,7 @@ describe("submit is resilient to crashing between the commit and the pending cle
       // The commit is durable; m.txt is in HEAD. The changelist still lists it,
       // but the next sd command must retire it as already-consumed.
       assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "v2\n", "m.txt was committed");
-      const openedRes = r.runSdRaw(["opened"]);
+      const openedRes = await r.runSdRaw(["opened"]);
       assert.equal(
         openedRes.status,
         0,

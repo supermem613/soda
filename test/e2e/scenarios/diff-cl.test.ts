@@ -26,17 +26,17 @@ function diffData(stdout: string): DiffRecord[] {
 }
 
 describe("sd diff changelist scope", () => {
-  it("sd diff -c <cl> diffs only files opened in that changelist", { skip: skipAll }, () => {
+  it("sd diff -c <cl> diffs only files opened in that changelist", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
-      const cl = r.newCl("review a only");
+      const cl = await r.newCl("review a only");
 
-      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      const edit = await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
       r.writeFile("b.txt", "b2\n");
 
-      const out = r.runSd(["diff", "-c", cl]);
+      const out = await r.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
       const files = diffData(out.stdout).filter((d) => d.kind === "file");
       assert.equal(files.length, 1);
@@ -47,19 +47,19 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <submitted-sha> shows the submitted changelist patch", { skip: skipAll }, () => {
+  it("sd diff -c <submitted-sha> shows the submitted changelist patch", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
-      const cl = r.newCl("submitted a");
-      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      const cl = await r.newCl("submitted a");
+      const edit = await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
-      const submit = r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
       assert.equal(submit.status, 0, submit.stderr);
       // A submitted change is referenced by its commit sha, not the old
       // pending CL name.
       const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
-      const out = r.runSd(["diff", "-c", sha]);
+      const out = await r.runSd(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
       const data = diffData(out.stdout);
       const submitted = data[0];
@@ -73,17 +73,17 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff with no file args groups opened files by changelist", { skip: skipAll }, () => {
+  it("sd diff with no file args groups opened files by changelist", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
-      const cl = r.newCl("review a only");
+      const cl = await r.newCl("review a only");
 
-      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      const edit = await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
       r.writeFile("b.txt", "b2\n");
 
-      const out = r.runSd(["diff"]);
+      const out = await r.runSd(["diff"]);
       assert.equal(out.status, 0, out.stderr);
       const files = diffData(out.stdout).filter((d) => d.kind === "file");
       assert.ok(files.some((f) => f.path === "a.txt" && f.cl === cl));
@@ -94,16 +94,16 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <cl> emits unified diffs for add and delete actions", { skip: skipAll }, () => {
+  it("sd diff -c <cl> emits unified diffs for add and delete actions", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["gone.txt", "old\n", "gone seed"]] });
     try {
-      const cl = r.newCl("add delete");
-      const add = r.open("add", ["new.txt"], { cl, content: "fresh\n" });
+      const cl = await r.newCl("add delete");
+      const add = await r.open("add", ["new.txt"], { cl, content: "fresh\n" });
       assert.equal(add.status, 0, add.stderr);
-      const del = r.open("delete", ["gone.txt"], { cl });
+      const del = await r.open("delete", ["gone.txt"], { cl });
       assert.equal(del.status, 0, del.stderr);
 
-      const out = r.runSd(["diff", "-c", cl]);
+      const out = await r.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
       const patch = diffData(out.stdout).filter((d) => d.kind === "file").map((d) => d.diff).join("\n");
       assert.match(patch, /\+fresh/);
@@ -115,15 +115,15 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff <file> keeps positional output flat", { skip: skipAll }, () => {
+  it("sd diff <file> keeps positional output flat", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
-      const cl = r.newCl("review a only");
-      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      const cl = await r.newCl("review a only");
+      const edit = await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
       r.writeFile("b.txt", "b2\n");
 
-      const out = r.runSd(["diff", "a.txt"]);
+      const out = await r.runSd(["diff", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
       const files = diffData(out.stdout).filter((d) => d.kind === "file");
       assert.equal(files.length, 1);
@@ -134,14 +134,14 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", { skip: skipAll }, () => {
+  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       r.writeFile("a.txt", "a2\n");
-      const edit = r.open("edit", ["a.txt"], { content: "a2\n" });
+      const edit = await r.open("edit", ["a.txt"], { content: "a2\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
-      const out = r.runSdRaw(["diff"]);
+      const out = await r.runSdRaw(["diff"]);
       assert.equal(out.status, 0, out.stderr);
       const payload = JSON.parse(out.stdout) as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> };
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
@@ -161,10 +161,10 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <unknown> fails loudly", { skip: skipAll }, () => {
+  it("sd diff -c <unknown> fails loudly", { skip: skipAll }, async () => {
     const r = new TestRepo();
     try {
-      const out = r.runSd(["diff", "-c", "12345"]);
+      const out = await r.runSd(["diff", "-c", "12345"]);
       assert.notEqual(out.status, 0);
       assert.equal(out.stderr, "");
       const payload = JSON.parse(out.stdout) as { error: string };

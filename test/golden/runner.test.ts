@@ -42,8 +42,8 @@ describe("golden corpus", () => {
 
     const opts = reason ? { skip: reason } : {};
 
-    it(sc.name, opts, () => {
-      const { repo, result } = sc.run();
+    it(sc.name, opts, async () => {
+      const { repo, result } = await sc.run();
       try {
         const normCtx = { cwd: repo.cwd, home: repo.home };
         const actualStdout = normalize(result.stdout, normCtx);

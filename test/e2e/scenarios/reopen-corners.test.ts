@@ -7,21 +7,21 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("reopen / basic", () => {
-  it("moves a file from default CL into a numbered CL", { skip: skipAll }, () => {
+  it("moves a file from default CL into a numbered CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]); // default CL
-      const sideCl = r.newCl("side");
-      const move = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
+      await r.open("edit", ["a.txt"]); // default CL
+      const sideCl = await r.newCl("side");
+      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
 
-      const sideListing = r.runSd(["opened", "-c", sideCl]);
+      const sideListing = await r.runSd(["opened", "-c", sideCl]);
       assert.match(sideListing.stdout, /a\.txt/, "a.txt should be in sideCl");
 
-      const defaultListing = r.runSd(["opened", "-c", "default"]);
+      const defaultListing = await r.runSd(["opened", "-c", "default"]);
       assert.doesNotMatch(defaultListing.stdout, /a\.txt/, "a.txt should no longer be in default");
 
-      const all = r.runSd(["opened", "-a"]).stdout;
+      const all = (await r.runSd(["opened", "-a"])).stdout;
       const matches = (all.match(/a\.txt/g) ?? []).length;
       assert.equal(matches, 1, `reopen left ${matches} entries for a.txt — expected 1`);
     } finally {
@@ -29,16 +29,16 @@ describe("reopen / basic", () => {
     }
   });
 
-  it("no-ops when target CL is the file's current CL", { skip: skipAll }, () => {
+  it("no-ops when target CL is the file's current CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const sideCl = r.newCl("side");
-      r.open("edit", ["a.txt"], { cl: sideCl });
-      const move = r.runSd(["reopen", "-c", sideCl, "a.txt"]);
+      const sideCl = await r.newCl("side");
+      await r.open("edit", ["a.txt"], { cl: sideCl });
+      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt"]);
       assert.equal(move.status, 0, `reopen-to-same-CL must succeed: ${move.stderr}`);
       assert.match(move.stdout, /already in change/i);
 
-      const all = r.runSd(["opened", "-a"]).stdout;
+      const all = (await r.runSd(["opened", "-a"])).stdout;
       const matches = (all.match(/a\.txt/g) ?? []).length;
       assert.equal(matches, 1, "no-op reopen must not duplicate entries");
     } finally {
@@ -46,20 +46,20 @@ describe("reopen / basic", () => {
     }
   });
 
-  it("moves into the default CL when -c default is used", { skip: skipAll }, () => {
+  it("moves into the default CL when -c default is used", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const sideCl = r.newCl("side");
-      r.open("edit", ["a.txt"], { cl: sideCl });
-      const move = r.runSd(["reopen", "-c", "default", "a.txt"]);
+      const sideCl = await r.newCl("side");
+      await r.open("edit", ["a.txt"], { cl: sideCl });
+      const move = await r.runSd(["reopen", "-c", "default", "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt/);
+      assert.match((await r.runSd(["opened"])).stdout, /a\.txt/);
     } finally {
       r.destroy();
     }
   });
 
-  it("moves multiple files in one call", { skip: skipAll }, () => {
+  it("moves multiple files in one call", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -67,11 +67,11 @@ describe("reopen / basic", () => {
       ],
     });
     try {
-      r.open("edit", ["a.txt", "b.txt"]);
-      const sideCl = r.newCl("side");
-      const move = r.runSd(["reopen", "-c", sideCl, "a.txt", "b.txt"]);
+      await r.open("edit", ["a.txt", "b.txt"]);
+      const sideCl = await r.newCl("side");
+      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt", "b.txt"]);
       assert.equal(move.status, 0, move.stderr);
-      const sideOut = r.runSd(["opened", "-c", sideCl]).stdout;
+      const sideOut = (await r.runSd(["opened", "-c", sideCl])).stdout;
       assert.match(sideOut, /a\.txt/);
       assert.match(sideOut, /b\.txt/);
     } finally {
@@ -81,11 +81,11 @@ describe("reopen / basic", () => {
 });
 
 describe("reopen / errors", () => {
-  it("refuses without -c", { skip: skipAll }, () => {
+  it("refuses without -c", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]);
-      const out = r.runSd(["reopen", "a.txt"]);
+      await r.open("edit", ["a.txt"]);
+      const out = await r.runSd(["reopen", "a.txt"]);
       assert.notEqual(out.status, 0, "reopen without -c must fail");
       assert.match(out.stderr + out.stdout, /usage|changelist|reopen/i);
     } finally {
@@ -93,11 +93,11 @@ describe("reopen / errors", () => {
     }
   });
 
-  it("refuses when file is not opened", { skip: skipAll }, () => {
+  it("refuses when file is not opened", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const cl = r.newCl("side");
-      const out = r.runSd(["reopen", "-c", cl, "a.txt"]);
+      const cl = await r.newCl("side");
+      const out = await r.runSd(["reopen", "-c", cl, "a.txt"]);
       assert.notEqual(out.status, 0);
       assert.match(out.stderr + out.stdout, /not opened/i);
     } finally {

@@ -22,30 +22,30 @@ interface ChunkRecord {
   accepted?: string;
 }
 
-function chunks(r: TestRepo): ChunkRecord[] {
-  return (JSON.parse(r.runSdRaw(["conflicts", "--chunks"]).stdout) as { data: ChunkRecord[] }).data;
+async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
+  return (JSON.parse((await r.runSdRaw(["conflicts", "--chunks"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
 describe("#per-chunk sd resolve --chunk", () => {
-  it("resolves two conflict regions independently, each toward a different side, then finalizes", { skip: skipAll }, () => {
+  it("resolves two conflict regions independently, each toward a different side, then finalizes", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "L1\nAAA\nL2\nBBB\nL3\n", "c2"]] });
     try {
       // feature-a changes both middle lines one way.
-      r.runSd(["stream", "feature-a"]);
-      r.open("edit", ["conf.txt"], { content: "L1\nA-a\nL2\nB-a\nL3\n" });
-      assert.equal(r.runSd(["submit", "-d", "a edit"]).status, 0);
+      await r.runSd(["stream", "feature-a"]);
+      await r.open("edit", ["conf.txt"], { content: "L1\nA-a\nL2\nB-a\nL3\n" });
+      assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
       const tipA = r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim();
 
       // feature-b changes both middle lines the other way.
-      r.runSd(["stream", "default"]);
-      r.runSd(["stream", "feature-b"]);
-      r.open("edit", ["conf.txt"], { content: "L1\nA-b\nL2\nB-b\nL3\n" });
-      assert.equal(r.runSd(["submit", "-d", "b edit"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "feature-b"]);
+      await r.open("edit", ["conf.txt"], { content: "L1\nA-b\nL2\nB-b\nL3\n" });
+      assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
       const tipB = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();
 
       // Merge feature-a into feature-b -> two conflict regions.
-      assert.equal(r.runSdRaw(["merge", "feature-a"]).status, 0, "the merge records the overlaps");
-      let recs = chunks(r);
+      assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "the merge records the overlaps");
+      let recs = await chunks(r);
       assert.equal(recs.length, 2, "two conflict regions are reported");
       assert.ok(recs.every((c) => c.status === "unresolved"), "both start unresolved");
       const byOrdinal = [...recs].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
@@ -57,14 +57,14 @@ describe("#per-chunk sd resolve --chunk", () => {
       // Resolve the FIRST region toward feature-a (the source), the SECOND toward
       // feature-b (the current stream) — proving per-region independence.
       assert.equal(
-        r.runSdRaw(["resolve", "conf.txt", "--chunk", first.chunk!, "--accept", "feature-a"]).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", first.chunk!, "--accept", "feature-a"])).status,
         0,
         "first region accepts feature-a",
       );
 
       // After one chunk: that region is resolved, the other is still a conflict,
       // and the worktree still has markers for the undecided region.
-      recs = chunks(r);
+      recs = await chunks(r);
       assert.equal(recs.find((c) => c.chunk === first.chunk)?.status, "resolved", "first region resolved");
       assert.equal(recs.find((c) => c.chunk === second.chunk)?.status, "unresolved", "second region still open");
       const mid = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
@@ -72,17 +72,17 @@ describe("#per-chunk sd resolve --chunk", () => {
       assert.ok(mid.includes("<<<<<<<"), "the undecided second region still shows markers");
 
       // submit is still blocked while one region is unresolved.
-      assert.notEqual(r.runSdRaw(["submit", "-d", "early"]).status, 0, "submit blocked until all regions decided");
+      assert.notEqual((await r.runSdRaw(["submit", "-d", "early"])).status, 0, "submit blocked until all regions decided");
 
       // Resolve the SECOND region toward feature-b.
       assert.equal(
-        r.runSdRaw(["resolve", "conf.txt", "--chunk", second.chunk!, "--accept", "feature-b"]).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", second.chunk!, "--accept", "feature-b"])).status,
         0,
         "second region accepts feature-b",
       );
 
       // Now the conflict is fully cleared and the worktree holds the mixed result.
-      assert.deepEqual(chunks(r), [], "no conflict regions remain");
+      assert.deepEqual(await chunks(r), [], "no conflict regions remain");
       assert.equal(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
         "L1\nA-a\nL2\nB-b\nL3\n",
@@ -90,7 +90,7 @@ describe("#per-chunk sd resolve --chunk", () => {
       );
 
       // Finalize: a 2-parent merge commit carrying the per-chunk resolution.
-      assert.equal(r.runSdRaw(["submit", "-d", "merge feature-a"]).status, 0, "finalize succeeds");
+      assert.equal((await r.runSdRaw(["submit", "-d", "merge feature-a"])).status, 0, "finalize succeeds");
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
       assert.ok(parents.includes(tipA) && parents.includes(tipB), "2-parent merge of both tips");

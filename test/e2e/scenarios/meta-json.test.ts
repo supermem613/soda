@@ -9,10 +9,10 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("meta commands are JSON-only", () => {
-  it("sd doctor emits the shared { ok, command, data } envelope", { skip: skipAll }, () => {
+  it("sd doctor emits the shared { ok, command, data } envelope", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
-      const res = r.runSdRaw(["doctor"]);
+      const res = await r.runSdRaw(["doctor"]);
       const parsed = JSON.parse(res.stdout);
       assert.equal(parsed.ok, true, "doctor envelope ok");
       assert.equal(parsed.command, "doctor", "doctor envelope command");
@@ -25,10 +25,10 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
-  it("sd doctor --text surfaces a JSON error envelope (no human opt-out)", { skip: skipAll }, () => {
+  it("sd doctor --text surfaces a JSON error envelope (no human opt-out)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
-      const res = r.runSdRaw(["doctor", "--text"]);
+      const res = await r.runSdRaw(["doctor", "--text"]);
       assert.notEqual(res.status, 0, "--text is no longer a valid flag");
       const js = JSON.parse(res.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);
@@ -39,7 +39,7 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
-  it("stamps schemaVersion and timingMs on every envelope (success, structured, raw, and both error paths)", { skip: skipAll }, () => {
+  it("stamps schemaVersion and timingMs on every envelope (success, structured, raw, and both error paths)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       // One case per emit site so a future missed site cannot pass silently:
@@ -47,11 +47,11 @@ describe("meta commands are JSON-only", () => {
       // emitter, the commander parse-error emitter (--text), and the
       // SodaError emitter formatErrorJson (diff on an unopened file).
       const cases = [
-        r.runSdRaw(["doctor"]),
-        r.runSdRaw(["status"]),
-        r.runSdRaw(["schema"]),
-        r.runSdRaw(["doctor", "--text"]),
-        r.runSdRaw(["diff", "missing.txt"]),
+        await r.runSdRaw(["doctor"]),
+        await r.runSdRaw(["status"]),
+        await r.runSdRaw(["schema"]),
+        await r.runSdRaw(["doctor", "--text"]),
+        await r.runSdRaw(["diff", "missing.txt"]),
       ];
       for (const res of cases) {
         const env = JSON.parse(res.stdout) as { schemaVersion?: unknown; timingMs?: unknown };

@@ -52,16 +52,16 @@ function remoteTip(r: TestRepo, branch: string): string {
 }
 
 describe("stream binding display (Phase C)", () => {
-  it("sd stream lists the remote branch each stream is bound to", { skip: skipAll }, () => {
+  it("sd stream lists the remote branch each stream is bound to", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
-      const data = (JSON.parse(r.runSdRaw(["stream"]).stdout) as { data: Array<{ name?: string; remoteBranch?: string }> }).data;
+      const data = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as { data: Array<{ name?: string; remoteBranch?: string }> }).data;
       const rec = data.find((d) => d.name === "feature-x");
       assert.equal(rec?.remoteBranch, "feature-x", "stream listing shows the bound remote branch");
     } finally {
@@ -69,41 +69,41 @@ describe("stream binding display (Phase C)", () => {
     }
   });
 
-  it("sd status on a bound stream shows the binding as upstream", { skip: skipAll }, () => {
+  it("sd status on a bound stream shows the binding as upstream", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
-      const branch = (JSON.parse(r.runSdRaw(["status"]).stdout) as { data: { branch: { remoteBranch?: string; upstream?: string } } }).data.branch;
+      const branch = (JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { branch: { remoteBranch?: string; upstream?: string } } }).data.branch;
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
       assert.equal(branch?.upstream, "origin/feature-x", "status shows the binding as upstream");
     } finally {
       r.destroy();
     }
   });
-  it("sd log smartlog shows the bound remote branch and unpushed depth vs it", { skip: skipAll }, () => {
+  it("sd log smartlog shows the bound remote branch and unpushed depth vs it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Fully published: the stream is 0 ahead of its remote branch.
-      const recPublished = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
+      const recPublished = (JSON.parse((await r.runSdRaw(["log"])).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recPublished?.remoteBranch, "feature-x", "smartlog shows the bound remote branch");
       assert.equal(recPublished?.ahead, 0, "0 unpushed commits after a full publish");
 
       // A new local commit is 1 unpushed relative to the bound branch.
-      r.open("edit", ["a.txt"], { content: "more\n" });
-      r.runSd(["submit", "-d", "next"]);
-      const recAhead = (JSON.parse(r.runSdRaw(["log"]).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
+      await r.open("edit", ["a.txt"], { content: "more\n" });
+      await r.runSd(["submit", "-d", "next"]);
+      const recAhead = (JSON.parse((await r.runSdRaw(["log"])).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recAhead?.ahead, 1, "1 unpushed commit relative to the bound branch");
     } finally {
@@ -113,20 +113,20 @@ describe("stream binding display (Phase C)", () => {
 });
 
 describe("stream pull (Phase C)", () => {
-  it("bare sd pull fast-forwards the stream to integrate a commit made on the bound branch", { skip: skipAll }, () => {
+  it("bare sd pull fast-forwards the stream to integrate a commit made on the bound branch", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Someone commits on origin/feature-x (e.g. a tag commit).
       advanceRemoteBranch(remote, "feature-x");
       const tip = remoteTip(r, "feature-x");
 
-      const res = r.runSdRaw(["pull"]);
+      const res = await r.runSdRaw(["pull"]);
       assert.equal(res.status, 0, `pull failed: ${res.stdout}`);
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), tip, "HEAD integrated the remote commit");
       assert.equal(
@@ -139,21 +139,21 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull <branch> adopts an existing remote branch into the current stream and binds it", { skip: skipAll }, () => {
+  it("sd pull <branch> adopts an existing remote branch into the current stream and binds it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
       // Publish feature-x from one stream.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
       const fxTip = remoteTip(r, "feature-x");
 
       // Start a fresh, unbound line and adopt the existing branch into it.
-      r.runSd(["stream", "default"]);
-      r.runSd(["stream", "review"]);
-      const res = r.runSdRaw(["pull", "feature-x"]);
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "review"]);
+      const res = await r.runSdRaw(["pull", "feature-x"]);
       assert.equal(res.status, 0, `adopt failed: ${res.stdout}`);
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), fxTip, "review adopted origin/feature-x");
       assert.equal(readStreams(r).streams["review"]?.remoteBranch, "feature-x", "review bound to feature-x");
@@ -162,11 +162,11 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, () => {
+  it("sd pull <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      const res = r.runSdRaw(["pull", "feature-x"]);
+      const res = await r.runSdRaw(["pull", "feature-x"]);
       assert.notEqual(res.status, 0, "branch arg on the default stream must be rejected");
       assert.match(JSON.parse(res.stdout).error, /stream/i);
     } finally {
@@ -174,18 +174,18 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("does not lease-force an adopted branch after a local rewrite (lastPushedTip stays push-only)", { skip: skipAll }, () => {
+  it("does not lease-force an adopted branch after a local rewrite (lastPushedTip stays push-only)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
       // Publish feature-x, then adopt it into a fresh stream (pull, never push).
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
-      r.runSd(["stream", "default"]);
-      r.runSd(["stream", "review"]);
-      assert.equal(r.runSdRaw(["pull", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "review"]);
+      assert.equal((await r.runSdRaw(["pull", "feature-x"])).status, 0);
 
       // Rewrite the adopted tip locally; pushing must NOT force someone else's
       // branch — adopt never published, so there is no lease to spend.
@@ -193,7 +193,7 @@ describe("stream pull (Phase C)", () => {
       const rewritten = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.runGit(["update-ref", "refs/sd/streams/review", rewritten]);
 
-      const res = r.runSdRaw(["push"]);
+      const res = await r.runSdRaw(["push"]);
       assert.notEqual(res.status, 0, "must refuse to lease-force an adopted-but-never-pushed branch");
       const env = JSON.parse(res.stdout) as { error: string; hint?: string };
       assert.match(`${env.error} ${env.hint ?? ""}`, /pull|does not have/i);
@@ -202,7 +202,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull -r <remote> <missing> on a stream gives remote-aware push guidance", { skip: skipAll }, () => {
+  it("sd pull -r <remote> <missing> on a stream gives remote-aware push guidance", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -210,11 +210,11 @@ describe("stream pull (Phase C)", () => {
       const up = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-up-"))) + path.sep + "up.git";
       assert.equal(spawnSync("git", ["init", "--bare", "-b", "main", up], { encoding: "utf8" }).status, 0);
       r.runGit(["remote", "add", "upstream", up]);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
 
-      const res = r.runSdRaw(["pull", "-r", "upstream", "nope"]);
+      const res = await r.runSdRaw(["pull", "-r", "upstream", "nope"]);
       assert.notEqual(res.status, 0, "adopting a non-existent branch must error");
       assert.match(JSON.parse(res.stdout).hint, /sd push -r upstream nope/);
     } finally {
@@ -222,22 +222,22 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("seamless loop: push, remote advances, pull integrates, submit, push fast-forwards", { skip: skipAll }, () => {
+  it("seamless loop: push, remote advances, pull integrates, submit, push fast-forwards", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       advanceRemoteBranch(remote, "feature-x");
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "pull integrates the remote advance");
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "pull integrates the remote advance");
 
-      r.open("edit", ["a.txt"], { content: "more\n" });
-      r.runSd(["submit", "-d", "next step"]);
+      await r.open("edit", ["a.txt"], { content: "more\n" });
+      await r.runSd(["submit", "-d", "next step"]);
       const newTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      assert.equal(r.runSdRaw(["push"]).status, 0, "push fast-forwards after integrating");
+      assert.equal((await r.runSdRaw(["push"])).status, 0, "push fast-forwards after integrating");
       assert.match(remoteTip(r, "feature-x"), new RegExp(`^${newTip}$`), "remote advanced to the new local tip");
     } finally {
       r.destroy();
@@ -246,17 +246,17 @@ describe("stream pull (Phase C)", () => {
 });
 
 describe("stream publishing (Phase C)", () => {
-  it("sd push <branch> publishes the stream tip to a new remote branch and binds it", { skip: skipAll }, () => {
+  it("sd push <branch> publishes the stream tip to a new remote branch and binds it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
 
-      assert.equal(r.runSd(["stream", "feature-x"]).status, 0);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream step"]).status, 0);
+      assert.equal((await r.runSd(["stream", "feature-x"])).status, 0);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream step"])).status, 0);
       const tip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const res = r.runSdRaw(["push", "feature-x"]);
+      const res = await r.runSdRaw(["push", "feature-x"]);
       assert.equal(res.status, 0, `push failed: ${res.stdout}${res.stderr}`);
 
       // The remote branch now exists at the stream tip.
@@ -272,21 +272,21 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push fast-forwards the already-bound branch", { skip: skipAll }, () => {
+  it("bare sd push fast-forwards the already-bound branch", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step one"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step one"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Another submit, then a BARE push updates the same bound branch.
-      r.open("edit", ["a.txt"], { content: "work2\n" });
-      r.runSd(["submit", "-d", "step two"]);
+      await r.open("edit", ["a.txt"], { content: "work2\n" });
+      await r.runSd(["submit", "-d", "step two"]);
       const tip2 = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const res = r.runSdRaw(["push"]);
+      const res = await r.runSdRaw(["push"]);
       assert.equal(res.status, 0, `bare push failed: ${res.stdout}`);
       const ls = r.runGit(["ls-remote", "origin", "feature-x"]);
       assert.match(ls.stdout, new RegExp(`^${tip2}\\b`), "origin/feature-x fast-forwarded to new tip");
@@ -296,15 +296,15 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push on an unbound stream refuses with guidance", { skip: skipAll }, () => {
+  it("bare sd push on an unbound stream refuses with guidance", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
 
-      const res = r.runSdRaw(["push"]);
+      const res = await r.runSdRaw(["push"]);
       assert.notEqual(res.status, 0, "unbound bare push must refuse");
       assert.match(JSON.parse(res.stdout).error, /not bound|name a branch/i);
     } finally {
@@ -312,14 +312,14 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push force-with-leases a locally-rewritten tip when the remote is untouched", { skip: skipAll }, () => {
+  it("bare sd push force-with-leases a locally-rewritten tip when the remote is untouched", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Simulate a local rebase rewriting the already-pushed commit: amend gives
       // a divergent SHA on the same parent. Keep the stream ref in sync.
@@ -327,7 +327,7 @@ describe("stream publishing (Phase C)", () => {
       const rewritten = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.runGit(["update-ref", "refs/sd/streams/feature-x", rewritten]);
 
-      const res = r.runSdRaw(["push"]);
+      const res = await r.runSdRaw(["push"]);
       assert.equal(res.status, 0, `lease push failed: ${res.stdout}`);
       const ls = r.runGit(["ls-remote", "origin", "feature-x"]);
       assert.match(ls.stdout, new RegExp(`^${rewritten}\\b`), "origin/feature-x force-updated to the rewritten tip");
@@ -337,14 +337,14 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push refuses when the remote advanced past the lease (the tagging case)", { skip: skipAll }, () => {
+  it("bare sd push refuses when the remote advanced past the lease (the tagging case)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Someone else commits on origin/feature-x (past our lastPushedTip).
       advanceRemoteBranch(remote, "feature-x");
@@ -354,7 +354,7 @@ describe("stream publishing (Phase C)", () => {
       const rewritten = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.runGit(["update-ref", "refs/sd/streams/feature-x", rewritten]);
 
-      const res = r.runSdRaw(["push"]);
+      const res = await r.runSdRaw(["push"]);
       assert.notEqual(res.status, 0, "push must refuse when the remote moved past the lease");
       const env = JSON.parse(res.stdout) as { error: string; hint?: string };
       assert.match(`${env.error} ${env.hint ?? ""}`, /pull|advanced|moved/i);
@@ -363,15 +363,15 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push -n on a stream previews without creating the branch or binding", { skip: skipAll }, () => {
+  it("sd push -n on a stream previews without creating the branch or binding", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
 
-      const res = r.runSdRaw(["push", "-n", "feature-x"]);
+      const res = await r.runSdRaw(["push", "-n", "feature-x"]);
       assert.equal(res.status, 0, `preview failed: ${res.stdout}`);
       assert.equal(r.runGit(["ls-remote", "origin", "feature-x"]).stdout.trim(), "", "preview must not create the branch");
       assert.equal(readStreams(r).streams["feature-x"]?.remoteBranch, undefined, "preview must not record a binding");
@@ -380,14 +380,14 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push -n on a diverged stream previews a refusal without erroring", { skip: skipAll }, () => {
+  it("sd push -n on a diverged stream previews a refusal without erroring", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["a.txt"], { content: "work\n" });
-      r.runSd(["submit", "-d", "step"]);
-      assert.equal(r.runSdRaw(["push", "feature-x"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       advanceRemoteBranch(remote, "feature-x");
       assert.equal(r.runGit(["commit", "--amend", "-m", "step (rewritten)"]).status, 0);
@@ -395,7 +395,7 @@ describe("stream publishing (Phase C)", () => {
       r.runGit(["update-ref", "refs/sd/streams/feature-x", rewritten]);
       const remoteBefore = r.runGit(["ls-remote", "origin", "feature-x"]).stdout.trim();
 
-      const res = r.runSdRaw(["push", "-n"]);
+      const res = await r.runSdRaw(["push", "-n"]);
       assert.equal(res.status, 0, `preview of a refusal must not error: ${res.stdout}`);
       const rec = (JSON.parse(res.stdout) as { data: Array<{ action?: string }> }).data[0];
       assert.equal(rec.action, "refuse", "preview classifies the diverged branch as a refusal");
@@ -409,11 +409,11 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, () => {
+  it("sd push <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      const res = r.runSdRaw(["push", "some-branch"]);
+      const res = await r.runSdRaw(["push", "some-branch"]);
       assert.notEqual(res.status, 0, "branch arg on the default stream must be rejected");
       assert.match(JSON.parse(res.stdout).error, /stream/i);
     } finally {
@@ -421,23 +421,23 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("streams.json is version 2 and migrates a v1 file; an unknown version fails loud", { skip: skipAll }, () => {
+  it("streams.json is version 2 and migrates a v1 file; an unknown version fails loud", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "feature-x"]);
       assert.equal(readStreams(r).version, 2, "streams.json written at v2");
 
       // Hand-write a legacy v1 file; the next WRITE migrates it to v2 losslessly
       // (a read-only command migrates in memory; persistence happens on write).
       const p = path.join(r.workspaceRepoDir(), "streams.json");
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
-      assert.equal(r.runSd(["stream", "mig-x"]).status, 0);
+      assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);
       assert.equal(readStreams(r).version, 2, "v1 migrated to v2 on the next write");
 
       // An unknown future version must fail loud on read, not silently reset.
       fs.writeFileSync(p, JSON.stringify({ version: 99, streams: {}, current: {} }));
-      assert.notEqual(r.runSdRaw(["stream"]).status, 0, "unknown version must fail loud");
+      assert.notEqual((await r.runSdRaw(["stream"])).status, 0, "unknown version must fail loud");
     } finally {
       r.destroy();
     }

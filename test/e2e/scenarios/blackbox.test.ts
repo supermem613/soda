@@ -31,13 +31,13 @@ function assertRecordShape(record: BlackboxRecord): void {
 }
 
 describe("blackbox read verbs", () => {
-  it("shows the latest record and recent records from the local command log", () => {
+  it("shows the latest record and recent records from the local command log", async () => {
     const repo = new TestRepo();
     try {
-      const recorded = repo.runSd(["opened"]);
+      const recorded = await repo.runSd(["opened"]);
       assert.equal(recorded.status, 0, recorded.stderr || recorded.stdout);
 
-      const latest = repo.runSd(["blackbox", "latest"]);
+      const latest = await repo.runSd(["blackbox", "latest"]);
       assert.equal(latest.status, 0, latest.stderr || latest.stdout);
       const latestEnvelope = parseEnvelope(latest.stdout);
       assert.equal(latestEnvelope.ok, true);
@@ -45,7 +45,7 @@ describe("blackbox read verbs", () => {
       assert.ok(latestEnvelope.data.record);
       assertRecordShape(latestEnvelope.data.record);
 
-      const show = repo.runSd(["blackbox", "show"]);
+      const show = await repo.runSd(["blackbox", "show"]);
       assert.equal(show.status, 0, show.stderr || show.stdout);
       const showEnvelope = parseEnvelope(show.stdout);
       assert.equal(showEnvelope.ok, true);

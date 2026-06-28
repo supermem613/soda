@@ -59,18 +59,18 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     try {
       const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
-      assert.equal(r.runSdIn(sqPath, ["submit", "-d", "feat work"]).status, 0, "submit in sidequest");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
 
       // Pin the sidequest dir so `git worktree remove` cannot rmdir it.
       pin = await pinCwd(sqPath);
 
-      const finish = r.runSd(["sidequest", "finish", "feat"]);
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish must succeed even when the dir is pinned: ${finish.stderr || finish.stdout}`);
       const fin = JSON.parse(finish.stdout).data[0] as { status: string; pruned: boolean };
       assert.equal(fin.status, "finished", "finish reports finished");
@@ -91,7 +91,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       );
 
       // The entry is terminal `orphaned` with the merge commit recorded.
-      const list = JSON.parse(r.runSd(["sidequest", "list"]).stdout) as {
+      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as {
         data: Array<{ name?: string; state?: string; mergedCommit?: string | null }>;
       };
       const entry = list.data.find((d) => d.name === "feat");
@@ -100,7 +100,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       assert.equal(entry!.mergedCommit, mainAfter, "the orphaned entry records the merge commit");
 
       // A retried finish must NOT double-merge: main is unchanged and it refuses.
-      const retry = r.runSd(["sidequest", "finish", "feat"]);
+      const retry = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(retry.status, 0, "a retried finish on an orphaned sidequest is refused");
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), mainAfter, "the retried finish did not advance main again");
     } finally {
@@ -110,11 +110,11 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     }
   });
 
-  it("reclaims an orphaned husk in this workspace's registry on the next sidequest start", { skip: skipDist }, () => {
+  it("reclaims an orphaned husk in this workspace's registry on the next sidequest start", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "ghost", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "ghost", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const ghostPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       assert.ok(fs.existsSync(ghostPath), "the husk dir exists before the sweep");
@@ -123,7 +123,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       markOrphaned(r, "ghost");
 
       // Starting any sidequest sweeps this workspace's orphaned entries first.
-      const fresh = r.runSd(["sidequest", "start", "fresh", "--root", root]);
+      const fresh = await r.runSd(["sidequest", "start", "fresh", "--root", root]);
       assert.equal(fresh.status, 0, `start should not fail because of an orphan: ${fresh.stderr || fresh.stdout}`);
 
       assert.ok(!fs.existsSync(ghostPath), "the orphaned husk dir is reclaimed");
@@ -141,13 +141,13 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     const root = mkRoot();
     let pin: ChildProcess | undefined;
     try {
-      const start = r.runSd(["sidequest", "start", "ghost", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "ghost", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const ghostPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       markOrphaned(r, "ghost");
       pin = await pinCwd(ghostPath);
 
-      const fresh = r.runSd(["sidequest", "start", "fresh", "--root", root]);
+      const fresh = await r.runSd(["sidequest", "start", "fresh", "--root", root]);
       assert.equal(fresh.status, 0, "start succeeds even though the orphaned husk is still pinned");
       assert.ok(fs.existsSync(ghostPath), "the still-pinned husk is left in place");
       const reg = readRegistry(r);
@@ -160,11 +160,11 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     }
   });
 
-  it("renders the orphaned state and its mergedCommit in the sidequest list", { skip: skipDist }, () => {
+  it("renders the orphaned state and its mergedCommit in the sidequest list", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = r.runSd(["sidequest", "start", "ghost", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "ghost", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 
       // Simulate the husk a successful finish-but-unremovable-dir left behind:
@@ -176,7 +176,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       reg.sidequests.ghost.mergedCommit = merged;
       fs.writeFileSync(p, JSON.stringify(reg, null, 2) + "\n");
 
-      const list = r.runSd(["sidequest"]);
+      const list = await r.runSd(["sidequest"]);
       assert.equal(list.status, 0, `list failed: ${list.stderr || list.stdout}`);
       const rec = (JSON.parse(list.stdout) as { data: Array<{ name: string; state: string; mergedCommit: string | null }> }).data.find(
         (d) => d.name === "ghost",

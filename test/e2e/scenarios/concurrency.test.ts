@@ -8,7 +8,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
@@ -45,7 +45,7 @@ describe("concurrency / parallel workspace writers, different files", () => {
       ]);
       assert.equal(resA.status, 0, `reopen a failed: ${resA.stderr}`);
       assert.equal(resB.status, 0, `reopen b failed: ${resB.stderr}`);
-      const files = openedFiles(r.runSd(["opened", "-a"]));
+      const files = openedFiles(await r.runSd(["opened", "-a"]));
       assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
       assert.ok(files.some((f) => f.path === "b.txt"), `b.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
@@ -67,7 +67,7 @@ describe("concurrency / parallel workspace writers, same file", () => {
       // should produce duplicate entries.
       const oks = [resA, resB].filter((x) => x.status === 0).length;
       assert.ok(oks >= 1, `both runs failed: ${resA.stderr} | ${resB.stderr}`);
-      const files = openedFiles(r.runSd(["opened"]));
+      const files = openedFiles(await r.runSd(["opened"]));
       const matches = files.filter((f) => f.path === "a.txt").length;
       assert.equal(matches, 1,
         `parallel discovery produced ${matches} entries for a.txt: ${JSON.stringify(files)}`);
@@ -81,8 +81,8 @@ describe("concurrency / parallel submit same CL", () => {
   it("parallel submit of the same CL: one succeeds, one fails cleanly", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const cl = r.newCl("submit-race");
-      r.open("edit", ["a.txt"], { cl, content: "edited\n" });
+      const cl = await r.newCl("submit-race");
+      await r.open("edit", ["a.txt"], { cl, content: "edited\n" });
       const [r1, r2] = await Promise.all([
         r.runSdAsync(["submit", "-c", cl]),
         r.runSdAsync(["submit", "-c", cl]),
@@ -96,7 +96,7 @@ describe("concurrency / parallel submit same CL", () => {
         `losing submit crashed internally: ${failing.stderr}`);
       // After the race, the CL still exists in pending but with 0 files
       // (submit clears the file list but doesn't auto-delete the CL).
-      const pending = parseOpened(r.runSd(["opened"]));
+      const pending = parseOpened(await r.runSd(["opened"]));
       const clRecord = pending.changelists.find((c) => c.cl === cl);
       assert.ok(clRecord !== undefined, `CL ${cl} missing from pending: ${JSON.stringify(pending.changelists)}`);
       assert.equal(clRecord.files.length, 0,
@@ -108,11 +108,11 @@ describe("concurrency / parallel submit same CL", () => {
 });
 
 describe("concurrency / stale lock", () => {
-  it("recovers from a lock left over by a crashed prior sd process", { skip: skipAll }, () => {
+  it("recovers from a lock left over by a crashed prior sd process", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       // Prime workspace layout.
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       // proper-lockfile uses mkdir of "<target>.lock" as the atomic primitive,
       // and detects staleness via the dir's mtime. Create such a dir with an
       // old mtime to simulate a crashed prior sd.
@@ -131,7 +131,7 @@ describe("concurrency / stale lock", () => {
       fs.utimesSync(lockDir, old, old);
       // Next sd call should succeed even with the stale lock present
       // (proper-lockfile honors `stale: 30000`).
-      const next = r.open("edit", ["a.txt"]);
+      const next = await r.open("edit", ["a.txt"]);
       assert.notEqual(next.status, 2, `internal error with stale lock: ${next.stderr}`);
       // Should not hang either — sync call returned. If it returned status
       // !=0 that's still acceptable (idempotent edit may succeed or refuse).
@@ -148,7 +148,7 @@ describe("concurrency / atomic write", () => {
     });
     try {
       // Prime pending.
-      r.open("edit", ["f0.txt"]);
+      await r.open("edit", ["f0.txt"]);
       const pendingPath = r.workspacePendingPath();
       // Run many parallel workspace writers (each reopen triggers an
       // auto-discovery write plus a CL-move write) while continuously

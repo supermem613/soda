@@ -43,17 +43,17 @@ function gitIn(cwd: string, args: string[]): { status: number; stdout: string; s
 /** Drive a TRUE stream<->origin/branch divergence on conf.txt's single line, so
  *  the recorded conflict carries currentRef (the stream) and otherRef
  *  (origin/shared) identities. */
-function makeDivergence(r: TestRepo, tmp: string): void {
+async function makeDivergence(r: TestRepo, tmp: string): Promise<void> {
   const remote = path.join(tmp, "remote.git");
   assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
   assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
   assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-  r.runSd(["stream", "feature-x"]);
-  assert.equal(r.runSd(["push", "shared"]).status, 0);
+  await r.runSd(["stream", "feature-x"]);
+  assert.equal((await r.runSd(["push", "shared"])).status, 0);
 
-  r.open("edit", ["conf.txt"], { content: "STREAM\n" });
-  assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+  await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+  assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
   const up = path.join(tmp, "up");
   assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
@@ -65,7 +65,7 @@ function makeDivergence(r: TestRepo, tmp: string): void {
   gitIn(up, ["commit", "-qm", "remote edit"]);
   assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
 
-  assert.equal(r.runSdRaw(["pull"]).status, 0);
+  assert.equal((await r.runSdRaw(["pull"])).status, 0);
 }
 
 function recordsOf(bundle: VdiffRecord[], kind: string): VdiffRecord[] {
@@ -83,7 +83,7 @@ describe("vdiff / 3-way merge surface", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {
-      makeDivergence(r, tmp);
+      await makeDivergence(r, tmp);
       const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
       const bundle = buildMergeRecords(ctx);
 
@@ -119,7 +119,7 @@ describe("vdiff / 3-way merge surface", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {
-      makeDivergence(r, tmp);
+      await makeDivergence(r, tmp);
       const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
       const getBundle = (): VdiffRecord[] => buildMergeRecords(ctx);
 
@@ -137,7 +137,7 @@ describe("vdiff / 3-way merge surface", () => {
       // applyResolution wrote the accepted (other) side verbatim; no markers.
       const worktree = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
       assert.equal(worktree, "REMOTE\n", "worktree holds the accepted other-side bytes");
-      assert.equal(r.runSdRaw(["conflicts"]).stdout.includes("conf.txt"), false, "no carried conflict remains");
+      assert.equal((await r.runSdRaw(["conflicts"])).stdout.includes("conf.txt"), false, "no carried conflict remains");
     } finally {
       r.destroy();
     }
@@ -147,7 +147,7 @@ describe("vdiff / 3-way merge surface", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {
-      makeDivergence(r, tmp);
+      await makeDivergence(r, tmp);
       const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
       const getBundle = (): VdiffRecord[] => buildMergeRecords(ctx);
 

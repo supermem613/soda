@@ -180,11 +180,11 @@ describe("sd doctor health checks", () => {
 });
 
 describe("sd doctor --fix sidequest root reclaim", () => {
-  it("flags a stray sidequest-root dir on read, then reclaims it under --fix", { skip: skipDist }, () => {
+  it("flags a stray sidequest-root dir on read, then reclaims it under --fix", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      assert.equal(r.runSd(["config", "set", "sidequest.root", root]).status, 0, "config set sidequest.root");
+      assert.equal((await r.runSd(["config", "set", "sidequest.root", root])).status, 0, "config set sidequest.root");
 
       // A directory under the root not backed by any live sidequest: a husk a
       // crashed or pinned finish left behind.
@@ -193,7 +193,7 @@ describe("sd doctor --fix sidequest root reclaim", () => {
       fs.writeFileSync(path.join(stray, "leftover.txt"), "junk\n");
 
       // Read path: report it but never mutate, and never record to the blackbox.
-      const read = r.runSd(["doctor"]);
+      const read = await r.runSd(["doctor"]);
       const sidequestCheck = doctorData(read.stdout).find((d) => d.name === "sidequest-root");
       assert.ok(sidequestCheck, "doctor includes a sidequest-root check");
       assert.equal(sidequestCheck!.ok, false, "the stray dir is reported as reclaimable");
@@ -201,7 +201,7 @@ describe("sd doctor --fix sidequest root reclaim", () => {
       assert.equal(blackboxCommands(r).includes("doctor"), false, "plain doctor stays blackbox-exempt");
 
       // Fix path: reclaim the stray dir and record the mutation to the blackbox.
-      const fix = r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "--fix"]);
       const fixedCheck = doctorData(fix.stdout).find((d) => d.name === "sidequest-root");
       assert.ok(fixedCheck, "doctor --fix includes a sidequest-root check");
       assert.equal(fixedCheck!.ok, true, "after --fix the root is clean");

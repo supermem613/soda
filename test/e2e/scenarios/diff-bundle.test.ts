@@ -24,8 +24,8 @@ interface Rec {
   diff?: string;
 }
 
-function bundle(r: TestRepo): Rec[] {
-  const out = r.runSdRaw(["diff"]);
+async function bundle(r: TestRepo): Promise<Rec[]> {
+  const out = await r.runSdRaw(["diff"]);
   assert.equal(out.status, 0, out.stderr);
   const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Rec[] };
   assert.equal(payload.ok, true);
@@ -34,7 +34,7 @@ function bundle(r: TestRepo): Rec[] {
 }
 
 describe("diff bundle / JSON default", () => {
-  it("carries a meta head record, per-file tiles, and per-chunk ownership in one stream", { skip: skipAll }, () => {
+  it("carries a meta head record, per-file tiles, and per-chunk ownership in one stream", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["f.txt", "a\nb\nc\nd\ne\n", "c1"],
@@ -42,14 +42,14 @@ describe("diff bundle / JSON default", () => {
       ],
     });
     try {
-      r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" }); // two chunks
-      r.open("add", ["new.txt"], { content: "alpha\nbeta\n" });
-      r.open("delete", ["gone.txt"]);
-      const cl = r.newCl("side");
-      const assign = r.runSd(["chunk", "-c", cl, "f.txt:4-4"]);
+      await r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" }); // two chunks
+      await r.open("add", ["new.txt"], { content: "alpha\nbeta\n" });
+      await r.open("delete", ["gone.txt"]);
+      const cl = await r.newCl("side");
+      const assign = await r.runSd(["chunk", "-c", cl, "f.txt:4-4"]);
       assert.equal(assign.status, 0, assign.stderr);
 
-      const data = bundle(r);
+      const data = await bundle(r);
 
       const meta = data.find((d) => d.kind === "meta");
       assert.ok(meta, "a meta record is present");
@@ -81,14 +81,14 @@ describe("diff bundle / JSON default", () => {
 });
 
 describe("diff bundle / JSON-only view carries patch text in file records", () => {
-  it("sd diff keeps the patch inside the structured bundle", { skip: skipAll }, () => {
+  it("sd diff keeps the patch inside the structured bundle", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
-      r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
-      const cl = r.newCl("side");
-      r.runSd(["chunk", "-c", cl, "f.txt:4-4"]);
+      await r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
+      const cl = await r.newCl("side");
+      await r.runSd(["chunk", "-c", cl, "f.txt:4-4"]);
 
-      const json = bundle(r);
+      const json = await bundle(r);
       const file = json.find((d) => d.kind === "file" && d.path === "f.txt");
       assert.ok(file, "file record is present");
       assert.equal(file.format, "unified");

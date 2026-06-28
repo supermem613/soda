@@ -6,7 +6,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
@@ -60,47 +60,47 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("sync / no longer does revision time-travel", () => {
-  it("rejects a bare @rev arg and points at sd goto", { skip: skipAll }, () => {
+  it("rejects a bare @rev arg and points at sd goto", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "target\n" });
-      const cl1 = submittedChange(r.runSd(["submit", "-d", "target"]));
-      r.open("edit", ["a.txt"], { content: "tip\n" });
-      assert.equal(r.runSd(["submit", "-d", "tip"]).status, 0);
+      await r.open("edit", ["a.txt"], { content: "target\n" });
+      const cl1 = submittedChange(await r.runSd(["submit", "-d", "target"]));
+      await r.open("edit", ["a.txt"], { content: "tip\n" });
+      assert.equal((await r.runSd(["submit", "-d", "tip"])).status, 0);
 
-      const out = r.runSd(["sync", `@${cl1}`]);
+      const out = await r.runSd(["sync", `@${cl1}`]);
       assert.match(parseError(out).error, /goto/i);
     } finally {
       r.destroy();
     }
   });
 
-  it("rejects a <path>@rev arg and points at sd restore", { skip: skipAll }, () => {
+  it("rejects a <path>@rev arg and points at sd restore", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "target\n" });
-      const cl1 = submittedChange(r.runSd(["submit", "-d", "target"]));
-      const out = r.runSd(["sync", `a.txt@${cl1}`]);
+      await r.open("edit", ["a.txt"], { content: "target\n" });
+      const cl1 = submittedChange(await r.runSd(["submit", "-d", "target"]));
+      const out = await r.runSd(["sync", `a.txt@${cl1}`]);
       assert.match(parseError(out).error, /restore/i);
     } finally {
       r.destroy();
     }
   });
 
-  it("rejects a bare path arg (sync takes no file arguments)", { skip: skipAll }, () => {
+  it("rejects a bare path arg (sync takes no file arguments)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      const out = r.runSd(["sync", "a.txt"]);
+      const out = await r.runSd(["sync", "a.txt"]);
       assert.match(parseError(out).error, /goto|restore|no .*argument|takes no/i);
     } finally {
       r.destroy();
     }
   });
 
-  it("help for sync no longer advertises a positional file/rev argument", { skip: skipAll }, () => {
+  it("help for sync no longer advertises a positional file/rev argument", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      const out = r.runSd(["help", "sync"]);
+      const out = await r.runSd(["help", "sync"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(out.stdout, /\[files\.\.\.\]|<rev>|\[<rev>\]/, "sync help must not show a positional arg");
     } finally {
@@ -110,12 +110,12 @@ describe("sync / no longer does revision time-travel", () => {
 });
 
 describe("sync / preview", () => {
-  it("previews unqualified sync with opened files without requiring -f", { skip: skipAll }, () => {
+  it("previews unqualified sync with opened files without requiring -f", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "pending edit\n" });
+      await r.open("edit", ["a.txt"], { content: "pending edit\n" });
 
-      const out = r.runSd(["sync", "-n"]);
+      const out = await r.runSd(["sync", "-n"]);
 
       assert.equal(out.status, 0, out.stderr);
       const preview = parseSd(out);
@@ -123,7 +123,7 @@ describe("sync / preview", () => {
       assert.ok(preview.data.some((x) => x.status === "up-to-date" || x.result === "up-to-date"),
         `preview missing up-to-date record: ${out.stdout}`);
       assert.equal(r.readFile("a.txt"), "pending edit\n", "preview must not overwrite opened file content");
-      assert.ok(openedFiles(r.runSd(["opened"])).some((f) => f.path === "a.txt"), "preview must leave opened file tracking intact");
+      assert.ok(openedFiles(await r.runSd(["opened"])).some((f) => f.path === "a.txt"), "preview must leave opened file tracking intact");
     } finally {
       r.destroy();
     }
@@ -131,10 +131,10 @@ describe("sync / preview", () => {
 });
 
 describe("label / create + delete", () => {
-  it("creates a lightweight label at HEAD", { skip: skipAll }, () => {
+  it("creates a lightweight label at HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["label", "release-alpha"]);
+      const out = await r.runSd(["label", "release-alpha"]);
       assert.equal(out.status, 0, out.stderr);
       const tags = r.runGit(["tag"]).stdout;
       assert.match(tags, /^release-alpha$/m, `tag not created: ${tags}`);
@@ -143,10 +143,10 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("creates an annotated label with -t", { skip: skipAll }, () => {
+  it("creates an annotated label with -t", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["label", "-t", "GA release", "release-ga"]);
+      const out = await r.runSd(["label", "-t", "GA release", "release-ga"]);
       assert.equal(out.status, 0, out.stderr);
       const show = r.runGit(["tag", "-l", "release-ga", "-n"]).stdout;
       assert.match(show, /release-ga.*GA release/);
@@ -155,12 +155,12 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("deletes a label with -o", { skip: skipAll }, () => {
+  it("deletes a label with -o", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["label", "tmp"]);
+      await r.runSd(["label", "tmp"]);
       assert.match(r.runGit(["tag"]).stdout, /^tmp$/m);
-      const out = r.runSd(["label", "-o", "tmp"]);
+      const out = await r.runSd(["label", "-o", "tmp"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(r.runGit(["tag"]).stdout, /^tmp$/m, "tag not deleted");
     } finally {
@@ -168,12 +168,12 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("lists labels via sd labels", { skip: skipAll }, () => {
+  it("lists labels via sd labels", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["label", "alpha"]);
-      r.runSd(["label", "beta"]);
-      const out = r.runSd(["labels"]);
+      await r.runSd(["label", "alpha"]);
+      await r.runSd(["label", "beta"]);
+      const out = await r.runSd(["labels"]);
       assert.equal(out.status, 0, out.stderr);
       const labels = labelsFrom(out);
       assert.ok(labels.includes("alpha"), `alpha missing from labels: ${JSON.stringify(labels)}`);
@@ -183,12 +183,12 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("filters labels by pattern", { skip: skipAll }, () => {
+  it("filters labels by pattern", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["label", "alpha"]);
-      r.runSd(["label", "beta"]);
-      const out = r.runSd(["labels", "alpha*"]);
+      await r.runSd(["label", "alpha"]);
+      await r.runSd(["label", "beta"]);
+      const out = await r.runSd(["labels", "alpha*"]);
       assert.equal(out.status, 0, out.stderr);
       const labels = labelsFrom(out);
       assert.ok(labels.includes("alpha"), `alpha missing from labels: ${JSON.stringify(labels)}`);

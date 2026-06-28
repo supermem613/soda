@@ -54,7 +54,7 @@ interface ConflictRecord {
  * tip is an ancestor of the other. Returns the two diverging tip shas, which are
  * the parents the finalized merge commit must carry.
  */
-function makeDivergence(r: TestRepo, tmp: string): { streamTip: string; remoteTip: string; remote: string; up: string } {
+async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: string; remoteTip: string; remote: string; up: string }> {
   const remote = path.join(tmp, "remote.git");
   assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
   assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
@@ -62,13 +62,13 @@ function makeDivergence(r: TestRepo, tmp: string): { streamTip: string; remoteTi
 
   // Fork a stream and publish it to a fresh remote branch `shared`. The push
   // binds feature-x -> origin/shared at the common base (conf.txt == "orig").
-  r.runSd(["stream", "feature-x"]);
-  assert.equal(r.runSd(["push", "shared"]).status, 0);
+  await r.runSd(["stream", "feature-x"]);
+  assert.equal((await r.runSd(["push", "shared"])).status, 0);
 
   // The stream diverges: change conf.txt's only line and submit, advancing the
   // stream tip past the published base.
-  r.open("edit", ["conf.txt"], { content: "STREAM\n" });
-  assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+  await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+  assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
   const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
 
   // A separate clone advances origin/shared by changing the SAME line, so the
@@ -97,14 +97,14 @@ function boundBranch(r: TestRepo, stream: string): string | undefined {
 }
 
 describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", () => {
-  it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", { skip: skipAll }, () => {
+  it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-")));
     try {
-      const { streamTip, remoteTip } = makeDivergence(r, tmp);
+      const { streamTip, remoteTip } = await makeDivergence(r, tmp);
 
       // Pull must RECORD the divergence as a conflict, not refuse.
-      const pull = r.runSdRaw(["pull"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(
         pull.status,
         0,
@@ -115,7 +115,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       assert.match(pullJson, /conf\.txt/, "the conflicted path is named");
 
       // Exactly one carried conflict, on conf.txt.
-      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(
         conflicts.data.filter((c) => c.path === "conf.txt").length,
         1,
@@ -135,13 +135,13 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       assert.match(pullJson, /shared/, "the pull surfaces the bound remote branch in the merge state");
 
       // Submit must REFUSE while the merge conflict is unresolved.
-      const blocked = r.runSdRaw(["submit", "-d", "premature"]);
+      const blocked = await r.runSdRaw(["submit", "-d", "premature"]);
       assert.notEqual(blocked.status, 0, "submit refuses while the merge conflict is unresolved");
       assert.match(JSON.parse(blocked.stdout).error, /conflict|unresolved|resolve/i, "submit explains the conflict gate");
 
       // Resolve BY REF: accept the remote-branch side. The funnel writes that
       // side's exact bytes and clears the record.
-      const resolved = r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
       assert.equal(
         resolved.status,
         0,
@@ -153,13 +153,13 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
         "accept origin/shared writes that side's exact bytes, markers gone",
       );
       assert.deepEqual(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data,
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "the conflict record is cleared after resolve-by-ref",
       );
 
       // Finalize: submit yields a CORRECT 2-parent merge commit.
-      const submit = r.runSdRaw(["submit", "-d", "merge origin/shared"]);
+      const submit = await r.runSdRaw(["submit", "-d", "merge origin/shared"]);
       assert.equal(submit.status, 0, `finalize submit must succeed: ${submit.stderr || submit.stdout}`);
 
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
@@ -185,12 +185,12 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", { skip: skipAll }, () => {
+  it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-crash-")));
     try {
-      makeDivergence(r, tmp);
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence pull records the conflict");
+      await makeDivergence(r, tmp);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence pull records the conflict");
 
       // Reproduce the crash signature: the record exists with viewFlushed:false
       // and the worktree sits at the incoming side (markers never flushed).
@@ -209,14 +209,14 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
 
       // Heal must re-materialize the markers from the record and refuse to clear
       // the conflict over the bare incoming bytes.
-      const res = r.runSdRaw(["resolve", "conf.txt"]);
+      const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.notEqual(res.status, 0, "resolve must not silently accept the incoming side after a crash");
       const healed = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
       assert.equal((healed.match(/<{7}/g) ?? []).length, 1, "heal re-materializes single-level markers, never nested");
       assert.match(healed, /STREAM/, "the stream side is restored by the heal");
       assert.match(healed, /REMOTE/, "the remote-branch side is restored by the heal");
       assert.notEqual(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data.length,
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data.length,
         0,
         "the conflict record survives the crash and heal",
       );
@@ -226,7 +226,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("binds an unbound stream when 'sd pull <branch>' diverges, then finalizes the 2-parent merge", { skip: skipAll }, () => {
+  it("binds an unbound stream when 'sd pull <branch>' diverges, then finalizes the 2-parent merge", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-bind-")));
     try {
@@ -249,14 +249,14 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       const remoteTip = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
 
       // The stream forks from main and diverges on the same line, unbound.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["conf.txt"], { content: "STREAM\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
       const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       assert.equal(boundBranch(r, "feature-x"), undefined, "precondition: the stream is unbound");
 
       // `sd pull shared` adopts the branch into the unbound stream and diverges.
-      const pull = r.runSdRaw(["pull", "shared"]);
+      const pull = await r.runSdRaw(["pull", "shared"]);
       assert.equal(pull.status, 0, `unbound divergent pull must record, not refuse: ${pull.stderr || pull.stdout}`);
       assert.match(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "the divergence is recorded");
 
@@ -264,8 +264,8 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       assert.equal(boundBranch(r, "feature-x"), "shared", "the divergent pull binds the unbound stream");
 
       // Resolve and finalize: still a correct 2-parent merge.
-      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]).status, 0);
-      assert.equal(r.runSdRaw(["submit", "-d", "merge"]).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+      assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
       assert.equal(parents.length, 2, "finalize builds a 2-parent merge");
@@ -276,12 +276,12 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("finalizes over the recorded incoming tip even if the remote advances mid-resolve; push then refuses the moved remote", { skip: skipAll }, () => {
+  it("finalizes over the recorded incoming tip even if the remote advances mid-resolve; push then refuses the moved remote", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-cas-")));
     try {
-      const { streamTip, remoteTip, up } = makeDivergence(r, tmp);
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence is recorded");
+      const { streamTip, remoteTip, up } = await makeDivergence(r, tmp);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence is recorded");
 
       // The remote advances AGAIN while the merge is mid-resolution, and the repo
       // fetches it, so the local remote-tracking ref moves past the recorded tip.
@@ -295,8 +295,8 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
 
       // Finalize stays offline: it merges over the tip recorded at pull time, so
       // submit succeeds rather than trapping the user with a refusal.
-      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]).status, 0);
-      const submit = r.runSdRaw(["submit", "-d", "merge"]);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+      const submit = await r.runSdRaw(["submit", "-d", "merge"]);
       assert.equal(submit.status, 0, `finalize must not be blocked by a moved remote: ${submit.stderr || submit.stdout}`);
 
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
@@ -307,7 +307,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
 
       // The real-remote safety is at push: publishing now refuses because origin
       // has work the merge does not contain.
-      const push = r.runSdRaw(["push"]);
+      const push = await r.runSdRaw(["push"]);
       assert.notEqual(push.status, 0, "push refuses to publish over the moved remote");
       assert.match(JSON.stringify(JSON.parse(push.stdout)), /work|moved|diverg/i, "push explains the moved remote");
     } finally {
@@ -316,35 +316,35 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("refuses a divergent pull while files are opened, then records the merge once they are reverted", { skip: skipAll }, () => {
+  it("refuses a divergent pull while files are opened, then records the merge once they are reverted", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-opened-")));
     try {
-      makeDivergence(r, tmp);
+      await makeDivergence(r, tmp);
 
       // A divergent pull would overlay merged bytes onto the worktree, so it must
       // refuse to clobber an opened file (the same carry/refuse guard as switch
       // and the #1 stream merge), pointing at revert or -f.
       fs.writeFileSync(path.join(r.cwd, "base.txt"), "L1\nLOCAL-EDIT\n");
-      const blocked = r.runSdRaw(["pull"]);
+      const blocked = await r.runSdRaw(["pull"]);
       assert.notEqual(blocked.status, 0, "a divergent pull must refuse while a file is opened");
       assert.match(JSON.parse(blocked.stdout).error, /opened files/i, "the refusal names the opened-files guard");
 
       // No merge was started: nothing carried, the worktree edit is intact.
       assert.deepEqual(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data,
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "the refused pull records no conflict",
       );
       assert.equal(fs.readFileSync(path.join(r.cwd, "base.txt"), "utf8"), "L1\nLOCAL-EDIT\n", "the opened edit is untouched");
 
       // Once the opened file is reverted, the same pull records the divergence.
-      assert.equal(r.runSdRaw(["revert", "base.txt"]).status, 0, "revert clears the opened file");
-      const pull = r.runSdRaw(["pull"]);
+      assert.equal((await r.runSdRaw(["revert", "base.txt"])).status, 0, "revert clears the opened file");
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `the divergent pull records once the worktree is clean: ${pull.stderr || pull.stdout}`);
       assert.match(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "the divergence is now recorded as a merge");
       assert.equal(
-        (JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> }).data.filter((c) => c.path === "conf.txt").length,
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> }).data.filter((c) => c.path === "conf.txt").length,
         1,
         "exactly one conflict is carried after the clean pull",
       );
@@ -355,7 +355,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
   });
 
   // POSIX only: git tracks no exec bit on Windows, so this asserts nothing there.
-  it("preserves the accepted side's exec bit through the merge (POSIX)", { skip: skipAll || process.platform === "win32" }, () => {
+  it("preserves the accepted side's exec bit through the merge (POSIX)", { skip: skipAll || process.platform === "win32" }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-mode-")));
     try {
@@ -365,11 +365,11 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
       // The stream edits conf.txt AND makes it executable, then submits.
-      r.runSd(["stream", "feature-x"]);
-      assert.equal(r.runSd(["push", "shared"]).status, 0);
-      r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+      await r.runSd(["stream", "feature-x"]);
+      assert.equal((await r.runSd(["push", "shared"])).status, 0);
+      await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
       fs.chmodSync(path.join(r.cwd, "conf.txt"), 0o755);
-      assert.equal(r.runSd(["submit", "-d", "stream exec edit"]).status, 0);
+      assert.equal((await r.runSd(["submit", "-d", "stream exec edit"])).status, 0);
       const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       assert.match(
         r.runGit(["ls-tree", streamTip, "--", "conf.txt"]).stdout,
@@ -388,17 +388,17 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       gitIn(up, ["commit", "-qm", "remote edit"]);
       assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "the divergence is recorded");
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence is recorded");
 
       // Accept the executable stream side by ref; the worktree exec bit is restored.
-      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-x"]).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-x"])).status, 0);
       assert.notEqual(
         fs.statSync(path.join(r.cwd, "conf.txt")).mode & 0o111,
         0,
         "accepting the exec side restores the worktree exec bit",
       );
 
-      assert.equal(r.runSdRaw(["submit", "-d", "merge"]).status, 0);
+      assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       assert.match(
         r.runGit(["ls-tree", newTip, "--", "conf.txt"]).stdout,

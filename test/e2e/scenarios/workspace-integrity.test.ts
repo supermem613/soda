@@ -8,7 +8,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-type SdResult = ReturnType<TestRepo["runSd"]>;
+type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
 type SdRecord = Record<string, SdScalar>;
 
@@ -29,17 +29,17 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("workspace / pending corruption", () => {
-  it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, () => {
+  it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]); // create pending.json with real data
+      await r.open("edit", ["a.txt"]); // create pending.json with real data
       const p = r.workspacePendingPath();
       // Verify it exists and has the opened file.
       const before = JSON.parse(fs.readFileSync(p, "utf8"));
       assert.ok(before.changelists.default.files.length >= 1, "pre-state missing opened file");
       // Corrupt the file.
       fs.writeFileSync(p, "{this is not json", "utf8");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       // Two acceptable outcomes:
       //   (a) status != 0 with a clear "pending.json corrupt / unreadable" error.
       //   (b) status == 0 with the prior opened file STILL visible (refusing
@@ -65,13 +65,13 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("does not leave .tmp.* leaks behind after successful writes", { skip: skipAll }, () => {
+  it("does not leave .tmp.* leaks behind after successful writes", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: Array.from({ length: 5 }, (_, i) => [`f${i}.txt`, `${i}\n`, `c${i}`] as [string, string, string]),
     });
     try {
       for (let i = 0; i < 5; i++) {
-        r.open("edit", [`f${i}.txt`]);
+        await r.open("edit", [`f${i}.txt`]);
       }
       const wt = r.workspaceWorktreeDir();
       const tmps = fs.readdirSync(wt).filter((e) => /\.tmp\./.test(e));
@@ -81,28 +81,28 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("multiple readPending calls return independent objects", { skip: skipAll }, () => {
+  it("multiple readPending calls return independent objects", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       // No pending.json exists. Two sd calls should both work and produce a
       // fresh default CL each time (no cross-call mutation via shared object).
-      const o1 = r.runSd(["opened"]);
+      const o1 = await r.runSd(["opened"]);
       assert.equal(o1.status, 0, o1.stderr);
-      const o2 = r.open("edit", ["a.txt"]);
+      const o2 = await r.open("edit", ["a.txt"]);
       assert.equal(o2.status, 0, o2.stderr);
       // After the edit, the next opened call should see a.txt — proving the
       // mutation persisted via disk, not via a shared in-memory object.
-      const files = openedFiles(r.runSd(["opened"]));
+      const files = openedFiles(await r.runSd(["opened"]));
       assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
     } finally {
       r.destroy();
     }
   });
 
-  it("ensures the .lock target is a stable path across calls", { skip: skipAll }, () => {
+  it("ensures the .lock target is a stable path across calls", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]);
+      await r.open("edit", ["a.txt"]);
       const wt = r.workspaceWorktreeDir();
       const lockTarget = path.join(wt, ".lock");
       assert.ok(fs.existsSync(lockTarget), `.lock target missing under ${wt}`);
@@ -111,7 +111,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("preserves cross-CL bookkeeping after multiple submits and edits", { skip: skipAll }, () => {
+  it("preserves cross-CL bookkeeping after multiple submits and edits", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -119,16 +119,16 @@ describe("workspace / pending corruption", () => {
       ],
     });
     try {
-      r.open("edit", ["a.txt"], { content: "edit-a\n" });
-      const sub1 = r.runSd(["submit", "-d", "first submit"]);
+      await r.open("edit", ["a.txt"], { content: "edit-a\n" });
+      const sub1 = await r.runSd(["submit", "-d", "first submit"]);
       assert.equal(sub1.status, 0, sub1.stderr);
-      r.open("edit", ["b.txt"], { content: "edit-b\n" });
-      const sub2 = r.runSd(["submit", "-d", "second submit"]);
+      await r.open("edit", ["b.txt"], { content: "edit-b\n" });
+      const sub2 = await r.runSd(["submit", "-d", "second submit"]);
       assert.equal(sub2.status, 0, sub2.stderr);
       // Both must produce distinct numbered CLs. Default CL must not
       // have stale files from prior submits: with both submitted, nothing
       // remains opened, so `sd opened` reports an empty workspace.
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       const files = openedFiles(out);
       assert.deepEqual(files, [],
@@ -138,18 +138,18 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("preserves meta.json across many sd invocations", { skip: skipAll }, () => {
+  it("preserves meta.json across many sd invocations", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       const repoDir = r.workspaceRepoDir();
       const metaPath = path.join(repoDir, "meta.json");
       assert.ok(fs.existsSync(metaPath), `meta.json missing at ${metaPath}`);
       const first = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       // Subsequent calls must NOT overwrite clonePrefix (it's an identity).
       for (let i = 0; i < 5; i++) {
-        r.open("edit", ["a.txt"]);
-        r.runSd(["revert", "a.txt"]);
+        await r.open("edit", ["a.txt"]);
+        await r.runSd(["revert", "a.txt"]);
       }
       const after = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       assert.equal(after.clonePrefix, first.clonePrefix, "clonePrefix mutated across calls");

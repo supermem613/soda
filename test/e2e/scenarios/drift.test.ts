@@ -11,11 +11,11 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("drift / no-op fast path", () => {
-  it("does not warn when nothing moved HEAD", { skip: skipAll }, () => {
+  it("does not warn when nothing moved HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["status"]); // priming run
-      const second = r.runSd(["status"]);
+      await r.runSd(["status"]); // priming run
+      const second = await r.runSd(["status"]);
       assert.equal(second.status, 0);
       assert.doesNotMatch(second.stderr, /HEAD advanced|drift|reconciled/i);
     } finally {
@@ -25,16 +25,16 @@ describe("drift / no-op fast path", () => {
 });
 
 describe("drift / external commit (ff-advanced, silent)", () => {
-  it("is silent on the next sd invocation after an external ff-only git commit", { skip: skipAll }, () => {
+  it("is silent on the next sd invocation after an external ff-only git commit", { skip: skipAll }, async () => {
     // Why silent: ff-advance is the common case (someone did `git pull` or
     // committed in another window). Soda has already auto-refreshed
     // lastKnownHEAD by the time this assertion runs. There is nothing the
     // user needs to do, so we do not pollute stderr.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["opened"]); // prime state.lastKnownHEAD through a reconciling command
+      await r.runSd(["opened"]); // prime state.lastKnownHEAD through a reconciling command
       r.externalCommit("b.txt", "b\n", "external commit");
-      const second = r.runSd(["opened"]);
+      const second = await r.runSd(["opened"]);
       assert.equal(second.status, 0, second.stderr);
       assert.doesNotMatch(second.stderr, /HEAD advanced|drift|reconciled/i, "ff-advance must be silent");
       // sd sync hint must never appear: sync is a network op, not a state refresh.
@@ -44,13 +44,13 @@ describe("drift / external commit (ff-advanced, silent)", () => {
     }
   });
 
-  it("stays silent on subsequent invocations too", { skip: skipAll }, () => {
+  it("stays silent on subsequent invocations too", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       r.externalCommit("b.txt", "b\n", "external");
-      const second = r.runSd(["opened"]);
-      const third = r.runSd(["opened"]);
+      const second = await r.runSd(["opened"]);
+      const third = await r.runSd(["opened"]);
       assert.doesNotMatch(second.stderr, /HEAD advanced|drift/i);
       assert.doesNotMatch(third.stderr, /HEAD advanced|drift/i);
     } finally {
@@ -60,13 +60,13 @@ describe("drift / external commit (ff-advanced, silent)", () => {
 });
 
 describe("drift / preserved opened files", () => {
-  it("keeps opened-file tracking across external git movement", { skip: skipAll }, () => {
+  it("keeps opened-file tracking across external git movement", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"]);
-      assert.match(r.runSd(["opened"]).stdout, /a\.txt/);
+      await r.open("edit", ["a.txt"]);
+      assert.match((await r.runSd(["opened"])).stdout, /a\.txt/);
       r.externalCommit("b.txt", "b\n", "external commit");
-      const opened = r.runSd(["opened"]);
+      const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, opened.stderr);
       assert.match(opened.stdout, /a\.txt/, "opened files must survive external HEAD movement");
     } finally {
@@ -76,16 +76,16 @@ describe("drift / preserved opened files", () => {
 });
 
 describe("drift / ff-only merge of side branch (silent)", () => {
-  it("is silent when a side branch ff-merges back into main", { skip: skipAll }, () => {
+  it("is silent when a side branch ff-merges back into main", { skip: skipAll }, async () => {
     // Net effect on main is an ff-advance, so this is still benign.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       r.runGit(["checkout", "-q", "-b", "feature"]);
       r.externalCommit("b.txt", "b\n", "feature commit");
       r.runGit(["checkout", "-q", "main"]);
       r.runGit(["merge", "-q", "--ff-only", "feature"]);
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(out.stderr, /HEAD advanced|drift|reconciled/i);
     } finally {
@@ -95,16 +95,16 @@ describe("drift / ff-only merge of side branch (silent)", () => {
 });
 
 describe("drift / ff-rewound (warns)", () => {
-  it("warns when HEAD is reset backward to an earlier commit", { skip: skipAll }, () => {
+  it("warns when HEAD is reset backward to an earlier commit", { skip: skipAll }, async () => {
     // ff-rewound is risky: opened-file refs may reference state that no
     // longer exists in history. The user needs to know before they submit.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const firstSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.externalCommit("b.txt", "b\n", "second");
-      r.runSd(["opened"]); // prime lastKnownHEAD at the new tip
+      await r.runSd(["opened"]); // prime lastKnownHEAD at the new tip
       r.runGit(["reset", "--hard", firstSha]);
-      const after = r.runSd(["opened"]);
+      const after = await r.runSd(["opened"]);
       assert.equal(after.status, 0, after.stderr);
       assert.match(after.stderr, /rewound|drift/i, "ff-rewound must warn");
       assert.doesNotMatch(after.stderr, /sd sync/i, "rewound message must not suggest sd sync");
@@ -115,7 +115,7 @@ describe("drift / ff-rewound (warns)", () => {
 });
 
 describe("drift / branch switch with divergence (warns)", () => {
-  it("warns when HEAD jumps sideways onto a divergent branch", { skip: skipAll }, () => {
+  it("warns when HEAD jumps sideways onto a divergent branch", { skip: skipAll }, async () => {
     // Real divergence: not an ancestor in either direction. Pending edits
     // would land on the wrong line of history if the user submits.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
@@ -124,9 +124,9 @@ describe("drift / branch switch with divergence (warns)", () => {
       r.externalCommit("f.txt", "f\n", "feature only");
       r.runGit(["checkout", "-q", "main"]);
       r.externalCommit("m.txt", "m\n", "main only");
-      r.runSd(["opened"]); // prime lastKnownHEAD at main tip
+      await r.runSd(["opened"]); // prime lastKnownHEAD at main tip
       r.runGit(["checkout", "-q", "feature"]);
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stderr, /diverged|rewrite|drift/i, "divergent branch switch must warn");
       assert.doesNotMatch(out.stderr, /sd sync/i, "divergence message must not suggest sd sync");
@@ -137,12 +137,12 @@ describe("drift / branch switch with divergence (warns)", () => {
 });
 
 describe("drift / sd submit does not self-trigger drift", () => {
-  it("the invocation after submit must not warn about the submit's own commit", { skip: skipAll }, () => {
+  it("the invocation after submit must not warn about the submit's own commit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.open("edit", ["a.txt"], { content: "modified\n" });
-      assert.equal(r.runSd(["submit", "-d", "x"]).status, 0);
-      const after = r.runSd(["status"]);
+      await r.open("edit", ["a.txt"], { content: "modified\n" });
+      assert.equal((await r.runSd(["submit", "-d", "x"])).status, 0);
+      const after = await r.runSd(["status"]);
       assert.equal(after.status, 0);
       assert.doesNotMatch(after.stderr, /HEAD advanced|drift/i);
     } finally {
@@ -152,12 +152,12 @@ describe("drift / sd submit does not self-trigger drift", () => {
 });
 
 describe("drift / fast path is cheap (no extra git spawn)", () => {
-  it("two sd status invocations in a row complete quickly", { skip: skipAll }, () => {
+  it("two sd status invocations in a row complete quickly", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["status"]);
+      await r.runSd(["status"]);
       const t0 = Date.now();
-      const out = r.runSd(["status"]);
+      const out = await r.runSd(["status"]);
       const elapsed = Date.now() - t0;
       assert.equal(out.status, 0);
       // Sanity bound: should complete well under 5s on any reasonable machine.

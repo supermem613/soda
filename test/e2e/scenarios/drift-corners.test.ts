@@ -9,10 +9,10 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("drift / initial", () => {
-  it("does not emit a drift warning on the first sd invocation", { skip: skipAll }, () => {
+  it("does not emit a drift warning on the first sd invocation", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(out.stderr, /drift|advanced|rewound|diverged|rewrite/i,
         `drift warning on first call: ${out.stderr}`);
@@ -23,7 +23,7 @@ describe("drift / initial", () => {
 });
 
 describe("drift / ff-rewound", () => {
-  it("warns on stderr when HEAD has been reset --hard backward", { skip: skipAll }, () => {
+  it("warns on stderr when HEAD has been reset --hard backward", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -32,12 +32,12 @@ describe("drift / ff-rewound", () => {
     });
     try {
       // Prime workspace with current HEAD.
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       // Reset hard back to c1.
       const firstSha = r.runGit(["rev-list", "--max-parents=0", "HEAD"]).stdout.trim();
       r.runGit(["reset", "--hard", firstSha]);
       // Next sd call should warn on stderr (without failing).
-      const next = r.runSd(["opened"]);
+      const next = await r.runSd(["opened"]);
       assert.equal(next.status, 0, next.stderr);
       assert.match(next.stderr, /rewound|rewind/i,
         `expected ff-rewound warning, got stderr=${JSON.stringify(next.stderr)}`);
@@ -48,7 +48,7 @@ describe("drift / ff-rewound", () => {
 });
 
 describe("drift / rewrite (amend)", () => {
-  it("warns on stderr when HEAD is amended in place", { skip: skipAll }, () => {
+  it("warns on stderr when HEAD is amended in place", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -56,11 +56,11 @@ describe("drift / rewrite (amend)", () => {
       ],
     });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       r.writeFile("b.txt", "b-amended\n");
       r.runGit(["add", "b.txt"]);
       r.runGit(["commit", "-q", "--amend", "--no-edit"]);
-      const next = r.runSd(["opened"]);
+      const next = await r.runSd(["opened"]);
       assert.equal(next.status, 0, next.stderr);
       assert.match(next.stderr, /rewrite|diverged|rewound/i,
         `expected rewrite warning, got stderr=${JSON.stringify(next.stderr)}`);
@@ -71,7 +71,7 @@ describe("drift / rewrite (amend)", () => {
 });
 
 describe("drift / branch switch with missing path", () => {
-  it("classifies drift cleanly when an opened path doesn't exist on new HEAD", { skip: skipAll }, () => {
+  it("classifies drift cleanly when an opened path doesn't exist on new HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Branch B adds extra.txt; opened against B; switch back to main.
@@ -79,12 +79,12 @@ describe("drift / branch switch with missing path", () => {
       r.writeFile("extra.txt", "extra\n");
       r.runGit(["add", "extra.txt"]);
       r.runGit(["commit", "-qm", "add extra"]);
-      r.open("edit", ["extra.txt"]);
+      await r.open("edit", ["extra.txt"]);
       r.runGit(["checkout", "-q", "-f", "main"]);
       // Now extra.txt is missing from HEAD AND from disk. sd opened MUST NOT
       // crash; should classify drift (branch-switch / rewrite) and still
       // surface the opened entry (or quietly drop with a warning).
-      const next = r.runSd(["opened"]);
+      const next = await r.runSd(["opened"]);
       assert.notEqual(next.status, 2,
         `internal error on branch-switch drift: ${next.stderr}`);
       // Status 0 or 1 acceptable. Stderr should mention drift OR opened should
@@ -98,7 +98,7 @@ describe("drift / branch switch with missing path", () => {
 });
 
 describe("drift / detached HEAD", () => {
-  it("handles detached HEAD via git checkout <sha> without crashing", { skip: skipAll }, () => {
+  it("handles detached HEAD via git checkout <sha> without crashing", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -106,10 +106,10 @@ describe("drift / detached HEAD", () => {
       ],
     });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       const sha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.runGit(["checkout", "-q", "--detach", sha]);
-      const next = r.runSd(["opened"]);
+      const next = await r.runSd(["opened"]);
       assert.notEqual(next.status, 2, `internal error on detached HEAD: ${next.stderr}`);
     } finally {
       r.destroy();
@@ -118,10 +118,10 @@ describe("drift / detached HEAD", () => {
 });
 
 describe("drift / missing ref", () => {
-  it("handles HEAD pointing at a deleted branch without crashing", { skip: skipAll }, () => {
+  it("handles HEAD pointing at a deleted branch without crashing", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       // Create a branch, switch to it, then delete its loose ref while HEAD
       // still points at it. readHeadDirect.resolveRefDirect should return null
       // and reconcile should classify cleanly.
@@ -132,7 +132,7 @@ describe("drift / missing ref", () => {
       if (fs.existsSync(looseRef)) {
         fs.rmSync(looseRef);
       }
-      const next = r.runSd(["opened"]);
+      const next = await r.runSd(["opened"]);
       // Two acceptable outcomes:
       //   (a) status 0 with maybe a drift warning, or
       //   (b) status 1 with a clear "HEAD unborn / missing ref" message.
@@ -147,7 +147,7 @@ describe("drift / missing ref", () => {
 });
 
 describe("drift / packed refs", () => {
-  it("resolves HEAD through packed-refs after git pack-refs --all", { skip: skipAll }, () => {
+  it("resolves HEAD through packed-refs after git pack-refs --all", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -158,7 +158,7 @@ describe("drift / packed refs", () => {
       r.runGit(["pack-refs", "--all"]);
       // The loose ref for main is now removed; HEAD-resolution must follow
       // packed-refs.
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       assert.notEqual(out.status, 2, `internal error with packed-refs: ${out.stderr}`);
       assert.equal(out.status, 0, `opened failed with packed-refs: ${out.stderr}`);
     } finally {
@@ -168,14 +168,14 @@ describe("drift / packed refs", () => {
 });
 
 describe("drift / corrupt state.json", () => {
-  it("recovers from a corrupt state.json rather than crashing", { skip: skipAll }, () => {
+  it("recovers from a corrupt state.json rather than crashing", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      r.runSd(["opened"]); // creates state.json
+      await r.runSd(["opened"]); // creates state.json
       const statePath = r.workspaceStatePath();
       // Inject corruption.
       fs.writeFileSync(statePath, "{this is not json", "utf8");
-      const out = r.runSd(["opened"]);
+      const out = await r.runSd(["opened"]);
       // It must NOT crash with internal error. It should either rebuild or
       // surface a clear error.
       assert.notEqual(out.status, 2, `internal error on corrupt state: ${out.stderr}`);

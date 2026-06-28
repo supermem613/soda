@@ -12,10 +12,10 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("workspace location / in-repo .sd", () => {
-  it("stores pending state under <repo>/.sd, not ~/.sd", { skip: skipAll }, () => {
+  it("stores pending state under <repo>/.sd, not ~/.sd", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.open("edit", ["a.txt"]); // forces auto-discovery to persist the open
+      await r.open("edit", ["a.txt"]); // forces auto-discovery to persist the open
 
       const inRepo = path.join(r.cwd, ".sd", "worktrees", "main", "pending.json");
       assert.ok(fs.existsSync(inRepo), `expected pending.json at ${inRepo}`);
@@ -27,12 +27,12 @@ describe("workspace location / in-repo .sd", () => {
     }
   });
 
-  it("keeps shelves under <repo>/.sd/shelves", { skip: skipAll }, () => {
+  it("keeps shelves under <repo>/.sd/shelves", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const cl = r.newCl("side");
-      r.open("edit", ["a.txt"], { cl, content: "a changed\n" });
-      const shelve = r.runSd(["shelve", "-c", cl]);
+      const cl = await r.newCl("side");
+      await r.open("edit", ["a.txt"], { cl, content: "a changed\n" });
+      const shelve = await r.runSd(["shelve", "-c", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
 
       const shelfDir = path.join(r.cwd, ".sd", "shelves");
@@ -46,10 +46,10 @@ describe("workspace location / in-repo .sd", () => {
     }
   });
 
-  it("adds /.sd/ to .git/info/exclude so it is never untracked", { skip: skipAll }, () => {
+  it("adds /.sd/ to .git/info/exclude so it is never untracked", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      r.runSd(["opened"]); // any command bootstraps the workspace
+      await r.runSd(["opened"]); // any command bootstraps the workspace
 
       const excludePath = path.join(r.cwd, ".git", "info", "exclude");
       assert.ok(fs.existsSync(excludePath), "git info/exclude exists");

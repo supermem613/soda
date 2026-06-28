@@ -23,13 +23,13 @@ function first(res: { stdout: string }): JsonRecord {
 }
 
 describe("sd config", () => {
-  it("writes workspace config and reports origins", { skip: skipAll }, () => {
+  it("writes workspace config and reports origins", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      const set = r.runSd(["config", "set", "pack.client", "WORKSPACE-CLIENT"]);
+      const set = await r.runSd(["config", "set", "pack.client", "WORKSPACE-CLIENT"]);
       assert.equal(set.status, 0, set.stdout);
 
-      const get = r.runSd(["config", "get", "pack.client", "--show-origin"]);
+      const get = await r.runSd(["config", "get", "pack.client", "--show-origin"]);
       assert.equal(get.status, 0, get.stdout);
       const rec = first(get);
       assert.equal(rec.key, "pack.client");
@@ -45,17 +45,17 @@ describe("sd config", () => {
     }
   });
 
-  it("lets workspace config override profile config", { skip: skipAll }, () => {
+  it("lets workspace config override profile config", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      assert.equal(r.runSd(["config", "set", "user.name", "Profile User", "--profile"]).status, 0);
-      assert.equal(r.runSd(["config", "set", "user.name", "Workspace User"]).status, 0);
+      assert.equal((await r.runSd(["config", "set", "user.name", "Profile User", "--profile"])).status, 0);
+      assert.equal((await r.runSd(["config", "set", "user.name", "Workspace User"])).status, 0);
 
-      const rec = first(r.runSd(["config", "get", "user.name", "--show-origin"]));
+      const rec = first(await r.runSd(["config", "get", "user.name", "--show-origin"]));
       assert.equal(rec.value, "Workspace User");
       assert.equal(rec.scope, "workspace");
 
-      const profile = first(r.runSd(["config", "get", "user.name", "--profile", "--show-origin"]));
+      const profile = first(await r.runSd(["config", "get", "user.name", "--profile", "--show-origin"]));
       assert.equal(profile.value, "Profile User");
       assert.equal(profile.scope, "profile");
     } finally {
@@ -63,18 +63,18 @@ describe("sd config", () => {
     }
   });
 
-  it("bootstraps missing values from git and can migrate them into profile config", { skip: skipAll }, () => {
+  it("bootstraps missing values from git and can migrate them into profile config", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       r.setGitConfig("user.name", "Git User");
       r.setGitConfig("user.email", "git@example.com");
       r.setGitConfig("soda.client", "GIT-CLIENT");
 
-      const boot = first(r.runSd(["config", "get", "pack.client", "--show-origin"]));
+      const boot = first(await r.runSd(["config", "get", "pack.client", "--show-origin"]));
       assert.equal(boot.value, "GIT-CLIENT");
       assert.equal(boot.sourceType, "git");
 
-      const migrated = r.runSd(["config", "migrate", "--profile"]);
+      const migrated = await r.runSd(["config", "migrate", "--profile"]);
       assert.equal(migrated.status, 0, migrated.stdout);
       const profilePath = path.join(r.home, ".sd", "config.json");
       const profile = JSON.parse(fs.readFileSync(profilePath, "utf8"));
@@ -91,12 +91,12 @@ describe("sd config", () => {
   it("uses resolved config in pack metadata", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      assert.equal(r.runSd(["config", "set", "user.name", "Pack User"]).status, 0);
-      assert.equal(r.runSd(["config", "set", "pack.client", "PACK-CLIENT"]).status, 0);
-      r.open("edit", ["a.txt"], { content: "b\n" });
+      assert.equal((await r.runSd(["config", "set", "user.name", "Pack User"])).status, 0);
+      assert.equal((await r.runSd(["config", "set", "pack.client", "PACK-CLIENT"])).status, 0);
+      await r.open("edit", ["a.txt"], { content: "b\n" });
 
       const outPath = path.join(r.cwd, "configured.dpk");
-      const pack = r.runSd(["pack", "default", "-o", outPath]);
+      const pack = await r.runSd(["pack", "default", "-o", outPath]);
       assert.equal(pack.status, 0, pack.stdout);
 
       const manifest = (await readArchive(outPath)).get("_MANIFEST");
@@ -109,14 +109,14 @@ describe("sd config", () => {
     }
   });
 
-  it("uses resolved config for submit identity", { skip: skipAll }, () => {
+  it("uses resolved config for submit identity", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      assert.equal(r.runSd(["config", "set", "user.name", "Submit User"]).status, 0);
-      assert.equal(r.runSd(["config", "set", "user.email", "submit@example.com"]).status, 0);
-      r.open("edit", ["a.txt"], { content: "submitted\n" });
+      assert.equal((await r.runSd(["config", "set", "user.name", "Submit User"])).status, 0);
+      assert.equal((await r.runSd(["config", "set", "user.email", "submit@example.com"])).status, 0);
+      await r.open("edit", ["a.txt"], { content: "submitted\n" });
 
-      const submit = r.runSd(["submit", "-d", "configured identity"]);
+      const submit = await r.runSd(["submit", "-d", "configured identity"]);
       assert.equal(submit.status, 0, submit.stdout);
       const author = r.runGit(["show", "-s", "--format=%an <%ae>", "HEAD"]).stdout.trim();
       assert.equal(author, "Submit User <submit@example.com>");
@@ -125,10 +125,10 @@ describe("sd config", () => {
     }
   });
 
-  it("rejects empty config values before they reach pack or submit", { skip: skipAll }, () => {
+  it("rejects empty config values before they reach pack or submit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      const result = r.runSd(["config", "set", "user.name", ""]);
+      const result = await r.runSd(["config", "set", "user.name", ""]);
       assert.notEqual(result.status, 0);
       assert.match(json(result).error ?? "", /cannot be empty/);
     } finally {
@@ -136,11 +136,11 @@ describe("sd config", () => {
     }
   });
 
-  it("ignores empty Git bootstrap values instead of treating the origin as the value", { skip: skipAll }, () => {
+  it("ignores empty Git bootstrap values instead of treating the origin as the value", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       r.setGitConfig("user.name", "");
-      const rec = first(r.runSd(["config", "get", "user.name", "--show-origin"]));
+      const rec = first(await r.runSd(["config", "get", "user.name", "--show-origin"]));
       assert.equal(rec.value, "soda");
       assert.equal(rec.sourceType, "default");
     } finally {

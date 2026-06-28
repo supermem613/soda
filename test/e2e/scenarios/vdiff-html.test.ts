@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const distCli = path.resolve(here, "..", "..", "..", "dist", "cli.js");
 
 describe("vdiff / standalone HTML", () => {
-  it("writes a self-contained visual diff surface with embedded bundle data", { skip: skipAll }, () => {
+  it("writes a self-contained visual diff surface with embedded bundle data", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["src/app.ts", "const alpha = 1;\nconst beta = 2;\nconst gamma = 3;\nconst delta = 4;\nexport const done = true;\n", "seed"],
@@ -26,15 +26,15 @@ describe("vdiff / standalone HTML", () => {
       ],
     });
     try {
-      r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\nconst gamma = 3;\nconst delta = 40;\nexport const done = true;\n" });
-      r.open("add", ["src/new.ts"], { content: "export const newValue = true;\n" });
-      r.open("delete", ["src/old.ts"]);
-      const cl = r.newCl("side");
-      const assign = r.runSd(["chunk", "-c", cl, "src/app.ts:4-4"]);
+      await r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\nconst gamma = 3;\nconst delta = 40;\nexport const done = true;\n" });
+      await r.open("add", ["src/new.ts"], { content: "export const newValue = true;\n" });
+      await r.open("delete", ["src/old.ts"]);
+      const cl = await r.newCl("side");
+      const assign = await r.runSd(["chunk", "-c", cl, "src/app.ts:4-4"]);
       assert.equal(assign.status, 0, assign.stderr);
 
       const outFile = path.join(r.cwd, "vdiff.html");
-      const out = r.runSdRaw(["vdiff", "--html", outFile]);
+      const out = await r.runSdRaw(["vdiff", "--html", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
@@ -117,12 +117,12 @@ describe("vdiff / standalone HTML", () => {
     assert.doesNotMatch(out.stdout, /--no-open/);
   });
 
-  it("renders captured sd diff JSON without a checkout or workspace", { skip: skipAll }, () => {
+  it("renders captured sd diff JSON without a checkout or workspace", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
     try {
-      r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
-      const captured = r.runSdRaw(["diff"]);
+      await r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
+      const captured = await r.runSdRaw(["diff"]);
       assert.equal(captured.status, 0, captured.stderr);
 
       const diffFile = path.join(offlineDir, "diff.json");
@@ -148,12 +148,12 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders captured sd diff JSON from stdin", { skip: skipAll }, () => {
+  it("renders captured sd diff JSON from stdin", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-stdin-")));
     try {
-      r.open("edit", ["f.txt"], { content: "a\nB\nc\n" });
-      const captured = r.runSdRaw(["diff"]);
+      await r.open("edit", ["f.txt"], { content: "a\nB\nc\n" });
+      const captured = await r.runSdRaw(["diff"]);
       assert.equal(captured.status, 0, captured.stderr);
 
       const outFile = path.join(offlineDir, "stdin.html");

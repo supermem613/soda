@@ -38,12 +38,12 @@ interface ChunkRecord {
   accepted?: string;
 }
 
-function chunks(r: TestRepo): ChunkRecord[] {
-  return (JSON.parse(r.runSdRaw(["conflicts", "--chunks"]).stdout) as { data: ChunkRecord[] }).data;
+async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
+  return (JSON.parse((await r.runSdRaw(["conflicts", "--chunks"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
 describe("#per-chunk rerere across merges", () => {
-  it("auto-resolves a recurring chunk in a later merge whose whole-file triple differs", { skip: skipAll }, () => {
+  it("auto-resolves a recurring chunk in a later merge whose whole-file triple differs", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-chunk-moat-")));
     try {
@@ -62,14 +62,14 @@ describe("#per-chunk rerere across merges", () => {
 
       // ---- Merge 1: stream feature-a vs origin/shared-a, chunks X and Y ----
       // Seed conf.txt at the common base for merge 1 and publish it.
-      r.open("add", ["conf.txt"], { content: conf("X0", "Y0") });
-      assert.equal(r.runSd(["submit", "-d", "seed conf for merge 1"]).status, 0);
+      await r.open("add", ["conf.txt"], { content: conf("X0", "Y0") });
+      assert.equal((await r.runSd(["submit", "-d", "seed conf for merge 1"])).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-a"]);
-      assert.equal(r.runSd(["push", "shared-a"]).status, 0);
-      r.open("edit", ["conf.txt"], { content: conf("X1", "Y1") });
-      assert.equal(r.runSd(["submit", "-d", "stream a edits X and Y"]).status, 0);
+      await r.runSd(["stream", "feature-a"]);
+      assert.equal((await r.runSd(["push", "shared-a"])).status, 0);
+      await r.open("edit", ["conf.txt"], { content: conf("X1", "Y1") });
+      assert.equal((await r.runSd(["submit", "-d", "stream a edits X and Y"])).status, 0);
 
       assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
       gitIn(up, ["config", "user.email", "u@t"]);
@@ -80,30 +80,30 @@ describe("#per-chunk rerere across merges", () => {
       gitIn(up, ["commit", "-qm", "origin a edits X and Y"]);
       assert.equal(gitIn(up, ["push", "-q", "origin", "shared-a"]).status, 0);
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "merge 1 records the two-chunk conflict");
-      let recs = chunks(r);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "merge 1 records the two-chunk conflict");
+      let recs = await chunks(r);
       assert.equal(recs.length, 2, "merge 1 has two conflict chunks (X and Y)");
       const m1 = [...recs].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
       const xChunkId = m1[0].chunk!;
 
       // Resolve BOTH chunks per-chunk, teaching each to the chunk cache. X is taken
       // toward the stream (feature-a); Y toward origin.
-      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[0].chunk!, "--accept", "feature-a"]).status, 0);
-      assert.equal(r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[1].chunk!, "--accept", "origin/shared-a"]).status, 0);
-      assert.deepEqual(chunks(r), [], "merge 1 fully resolved");
-      assert.equal(r.runSdRaw(["submit", "-d", "finalize merge 1"]).status, 0, "merge 1 finalizes");
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[0].chunk!, "--accept", "feature-a"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[1].chunk!, "--accept", "origin/shared-a"])).status, 0);
+      assert.deepEqual(await chunks(r), [], "merge 1 fully resolved");
+      assert.equal((await r.runSdRaw(["submit", "-d", "finalize merge 1"])).status, 0, "merge 1 finalizes");
 
       // ---- Merge 2: stream feature-b vs origin/shared-b, chunks X (SAME) and Z ----
-      r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "default"]);
       // Seed conf for merge 2's base: same X0, different second line Z0. Publish.
-      r.open("edit", ["conf.txt"], { content: conf("X0", "Z0") });
-      assert.equal(r.runSd(["submit", "-d", "seed conf for merge 2"]).status, 0);
+      await r.open("edit", ["conf.txt"], { content: conf("X0", "Z0") });
+      assert.equal((await r.runSd(["submit", "-d", "seed conf for merge 2"])).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-b"]);
-      assert.equal(r.runSd(["push", "shared-b"]).status, 0);
-      r.open("edit", ["conf.txt"], { content: conf("X1", "Z1") });
-      assert.equal(r.runSd(["submit", "-d", "stream b edits X and Z"]).status, 0);
+      await r.runSd(["stream", "feature-b"]);
+      assert.equal((await r.runSd(["push", "shared-b"])).status, 0);
+      await r.open("edit", ["conf.txt"], { content: conf("X1", "Z1") });
+      assert.equal((await r.runSd(["submit", "-d", "stream b edits X and Z"])).status, 0);
 
       const up2 = path.join(tmp, "up2");
       assert.equal(gitIn(tmp, ["clone", "-q", remote, up2]).status, 0);
@@ -118,8 +118,8 @@ describe("#per-chunk rerere across merges", () => {
       // Merge 2's pull: chunk X's triple (X0/X1/X2) is byte-identical to merge 1's,
       // so chunk-rerere auto-resolves it toward feature-a (the cached side). Only Z
       // is left for the user.
-      assert.equal(r.runSdRaw(["pull"]).status, 0, "merge 2 records the conflict");
-      recs = chunks(r);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "merge 2 records the conflict");
+      recs = await chunks(r);
       assert.equal(recs.length, 2, "merge 2 still derives two chunks (X and Z)");
       const xRec = recs.find((c) => c.chunk === xChunkId);
       assert.ok(xRec, "chunk X recurs with the SAME content-addressed id across merges");

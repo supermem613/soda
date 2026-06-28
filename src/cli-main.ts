@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError } from "./formatters/index.js";
 import { formatTopLevelHelp } from "./cli/help-format.js";
-import { productionHost } from "./platform/host.js";
+import { productionHost, ExitSignal } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -450,6 +450,9 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
 
   // Splice the cleaned argv back together (node + script + remaining).
   await program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
+    if (err instanceof ExitSignal) {
+      throw err;
+    }
     const e = err as { code?: string; exitCode?: number; message?: string };
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {

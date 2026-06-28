@@ -15,16 +15,16 @@ import { handleVdiffAction } from "../../../src/commands/vdiff.js";
 const skipAll = !distAvailable();
 
 /** Produce a real edit/edit carried conflict on conf.txt and stay on the stream. */
-function makeConflict(r: TestRepo): void {
-  r.runSd(["stream", "feature-x"]);
-  r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
-  assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
-  r.runSd(["stream", "default"]);
-  r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
-  assert.equal(r.runSd(["submit", "-d", "main edit"]).status, 0);
-  r.runSd(["stream", "feature-x"]);
+async function makeConflict(r: TestRepo): Promise<void> {
+  await r.runSd(["stream", "feature-x"]);
+  await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
+  assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
+  await r.runSd(["stream", "default"]);
+  await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
+  assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
+  await r.runSd(["stream", "feature-x"]);
   fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
-  assert.equal(r.runSdRaw(["pull"]).status, 0);
+  assert.equal((await r.runSdRaw(["pull"])).status, 0);
 }
 
 interface ConflictRecord {
@@ -76,13 +76,13 @@ function dropMarkersToTheirs(r: TestRepo, p: string): void {
 }
 
 describe("durable carry recovery re-materializes the conflict view", () => {
-  it("sd pull restores the markers from the record after an interrupted reconcile", { skip: skipAll }, () => {
+  it("sd pull restores the markers from the record after an interrupted reconcile", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       dropMarkersToTheirs(r, "conf.txt");
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
       const live = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
       assert.ok(live.includes("<<<<<<<"), "pull re-materialized the conflict markers");
       assert.ok(live.includes("PENDING"), "the carried edit (ours) is back in the markers");
@@ -91,16 +91,16 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("sd resolve re-materializes and refuses instead of silently accepting the base", { skip: skipAll }, () => {
+  it("sd resolve re-materializes and refuses instead of silently accepting the base", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       dropMarkersToTheirs(r, "conf.txt");
 
-      const res = r.runSdRaw(["resolve", "conf.txt"]);
+      const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.notEqual(res.status, 0, "resolve must not silently clear an interrupted conflict");
       // The record must survive and the markers be restored.
-      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] };
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.notEqual(conflicts.data.length, 0, "the conflict record is preserved");
       assert.ok(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8").includes("<<<<<<<"),
@@ -111,16 +111,16 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("does not re-materialize a genuine resolution that differs from the base", { skip: skipAll }, () => {
+  it("does not re-materialize a genuine resolution that differs from the base", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       // The user reconciles to content that is NOT the base: a real resolution.
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "RESOLVED\n");
 
-      const res = r.runSdRaw(["resolve", "conf.txt"]);
+      const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.equal(res.status, 0, res.stderr);
-      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] };
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.deepEqual(conflicts.data, [], "a genuine resolution clears normally, no false heal");
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "RESOLVED\n", "resolution kept");
     } finally {
@@ -128,10 +128,10 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("lets the user accept the base verbatim on a completed conflict without a heal loop", { skip: skipAll }, () => {
+  it("lets the user accept the base verbatim on a completed conflict without a heal loop", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r); // viewFlushed:true after a completed pull
+      await makeConflict(r); // viewFlushed:true after a completed pull
       // The user resolves by accepting the incoming base bytes verbatim.
       const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
       const rec = (JSON.parse(fs.readFileSync(cj, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
@@ -139,9 +139,9 @@ describe("durable carry recovery re-materializes the conflict view", () => {
       )!;
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), Buffer.from(rec.theirs!, "base64"));
 
-      const res = r.runSdRaw(["resolve", "conf.txt"]);
+      const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.equal(res.status, 0, "accepting the base on a flushed conflict resolves, no re-materialize loop");
-      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] };
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.deepEqual(conflicts.data, [], "the conflict is cleared");
       assert.ok(
         !fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8").includes("<<<<<<<"),
@@ -152,14 +152,14 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("sd pull -n (preview) does not mutate the worktree while recovering", { skip: skipAll }, () => {
+  it("sd pull -n (preview) does not mutate the worktree while recovering", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       dropMarkersToTheirs(r, "conf.txt");
       const before = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
 
-      assert.equal(r.runSdRaw(["pull", "-n"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull", "-n"])).status, 0);
       assert.equal(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
         before,
@@ -172,15 +172,15 @@ describe("durable carry recovery re-materializes the conflict view", () => {
 });
 
 describe("durable carry journal recovery (case 1)", () => {
-  it("sd pull recovers the carried edit from the journal when no record was written", { skip: skipAll }, () => {
+  it("sd pull recovers the carried edit from the journal when no record was written", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       simulateUnrecordedCarry(r, "conf.txt");
       // Pre-recovery: no conflict is recorded (the crash lost it from disk).
-      assert.deepEqual((JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: unknown[] }).data, []);
+      assert.deepEqual((JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data, []);
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
 
       const live = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
       assert.ok(live.includes("<<<<<<<"), "pull re-applied the carried edit as a conflict");
@@ -190,21 +190,21 @@ describe("durable carry journal recovery (case 1)", () => {
         false,
         "the journal is cleared after recovery",
       );
-      const conflicts = JSON.parse(r.runSdRaw(["conflicts"]).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.ok(conflicts.data.some((c) => c.path === "conf.txt"), "the conflict record is restored");
     } finally {
       r.destroy();
     }
   });
 
-  it("submit refuses while an unrecorded carry journal is present", { skip: skipAll }, () => {
+  it("submit refuses while an unrecorded carry journal is present", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       simulateUnrecordedCarry(r, "conf.txt");
       // conf.txt now looks clean (== base) with no record, but the journal holds
       // unrecorded work; submit must not finalize the base over it.
-      const res = r.runSdRaw(["submit", "-d", "should refuse"]);
+      const res = await r.runSdRaw(["submit", "-d", "should refuse"]);
       assert.notEqual(res.status, 0, "submit must refuse while the carry journal is present");
       assert.match(JSON.parse(res.stdout).error, /interrupted|pull|recover/i);
     } finally {
@@ -212,12 +212,12 @@ describe("durable carry journal recovery (case 1)", () => {
     }
   });
 
-  it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", { skip: skipAll }, () => {
+  it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
       // Bootstrap the workspace, then plant a pre-record crash journal for a
       // default-CL edit the upstream never touched (no conflict on re-apply).
-      r.runSd(["opened"]);
+      await r.runSd(["opened"]);
       fs.writeFileSync(
         path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
         JSON.stringify({
@@ -236,14 +236,14 @@ describe("durable carry journal recovery (case 1)", () => {
       // The crash cleaned the worktree before the rebase: file sits at HEAD.
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "orig\n");
 
-      assert.equal(r.runSdRaw(["pull"]).status, 0);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0);
 
       assert.equal(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
         "PENDING\n",
         "the carried edit is restored to the worktree",
       );
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
@@ -260,10 +260,10 @@ describe("durable carry journal recovery (case 1)", () => {
     }
   });
 
-  it("refuses every worktree/ref mutator while a carry journal is present", { skip: skipAll }, () => {
+  it("refuses every worktree/ref mutator while a carry journal is present", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       simulateUnrecordedCarry(r, "conf.txt");
 
       const cmds: string[][] = [
@@ -277,7 +277,7 @@ describe("durable carry journal recovery (case 1)", () => {
         ["undo", "HEAD"],
       ];
       for (const args of cmds) {
-        const res = r.runSdRaw(args);
+        const res = await r.runSdRaw(args);
         assert.notEqual(res.status, 0, `${args[0]} must refuse while the carry journal is present`);
         assert.match(JSON.parse(res.stdout).error, /interrupted|pull|recover/i, `${args[0]} hint`);
       }
@@ -289,7 +289,7 @@ describe("durable carry journal recovery (case 1)", () => {
   it("vdiff revertCl refuses while a carry journal is present (guard lives in revertOpenedFiles)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
-      makeConflict(r);
+      await makeConflict(r);
       simulateUnrecordedCarry(r, "conf.txt");
       // Drive the REAL vdiff action handler, not the CLI wrapper, so the gate is
       // proven to live in revertOpenedFiles where every caller is covered.

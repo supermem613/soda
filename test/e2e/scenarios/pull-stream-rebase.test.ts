@@ -28,28 +28,28 @@ function gitIn(cwd: string, args: string[]): { status: number; stdout: string; s
 }
 
 describe("pull / stream rebase (B-1)", () => {
-  it("rebases a named stream onto the advanced default branch tip", { skip: skipAll }, () => {
+  it("rebases a named stream onto the advanced default branch tip", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const x = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       // Build a one-commit stream off X, editing a.txt.
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "from stream\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "from stream\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
       const y = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       assert.notEqual(y, x);
 
       // Advance default to X2 with an unrelated file (no rebase conflict).
-      r.runSd(["stream", "default"]);
-      r.open("add", ["b.txt"], { content: "on main\n" });
-      assert.equal(r.runSd(["submit", "-d", "main work"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("add", ["b.txt"], { content: "on main\n" });
+      assert.equal((await r.runSd(["submit", "-d", "main work"])).status, 0);
       const x2 = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
       assert.notEqual(x2, x);
 
       // Back on the stream, pull rebases it onto X2.
-      r.runSd(["stream", "feature-x"]);
-      const pull = r.runSd(["pull"]);
+      await r.runSd(["stream", "feature-x"]);
+      const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
 
       const tip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
@@ -66,15 +66,15 @@ describe("pull / stream rebase (B-1)", () => {
     }
   });
 
-  it("is a no-op when the stream is already on the latest default tip", { skip: skipAll }, () => {
+  it("is a no-op when the stream is already on the latest default tip", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "x\n" });
-      r.runSd(["submit", "-d", "stream work"]);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "x\n" });
+      await r.runSd(["submit", "-d", "stream work"]);
       const before = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
 
-      const pull = r.runSd(["pull"]);
+      const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
       assert.equal(
         r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
@@ -88,7 +88,7 @@ describe("pull / stream rebase (B-1)", () => {
 });
 
 describe("pull / stream rebase over a remote (B-2)", () => {
-  it("fetches, advances the local default, then rebases the stream onto it", { skip: skipAll }, () => {
+  it("fetches, advances the local default, then rebases the stream onto it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2-")));
     try {
@@ -99,9 +99,9 @@ describe("pull / stream rebase over a remote (B-2)", () => {
       const x = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       // Fork a stream at X.
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "from stream\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "from stream\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
       // A second clone advances origin/main to X2 (unrelated file).
       const up = path.join(tmp, "up");
@@ -116,7 +116,7 @@ describe("pull / stream rebase over a remote (B-2)", () => {
       assert.notEqual(x2, x);
 
       // On the stream, pull fetches, fast-forwards local main to X2, rebases.
-      const pull = r.runSd(["pull"]);
+      const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
 
       assert.equal(
@@ -137,25 +137,25 @@ describe("pull / stream rebase over a remote (B-2)", () => {
 });
 
 describe("pull / stream rebase conflict (B-3)", () => {
-  it("surfaces a conflicted status with the unmerged paths and leaves the stream tip untouched", { skip: skipAll }, () => {
+  it("surfaces a conflicted status with the unmerged paths and leaves the stream tip untouched", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       // Fork a stream at c1 and change base.txt on it.
-      r.runSd(["stream", "feature-x"]);
-      r.open("edit", ["base.txt"], { content: "stream change\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream edit"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["base.txt"], { content: "stream change\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
       const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
 
       // Advance the default branch with a conflicting change to the same line.
-      r.runSd(["stream", "default"]);
-      r.open("edit", ["base.txt"], { content: "mainline change\n" });
-      assert.equal(r.runSd(["submit", "-d", "mainline edit"]).status, 0);
+      await r.runSd(["stream", "default"]);
+      await r.open("edit", ["base.txt"], { content: "mainline change\n" });
+      assert.equal((await r.runSd(["submit", "-d", "mainline edit"])).status, 0);
 
       // Back on the stream, pulling must rebase onto the advanced default and
       // hit a conflict on base.txt. The conflict is first-class data, not a
       // hard abort error.
-      r.runSd(["stream", "feature-x"]);
-      const pull = r.runSdRaw(["pull"]);
+      await r.runSd(["stream", "feature-x"]);
+      const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
 
       const json = JSON.stringify(JSON.parse(pull.stdout));
@@ -181,15 +181,15 @@ describe("pull / stream rebase conflict (B-3)", () => {
 });
 
 describe("pull / sync stream semantics (Shadow hardening)", () => {
-  it("refuses sd sync on a named stream instead of silently rebasing without publishing", { skip: skipAll }, () => {
+  it("refuses sd sync on a named stream instead of silently rebasing without publishing", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "x\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "x\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
       const before = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
 
-      const sync = r.runSd(["sync"]);
+      const sync = await r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
       assert.match(JSON.parse(sync.stdout).error, /Phase C|publish/i, "explains stream publishing is unsupported");
       assert.equal(
@@ -202,7 +202,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("honors a non-origin remote (-r) when fetching the default for a stream rebase", { skip: skipAll }, () => {
+  it("honors a non-origin remote (-r) when fetching the default for a stream rebase", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2r-")));
     try {
@@ -212,9 +212,9 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "upstream", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "from stream\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "from stream\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
       const up = path.join(tmp, "up");
       assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
@@ -226,7 +226,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
       const x2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
 
-      const pull = r.runSd(["pull", "-r", "upstream"]);
+      const pull = await r.runSd(["pull", "-r", "upstream"]);
       assert.equal(pull.status, 0, pull.stderr);
       assert.equal(
         r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim(),
@@ -244,7 +244,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("preview reflects the advanced remote default without moving any refs", { skip: skipAll }, () => {
+  it("preview reflects the advanced remote default without moving any refs", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2n-")));
     try {
@@ -253,9 +253,9 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "from stream\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "from stream\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
       const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       const mainBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
@@ -268,7 +268,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       gitIn(up, ["commit", "-qm", "origin work"]);
       assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
 
-      const preview = r.runSdRaw(["pull", "-n"]);
+      const preview = await r.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, preview.stderr);
       assert.match(JSON.stringify(JSON.parse(preview.stdout)), /preview/i, "preview reports a non-up-to-date plan");
 
@@ -285,7 +285,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("carries a pending opened file across a pull that fast-forwards from a remote", { skip: skipAll }, () => {
+  it("carries a pending opened file across a pull that fast-forwards from a remote", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2g-")));
     try {
@@ -294,9 +294,9 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      r.runSd(["stream", "feature-x"]);
-      r.open("add", ["a.txt"], { content: "from stream\n" });
-      assert.equal(r.runSd(["submit", "-d", "stream work"]).status, 0);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("add", ["a.txt"], { content: "from stream\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
       // Advance origin/main with a disjoint file.
       const up = path.join(tmp, "up");
@@ -311,8 +311,8 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       // Open a disjoint pending file on the stream, then pull. It carries the
       // pending edit across the rebase instead of refusing.
-      r.open("add", ["dirty.txt"], { content: "uncommitted\n" });
-      const pull = r.runSd(["pull"]);
+      await r.open("add", ["dirty.txt"], { content: "uncommitted\n" });
+      const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, pull.stderr);
 
       assert.equal(
@@ -331,7 +331,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
         "uncommitted\n",
         "pending file carried across the rebase",
       );
-      const opened = JSON.parse(r.runSdRaw(["opened"]).stdout) as {
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(

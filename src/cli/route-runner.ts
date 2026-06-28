@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatRawError } from "../formatters/index.js";
-import { productionHost } from "../platform/host.js";
+import { productionHost, ExitSignal } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
@@ -55,6 +55,12 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
   }
 
   await program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
+    // An ExitSignal means a command funnel already emitted its result and
+    // signalled the exit code in-process; let it reach runCli unchanged instead
+    // of misreading it as an internal error here.
+    if (err instanceof ExitSignal) {
+      throw err;
+    }
     const e = err as { code?: string; exitCode?: number; message?: string };
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && textExemptCodes.has(e.code!)) {

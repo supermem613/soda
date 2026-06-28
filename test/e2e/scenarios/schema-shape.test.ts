@@ -40,13 +40,13 @@ const objectCases: Array<{ command: string; args: string[]; keys: string[]; setu
 
 describe("schema shape: declared output.schema matches emitted shape", () => {
   for (const c of objectCases) {
-    it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, { skip: skipAll }, () => {
+    it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, { skip: skipAll }, async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
       try {
         c.setup?.(r);
         const declared = declaredSchema(c.command);
         assert.ok(declared.trim().startsWith("{"), `${c.command} schema should be an object: ${declared}`);
-        const data = dataOf(r.runSd(c.args), c.command);
+        const data = dataOf(await r.runSd(c.args), c.command);
         assert.ok(data && typeof data === "object" && !Array.isArray(data), `${c.command} data must be an object`);
         for (const k of c.keys) {
           assert.ok(k in (data as Record<string, unknown>), `${c.command} data missing key ${k}`);
@@ -58,12 +58,12 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     });
   }
 
-  it("conflicts emits an array matching its declared schema", { skip: skipAll }, () => {
+  it("conflicts emits an array matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("conflicts");
       assert.match(declared, /\]\s*\(|\[\]|\}\[\]/, `conflicts schema should be an array: ${declared}`);
-      const data = dataOf(r.runSd(["conflicts"]), "conflicts");
+      const data = dataOf(await r.runSd(["conflicts"]), "conflicts");
       assert.ok(Array.isArray(data), "conflicts data must be an array");
     } finally {
       r.destroy();
@@ -73,13 +73,13 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
   // List-of-one-record commands: declared schema is `[{ ... }]`, data is an
   // array whose first record carries the named fields (notably the explicit
   // `paths` array that replaced the old string|string[] cardinality).
-  it("pack emits [{ cl, file, fileCount, paths }] matching its declared schema", { skip: skipAll }, () => {
+  it("pack emits [{ cl, file, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("pack");
       assert.match(declared, /^\[/, `pack schema should be an array: ${declared}`);
-      r.open("edit", ["a.txt"]);
-      const data = dataOf(r.runSd(["pack", "default", "-o", "p.dpk"]), "pack") as Array<Record<string, unknown>>;
+      await r.open("edit", ["a.txt"]);
+      const data = dataOf(await r.runSd(["pack", "default", "-o", "p.dpk"]), "pack") as Array<Record<string, unknown>>;
       assert.ok(Array.isArray(data) && data.length === 1, "pack data must be a one-record array");
       for (const k of ["cl", "file", "fileCount", "paths"]) {
         assert.ok(k in data[0], `pack record missing ${k}`);
@@ -91,17 +91,17 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", { skip: skipAll }, () => {
+  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
     // .gitignore *.dpk so the packed archive is not itself auto-discovered and
     // then deleted by `revert -a` before apply reads it.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"], [".gitignore", "*.dpk\n", "ignore dpk"]] });
     try {
       const declared = declaredSchema("apply");
       assert.match(declared, /^\[/, `apply schema should be an array: ${declared}`);
-      r.open("edit", ["a.txt"]);
-      r.runSd(["pack", "default", "-o", "p.dpk"]);
-      r.runSd(["revert", "-a"]);
-      const data = dataOf(r.runSd(["apply", "p.dpk"]), "apply") as Array<Record<string, unknown>>;
+      await r.open("edit", ["a.txt"]);
+      await r.runSd(["pack", "default", "-o", "p.dpk"]);
+      await r.runSd(["revert", "-a"]);
+      const data = dataOf(await r.runSd(["apply", "p.dpk"]), "apply") as Array<Record<string, unknown>>;
       assert.ok(Array.isArray(data) && data.length === 1, "apply data must be a one-record array");
       for (const k of ["cl", "fileCount", "paths"]) {
         assert.ok(k in data[0], `apply record missing ${k}`);
@@ -113,15 +113,15 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("undo emits [{ cl, undoOf, paths }] matching its declared schema", { skip: skipAll }, () => {
+  it("undo emits [{ cl, undoOf, paths }] matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("undo");
       assert.match(declared, /^\[/, `undo schema should be an array: ${declared}`);
-      r.open("edit", ["a.txt"]);
-      const sub = r.runSd(["submit", "-d", "edit a"]);
+      await r.open("edit", ["a.txt"]);
+      const sub = await r.runSd(["submit", "-d", "edit a"]);
       const change = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange);
-      const data = dataOf(r.runSd(["undo", change]), "undo") as Array<Record<string, unknown>>;
+      const data = dataOf(await r.runSd(["undo", change]), "undo") as Array<Record<string, unknown>>;
       assert.ok(Array.isArray(data) && data.length === 1, "undo data must be a one-record array");
       for (const k of ["cl", "undoOf", "paths"]) {
         assert.ok(k in data[0], `undo record missing ${k}`);

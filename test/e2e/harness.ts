@@ -18,6 +18,68 @@ import { BLACKBOX_CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
 import { readRecords } from "../../src/blackbox/log.js";
 import { blackboxDir } from "../../src/blackbox/paths.js";
 import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { runCli } from "../../src/cli/runCli.js";
+import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
+
+// Commands whose in-process path is unsafe today: they touch the shared global
+// sidequest registry under the real home (sidequest, doctor) or spawn a server /
+// real git pull-rebuild (vdiff, update). These keep the spawn path until the
+// platform facets land in a later phase.
+const SPAWN_ONLY_COMMANDS = new Set(["sidequest", "doctor", "vdiff", "update"]);
+
+function firstCommand(args: readonly string[]): string | undefined {
+  return args.find((a) => !a.startsWith("-"));
+}
+
+/**
+ * Run the CLI in-process and return a spawn-equivalent RunResult. Command
+ * stdout/stderr flow through the host. A handful of deep warning sites still
+ * write process.stderr directly without a host; those are captured by briefly
+ * intercepting process.stderr only. process.stdout is left untouched so the
+ * node:test TAP reporter (which writes to stdout) is never captured. Safe
+ * because e2e files run their tests serially.
+ */
+async function inProcessRun(cwd: string, args: string[], home: string): Promise<RunResult> {
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  let exitCode = 0;
+  const host: PlatformHost = {
+    out: (s) => {
+      stdoutChunks.push(s);
+    },
+    err: (s) => {
+      stderrChunks.push(s);
+    },
+    setExitCode: (c) => {
+      exitCode = c;
+    },
+    exit: (c) => {
+      throw new ExitSignal(c);
+    },
+    homeDir: () => home,
+    exitCode: () => exitCode,
+  };
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+    stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const done = typeof enc === "function" ? enc : cb;
+    if (typeof done === "function") {
+      (done as () => void)();
+    }
+    return true;
+  }) as typeof process.stderr.write;
+  let status: number;
+  try {
+    status = await runCli(args, host, { workingDir: cwd });
+  } catch (err) {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    stderrChunks.push(`soda: internal error: ${msg}\n`);
+    status = 2;
+  } finally {
+    process.stderr.write = origErr;
+  }
+  return { status, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -91,27 +153,17 @@ export class TestRepo {
     return spawnToResult("git", args, this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
-  /** Run the built sd binary in the test repo. soda is JSON-only. */
-  runSd(args: string[], opts: RunOptions = {}): RunResult {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
-    }
-    const result = spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
-    this.assertBlackboxContract(args, result, this.cwd);
-    return result;
+  /** Run the built sd binary in the test repo IN-PROCESS (JSON-only). */
+  async runSd(args: string[], opts: RunOptions = {}): Promise<RunResult> {
+    return this.runInProcIn(this.cwd, args, opts);
   }
 
   /**
    * Alias of `runSd`. soda is JSON-only, so there is no text-injection variant
-   * anymore; both run the binary directly and get the JSON envelope.
+   * anymore; both run the CLI and get the JSON envelope.
    */
-  runSdRaw(args: string[], opts: RunOptions = {}): RunResult {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
-    }
-    const result = spawnToResult("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
-    this.assertBlackboxContract(args, result, this.cwd);
-    return result;
+  async runSdRaw(args: string[], opts: RunOptions = {}): Promise<RunResult> {
+    return this.runInProcIn(this.cwd, args, opts);
   }
 
   /**
@@ -119,11 +171,28 @@ export class TestRepo {
    * from inside a linked worktree (e.g. a sandbox dir created outside this.cwd)
    * while still sharing this repo's sandboxed HOME and git config.
    */
-  runSdIn(cwd: string, args: string[], opts: RunOptions = {}): RunResult {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
+  async runSdIn(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+    return this.runInProcIn(cwd, args, opts);
+  }
+
+  /**
+   * Run the built sd binary IN-PROCESS via runCli for `cwd`, falling back to a
+   * real subprocess for commands that need one (SPAWN_ONLY_COMMANDS, or any call
+   * passing stdin or extra env) so behavior matches the spawned CLI exactly.
+   */
+  private async runInProcIn(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+    const command = firstCommand(args);
+    const mustSpawn =
+      (command !== undefined && SPAWN_ONLY_COMMANDS.has(command)) ||
+      opts.input !== undefined ||
+      opts.extraEnv !== undefined;
+    if (mustSpawn) {
+      const result = spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
+      this.assertBlackboxContract(args, result, cwd);
+      return result;
     }
-    const result = spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
+
+    const result = await inProcessRun(cwd, args, this.home);
     this.assertBlackboxContract(args, result, cwd);
     return result;
   }
@@ -181,11 +250,11 @@ export class TestRepo {
    * tests must use it. Returns the forcing command's result so callers can
    * still assert status/stderr.
    */
-  open(
+  async open(
     action: "edit" | "add" | "delete",
     rels: string[],
     opts: { cl?: string; content?: string } = {},
-  ): RunResult {
+  ): Promise<RunResult> {
     for (const rel of rels) {
       if (action === "delete") {
         fs.rmSync(path.join(this.cwd, rel), { force: true });
@@ -240,10 +309,10 @@ export class TestRepo {
    * the old `sd change -i` form pathway now that pending CLs carry no
    * description until submit; the name is the CL's identity.
    */
-  newCl(desc = "test"): string {
+  async newCl(desc = "test"): Promise<string> {
     const slug = desc.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "cl";
     const name = `${slug}-${++this.clSeq}`;
-    const out = this.runSd(["change", name]);
+    const out = await this.runSd(["change", name]);
     if (out.status !== 0) {
       throw new Error(`sd change ${name} failed: ${out.stderr || out.stdout}`);
     }
@@ -401,7 +470,7 @@ function ensureTemplate(branch: string, objectFormat: "sha1" | "sha256" = "sha1"
   const cfgPath = path.join(dir, ".git", "config");
   fs.appendFileSync(
     cfgPath,
-    "[user]\n\temail = t@t\n\tname = tester\n[commit]\n\tgpgsign = false\n",
+    "[user]\n\temail = t@t\n\tname = tester\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n",
   );
   templateCache.set(key, dir);
   if (!templateCleanupRegistered) {
