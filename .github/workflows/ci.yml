@@ -1,10 +1,13 @@
 name: CI
 
+# Automatic CI is paused. The push/pull_request triggers are intentionally
+# disabled so GitHub does not run tests for now. Re-enable by restoring:
+#   push:
+#     branches: [main]
+#   pull_request:
+#     branches: [main]
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   test:
