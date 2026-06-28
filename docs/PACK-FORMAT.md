@@ -8,6 +8,18 @@ or paraphrasing any code from Microsoft sources. The spec below captures
 only the publicly observable byte layout of `.dpk` files, which is not
 itself copyrightable.
 
+## Design principle: one change, two forms
+
+A single logical change can be carried in two first-class forms:
+
+- `DPK` is the packed archive form for transport and archival.
+- `sd diff` is the inspectable JSON change-bundle form for tooling and rendering.
+
+Unified patch text remains a derived projection over that change bundle, not the
+canonical source of truth. The design goal is a lossless `DPK <-> sd diff`
+transform, which is distinct from `sd apply` support: a record can be
+represented losslessly as a change bundle even if soda does not yet apply it.
+
 ## Container
 
 A `.dpk` file is a standard PKZIP archive (magic bytes `50 4B 03 04`).

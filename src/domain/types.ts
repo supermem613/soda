@@ -1,5 +1,65 @@
 export type OpenAction = "edit" | "add" | "delete" | "branch" | "integrate";
 
+export type SdDiffAction = OpenAction;
+export type SdDiffType = "text" | "binary" | string;
+
+export interface SdDiffContentReference {
+  kind: "inline" | "path" | "opaque";
+  content?: string | null;
+  path?: string;
+  encoding?: "utf8" | "base64";
+  sha256?: string;
+  size?: number;
+}
+
+export interface SdDiffSourceMetadata {
+  kind?: "dpk-manifest" | "sd-diff" | "unified-patch";
+  formatVersion?: number;
+  origin?: string;
+  producedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface SdDiffContext {
+  recordIndex?: number;
+  seqNo?: string;
+  manifestVersion?: number;
+  [key: string]: unknown;
+}
+
+export interface SdDiffChunkOwnershipMetadata {
+  path?: string;
+  index?: number;
+  worktreeStart?: number;
+  worktreeLines?: number;
+  headStart?: number;
+  headLines?: number;
+  cl?: string;
+}
+
+/**
+ * Canonical first-class sd diff change-bundle record. The full-content payload is
+ * carried explicitly so a DPK manifest can be represented losslessly as JSON
+ * without depending on derived unified-patch text.
+ */
+export interface SdDiffChangeBundleRecord {
+  action: SdDiffAction;
+  type: SdDiffType;
+  ocd: string;
+  depotSpec: string;
+  baseRev: number | null;
+  mappedSpec?: string;
+  orig?: SdDiffContentReference | null;
+  changed?: SdDiffContentReference | null;
+  diff?: SdDiffContentReference | null;
+  source?: SdDiffSourceMetadata;
+  readOnly?: boolean;
+  context?: SdDiffContext;
+  chunkOwnership?: SdDiffChunkOwnershipMetadata | null;
+  contentRefs?: Record<string, SdDiffContentReference>;
+  passthrough?: Record<string, unknown>;
+}
+
 export interface OpenedFile {
   workspacePath: string;
   depotPath: string;

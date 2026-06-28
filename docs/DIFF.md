@@ -30,6 +30,16 @@ together and lets the user reassign chunks.
 
 ---
 
+## Canonical change-bundle record
+
+The canonical machine contract for a change is a full-content change-bundle
+record with explicit facets (`orig`, `changed`, optional `diff`) and supporting
+metadata (`action`, `type`, `ocd`, `depotSpec`, `baseRev`, `mappedSpec`,
+`source`, `readOnly`, `context`, `chunkOwnership`, `contentRefs`,
+`passthrough`). During rollout, existing renderer compatibility should remain by
+continuing to support the current `kind:"file"` / `kind:"chunk"` stream as a
+projection over the same canonical record.
+
 ## `sd vdiff` window mode
 
 ```bash
