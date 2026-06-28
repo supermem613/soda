@@ -55,7 +55,7 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const root = resolveSidequestRoot(repoRoot, workspaceDir);
-  const audit = await auditSidequestRoot(repoRoot, workspaceDir, root, { fix });
+  const audit = await auditSidequestRoot(repoRoot, root, { fix });
 
   if (fix) {
     const ok = audit.retained.length === 0;

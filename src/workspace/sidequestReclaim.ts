@@ -3,25 +3,22 @@ import path from "node:path";
 import { git } from "../git/plumbing.js";
 import { mainGitDir } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
-import { readSidequests, mutateSidequests } from "./sidequests.js";
+import { profileSidequestsRoot } from "../config/paths.js";
+import { readGlobalSidequests, mutateGlobalSidequests } from "./globalSidequests.js";
+import type { SidequestEntry } from "../domain/types.js";
 
 /**
- * Default sidequest location when neither --root nor `sidequest.root` is set: a
- * per-repo dir OUTSIDE the working tree, keyed off the MAIN repo root so every
- * linked worktree resolves the same place.
+ * Resolve the directory under which a repo's sidequest worktrees live: an
+ * explicit --root, else the configured `sidequest.root`, else the global
+ * well-known root `~/.sd/sidequests`. The global default keeps every sidequest in
+ * one place, addressable from any repo, with a name unique by construction.
  */
-function defaultSidequestRoot(repoRoot: string): string {
-  const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
-  return path.join(path.dirname(mainRepoRoot), ".sd-sidequests", path.basename(mainRepoRoot));
-}
-
-/** Resolve the directory under which a repo's sidequest worktrees live. */
 export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, rootOpt?: string): string {
   if (rootOpt) {
     return path.resolve(rootOpt);
   }
   const configured = new ConfigResolver({ repoRoot, workspaceDir }).resolve("sidequest.root");
-  return configured ? path.resolve(configured.value) : defaultSidequestRoot(repoRoot);
+  return configured ? path.resolve(configured.value) : profileSidequestsRoot();
 }
 
 /**
@@ -47,25 +44,27 @@ export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
 }
 
 /**
- * Reclaim this workspace's `orphaned` sidequest entries best-effort. Used at
- * `sidequest start` so a husk left by an earlier finish/abandon is cleaned
- * before new work begins. Registry-scoped only: it never scans the filesystem,
- * and a still-pinned husk must NEVER fail the caller.
+ * Reclaim THIS repo's `orphaned` sidequest entries best-effort. Used at
+ * `sidequest start` so a husk left by an earlier finish/abandon is cleaned before
+ * new work begins. The global registry is shared across repos, so this is scoped
+ * to entries whose `repoRoot` backlink is this repo: each husk is removed with the
+ * git admin record of the repo that actually owns it. Registry-scoped only: it
+ * never scans the filesystem, and a still-pinned husk must NEVER fail the caller.
  */
-export async function sweepOrphanedSidequests(repoRoot: string, workspaceDir: string): Promise<void> {
-  let names: Array<{ name: string; path: string }>;
+export async function sweepOrphanedSidequests(repoRoot: string): Promise<void> {
+  const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
+  let targets: Array<{ name: string; path: string }>;
   try {
-    const registry = readSidequests(workspaceDir);
-    names = Object.values(registry.sidequests)
-      .filter((e) => e.state === "orphaned")
+    targets = Object.values(readGlobalSidequests().sidequests)
+      .filter((e) => e.state === "orphaned" && path.resolve(e.repoRoot) === path.resolve(mainRepoRoot))
       .map((e) => ({ name: e.name, path: e.path }));
   } catch {
     return;
   }
-  for (const e of names) {
+  for (const e of targets) {
     try {
       if (tryRemoveWorktreeDir(repoRoot, e.path)) {
-        await mutateSidequests(workspaceDir, (s) => {
+        await mutateGlobalSidequests(undefined, (s) => {
           delete s.sidequests[e.name];
         });
       }
@@ -85,20 +84,24 @@ export interface SidequestAudit {
 }
 
 /**
- * Audit the full sidequest root for reclaimable directories: registry `orphaned`
- * husks plus any stray directory under the root not backed by a live (`active`
- * or `finishing`) sidequest. With `fix`, remove each best-effort and drop a
- * matching registry entry. Used by `sd doctor [--fix]`; it never throws.
+ * Audit the sidequest root for reclaimable directories: registry `orphaned` husks
+ * plus any stray directory under the root not backed by a live (`active` or
+ * `finishing`) sidequest. With `fix`, remove each best-effort and drop a matching
+ * registry entry. Used by `sd doctor [--fix]`; it never throws.
+ *
+ * The root (`~/.sd/sidequests`) is SHARED across every repo, so `liveDirs` is
+ * computed from the WHOLE global registry: a directory backed by another repo's
+ * live sidequest is never mistaken for stray and reclaimed here. Each removal
+ * targets the owning repo's git admin record when a registry entry backs the dir.
  */
 export async function auditSidequestRoot(
   repoRoot: string,
-  workspaceDir: string,
   root: string,
   opts: { fix: boolean },
 ): Promise<SidequestAudit> {
-  let entries: Array<{ name: string; path: string; state: string }> = [];
+  let entries: SidequestEntry[] = [];
   try {
-    entries = Object.values(readSidequests(workspaceDir).sidequests);
+    entries = Object.values(readGlobalSidequests().sidequests);
   } catch {
     entries = [];
   }
@@ -139,11 +142,14 @@ export async function auditSidequestRoot(
   const removed: string[] = [];
   const retained: string[] = [];
   for (const [resolved, display] of candidates) {
-    if (tryRemoveWorktreeDir(repoRoot, display)) {
+    const match = entries.find((e) => path.resolve(e.path) === resolved);
+    // Remove with the owning repo's admin record when a registry entry backs the
+    // dir; for a truly stray dir, fall back to the auditing repo.
+    const ownerRepoRoot = match ? match.repoRoot : repoRoot;
+    if (tryRemoveWorktreeDir(ownerRepoRoot, display)) {
       removed.push(display);
-      const match = entries.find((e) => path.resolve(e.path) === resolved);
       if (match) {
-        await mutateSidequests(workspaceDir, (s) => {
+        await mutateGlobalSidequests(undefined, (s) => {
           delete s.sidequests[match.name];
         });
       }

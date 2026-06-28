@@ -22,14 +22,14 @@ function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-orphan-")));
 }
 
-/** Read this repo's sidequest registry JSON. */
+/** Read the global sidequest registry JSON (`~/.sd/sidequests.json`). */
 function readRegistry(r: TestRepo): { version: number; sidequests: Record<string, { name: string; path: string; state: string }> } {
-  return JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "sidequests.json"), "utf8"));
+  return JSON.parse(fs.readFileSync(path.join(r.home, ".sd", "sidequests.json"), "utf8"));
 }
 
 /** Flip a registry entry to the terminal `orphaned` state, simulating a husk a prior finish/abandon left behind. */
 function markOrphaned(r: TestRepo, name: string): void {
-  const p = path.join(r.workspaceRepoDir(), "sidequests.json");
+  const p = path.join(r.home, ".sd", "sidequests.json");
   const reg = JSON.parse(fs.readFileSync(p, "utf8"));
   reg.sidequests[name].state = "orphaned";
   fs.writeFileSync(p, JSON.stringify(reg, null, 2) + "\n");
@@ -170,7 +170,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       // Simulate the husk a successful finish-but-unremovable-dir left behind:
       // a merged orphan that records the commit it folded into.
       const merged = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const p = path.join(r.workspaceRepoDir(), "sidequests.json");
+      const p = path.join(r.home, ".sd", "sidequests.json");
       const reg = JSON.parse(fs.readFileSync(p, "utf8"));
       reg.sidequests.ghost.state = "orphaned";
       reg.sidequests.ghost.mergedCommit = merged;
