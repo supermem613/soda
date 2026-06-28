@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 
-export type GitObjectType = "blob" | "tree" | "commit";
+export type GitObjectType = "blob" | "tree" | "commit" | "tag";
 
 /** Wrap a body in the git object envelope and return its SHA-1 oid + stored bytes. */
 export function hashObject(type: GitObjectType, body: Buffer): { oid: string; stored: Buffer } {

@@ -441,4 +441,50 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("tag create/list/glob/annotated/delete match git's effects", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "c1"], { cwd: dir });
+      const head = be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString("utf8").trim();
+
+      // lightweight create points the tag ref straight at HEAD
+      be.run(["tag", "alpha"], { cwd: dir });
+      be.run(["tag", "beta"], { cwd: dir });
+      assert.equal(be.run(["rev-parse", "alpha"], { cwd: dir }).stdout.toString("utf8").trim(), head);
+
+      // list is sorted; glob filters
+      assert.equal(be.run(["tag"], { cwd: dir }).stdout.toString("utf8"), "alpha\nbeta\n");
+      assert.equal(be.run(["tag", "--list", "alpha*"], { cwd: dir }).stdout.toString("utf8"), "alpha\n");
+
+      // annotated tag stores a tag object whose message shows under -n
+      be.run(["tag", "-a", "rel", "-m", "GA release"], { cwd: dir });
+      assert.match(be.run(["tag", "-l", "rel", "-n"], { cwd: dir }).stdout.toString("utf8"), /rel.*GA release/);
+
+      // delete removes the ref
+      be.run(["tag", "-d", "beta"], { cwd: dir });
+      assert.doesNotMatch(be.run(["tag"], { cwd: dir }).stdout.toString("utf8"), /^beta$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rev-parse :path resolves the index-stage blob oid", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+      be.run(["add", "."], { cwd: dir });
+      const viaShow = be.run(["hash-object", "--stdin"], { cwd: dir, stdin: Buffer.from("hello\n") })
+        .stdout.toString("utf8")
+        .trim();
+      const viaIndex = be.run(["rev-parse", ":a.txt"], { cwd: dir }).stdout.toString("utf8").trim();
+      assert.equal(viaIndex, viaShow);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

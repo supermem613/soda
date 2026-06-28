@@ -35,6 +35,14 @@ function fail(stderr: string, status = 1): BackendResult {
   return { status, stdout: Buffer.alloc(0), stderr };
 }
 
+/** git tag --list pattern matching: fnmatch-style glob (* and ?). */
+function tagGlob(pattern: string, name: string): boolean {
+  const rx = new RegExp(
+    "^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$",
+  );
+  return rx.test(name);
+}
+
 /** Verbs the in-memory subset deliberately does not emulate. */
 const OUT_OF_SUBSET = new Set([
   "worktree",
@@ -285,6 +293,17 @@ export class MemGitBackend {
     // rev-parse --verify --quiet <rev>^{commit}  |  <rev>^{tree}
     const rest = args.slice(1).filter((a) => a !== "--verify" && a !== "--quiet");
     const rev = rest[0];
+    // `:path` (or `:0:path`) resolves to the index-stage blob oid for that path.
+    if (rev && rev.startsWith(":")) {
+      const p = rev.replace(/^:\d*:?/, "").split(path.sep).join("/");
+      const e = repo.indexEntries().find((x) => x.path === p);
+      if (e) {
+        return ok(e.oid + "\n");
+      }
+      return args.includes("--quiet")
+        ? { status: 1, stdout: Buffer.alloc(0), stderr: "" }
+        : fail(`fatal: bad revision '${rev}'\n`, 128);
+    }
     const treeForm = /\^\{tree\}$/.test(rev);
     const bare = rev.replace(/\^\{tree\}$/, "");
     const oid = repo.resolveRevToCommit(bare);
@@ -554,8 +573,61 @@ export class MemGitBackend {
   }
 
   private tag(repo: MemGitRepo, args: string[]): BackendResult {
-    if (args[1] === "-d") {
-      repo.deleteRef(`refs/tags/${args[2]}`);
+    const rest = args.slice(1);
+    if (rest[0] === "-d") {
+      repo.deleteRef(`refs/tags/${rest[1]}`);
+      return ok();
+    }
+    // List: `tag` or `tag -l [<pattern>] [-n]`.
+    if (rest.length === 0 || rest[0] === "-l" || rest[0] === "--list") {
+      const withAnnotation = rest.some((a) => /^-n\d*$/.test(a) || a === "-n");
+      const nonFlags = rest.filter((a) => !a.startsWith("-"));
+      const pattern = nonFlags[0];
+      const names = repo
+        .listRefs("refs/tags/")
+        .map((r) => r.name.slice("refs/tags/".length))
+        .sort();
+      const filtered = pattern ? names.filter((n) => tagGlob(pattern, n)) : names;
+      const lines = filtered.map((n) => {
+        if (!withAnnotation) {
+          return n;
+        }
+        const oid = repo.getRef(`refs/tags/${n}`);
+        let msg = "";
+        if (oid) {
+          const o = repo.readObject(oid);
+          if (o.type === "tag") {
+            const sep = o.body.toString("utf8").indexOf("\n\n");
+            msg = sep === -1 ? "" : (o.body.toString("utf8").slice(sep + 2).split("\n")[0] ?? "");
+          }
+        }
+        return `${n.padEnd(15)} ${msg}`;
+      });
+      return ok(lines.length > 0 ? lines.join("\n") + "\n" : "");
+    }
+    const target = repo.resolveHead();
+    if (!target) {
+      return fail("fatal: Failed to resolve 'HEAD' as a valid ref.\n", 128);
+    }
+    // Annotated: `tag -a <name> -m <msg>` builds a tag object.
+    if (rest[0] === "-a") {
+      const name = rest[1];
+      const mIdx = rest.indexOf("-m");
+      const msg = mIdx !== -1 ? (rest[mIdx + 1] ?? "") : "";
+      const cfg = this.configForRepo(repo);
+      const tagger = `${cfg.get("user.name") ?? "tester"} <${cfg.get("user.email") ?? "t@t"}> ${this.commitClock++} +0000`;
+      const body = Buffer.from(
+        `object ${target}\ntype commit\ntag ${name}\ntagger ${tagger}\n\n${msg.endsWith("\n") ? msg : msg + "\n"}`,
+        "utf8",
+      );
+      const oid = repo.writeObject("tag", body);
+      repo.setRef(`refs/tags/${name}`, oid);
+      return ok();
+    }
+    // Lightweight: `tag <name>` points refs/tags/<name> straight at HEAD.
+    const name = rest.find((a) => !a.startsWith("-"));
+    if (name) {
+      repo.setRef(`refs/tags/${name}`, target);
     }
     return ok();
   }
