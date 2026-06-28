@@ -13,6 +13,7 @@ import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
 import { runRemote, runRebase, runDiffReal, rebaseInProgress } from "./bridge.js";
+import { mergeFile } from "./mergefile.js";
 
 export interface BackendResult {
   status: number;
@@ -100,10 +101,14 @@ export class MemGitBackend {
 
   run(args: string[], opts: BackendOpts): BackendResult {
     const sub = args[0];
-    if (sub === "merge-file" || (sub === "diff" && args.includes("--no-index"))) {
-      // Stateless: delegate to real git for byte-identical output. merge-file
-      // and `diff --no-index` operate purely on the temp file paths passed in,
-      // so they never touch the in-memory object store.
+    if (sub === "merge-file") {
+      // Handrolled in-process 3-way merge (zero-IO PAL prototype). Validated
+      // byte-for-byte against real git by test/unit/mergefile-parity.test.ts.
+      return mergeFile(args);
+    }
+    if (sub === "diff" && args.includes("--no-index")) {
+      // Stateless: still delegate `diff --no-index` to real git for byte-
+      // identical unified output. The in-process diff is a later phase.
       const r = spawnSync("git", args, { cwd: opts.cwd, input: opts.stdin });
       return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
     }
