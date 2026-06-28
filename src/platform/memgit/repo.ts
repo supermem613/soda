@@ -17,6 +17,12 @@ export interface IndexEntry {
   path: string;
 }
 
+export interface ParsedCommit {
+  tree: string;
+  parents: string[];
+  message: string;
+}
+
 interface TreeNode {
   files: Map<string, { mode: string; oid: string }>;
   dirs: Map<string, TreeNode>;
@@ -180,5 +186,93 @@ export class MemGitRepo {
       i = nul + 21;
     }
     return out;
+  }
+
+  // --- commit walking / history reads ------------------------------------
+
+  parseCommit(oid: string): ParsedCommit {
+    const obj = this.readObject(oid);
+    if (obj.type !== "commit") {
+      throw new Error(`memgit: ${oid} is a ${obj.type}, not a commit`);
+    }
+    const text = obj.body.toString("utf8");
+    const sep = text.indexOf("\n\n");
+    const header = sep === -1 ? text : text.slice(0, sep);
+    const message = sep === -1 ? "" : text.slice(sep + 2);
+    let tree = "";
+    const parents: string[] = [];
+    for (const line of header.split("\n")) {
+      if (line.startsWith("tree ")) {
+        tree = line.slice(5).trim();
+      } else if (line.startsWith("parent ")) {
+        parents.push(line.slice(7).trim());
+      }
+    }
+    return { tree, parents, message };
+  }
+
+  commitParents(oid: string): string[] {
+    return this.parseCommit(oid).parents;
+  }
+
+  /** All commits reachable from the given tips (inclusive). */
+  private reachable(tips: readonly string[]): Set<string> {
+    const seen = new Set<string>();
+    const stack = [...tips];
+    while (stack.length > 0) {
+      const oid = stack.pop() as string;
+      if (seen.has(oid)) {
+        continue;
+      }
+      seen.add(oid);
+      for (const p of this.commitParents(oid)) {
+        stack.push(p);
+      }
+    }
+    return seen;
+  }
+
+  isAncestor(ancestor: string, descendant: string): boolean {
+    if (ancestor === descendant) {
+      return true;
+    }
+    return this.reachable([descendant]).has(ancestor);
+  }
+
+  /** rev-list <ref> --count: commits reachable from ref (inclusive). */
+  countReachable(ref: string): number {
+    return this.reachable([ref]).size;
+  }
+
+  /** rev-list <from>..<to> --count: reachable from `to` but not from `from`. */
+  revListCount(from: string, to: string): number {
+    const fromSet = this.reachable([from]);
+    let n = 0;
+    for (const oid of this.reachable([to])) {
+      if (!fromSet.has(oid)) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  /** Root commits (no parents) reachable from ref, deepest last (like git). */
+  rootCommits(ref: string): string[] {
+    return [...this.reachable([ref])].filter((oid) => this.commitParents(oid).length === 0);
+  }
+
+  /** Best common ancestor of a and b, or null when histories are unrelated. */
+  mergeBase(a: string, b: string): string | null {
+    const aAnc = this.reachable([a]);
+    const common = [...this.reachable([b])].filter((oid) => aAnc.has(oid));
+    if (common.length === 0) {
+      return null;
+    }
+    // A merge base is a common ancestor that is not itself a strict ancestor of
+    // another common ancestor (i.e. maximal in the ancestor order).
+    const maximal = common.filter(
+      (c) => !common.some((other) => other !== c && this.reachable(this.commitParents(other)).has(c)),
+    );
+    return maximal[0] ?? common[0];
   }
 }
