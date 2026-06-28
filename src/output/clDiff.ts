@@ -1,12 +1,16 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { git } from "../git/plumbing.js";
+import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
 
 export interface ClDiffTarget {
   depotPath: string;
   workspacePath: string;
   action: string;
+  type?: string;
+  haveRev?: string;
   baseBlob?: Buffer;
   targetWorkspacePath?: string;
   targetBlob?: Buffer;
@@ -17,6 +21,7 @@ export interface ClDiffTarget {
 export interface RenderedClDiff {
   depotPath: string;
   action: string;
+  type?: string;
   change?: string;
   diff: string;
   oldPath: string;
@@ -25,6 +30,15 @@ export interface RenderedClDiff {
   additions: number;
   deletions: number;
   display: string;
+  ocd?: string;
+  depotSpec?: string;
+  baseRev?: number | null;
+  mappedSpec?: string;
+  orig?: SdDiffContentReference | null;
+  changed?: SdDiffContentReference | null;
+  source?: SdDiffSourceMetadata;
+  readOnly?: boolean;
+  context?: SdDiffContext;
 }
 
 export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): RenderedClDiff[] {
@@ -37,9 +51,14 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
       const diff = chunkOnly(rawDiff);
       const counts = countLineChanges(diff);
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
+      const baseBytes = target.action === "delete" || target.action === "edit" ? target.baseBlob : undefined;
+      const targetBytes = target.action === "add" || target.action === "edit"
+        ? (target.targetBlob ?? (target.targetWorkspacePath && fs.existsSync(target.targetWorkspacePath) ? fs.readFileSync(target.targetWorkspacePath) : undefined))
+        : undefined;
       return {
         depotPath: target.depotPath,
         action: target.action,
+        type: target.type,
         change: target.change,
         diff,
         oldPath: target.depotPath,
@@ -48,11 +67,58 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
         additions: counts.additions,
         deletions: counts.deletions,
         display: (target.header ?? "") + fileHeader + rawDiff,
+        ocd: target.change ?? "",
+        depotSpec: target.depotPath,
+        baseRev: null,
+        mappedSpec: target.workspacePath,
+        orig: buildContentReference(baseBytes, target.depotPath, target.action === "delete" ? target.workspacePath : target.depotPath),
+        changed: buildContentReference(targetBytes, target.depotPath, target.workspacePath),
+        source: {
+          kind: "sd-diff",
+          formatVersion: 1,
+          origin: target.change ?? "pending",
+          producedAt: new Date().toISOString(),
+        },
+        readOnly: false,
+        context: {
+          recordIndex: index,
+          pendingCl: target.change,
+          workspacePath: target.workspacePath,
+          depotPath: target.depotPath,
+          action: target.action,
+          type: target.type,
+        },
       };
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+function buildContentReference(bytes: Buffer | undefined, depotPath: string, fallbackPath: string): SdDiffContentReference | null {
+  if (!bytes) {
+    return null;
+  }
+  const isText = !bytes.includes(0);
+  if (isText) {
+    const content = bytes.toString("utf8");
+    return {
+      kind: "inline",
+      content,
+      path: depotPath,
+      encoding: "utf8",
+      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+      size: bytes.length,
+    };
+  }
+  return {
+    kind: "opaque",
+    content: bytes.toString("base64"),
+    path: fallbackPath,
+    encoding: "base64",
+    sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+  };
 }
 
 function renderDiffBody(

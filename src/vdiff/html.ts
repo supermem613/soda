@@ -521,8 +521,53 @@ function wholeFileAccept(m,ref){
   }
 }
 
+function getRecordDiff(f){
+  var diff=typeof f.diff==='string'?f.diff:'';
+  if(diff)return diff;
+  var oldText=getCanonicalText(f,['oldContent','oldText','beforeContent','before','old']);
+  var newText=getCanonicalText(f,['newContent','newText','afterContent','after','new']);
+  if(oldText==null&&newText==null)return '';
+  if(oldText==null)oldText='';
+  if(newText==null)newText='';
+  return buildCanonicalDiff(oldText,newText);
+}
+
+function getCanonicalText(f,names){
+  for(var i=0;i<names.length;i++){
+    var value=f[names[i]];
+    if(typeof value==='string'){return value;}
+    if(value!=null&&value!==''){return String(value);}
+  }
+  return null;
+}
+
+function buildCanonicalDiff(oldText,newText){
+  var oldLines=splitContentLines(oldText);
+  var newLines=splitContentLines(newText);
+  var prefix=0;
+  while(prefix<oldLines.length&&prefix<newLines.length&&oldLines[prefix]===newLines[prefix])prefix++;
+  var oldLen=oldLines.length-prefix;
+  var newLen=newLines.length-prefix;
+  var suffix=0;
+  while(suffix<oldLen&&suffix<newLen&&oldLines[oldLines.length-1-suffix]===newLines[newLines.length-1-suffix])suffix++;
+  var oldMiddle=oldLines.slice(prefix,oldLines.length-suffix);
+  var newMiddle=newLines.slice(prefix,newLines.length-suffix);
+  if(!oldMiddle.length&&!newMiddle.length)return '';
+  var header='@@ -'+(prefix+1)+','+Math.max(oldMiddle.length,1)+' +'+(prefix+1)+','+Math.max(newMiddle.length,1)+' @@';
+  var out=[header];
+  for(var i=0;i<oldMiddle.length;i++)out.push('-'+oldMiddle[i]);
+  for(var j=0;j<newMiddle.length;j++)out.push('+'+newMiddle[j]);
+  return out.join('\n');
+}
+
+function splitContentLines(text){
+  var lines=String(text==null?'':text).split(/\r?\n/);
+  if(lines.length&&lines[lines.length-1]==='')lines.pop();
+  return lines;
+}
+
 function splitLines(diff){
-  var lines=String(diff||'').split(/\\r?\\n/);
+  var lines=String(diff||'').split(/\r?\n/);
   if(lines.length&&lines[lines.length-1]==='')lines.pop();
   return lines;
 }
@@ -531,7 +576,7 @@ function parseDiffRows(diff){
   var lines=splitLines(diff),rows=[],oldLine=0,newLine=0;
   for(var i=0;i<lines.length;i++){
     var raw=lines[i];
-    var h=raw.match(/^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/);
+    var h=raw.match(/^@@ -([0-9]+)(?:,[0-9]+)? [+]([0-9]+)(?:,[0-9]+)? @@/);
     if(h){oldLine=Number(h[1]);newLine=Number(h[2]);continue;}
     if(!raw)continue;
     var p=raw.charAt(0);
@@ -609,7 +654,7 @@ function renderUnified(f,lang){
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
-  appendRows(tbl,parseDiffRows(f.diff),f,lang);
+  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang);
   return tbl;
 }
 
@@ -618,7 +663,7 @@ function renderSplit(f,lang){
   wrap.className='split-grid';
   wrap.setAttribute('data-language',lang);
   var leftLines=[],rightLines=[];
-  var rows=parseDiffRows(f.diff);
+  var rows=parseDiffRows(getRecordDiff(f));
   for(var j=0;j<rows.length;j++){
     var row=rows[j];
     if(row.kind==='del')leftLines.push(row);

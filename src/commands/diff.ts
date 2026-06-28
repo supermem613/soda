@@ -111,6 +111,8 @@ export function buildDiffResultSet(
       depotPath: t.depot,
       workspacePath: t.abs,
       action: t.action,
+      type: t.type,
+      haveRev: t.haveRev,
       change: t.change,
       header: t.header,
       baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
@@ -145,21 +147,29 @@ export function buildDiffResultSet(
   }
 
   for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
-    rs.addRecord(
-      [
-        ...(bundle ? [{ tag: "kind", value: "file" }] : []),
-        { tag: "path", value: depotToRepoRel(rendered.depotPath) },
-        { tag: "action", value: rendered.action },
-        ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
-        { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
-        { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
-        { tag: "format", value: rendered.format },
-        { tag: "additions", value: rendered.additions },
-        { tag: "deletions", value: rendered.deletions },
-        { tag: "diff", value: rendered.diff },
-      ],
-      rendered.display,
-    );
+    const recordFields = [
+      ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+      { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+      { tag: "action", value: rendered.action },
+      ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+      { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+      { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+      { tag: "format", value: rendered.format },
+      { tag: "additions", value: rendered.additions },
+      { tag: "deletions", value: rendered.deletions },
+      { tag: "diff", value: rendered.diff },
+      ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+      ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+      ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+      ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+      ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+      ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+      ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+      ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+      ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+      ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+    ];
+    rs.addRecord(recordFields, rendered.display);
   }
 
   // Offline bundle: per-chunk ownership, once per unique edited text file.
@@ -199,6 +209,10 @@ export function buildDiffResultSet(
     }
   }
   return rs;
+}
+
+function asResultValue(value: unknown): string | number | boolean | null {
+  return value as never;
 }
 
 function firstDescriptionLine(description: string): string {

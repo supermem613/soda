@@ -161,6 +161,32 @@ describe("sd diff changelist scope", () => {
     }
   });
 
+  it("sd diff pending records include canonical full-content fields", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
+    try {
+      const cl = r.newCl("pending content");
+      const edit = r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      assert.equal(edit.status, 0, edit.stderr);
+
+      const out = r.runSdRaw(["diff", "-c", cl]);
+      assert.equal(out.status, 0, out.stderr);
+      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
+      assert.ok(rec, "a.txt file record present");
+      const orig = rec.orig as { content?: string } | undefined;
+      const changed = rec.changed as { content?: string } | undefined;
+      assert.equal(orig?.content, "a1\n");
+      assert.equal(changed?.content, "a2\n");
+      assert.equal(rec.action, "edit");
+      assert.equal(rec.cl, cl);
+      assert.equal(rec.oldPath, "a.txt");
+      assert.equal(rec.newPath, "a.txt");
+      assert.equal(rec.format, "unified");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("sd diff -c <unknown> fails loudly", { skip: skipAll }, () => {
     const r = new TestRepo();
     try {
