@@ -2,21 +2,26 @@ import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
-import { runCommand } from "../runtime.js";
+import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { git, revParse, isAncestor, revListCount } from "../git/plumbing.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { readSidequests, mutateSidequests } from "../workspace/sidequests.js";
+import {
+  readGlobalSidequests,
+  mutateGlobalSidequests,
+} from "../workspace/globalSidequests.js";
+import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
-import { worktreeDir } from "../workspace/paths.js";
+import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
+import { profileSidequestsRoot } from "../config/paths.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
-import type { SdContext } from "../context.js";
+import type { SdContext, GlobalCtx } from "../context.js";
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -33,27 +38,38 @@ import type { SdContext } from "../context.js";
  *   sd sidequest abandon <name>  remove a sidequest without finishing (-f forces).
  *   sd sidequest path <name>     print the sidequest's worktree absolute path.
  *
- * The op dispatch mirrors `sd config [op]`: one flat command so the JSON error
- * envelope and route leanness behave exactly like every other command.
+ * Sidequests live in ONE global registry (`~/.sd/sidequests.json`) keyed by a
+ * globally-unique name, each carrying a `repoRoot` backlink. `start`/`finish` are
+ * repo-bound (they fork/fold the current line, so they build a full repo context);
+ * `list`/`path`/`abandon` run from ANYWHERE, resolving each entry's repo from its
+ * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
   return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean }) => {
-    return runCommand("sidequest", globals, async (ctx) => {
-      const verb = op ?? "list";
-      switch (verb) {
-        case "list":
-          return listSidequests(ctx);
-        case "start":
+    const verb = op ?? "list";
+    if (verb === "start" || verb === "finish") {
+      return runCommand("sidequest", globals, async (ctx) => {
+        await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
+        if (verb === "start") {
           requireName(verb, name);
           return startSidequest(ctx, name!, cmdOpts.root);
-        case "finish":
-          return finishSidequest(ctx, name);
+        }
+        return finishSidequest(ctx, name);
+      });
+    }
+    return runGlobalCommand("sidequest", globals, async (gctx) => {
+      if (gctx.repoRoot) {
+        await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot));
+      }
+      switch (verb) {
+        case "list":
+          return listSidequests(gctx);
         case "abandon":
           requireName(verb, name);
-          return abandonSidequest(ctx, name!, Boolean(cmdOpts.f));
+          return abandonSidequest(name!, Boolean(cmdOpts.f));
         case "path":
           requireName(verb, name);
-          return pathSidequest(ctx, name!);
+          return pathSidequest(name!);
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
@@ -70,23 +86,23 @@ function requireName(verb: string, name: string | undefined): void {
   }
 }
 
-/**
- * Default sidequest location when neither --root nor `sidequest.root` is set: a
- * per-repo dir OUTSIDE the working tree, so a sidequest is never a checkout
- * nested inside the main worktree. Keyed off the MAIN repo root so every linked
- * worktree resolves the same place.
- */
-function defaultSidequestRoot(ctx: SdContext): string {
-  const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-  return path.join(path.dirname(mainRepoRoot), ".sd-sidequests", path.basename(mainRepoRoot));
+/** The main repo root (parent of the common `.git`) — the stable repo identity. */
+function mainRepoRootOf(repoRoot: string): string {
+  return path.dirname(mainGitDir(repoRoot));
 }
 
+/**
+ * Default sidequest location when neither --root nor `sidequest.root` is set: the
+ * global well-known root `~/.sd/sidequests/<name>`. Flat and name-keyed so a
+ * sidequest is never a checkout nested inside a worktree and its name is globally
+ * unique by construction.
+ */
 function sidequestRoot(ctx: SdContext, rootOpt: string | undefined): string {
   if (rootOpt) {
     return path.resolve(rootOpt);
   }
   const configured = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir }).resolve("sidequest.root");
-  return configured ? path.resolve(configured.value) : defaultSidequestRoot(ctx);
+  return configured ? path.resolve(configured.value) : profileSidequestsRoot();
 }
 
 async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined): Promise<ResultSet> {
@@ -103,8 +119,12 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       hint: "Choose a different sidequest name.",
     });
   }
-  if (readSidequests(ctx.workspaceDir).sidequests[name]) {
-    throw new SodaError({ sdMessage: `soda: a sidequest named ${name} already exists.` });
+  // Names are GLOBALLY unique: a sidequest is addressable from any repo by name.
+  if (readGlobalSidequests().sidequests[name]) {
+    throw new SodaError({
+      sdMessage: `soda: a sidequest named ${name} already exists.`,
+      hint: "Sidequest names are global; 'sd sidequest' lists them. Choose another name.",
+    });
   }
 
   const head = readHeadDirect(ctx.repoRoot);
@@ -159,6 +179,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     path: sqPath,
     wtName,
     originWtName: ctx.wtName,
+    repoRoot: mainRepoRootOf(ctx.repoRoot),
     stream: name,
     originStream,
     originRef,
@@ -166,9 +187,30 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     state: "active",
     createdAt,
   };
-  await mutateSidequests(ctx.workspaceDir, (s) => {
+  // Re-check global uniqueness UNDER THE LOCK, not just at the early read above:
+  // two concurrent starts can both pass the unlocked check, so the authoritative
+  // decision happens here while the registry is held. The loser rolls back every
+  // artifact it created so a lost race never leaves orphaned worktree/stream state.
+  let lostRace = false;
+  await mutateGlobalSidequests(undefined, (s) => {
+    if (s.sidequests[name]) {
+      lostRace = true;
+      return;
+    }
     s.sidequests[name] = entry;
   });
+  if (lostRace) {
+    git(["worktree", "remove", "--force", sqPath], { cwd: ctx.repoRoot });
+    git(["update-ref", "-d", `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      delete s.current[wtName];
+      delete s.streams[name];
+    });
+    throw new SodaError({
+      sdMessage: `soda: a sidequest named ${name} already exists.`,
+      hint: "Sidequest names are global; 'sd sidequest' lists them. Choose another name.",
+    });
+  }
 
   const rs = new ResultSet("sidequest");
   rs.addRecord(
@@ -186,20 +228,34 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
 }
 
 /** Commits the origin gained since a sidequest's fork point (drift indicator). */
-function originAhead(ctx: SdContext, entry: SidequestEntry): number {
-  const originTip = revParse(entry.originRef, ctx.repoRoot);
-  if (!originTip) {
+function originAhead(entry: SidequestEntry): number {
+  try {
+    const originTip = revParse(entry.originRef, entry.repoRoot);
+    if (!originTip) {
+      return 0;
+    }
+    return revListCount(entry.baseSha, originTip, entry.repoRoot);
+  } catch {
     return 0;
   }
-  return revListCount(entry.baseSha, originTip, ctx.repoRoot);
 }
 
-function listSidequests(ctx: SdContext): ResultSet {
-  const registry = readSidequests(ctx.workspaceDir);
+function safeStreamTip(entry: SidequestEntry): string | null {
+  try {
+    return revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
+  } catch {
+    return null;
+  }
+}
+
+function listSidequests(gctx: GlobalCtx): ResultSet {
+  const registry = readGlobalSidequests();
+  // Inside a repo, scope to that repo (the behavior in-repo callers expect);
+  // outside any repo, list every sidequest across every repo.
+  const all = Object.values(registry.sidequests);
+  const scoped = gctx.mainRepoRoot ? all.filter((e) => e.repoRoot === gctx.mainRepoRoot) : all;
   const rs = new ResultSet("sidequest");
-  for (const name of Object.keys(registry.sidequests).sort()) {
-    const e = registry.sidequests[name];
-    const tip = revParse(`refs/sd/streams/${e.stream}`, ctx.repoRoot);
+  for (const e of scoped.sort((a, b) => a.name.localeCompare(b.name))) {
     rs.addRecord(
       [
         { tag: "name", value: e.name },
@@ -207,8 +263,9 @@ function listSidequests(ctx: SdContext): ResultSet {
         { tag: "stream", value: e.stream },
         { tag: "originStream", value: e.originStream },
         { tag: "state", value: e.state },
-        { tag: "tip", value: tip },
-        { tag: "originAhead", value: originAhead(ctx, e) },
+        { tag: "tip", value: safeStreamTip(e) },
+        { tag: "originAhead", value: originAhead(e) },
+        { tag: "repoRoot", value: e.repoRoot },
       ],
       `${e.name} -> ${e.path}`,
     );
@@ -216,8 +273,8 @@ function listSidequests(ctx: SdContext): ResultSet {
   return rs;
 }
 
-function pathSidequest(ctx: SdContext, name: string): ResultSet {
-  const entry = readSidequests(ctx.workspaceDir).sidequests[name];
+function pathSidequest(name: string): ResultSet {
+  const entry = readGlobalSidequests().sidequests[name];
   if (!entry) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
@@ -235,15 +292,18 @@ function pathSidequest(ctx: SdContext, name: string): ResultSet {
 
 /** Resolve the sidequest a nameless `finish` targets: the lone one for this worktree. */
 function resolveFinishTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
-  const registry = readSidequests(ctx.workspaceDir);
+  const registry = readGlobalSidequests();
+  const here = mainRepoRootOf(ctx.repoRoot);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry) {
+    if (!entry || entry.repoRoot !== here) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
-  const mine = Object.values(registry.sidequests).filter((e) => e.originWtName === ctx.wtName);
+  const mine = Object.values(registry.sidequests).filter(
+    (e) => e.repoRoot === here && e.originWtName === ctx.wtName,
+  );
   if (mine.length === 1) {
     return mine[0];
   }
@@ -281,7 +341,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 
   // Sidequest-side safety: never finish over unfinished work in the sidequest,
   // or its uncommitted state would be silently lost when the sidequest is pruned.
-  assertSidequestClean(ctx, entry, "finish");
+  assertSidequestClean(entry, "finish");
 
   const theirs = revParse(`refs/sd/streams/${entry.stream}`, ctx.repoRoot);
   if (!theirs) {
@@ -313,7 +373,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
-    const pruned = await pruneSidequest(ctx, entry, { leaseTip: theirs, force: false });
+    const pruned = await pruneSidequest(entry, { leaseTip: theirs, force: false });
     return finishResult(entry.name, ours, null, pruned);
   }
 
@@ -356,7 +416,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   if (conflicts.length > 0) {
     // Leave the sidequest alive and mark it finishing: the user resolves in the
     // origin worktree, runs 'sd submit', then 'sd sidequest abandon <name>'.
-    await mutateSidequests(ctx.workspaceDir, (s) => {
+    await mutateGlobalSidequests(undefined, (s) => {
       if (s.sidequests[entry.name]) {
         s.sidequests[entry.name].state = "finishing";
       }
@@ -380,9 +440,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 
   // Prune under a source lease: the stream-ref delete is a CAS to the tip we
   // merged, so a still-running agent's later commits are never destroyed.
-  const pruned = await pruneSidequest(ctx, entry, { leaseTip: theirs, force: false });
+  const pruned = await pruneSidequest(entry, { leaseTip: theirs, force: false });
   if (!pruned) {
-    await mutateSidequests(ctx.workspaceDir, (s) => {
+    await mutateGlobalSidequests(undefined, (s) => {
       if (s.sidequests[entry.name]) {
         s.sidequests[entry.name].state = "finishing";
       }
@@ -392,23 +452,32 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   return finishResult(entry.name, mergeCommit, [ours, theirs], true);
 }
 
-async function abandonSidequest(ctx: SdContext, name: string, force: boolean): Promise<ResultSet> {
-  const entry = readSidequests(ctx.workspaceDir).sidequests[name];
+async function abandonSidequest(name: string, force: boolean): Promise<ResultSet> {
+  const entry = readGlobalSidequests().sidequests[name];
   if (!entry) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
   if (!force) {
-    assertSidequestClean(ctx, entry, "abandon");
+    assertSidequestClean(entry, "abandon");
   }
-  await pruneSidequest(ctx, entry, { leaseTip: null, force });
+  await pruneSidequest(entry, { leaseTip: null, force });
 
   const rs = new ResultSet("sidequest");
   rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: name }], `Abandoned sidequest ${name}.`);
   return rs;
 }
 
+/** Whether the origin repo of an entry still exists on disk. */
+function repoPresent(entry: SidequestEntry): boolean {
+  return fs.existsSync(path.join(entry.repoRoot, ".git"));
+}
+
 /** Refuse if the sidequest worktree holds uncommitted or mid-merge state. */
-function assertSidequestClean(ctx: SdContext, entry: SidequestEntry, verb: string): void {
+function assertSidequestClean(entry: SidequestEntry, verb: string): void {
+  // Nothing on disk to lose: a worktree that is already gone cannot strand work.
+  if (!fs.existsSync(entry.path)) {
+    return;
+  }
   // Check the sidequest worktree's ACTUAL git state, not soda's pending.json:
   // auto-discovery only runs for the worktree a command runs in, so raw edits
   // made in the sidequest are invisible in pending.json until an sd command runs
@@ -428,10 +497,14 @@ function assertSidequestClean(ctx: SdContext, entry: SidequestEntry, verb: strin
           : `Submit or revert them inside the sidequest first.`,
     });
   }
-  if (readConflicts(ctx.workspaceDir, entry.wtName).conflicts.length > 0) {
+  if (!repoPresent(entry)) {
+    return;
+  }
+  const workspaceDir = repoWorkspaceDir(entry.repoRoot);
+  if (readConflicts(workspaceDir, entry.wtName).conflicts.length > 0) {
     throw new SodaError({ sdMessage: `soda: sidequest ${entry.name} has unresolved conflicts.` });
   }
-  if (mergeTransactionExists(ctx.workspaceDir, entry.wtName)) {
+  if (mergeTransactionExists(workspaceDir, entry.wtName)) {
     throw new SodaError({ sdMessage: `soda: sidequest ${entry.name} has a merge in progress.` });
   }
 }
@@ -442,38 +515,55 @@ function assertSidequestClean(ctx: SdContext, entry: SidequestEntry, verb: strin
  * stream-ref delete is a CAS to that tip and is done FIRST: if the sidequest
  * advanced past it, the delete fails, nothing else is touched, and this returns
  * false so the caller reports "not pruned" instead of stranding live commits.
+ *
+ * Everything is resolved from the entry's `repoRoot` backlink, so prune works the
+ * same whether invoked from inside the origin repo (finish) or from anywhere
+ * (abandon). If the origin repo is gone, the worktree dir is best-effort removed
+ * and the global registry entry dropped.
  */
 async function pruneSidequest(
-  ctx: SdContext,
   entry: SidequestEntry,
   opts: { leaseTip: string | null; force: boolean },
 ): Promise<boolean> {
+  if (!repoPresent(entry)) {
+    if (fs.existsSync(entry.path)) {
+      fs.rmSync(entry.path, { recursive: true, force: true });
+    }
+    await mutateGlobalSidequests(undefined, (s) => {
+      delete s.sidequests[entry.name];
+    });
+    return true;
+  }
+
+  const repoRoot = entry.repoRoot;
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+
   // Capture the ref tip first so we can restore it if the worktree removal
   // below fails — otherwise a failed remove would leave a half-pruned sidequest
   // (ref gone, worktree + registry still present).
-  const tipBefore = revParse(`refs/sd/streams/${entry.stream}`, ctx.repoRoot);
+  const tipBefore = revParse(`refs/sd/streams/${entry.stream}`, repoRoot);
 
   if (opts.leaseTip) {
-    const del = git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`, opts.leaseTip], { cwd: ctx.repoRoot });
+    const del = git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`, opts.leaseTip], { cwd: repoRoot });
     if (del.status !== 0) {
       return false;
     }
   } else {
-    git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`], { cwd: ctx.repoRoot });
+    git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`], { cwd: repoRoot });
   }
 
   const removeArgs = opts.force
     ? ["worktree", "remove", "--force", entry.path]
     : ["worktree", "remove", entry.path];
-  const rm = git(removeArgs, { cwd: ctx.repoRoot });
+  const rm = git(removeArgs, { cwd: repoRoot });
   if (rm.status !== 0) {
     // The dir may already be gone (manual cleanup); reconcile git's admin record.
-    git(["worktree", "prune"], { cwd: ctx.repoRoot });
+    git(["worktree", "prune"], { cwd: repoRoot });
     if (fs.existsSync(entry.path)) {
       // Rollback the ref we just deleted so the sidequest stays fully intact and
       // the abandon/finish is cleanly retryable, rather than half-pruned.
       if (tipBefore) {
-        git(["update-ref", `refs/sd/streams/${entry.stream}`, tipBefore], { cwd: ctx.repoRoot });
+        git(["update-ref", `refs/sd/streams/${entry.stream}`, tipBefore], { cwd: repoRoot });
       }
       throw new SodaError({
         sdMessage: `soda: failed to remove sidequest worktree ${entry.path}: ${rm.stderr.trim()}`,
@@ -482,13 +572,13 @@ async function pruneSidequest(
     }
   }
 
-  fs.rmSync(worktreeDir(ctx.workspaceDir, entry.wtName), { recursive: true, force: true });
+  fs.rmSync(worktreeDir(workspaceDir, entry.wtName), { recursive: true, force: true });
 
-  await mutateStreams(ctx.workspaceDir, (s) => {
+  await mutateStreams(workspaceDir, (s) => {
     delete s.current[entry.wtName];
     delete s.streams[entry.stream];
   });
-  await mutateSidequests(ctx.workspaceDir, (s) => {
+  await mutateGlobalSidequests(undefined, (s) => {
     delete s.sidequests[entry.name];
   });
   return true;

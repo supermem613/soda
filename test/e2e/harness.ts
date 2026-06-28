@@ -16,6 +16,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { BLACKBOX_CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
 import { readRecords } from "../../src/blackbox/log.js";
+import { blackboxDir } from "../../src/blackbox/paths.js";
+import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -321,7 +323,17 @@ export class TestRepo {
       return;
     }
 
-    const records = readRecords(path.join(cwd, ".sd", "blackbox"));
+    // Resolve the blackbox dir the way the product does, not as `cwd/.sd`: a
+    // command run inside a linked worktree (a sidequest) records into the SHARED
+    // main-repo `.sd`, and a global verb run outside any repo records into the
+    // profile `~/.sd`. Check every dir a successful command could have written.
+    const candidateDirs = new Set<string>([path.join(this.home, ".sd", "blackbox")]);
+    try {
+      candidateDirs.add(blackboxDir(repoWorkspaceDir(findRepoRoot(cwd))));
+    } catch {
+      // cwd is not inside a repo; the home profile dir above already covers it.
+    }
+    const records = [...candidateDirs].flatMap((dir) => readRecords(dir));
     const captured = records.some((record) => record.type === "begin" && record.command === command);
     if (!captured) {
       throw new Error(
