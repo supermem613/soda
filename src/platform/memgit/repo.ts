@@ -275,4 +275,101 @@ export class MemGitRepo {
     );
     return maximal[0] ?? common[0];
   }
+
+  // --- ref / path resolution --------------------------------------------
+
+  /**
+   * Resolve a rev expression to a commit oid, covering the forms soda uses:
+   * HEAD, a branch name, a full oid, `<rev>^{commit}`, and `<rev>~N`. Returns
+   * null when it does not name an existing commit.
+   */
+  resolveRevToCommit(rev: string): string | null {
+    let expr = rev.trim();
+    expr = expr.replace(/\^\{commit\}$/, "");
+    let tilde = 0;
+    const m = expr.match(/^(.*)~(\d+)$/);
+    if (m) {
+      expr = m[1];
+      tilde = Number(m[2]);
+    }
+    let oid = this.resolveName(expr);
+    if (!oid) {
+      return null;
+    }
+    for (let i = 0; i < tilde; i += 1) {
+      const parents = this.commitParents(oid);
+      if (parents.length === 0) {
+        return null;
+      }
+      oid = parents[0];
+    }
+    const obj = this.objects.get(oid);
+    return obj && obj.type === "commit" ? oid : null;
+  }
+
+  private resolveName(name: string): string | null {
+    if (name === "HEAD") {
+      return this.resolveHead();
+    }
+    if (this.refs.has(name)) {
+      return this.refs.get(name) as string;
+    }
+    if (this.refs.has(`refs/heads/${name}`)) {
+      return this.refs.get(`refs/heads/${name}`) as string;
+    }
+    if (/^[0-9a-f]{40}$/.test(name) && this.objects.has(name)) {
+      return name;
+    }
+    return null;
+  }
+
+  /** Walk a slash path in a tree, returning the entry or null. */
+  lookupPath(treeOid: string, repoRelPath: string): TreeEntry | null {
+    const parts = repoRelPath.split("/");
+    let currentTree = treeOid;
+    for (let i = 0; i < parts.length; i += 1) {
+      const entry = this.parseTree(currentTree).find((e) => e.name === parts[i]);
+      if (!entry) {
+        return null;
+      }
+      if (i === parts.length - 1) {
+        return entry;
+      }
+      if (entry.mode !== "40000") {
+        return null;
+      }
+      currentTree = entry.oid;
+    }
+    return null;
+  }
+
+  /** Blob oid at `<ref>:<path>`, or null when missing or not a blob. */
+  lookupBlobAt(ref: string, repoRelPath: string): string | null {
+    const commit = this.resolveRevToCommit(ref);
+    if (!commit) {
+      return null;
+    }
+    const entry = this.lookupPath(this.parseCommit(commit).tree, repoRelPath);
+    return entry && entry.mode !== "40000" ? entry.oid : null;
+  }
+
+  /** Recursively list blob entries under a commit/tree's tree, full paths. */
+  lsTreeRecursive(ref: string): Array<{ mode: string; oid: string; path: string }> {
+    const commit = this.resolveRevToCommit(ref);
+    const treeOid = commit ? this.parseCommit(commit).tree : ref;
+    const out: Array<{ mode: string; oid: string; path: string }> = [];
+    const walk = (tree: string, prefix: string): void => {
+      for (const e of this.parseTree(tree)) {
+        const full = prefix ? `${prefix}/${e.name}` : e.name;
+        if (e.mode === "40000") {
+          walk(e.oid, full);
+        } else {
+          out.push({ mode: e.mode, oid: e.oid, path: full });
+        }
+      }
+    };
+    walk(treeOid, "");
+    out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return out;
+  }
 }
