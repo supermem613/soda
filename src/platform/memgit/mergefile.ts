@@ -138,19 +138,29 @@ function diff3Regions(ours: string[], base: string[], theirs: string[]): Region[
  * `merge-file` at index 0. Returns the merged bytes and the conflict count as
  * the exit status, matching git's contract (0 clean, >0 = number of conflicts).
  */
-export function mergeFile(args: string[]): BackendResult {
-  const diff3 = args.includes("--diff3");
-  let markerSize = 7;
-  for (const a of args) {
-    if (a.startsWith("--marker-size=")) {
-      markerSize = parseInt(a.slice("--marker-size=".length), 10) || 7;
-    }
-  }
-  const paths = args.slice(1).filter((a) => !a.startsWith("-"));
-  const [ourPath, basePath, theirPath] = paths;
-  const ours = splitLines(fs.readFileSync(ourPath));
-  const base = splitLines(fs.readFileSync(basePath));
-  const theirs = splitLines(fs.readFileSync(theirPath));
+export interface MergeResult {
+  conflicts: number;
+  bytes: Buffer;
+}
+
+/**
+ * Blob-level 3-way merge: the shared core of git merge-file. Returns the merged
+ * bytes (with conflict markers when not clean) and the conflict count.
+ */
+export function mergeBlobs(
+  oursBuf: Buffer,
+  baseBuf: Buffer,
+  theirsBuf: Buffer,
+  opts: { diff3?: boolean; markerSize?: number; ourLabel?: string; baseLabel?: string; theirLabel?: string } = {},
+): MergeResult {
+  const ours = splitLines(oursBuf);
+  const base = splitLines(baseBuf);
+  const theirs = splitLines(theirsBuf);
+  const markerSize = opts.markerSize ?? 7;
+  const diff3 = opts.diff3 ?? false;
+  const ourLabel = opts.ourLabel ?? "";
+  const baseLabel = opts.baseLabel ?? "";
+  const theirLabel = opts.theirLabel ?? "";
 
   const regions = diff3Regions(ours, base, theirs);
   const lt = "<".repeat(markerSize);
@@ -166,16 +176,35 @@ export function mergeFile(args: string[]): BackendResult {
       continue;
     }
     conflicts += 1;
-    out.push(`${lt} ${ourPath}\n`);
+    out.push(`${lt}${ourLabel ? ` ${ourLabel}` : ""}\n`);
     out.push(...r.ours);
     if (diff3) {
-      out.push(`${bar} ${basePath}\n`);
+      out.push(`${bar}${baseLabel ? ` ${baseLabel}` : ""}\n`);
       out.push(...r.base);
     }
     out.push(`${eq}\n`);
     out.push(...r.theirs);
-    out.push(`${gt} ${theirPath}\n`);
+    out.push(`${gt}${theirLabel ? ` ${theirLabel}` : ""}\n`);
   }
+  return { conflicts, bytes: Buffer.from(out.join(""), "utf8") };
+}
 
-  return { status: conflicts, stdout: Buffer.from(out.join(""), "utf8"), stderr: "" };
+export function mergeFile(args: string[]): BackendResult {
+  const diff3 = args.includes("--diff3");
+  let markerSize = 7;
+  for (const a of args) {
+    if (a.startsWith("--marker-size=")) {
+      markerSize = parseInt(a.slice("--marker-size=".length), 10) || 7;
+    }
+  }
+  const paths = args.slice(1).filter((a) => !a.startsWith("-"));
+  const [ourPath, basePath, theirPath] = paths;
+  const r = mergeBlobs(fs.readFileSync(ourPath), fs.readFileSync(basePath), fs.readFileSync(theirPath), {
+    diff3,
+    markerSize,
+    ourLabel: ourPath,
+    baseLabel: basePath,
+    theirLabel: theirPath,
+  });
+  return { status: r.conflicts, stdout: r.bytes, stderr: "" };
 }

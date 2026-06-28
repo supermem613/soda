@@ -11,9 +11,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
-import { runRemote, runRebase, runDiffReal, rebaseInProgress } from "./bridge.js";
+import { runRemote } from "./bridge.js";
 import { mergeFile } from "./mergefile.js";
 import { diffNoIndex, diffHunks } from "./diff.js";
+import { rebaseOnto } from "./rebase.js";
 
 export interface BackendResult {
   status: number;
@@ -51,6 +52,8 @@ export class MemGitBackend {
   /** Per-repo local config (the few keys soda + the harness read/write). */
   private readonly configs = new Map<string, Map<string, string>>();
   private commitClock = 1700000000;
+  /** Set while an in-process rebase is stopped on conflict; holds the unmerged paths. */
+  private rebaseState: { conflictPaths: string[] } | null = null;
 
   /** Get or create the in-memory repo anchored at `repoRoot`. */
   repoFor(repoRoot: string): MemGitRepo {
@@ -150,10 +153,10 @@ export class MemGitBackend {
       return this.merge(this.repoFor(opts.cwd), args, opts);
     }
     if (sub === "diff") {
-      return this.diffVerb(this.repoFor(opts.cwd), args, opts.cwd);
+      return this.diffVerb(this.repoFor(opts.cwd), args);
     }
     if (sub === "rebase") {
-      return runRebase(this.repoFor(opts.cwd), args, opts.cwd);
+      return this.rebase(this.repoFor(opts.cwd), args, opts);
     }
     // Remote verbs bridge to real git against the worktree's real .git so the
     // git wire protocol is exercised for real, not emulated.
@@ -646,6 +649,42 @@ export class MemGitBackend {
     return ok();
   }
 
+  /**
+   * In-process `git rebase --onto <newbase> <oldbase> HEAD` and `--abort`. On a
+   * clean replay HEAD moves to the rebased tip and the worktree is updated; on
+   * conflict the unmerged paths are held in rebaseState (read via
+   * diff --diff-filter=U) and nothing is moved, matching what soda expects
+   * before it aborts and falls back to its own carry handling.
+   */
+  private rebase(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    if (args.includes("--abort") || args.includes("--quit") || args.includes("--continue") || args.includes("--skip")) {
+      this.rebaseState = null;
+      return ok();
+    }
+    const ontoIdx = args.indexOf("--onto");
+    if (ontoIdx === -1) {
+      return fail("memgit: only 'rebase --onto' is supported by the in-memory PAL.\n", 128);
+    }
+    const newbase = args[ontoIdx + 1];
+    const oldbase = args[ontoIdx + 2];
+    const head = repo.resolveHead();
+    const outcome = rebaseOnto(repo, newbase, oldbase);
+    if (!outcome.ok) {
+      this.rebaseState = { conflictPaths: outcome.conflictPaths ?? [] };
+      return fail("error: could not apply commit during rebase; resolve conflicts.\n", 1);
+    }
+    const raw = repo.headRaw();
+    if (raw.startsWith("ref: ")) {
+      repo.setRef(raw.slice(5).trim(), outcome.newTip as string);
+    } else {
+      repo.setHead(outcome.newTip as string);
+    }
+    repo.readTree(repo.parseCommit(outcome.newTip as string).tree);
+    this.applyTreeDiff(repo, head, outcome.newTip as string, opts.cwd);
+    this.rebaseState = null;
+    return ok();
+  }
+
   private config(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const cfg = this.configForRepo(repo);
     const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get");
@@ -918,7 +957,7 @@ export class MemGitBackend {
   }
 
   /** Rewrite `git diff --no-index` temp-path headers to a/<path> b/<path>. */
-  private diffVerb(repo: MemGitRepo, args: string[], cwd: string): BackendResult {
+  private diffVerb(repo: MemGitRepo, args: string[]): BackendResult {
     // Staged-index guard: `diff --cached --quiet HEAD -- <path>`. Exit 0 when
     // the index matches HEAD for the path (soda never stages into the main
     // index, so this is the normal case), 1 when they differ.
@@ -931,10 +970,14 @@ export class MemGitBackend {
       return same ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
     // Unmerged listing: soda resolves conflicts itself via merge-file, so the
-    // in-memory index never holds unmerged (U) entries -- EXCEPT mid-rebase,
-    // when a bridged rebase has left real unmerged entries in the real .git.
+    // in-memory index never holds unmerged (U) entries -- EXCEPT when an
+    // in-process rebase stopped on conflict, where the unmerged paths are held
+    // in rebaseState for soda to read before it aborts.
     if (args.includes("--diff-filter=U")) {
-      return rebaseInProgress(cwd) ? runDiffReal(cwd, args) : ok();
+      if (this.rebaseState) {
+        return ok(this.rebaseState.conflictPaths.map((p) => `${p}\n`).join(""));
+      }
+      return ok();
     }
     const range = args.find((a) => a.includes(".."));
     if (range && args.includes("--name-status")) {
