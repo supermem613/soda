@@ -5,6 +5,7 @@ import { readHeadDirect } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 
 interface LogCommit {
   sha: string;
@@ -46,22 +47,20 @@ export function registerLog(globals: SdGlobalOpts) {
       for (const name of names) {
         const isCurrent = name === current;
         const binding = name === DEFAULT_STREAM ? undefined : state.streams[name];
-        let base: string | null;
-        let tip: string | null;
-        if (name === DEFAULT_STREAM) {
-          tip = defaultTip;
-          base = revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot);
-        } else {
-          tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
-          // For a bound stream, the unpushed stack is what is NOT yet on its
-          // remote branch, so measure against that ref (0 after a full publish).
-          // The fork-point from default is the fallback when the remote-tracking
-          // ref is not present yet.
-          const remoteRef = binding?.remoteBranch
-            ? revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot)
-            : null;
-          base = remoteRef ?? mergeBase(ctx.repoRoot, defaultTip, tip);
-        }
+        const previewTarget = resolveStreamPreviewTarget({
+          repoRoot: ctx.repoRoot,
+          streamName: name,
+          defaultTip,
+          tip: name === DEFAULT_STREAM ? defaultTip : revParse(`refs/sd/streams/${name}`, ctx.repoRoot),
+          defaultBaseRef: name === DEFAULT_STREAM ? revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot) : null,
+          baseSha: name === DEFAULT_STREAM ? null : (binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
+          remoteBaseRef:
+            name === DEFAULT_STREAM || !binding?.remoteBranch
+              ? null
+              : revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot),
+        });
+        const base = previewTarget.base;
+        const tip = previewTarget.tip;
         const stack = stackCommits(ctx.repoRoot, base, tip);
 
         const stream: LogStream = {
@@ -101,15 +100,4 @@ function stackCommits(
       const i = line.indexOf("\t");
       return i < 0 ? { sha: line, subject: "" } : { sha: line.slice(0, i), subject: line.slice(i + 1) };
     });
-}
-
-function mergeBase(repoRoot: string, a: string | null, b: string | null): string | null {
-  if (!a || !b) {
-    return null;
-  }
-  const r = git(["merge-base", a, b], { cwd: repoRoot });
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout.trim() || null;
 }

@@ -21,7 +21,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string }) => {
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
     if (capturedDiffPath || cmdOpts.stdin) {
       try {
@@ -43,7 +43,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // the 3-way merge records, so the same window surfaces conflicts and the
       // /action loop returns refreshed merge state after each resolve.
       const getBundle = async () => [
-        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c }, true)),
+        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true)),
         ...buildMergeRecords(ctx),
       ];
       if (cmdOpts.html) {
