@@ -1,16 +1,17 @@
 name: CI
 
-# Dual-PAL test strategy to keep GitHub Actions quota bounded:
-#   - memory-fast: the whole in-memory PAL corpus on every PR. Sub-minute, no
-#     real git, so it is cheap enough to gate every change.
+# Three test modes share one suite; only the per-file PAL routing differs, so
+# every job below runs ALL tests (see test/pal-manifest.json and test/run.mjs).
+#   - ci-gate: `npm run test:ci` is the PR gate. The majority of files run on
+#     the in-memory PAL; the real-required files (conflict, pull-stream,
+#     stream-publish, sidequest, vdiff) plus a fidelity-critical subset run on
+#     real git. This bounds GitHub Actions minutes while still re-checking the
+#     backend against production for the risky paths.
 #   - parity: the dual corpus on both PALs, asserting the in-memory backend
 #     stays behaviorally equivalent to real git.
-#   - real-corpus: a small, curated set of real-required scenarios on the
-#     production PAL. This is the ONLY job that spends real-git CI minutes per
-#     PR, and it runs a bounded file list (test/pal-manifest.json
-#     realRequiredCorpus), not the full suite.
-#   - full-production: the entire suite across the OS/Node matrix. Manual only
-#     (workflow_dispatch) so the expensive full sweep is opt-in.
+#   - full-production: `npm run test:prod` (every file on real git) across the
+#     OS/Node matrix. Manual only (workflow_dispatch) so the expensive
+#     full-fidelity sweep is opt-in.
 on:
   push:
     branches: [main]
@@ -19,7 +20,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  memory-fast:
+  ci-gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,11 +31,11 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      - run: npm run test:memory
+      - run: npm run test:ci
 
   parity:
     runs-on: ubuntu-latest
-    needs: memory-fast
+    needs: ci-gate
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,19 +45,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:parity
-
-  real-corpus:
-    runs-on: ubuntu-latest
-    needs: memory-fast
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm run test:real-corpus
 
   full-production:
     # Expensive full-fidelity sweep across the support matrix. Manual only.
@@ -74,4 +62,4 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: npm test
+      - run: npm run test:prod

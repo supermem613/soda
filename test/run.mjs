@@ -24,36 +24,60 @@ const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
 
 /**
- * Resolve the active PAL and the file filter it implies. On the memory PAL the
- * harness routes git through the in-memory backend, so only PAL-independent
- * suites (unit, golden) and the e2e scenarios proven memory-clean in
- * test/pal-manifest.json may run. Every other e2e scenario is real-required and
- * runs only on the production PAL. The production PAL runs everything.
+ * Per-file PAL routing for the three test modes. EVERY discovered file runs in
+ * every mode; only the PAL each file uses changes. A file is memory-capable
+ * only when all its tests pass on the in-memory backend (the curated
+ * memoryOkE2e list, plus all unit suites which are PAL-independent). Golden and
+ * integration suites and the real-required e2e scenarios (conflict, pull-stream,
+ * stream-publish, sidequest, vdiff and other real-git-setup files) run on
+ * production in every mode.
+ *
+ *   - prod    : every file on production.
+ *   - default : memory-capable on memory, the rest on production.
+ *   - ci      : default routing, plus the fidelity-critical subset forced to
+ *               production so cloud CI re-checks the backend against real git.
+ *
+ * --pal <p> forces a single PAL for every file (root-cause / parity runs) and
+ * overrides --mode. With neither flag, SODA_TEST_PAL (or production) applies to
+ * all files, preserving the original single-PAL behavior.
  */
-function resolvePalFilter() {
-  const pal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
-  if (pal === "production") {
-    return { pal, accepts: () => true };
-  }
+function resolveRouting() {
   let memoryOkE2e = new Set();
+  let criticalE2e = new Set();
   try {
-    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    memoryOkE2e = new Set(manifest.memoryOkE2e ?? []);
+    const m = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+    memoryOkE2e = new Set(m.memoryOkE2e ?? []);
+    criticalE2e = new Set(m.criticalE2e ?? []);
   } catch (err) {
     if (!(err && err.code === "ENOENT")) {
       throw err;
     }
   }
-  const accepts = (file) => {
-    const f = file.split("\\").join("/");
-    if (f.startsWith("test/e2e/")) {
-      return memoryOkE2e.has(f);
+  const memoryCapable = (f) =>
+    f.startsWith("test/unit/") || (f.startsWith("test/e2e/") && memoryOkE2e.has(f));
+  const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
+  const envPal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+  const palFor = (file) => {
+    if (forced) {
+      return forced;
     }
-    // Golden scenarios validate byte-exact output against real git through the
-    // harness, so they are production-only. Only unit suites are PAL-independent.
-    return f.startsWith("test/unit/");
+    if (!opts.mode) {
+      return envPal;
+    }
+    const f = file.split("\\").join("/");
+    if (opts.mode === "prod") {
+      return "production";
+    }
+    if (!memoryCapable(f)) {
+      return "production";
+    }
+    if (opts.mode === "ci" && criticalE2e.has(f)) {
+      return "production";
+    }
+    return "memory";
   };
-  return { pal, accepts };
+  const label = forced ? `${forced} (forced)` : opts.mode ?? envPal;
+  return { label, palFor };
 }
 
 function usage() {
@@ -63,6 +87,10 @@ Options:
   --fail-fast                 Stop scheduling new files after the first failing file
   --corpus <name>             Run a named corpus from test/pal-manifest.json
                               (memoryOk | dual | realRequired) instead of a glob
+  --mode <name>               Per-file PAL routing: default (memory where
+                              capable, production for the rest), ci (default plus
+                              the fidelity-critical subset on production), or prod
+                              (every file on production). All files run in every mode.
   --pal <name>                Force the PAL (production | memory). Overrides the
                               SODA_TEST_PAL env var for this run and its children
   --name <pattern>            Run tests whose names match the node:test pattern
@@ -80,6 +108,7 @@ function parseArgs(argv) {
     concurrency: null,
     corpus: null,
     failFast: false,
+    mode: null,
     namePattern: null,
     pal: null,
     patterns: [],
@@ -99,6 +128,8 @@ function parseArgs(argv) {
       opts.failFast = true;
     } else if (key === "--corpus") {
       opts.corpus = valueAfterEquals ?? argv[++i];
+    } else if (key === "--mode") {
+      opts.mode = valueAfterEquals ?? argv[++i];
     } else if (key === "--pal") {
       opts.pal = valueAfterEquals ?? argv[++i];
     } else if (key === "--name") {
@@ -294,7 +325,7 @@ function resolveCorpus(name) {
   if (!name) {
     return null;
   }
-  const keyByName = { memoryOk: "memoryOkE2e", dual: "dual", realRequired: "realRequiredCorpus" };
+  const keyByName = { memoryOk: "memoryOkE2e", dual: "dual", realRequired: "realRequiredE2e" };
   const key = keyByName[name];
   if (!key) {
     console.error(`Unknown corpus '${name}'. Expected one of: ${Object.keys(keyByName).join(", ")}`);
@@ -305,15 +336,10 @@ function resolveCorpus(name) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-if (opts.pal) {
-  // Make --pal authoritative for this process and every per-file child it
-  // spawns (the harness reads SODA_TEST_PAL at import time in each child).
-  process.env.SODA_TEST_PAL = opts.pal === "memory" ? "memory" : "production";
-}
 const budgets = loadBudgets(opts.budgetsPath);
-const palFilter = resolvePalFilter();
+const routing = resolveRouting();
 const corpus = resolveCorpus(opts.corpus);
-const allFiles = (corpus ?? discoverFiles(opts.patterns)).filter(palFilter.accepts);
+const allFiles = corpus ?? discoverFiles(opts.patterns);
 
 if (allFiles.length === 0) {
   console.error(`No test files found matching: ${opts.corpus ? `corpus ${opts.corpus}` : opts.patterns.join(", ")}`);
@@ -325,11 +351,16 @@ const sandboxHome = process.env.SODA_TEST_REAL_HOME
   : mkdtempSync(join(tmpdir(), "soda-test-home-"));
 
 const env = { ...process.env };
+// The PAL is chosen per file by the router, so the inherited value must not
+// leak into children as a default.
+delete env.SODA_TEST_PAL;
 if (sandboxHome) {
   env.HOME = sandboxHome;
   env.USERPROFILE = sandboxHome;
   env.LOCALAPPDATA = join(sandboxHome, "AppData", "Local");
 }
+
+const palCounts = { memory: 0, production: 0 };
 
 const fileConcurrency = opts.concurrency ?? defaultConcurrency(opts.patterns);
 const slowThresholdMs = opts.slowThresholdMs ?? budgets.slowThresholdMs;
@@ -355,7 +386,9 @@ try {
       while (!stopScheduling && running < fileConcurrency && queue.length > 0) {
         const file = queue.shift();
         running++;
-        runFile(file, opts, env).then((r) => {
+        const pal = routing.palFor(file);
+        palCounts[pal] += 1;
+        runFile(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
           results.push(r);
           process.stdout.write(r.stdout);
           totalTests += r.tests;
@@ -408,7 +441,7 @@ try {
   console.log("");
   console.log("# Test Summary");
   console.log(`#   files ${results.length}/${allFiles.length} | tests ${totalTests} | pass ${totalPass} | fail ${totalFail} | skip ${totalSkip}`);
-  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | pal ${palFilter.pal} | concurrency ${fileConcurrency} | report ${opts.reportPath}`);
+  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`);
   if (opts.namePattern) {
     console.log(`#   name pattern ${opts.namePattern}`);
   }
