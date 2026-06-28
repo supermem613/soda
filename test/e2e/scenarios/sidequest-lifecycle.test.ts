@@ -150,6 +150,46 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
+  it("refuses stream switches from inside a sidequest", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
+
+      const list = r.runSdIn(sqPath, ["stream"]);
+      assert.equal(list.status, 0, `bare stream listing from inside the sidequest failed: ${list.stderr || list.stdout}`);
+
+      const rebind = r.runSdIn(sqPath, ["stream", "feat"]);
+      assert.equal(rebind.status, 0, `re-running the bound stream failed: ${rebind.stderr || rebind.stdout}`);
+
+      const switched = r.runSdIn(sqPath, ["stream", "other"]);
+      assert.notEqual(switched.status, 0, "switching away from the bound stream inside the sidequest is refused");
+      const err = JSON.parse(switched.stdout).error as string;
+      assert.match(err, /sidequest\s+feat/i, "the refusal names the sidequest");
+      assert.match(err, /bound stream|switch(?:ing)? away/i, "the refusal mentions the bound stream or switching away");
+
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/other"]).status,
+        0,
+        "the attempted switch does not create a new stream ref",
+      );
+
+      const after = r.runSdIn(sqPath, ["stream"]);
+      assert.equal(after.status, 0, `stream listing after refusal failed: ${after.stderr || after.stdout}`);
+      const current = (JSON.parse(after.stdout) as { data: Array<{ name?: string; current?: boolean }> }).data.find(
+        (d) => d.name === "feat",
+      );
+      assert.ok(current, "the feat record remains listed");
+      assert.equal(current!.current, true, "the feat record is still current");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();

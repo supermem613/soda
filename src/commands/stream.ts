@@ -1,13 +1,15 @@
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readPending, mutateState } from "../workspace/pending.js";
-import { readHeadDirect } from "../git/head.js";
+import { readHeadDirect, mainGitDir } from "../git/head.js";
 import { git, revParse } from "../git/plumbing.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
+import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -104,10 +106,26 @@ async function deleteStream(
   return rs;
 }
 
+function mainRepoRootOf(repoRoot: string): string {
+  return path.dirname(mainGitDir(repoRoot));
+}
+
 async function switchStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string },
   name: string,
 ): Promise<ResultSet> {
+  const mainRepoRoot = mainRepoRootOf(ctx.repoRoot);
+  const registry = readGlobalSidequests();
+  const sidequest = Object.values(registry.sidequests).find(
+    (entry) => entry.wtName === ctx.wtName && entry.repoRoot === mainRepoRoot && entry.state === "active",
+  );
+  if (sidequest && name !== sidequest.stream) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${sidequest.name} is bound to stream ${sidequest.stream}; switching away would leave it behind.`,
+      hint: `Finish or abandon sidequest ${sidequest.name}, or start a nested sidequest.`,
+    });
+  }
+
   // A pending merge is anchored to the stream it targets; switching away (or
   // starting a new stream) would let a later submit finalize it from the wrong
   // context. Refuse until the merge is finalized.
