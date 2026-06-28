@@ -323,12 +323,17 @@ export class TestRepo {
       return;
     }
 
-    let records: ReturnType<typeof readRecords> = [];
+    // Resolve the blackbox dir the way the product does, not as `cwd/.sd`: a
+    // command run inside a linked worktree (a sidequest) records into the SHARED
+    // main-repo `.sd`, and a global verb run outside any repo records into the
+    // profile `~/.sd`. Check every dir a successful command could have written.
+    const candidateDirs = new Set<string>([path.join(this.home, ".sd", "blackbox")]);
     try {
-      records = readRecords(blackboxDir(repoWorkspaceDir(findRepoRoot(cwd))));
+      candidateDirs.add(blackboxDir(repoWorkspaceDir(findRepoRoot(cwd))));
     } catch {
-      records = [];
+      // cwd is not inside a repo; the home profile dir above already covers it.
     }
+    const records = [...candidateDirs].flatMap((dir) => readRecords(dir));
     const captured = records.some((record) => record.type === "begin" && record.command === command);
     if (!captured) {
       throw new Error(

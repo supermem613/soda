@@ -1,5 +1,6 @@
+import path from "node:path";
 import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
-import { worktreeName, readHeadDirect } from "./git/head.js";
+import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { firstCommit, originUrl } from "./git/plumbing.js";
 import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
@@ -85,4 +86,35 @@ export function emitDriftWarning(ctx: SdContext): void {
   if (ctx.reconcileReport.message) {
     process.stderr.write(`${ctx.reconcileReport.message}\n`);
   }
+}
+
+/**
+ * Context for sidequest verbs that must run with NO repo requirement
+ * (`list`/`path`/`abandon`). They operate on the global sidequest registry and
+ * each entry's `repoRoot` backlink, so the cwd repo is optional. When the cwd IS
+ * inside a repo, `mainRepoRoot`/`wtName` let `list` scope to that repo, matching
+ * the in-repo behavior callers already expect.
+ */
+export interface GlobalCtx {
+  cwd: string;
+  globals: SdGlobalOpts;
+  repoRoot: string | null;
+  mainRepoRoot: string | null;
+  wtName: string | null;
+}
+
+export function buildGlobalContext(opts: BuildContextOpts): GlobalCtx {
+  const cwd = opts.globals.workingDir ?? opts.cwd;
+  let repoRoot: string | null = null;
+  let mainRepoRoot: string | null = null;
+  let wtName: string | null = null;
+  try {
+    repoRoot = findRepoRoot(cwd);
+    mainRepoRoot = path.dirname(mainGitDir(repoRoot));
+    wtName = worktreeName(repoRoot);
+  } catch {
+    // Outside any repo: the global verbs run purely off the global registry.
+    repoRoot = null;
+  }
+  return { cwd, globals: opts.globals, repoRoot, mainRepoRoot, wtName };
 }

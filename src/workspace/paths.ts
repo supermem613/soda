@@ -47,10 +47,6 @@ export function streamsPath(workspaceDir: string): string {
   return path.join(workspaceDir, "streams.json");
 }
 
-export function sidequestsPath(workspaceDir: string): string {
-  return path.join(workspaceDir, "sidequests.json");
-}
-
 export function worktreesRoot(workspaceDir: string): string {
   return path.join(workspaceDir, "worktrees");
 }

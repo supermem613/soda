@@ -299,6 +299,12 @@ export interface SidequestEntry {
   path: string;
   wtName: string;
   originWtName: string;
+  /**
+   * Main repo root of the origin repository (parent of its common `.git`). The
+   * backlink that lets `list`/`path`/`abandon` resolve the origin git store,
+   * stream registry, and per-worktree state from outside any repo.
+   */
+  repoRoot: string;
   stream: string;
   originStream: string;
   originRef: string;
@@ -315,9 +321,12 @@ export interface SidequestEntry {
  * never misread.
  */
 export interface SidequestRegistry {
-  version: 1;
+  version: 2;
   sidequests: Record<string, SidequestEntry>;
 }
+
+/** A v1 per-repo registry entry, before the global move added `repoRoot`. */
+export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 
 export interface RepoMeta {
   version: 1;

@@ -68,9 +68,15 @@ git worktree add --detach <root>/<name> refs/sd/streams/<name>
 
 The sidequest name is one identity across four layers: the registry key, the
 stream name, the git worktree dir basename, and soda's per-worktree state key.
+The name is **globally unique**: `start` refuses a name already used by any
+sidequest, so a sidequest is addressable by name from anywhere.
 
-The sidequest registry lives at `.sd/sidequests.json` (workspace-shared,
-git-excluded, a sibling of `streams.json`).
+The sidequest registry is **global**: one file at `~/.sd/sidequests.json` holds
+every sidequest across every repo. Each entry carries a `repoRoot` backlink to
+its origin repo, so the repo-free verbs (`list`, `path`, `abandon`) can reach
+back into the origin without the cwd being inside it. Per-worktree soda state
+still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
+registry of which sidequests exist went global.
 
 ---
 
@@ -121,11 +127,32 @@ The sidequest directory is `<root>/<name>`, where `<root>` is, in precedence ord
 
 1. the `--root <dir>` flag on `sd sidequest start`;
 2. the `sidequest.root` config key (see [`CONFIG.md`](./CONFIG.md));
-3. a default **outside** the working tree:
-   `<parent-of-repo>/.sd-sidequests/<repo-name>/<name>`.
+3. the global default `~/.sd/sidequests/<name>`.
 
-The default is deliberately outside the repo so a sidequest is never a checkout
-nested inside the main worktree.
+The default is the global sidequests root, a sibling of the global registry, so a
+sidequest is never a checkout nested inside the main worktree and every repo's
+sidequests gather in one well-known place.
+
+---
+
+## Running from anywhere ✅
+
+`start` and `finish` are repo-bound: they fork off and fold back the current line
+of work, so they build a full repo context and must run inside a repo. But
+`list`, `path`, and `abandon` are **global** — they resolve each sidequest from
+the global registry and its `repoRoot` backlink, so they work from any directory,
+including one that is not a git repo at all:
+
+```bash
+cd ~                       # not a repo
+sd sidequest               # lists every sidequest across every repo
+sd sidequest path feat     # prints its worktree path
+sd sidequest abandon feat  # removes it, reaching back into its origin repo
+```
+
+Inside a repo, `list` scopes to that repo's sidequests (the behavior in-repo
+callers expect); outside any repo it lists them all. Each `list` record includes
+the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 
 ---
 
@@ -135,11 +162,13 @@ nested inside the main worktree.
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
 - **`sd sidequest list`** (or bare `sd sidequest`) reports each sidequest's name,
-  path, stream, origin stream, state, tip, and **`originAhead`** — the number of
-  commits the origin line has gained since the sidequest's fork point. A non-zero
-  `originAhead` tells an agent the origin has moved on, so it can choose to finish
-  now (the merge engine handles the divergence) or rebase early. It is derived on
-  demand from `git rev-list <fork-base>..<origin-tip> --count`; no stored state.
+  path, stream, origin stream, state, tip, **`originAhead`**, and **`repoRoot`**.
+  `originAhead` is the number of commits the origin line has gained since the
+  sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
+  moved on, so it can choose to finish now (the merge engine handles the
+  divergence) or rebase early. It is derived on demand from
+  `git rev-list <fork-base>..<origin-tip> --count`; no stored state. Run inside a
+  repo it scopes to that repo; run outside any repo it lists every sidequest.
 
 ---
 
@@ -196,10 +225,10 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
-| `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead). |
-| `sd sidequest finish [<name>]` | Merge the sidequest stream back into its origin as a 2-parent commit (no remote), then prune. No name = the lone sidequest of this worktree. |
-| `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. |
-| `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). |
+| `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
+| `sd sidequest finish [<name>]` | Merge the sidequest stream back into its origin as a 2-parent commit (no remote), then prune. No name = the lone sidequest of this worktree. Runs inside the origin repo. |
+| `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
+| `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). Runs from anywhere. |
 
 All output is the standard JSON envelope (`{ ok, command, data }`).
 

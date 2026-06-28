@@ -14,7 +14,9 @@ import { blackboxDir } from "./blackbox/paths.js";
 import { newEventId } from "./blackbox/eventId.js";
 import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord } from "./blackbox/types.js";
 import { ensureSdExcluded, findRepoRoot, repoWorkspaceDir } from "./workspace/paths.js";
+import { profileBlackboxDir } from "./config/paths.js";
 import { worktreeName } from "./git/head.js";
+import { buildGlobalContext, type GlobalCtx } from "./context.js";
 
 export { depotToRepoRel };
 
@@ -76,21 +78,55 @@ export async function runMutatingCommand(
   );
 }
 
+/**
+ * Command runner for sidequest verbs that must NOT require a repo
+ * (`list`/`path`/`abandon`). Mirrors runCommand's blackbox + formatting + error
+ * funnel, but builds a GlobalCtx (optional repo) instead of a full SdContext, so
+ * the verb runs off the global registry from anywhere.
+ */
+export async function runGlobalCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
+  const capture = beginBlackboxCapture(name, globals);
+  try {
+    const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
+    const rs = await fn(ctx);
+    const out = formatResultOrStructured(rs);
+    process.stdout.write(out);
+    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
+  } catch (err) {
+    return handleError(name, err, capture);
+  }
+}
+
 export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): BlackboxCapture | null {
   const startedAtMs = Date.now();
   try {
-    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
-    const workspaceDir = repoWorkspaceDir(repoRoot);
-    ensureSdExcluded(repoRoot);
-    const dir = blackboxDir(workspaceDir);
-    const eventId = newEventId();
+    let dir: string;
     let worktree: string | null = null;
+    let repoRoot: string | null = null;
     try {
-      worktree = worktreeName(repoRoot);
+      repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
     } catch {
-      worktree = null;
+      repoRoot = null;
     }
-
+    if (repoRoot) {
+      const workspaceDir = repoWorkspaceDir(repoRoot);
+      ensureSdExcluded(repoRoot);
+      dir = blackboxDir(workspaceDir);
+      try {
+        worktree = worktreeName(repoRoot);
+      } catch {
+        worktree = null;
+      }
+    } else {
+      // No repo to anchor to (a global sidequest verb run from outside any repo):
+      // record into the profile blackbox so principle 7 still holds.
+      dir = profileBlackboxDir();
+    }
+    const eventId = newEventId();
     // This write must happen before context build. A hang there needs a durable
     // begin without a matching end, and any capture failure must stay invisible.
     const begin: BeginRecord = {
