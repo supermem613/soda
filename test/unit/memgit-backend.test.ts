@@ -135,7 +135,7 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
 
   it("hard-fails out-of-subset verbs with a real-required hint", () => {
     const be = new MemGitBackend();
-    for (const verb of ["rebase", "fetch", "push", "worktree", "reset", "checkout", "status"]) {
+    for (const verb of ["rebase", "fetch", "push", "worktree", "reset", "checkout"]) {
       const r = be.run([verb], { cwd: "/x" });
       assert.notEqual(r.status, 0, `${verb} should fail`);
       assert.match(r.stderr, /real-required/);
@@ -170,5 +170,93 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
     const r = be.run(["config", "--get", "remote.origin.url"], { cwd: "/x" });
     assert.equal(r.status, 1);
     assert.equal(r.stdout.length, 0);
+  });
+
+  it("status --porcelain=v1 -z reports edits, untracked, and deletes vs HEAD", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+      fs.writeFileSync(path.join(dir, "gone.txt"), "bye\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "first"], { cwd: dir });
+
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\nworld\n");
+      fs.writeFileSync(path.join(dir, "new.txt"), "fresh\n");
+      fs.rmSync(path.join(dir, "gone.txt"));
+
+      const out = be
+        .run(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir })
+        .stdout.toString("utf8");
+      const records = out.split("\0").filter((r) => r.length > 0);
+      assert.deepEqual(records.sort(), [" D gone.txt", " M a.txt", "?? new.txt"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("status honors a simple .gitignore so ignored files are not reported", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+      be.run(["add", "."], { cwd: dir });
+      be.run(["commit", "-m", "first"], { cwd: dir });
+
+      fs.writeFileSync(path.join(dir, ".gitignore"), "build/\nnoise.log\n");
+      fs.mkdirSync(path.join(dir, "build"));
+      fs.writeFileSync(path.join(dir, "build", "out.o"), "x");
+      fs.writeFileSync(path.join(dir, "noise.log"), "spam");
+      fs.writeFileSync(path.join(dir, "keep.txt"), "y");
+
+      const out = be
+        .run(["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir })
+        .stdout.toString("utf8");
+      const records = out.split("\0").filter((r) => r.length > 0);
+      assert.ok(records.includes("?? keep.txt"));
+      assert.ok(records.includes("?? .gitignore"));
+      assert.ok(!records.some((r) => r.includes("build/out.o")), "ignored dir reported");
+      assert.ok(!records.some((r) => r.includes("noise.log")), "ignored file reported");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("log honors count limit, --pretty=format, and --author filter", () => {
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      const commit = (file: string, body: string, msg: string, name: string, email: string): void => {
+        fs.writeFileSync(path.join(dir, file), body);
+        be.run(["config", "user.name", name], { cwd: dir });
+        be.run(["config", "user.email", email], { cwd: dir });
+        be.run(["add", "."], { cwd: dir });
+        be.run(["commit", "-m", msg], { cwd: dir });
+      };
+      commit("a.txt", "1\n", "c1", "Alice", "alice@x");
+      commit("a.txt", "2\n", "c2", "Bob", "bob@x");
+      commit("a.txt", "3\n", "c3", "Alice", "alice@x");
+
+      const two = be
+        .run(["log", "-2", "--pretty=format:%H%x09%s", "--date=iso-strict"], { cwd: dir })
+        .stdout.toString("utf8")
+        .trim()
+        .split("\n");
+      assert.equal(two.length, 2);
+      assert.match(two[0], /^[0-9a-f]{40}\tc3$/);
+      assert.match(two[1], /^[0-9a-f]{40}\tc2$/);
+
+      const byAlice = be
+        .run(["log", "--pretty=format:%s", "--author=alice"], { cwd: dir })
+        .stdout.toString("utf8")
+        .trim()
+        .split("\n");
+      assert.deepEqual(byAlice, ["c3", "c1"]);
+
+      const body = be.run(["log", "-1", "--format=%B"], { cwd: dir }).stdout.toString("utf8").trim();
+      assert.equal(body, "c3");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

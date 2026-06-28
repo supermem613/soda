@@ -44,13 +44,9 @@ const OUT_OF_SUBSET = new Set([
   "merge",
   "clone",
   "gc",
-  "status",
-  "log",
-  "show",
   "diff",
   "branch",
   "tag",
-  "commit",
   "stash",
   "cherry-pick",
   "blame",
@@ -113,8 +109,10 @@ export class MemGitBackend {
 
   run(args: string[], opts: BackendOpts): BackendResult {
     const sub = args[0];
-    if (sub === "merge-file") {
-      // Stateless: delegate to real git for byte-identical conflict output.
+    if (sub === "merge-file" || (sub === "diff" && args.includes("--no-index"))) {
+      // Stateless: delegate to real git for byte-identical output. merge-file
+      // and `diff --no-index` operate purely on the temp file paths passed in,
+      // so they never touch the in-memory object store.
       const r = spawnSync("git", args, { cwd: opts.cwd, input: opts.stdin });
       return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
     }
@@ -129,6 +127,8 @@ export class MemGitBackend {
         return this.commit(this.repoFor(opts.cwd), args, opts);
       case "symbolic-ref":
         return this.symbolicRef(this.repoFor(opts.cwd), args);
+      case "status":
+        return this.status(this.repoFor(opts.cwd), opts);
       case "show":
         return this.show(this.repoFor(opts.cwd), args);
       case "log":
@@ -522,6 +522,76 @@ export class MemGitBackend {
     return out;
   }
 
+  /**
+   * Emulate `git status --porcelain=v1 -z` over the real-fs worktree.
+   *
+   * autoDiscovery re-derives the actual add/edit/delete action from HEAD
+   * presence (via cat-file batch-check) and worktree presence, so this only
+   * needs to LIST the paths that differ from HEAD with a benign XY code. We
+   * never emit the codes autoDiscovery skips (`!!`, `U*`, `AA`, `DD`, `T`).
+   */
+  private status(repo: MemGitRepo, opts: BackendOpts): BackendResult {
+    const headMap = new Map<string, string>();
+    if (repo.resolveHead()) {
+      for (const e of repo.lsTreeRecursive("HEAD")) {
+        headMap.set(e.path, e.oid);
+      }
+    }
+    const ignored = this.loadIgnore(opts.cwd);
+    const records: Array<{ xy: string; rel: string }> = [];
+    const seen = new Set<string>();
+    for (const rel of this.walkWorktree(opts.cwd)) {
+      if (ignored(rel)) {
+        continue;
+      }
+      seen.add(rel);
+      const oid = repo.hashBlobNoWrite(fs.readFileSync(path.join(opts.cwd, rel)));
+      const headOid = headMap.get(rel);
+      if (headOid === undefined) {
+        records.push({ xy: "??", rel });
+      } else if (headOid !== oid) {
+        records.push({ xy: " M", rel });
+      }
+    }
+    for (const rel of headMap.keys()) {
+      if (!seen.has(rel)) {
+        records.push({ xy: " D", rel });
+      }
+    }
+    records.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    return ok(records.map((r) => `${r.xy} ${r.rel}\0`).join(""));
+  }
+
+  /**
+   * Minimal `.gitignore` matcher for the worktree root. Supports literal
+   * relative paths, basenames, and directory prefixes. Tests needing full
+   * gitignore semantics (negation, globs, nested ignore files) are
+   * real-required.
+   */
+  private loadIgnore(cwd: string): (rel: string) => boolean {
+    const file = path.join(cwd, ".gitignore");
+    if (!fs.existsSync(file)) {
+      return () => false;
+    }
+    const patterns = fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#") && !l.startsWith("!"))
+      .map((l) => l.replace(/^\//, "").replace(/\/$/, ""));
+    if (patterns.length === 0) {
+      return () => false;
+    }
+    return (rel: string): boolean => {
+      const base = rel.split("/").pop() ?? rel;
+      for (const p of patterns) {
+        if (rel === p || base === p || rel.startsWith(`${p}/`) || rel.includes(`/${p}/`)) {
+          return true;
+        }
+      }
+      return false;
+    };
+  }
   private commit(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     let message = "";
     for (let i = 1; i < args.length; i += 1) {
@@ -586,19 +656,156 @@ export class MemGitBackend {
   }
 
   private log(repo: MemGitRepo, args: string[]): BackendResult {
-    const oneline = args.includes("--oneline");
-    const head = repo.resolveHead();
-    if (!head) {
-      return ok();
+    let limit = Number.POSITIVE_INFINITY;
+    let format: string | null = null;
+    let dateMode = "default";
+    let pathFilter: string | null = null;
+    let authorFilter: string | null = null;
+    const revs: string[] = [];
+    for (let i = 1; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === "--") {
+        pathFilter = (args[i + 1] ?? "").split(path.sep).join("/");
+        break;
+      }
+      if (a === "--oneline") {
+        format = "%h %s";
+        continue;
+      }
+      if (a === "--follow") {
+        continue;
+      }
+      if (a === "-n" || a === "--max-count") {
+        limit = parseInt(args[i + 1] ?? "0", 10);
+        i += 1;
+        continue;
+      }
+      if (a.startsWith("--max-count=")) {
+        limit = parseInt(a.slice("--max-count=".length), 10);
+        continue;
+      }
+      const dash = a.match(/^-(\d+)$/);
+      if (dash) {
+        limit = parseInt(dash[1], 10);
+        continue;
+      }
+      if (a.startsWith("--pretty=format:")) {
+        format = a.slice("--pretty=format:".length);
+        continue;
+      }
+      if (a.startsWith("--format=")) {
+        format = a.slice("--format=".length);
+        continue;
+      }
+      if (a.startsWith("--pretty=")) {
+        if (a.slice("--pretty=".length) === "oneline") {
+          format = "%h %s";
+        }
+        continue;
+      }
+      if (a.startsWith("--date=")) {
+        dateMode = a.slice("--date=".length);
+        continue;
+      }
+      if (a.startsWith("--author=")) {
+        authorFilter = a.slice("--author=".length).toLowerCase();
+        continue;
+      }
+      if (a.startsWith("-")) {
+        continue;
+      }
+      revs.push(a);
     }
-    const lines: string[] = [];
-    let oid: string | null = head;
+
+    let chain = this.collectCommits(repo, revs);
+    if (pathFilter) {
+      const pf = pathFilter;
+      chain = chain.filter((oid) => {
+        const here = repo.lookupBlobAt(oid, pf);
+        const parent = repo.parseCommit(oid).parents[0] ?? null;
+        const before = parent ? repo.lookupBlobAt(parent, pf) : null;
+        return here !== before;
+      });
+    }
+    if (authorFilter) {
+      const af = authorFilter;
+      chain = chain.filter((oid) => {
+        const a = repo.parseCommit(oid).author;
+        return `${a.name} <${a.email}>`.toLowerCase().includes(af);
+      });
+    }
+    if (Number.isFinite(limit)) {
+      chain = chain.slice(0, limit);
+    }
+    const fmt = format ?? "%H %s";
+    const out = chain.map((oid) => this.renderCommit(repo, oid, fmt, dateMode));
+    return ok(out.length > 0 ? out.join("\n") + "\n" : "");
+  }
+
+  /** First-parent commit list for a `log` rev spec (range, single rev, HEAD). */
+  private collectCommits(repo: MemGitRepo, revs: string[]): string[] {
+    const range = revs.find((r) => r.includes(".."));
+    const chain: string[] = [];
+    if (range) {
+      const [a, b] = range.split("..");
+      const exclude = new Set<string>();
+      let from = a ? repo.tryResolveOid(a) : null;
+      while (from) {
+        exclude.add(from);
+        from = repo.parseCommit(from).parents[0] ?? null;
+      }
+      let to = b ? repo.tryResolveOid(b) : null;
+      while (to && !exclude.has(to)) {
+        chain.push(to);
+        to = repo.parseCommit(to).parents[0] ?? null;
+      }
+      return chain;
+    }
+    let oid = repo.tryResolveOid(revs[0] ?? "HEAD");
     while (oid) {
-      const c = repo.parseCommit(oid);
-      const subject = c.message.split("\n")[0];
-      lines.push(oneline ? `${oid.slice(0, 7)} ${subject}` : `${oid} ${subject}`);
-      oid = c.parents[0] ?? null;
+      chain.push(oid);
+      oid = repo.parseCommit(oid).parents[0] ?? null;
     }
-    return ok(lines.length > 0 ? lines.join("\n") + "\n" : "");
+    return chain;
+  }
+
+  /** Render one commit through a git `--pretty=format:` string (subset). */
+  private renderCommit(repo: MemGitRepo, oid: string, fmt: string, dateMode: string): string {
+    const c = repo.parseCommit(oid);
+    const subject = c.message.split("\n")[0];
+    const body = c.message.replace(/\n+$/, "");
+    const map: Record<string, string> = {
+      H: oid,
+      h: oid.slice(0, 7),
+      s: subject,
+      B: body,
+      P: c.parents.join(" "),
+      p: c.parents.map((x) => x.slice(0, 7)).join(" "),
+      an: c.author.name,
+      ae: c.author.email,
+      cn: c.committer.name,
+      ce: c.committer.email,
+      ad: this.formatDate(c.author.when, dateMode),
+      cd: this.formatDate(c.committer.when, dateMode),
+      ai: this.formatDate(c.author.when, "iso-strict"),
+      ci: this.formatDate(c.committer.when, "iso-strict"),
+      n: "\n",
+    };
+    return fmt.replace(
+      /%(x09|an|ae|ad|ai|cn|ce|cd|ci|H|h|s|B|P|p|n)/g,
+      (_, k: string) => (k === "x09" ? "\t" : map[k] ?? ""),
+    );
+  }
+
+  /** Format a unix timestamp the way git's `--date` modes do (UTC, +0000). */
+  private formatDate(when: number, mode: string): string {
+    const d = new Date(when * 1000);
+    if (mode === "iso-strict") {
+      return d.toISOString().replace(/\.\d{3}Z$/, "+00:00");
+    }
+    if (mode === "iso") {
+      return d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " +0000");
+    }
+    return `${d.toUTCString()} +0000`;
   }
 }

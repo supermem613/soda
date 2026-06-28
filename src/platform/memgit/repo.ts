@@ -17,10 +17,19 @@ export interface IndexEntry {
   path: string;
 }
 
+export interface CommitIdent {
+  name: string;
+  email: string;
+  when: number;
+  tz: string;
+}
+
 export interface ParsedCommit {
   tree: string;
   parents: string[];
   message: string;
+  author: CommitIdent;
+  committer: CommitIdent;
 }
 
 interface TreeNode {
@@ -30,6 +39,15 @@ interface TreeNode {
 
 function emptyNode(): TreeNode {
   return { files: new Map(), dirs: new Map() };
+}
+
+/** Parse a git ident line tail: `Name <email> <when> <tz>`. */
+function parseIdent(tail: string): CommitIdent {
+  const m = tail.match(/^(.*) <(.*)> (\d+) ([+-]\d{4})\s*$/);
+  if (!m) {
+    return { name: tail.trim(), email: "", when: 0, tz: "+0000" };
+  }
+  return { name: m[1], email: m[2], when: parseInt(m[3], 10), tz: m[4] };
 }
 
 export class MemGitRepo {
@@ -240,14 +258,20 @@ export class MemGitRepo {
     const message = sep === -1 ? "" : text.slice(sep + 2);
     let tree = "";
     const parents: string[] = [];
+    let author: CommitIdent = { name: "", email: "", when: 0, tz: "+0000" };
+    let committer: CommitIdent = { name: "", email: "", when: 0, tz: "+0000" };
     for (const line of header.split("\n")) {
       if (line.startsWith("tree ")) {
         tree = line.slice(5).trim();
       } else if (line.startsWith("parent ")) {
         parents.push(line.slice(7).trim());
+      } else if (line.startsWith("author ")) {
+        author = parseIdent(line.slice(7));
+      } else if (line.startsWith("committer ")) {
+        committer = parseIdent(line.slice(10));
       }
     }
-    return { tree, parents, message };
+    return { tree, parents, message, author, committer };
   }
 
   commitParents(oid: string): string[] {

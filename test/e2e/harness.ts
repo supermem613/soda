@@ -20,6 +20,23 @@ import { blackboxDir } from "../../src/blackbox/paths.js";
 import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
+import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { setGitBackend } from "../../src/platform/proc.js";
+
+// Active PAL for this test process. Default "production" runs real git; set
+// SODA_TEST_PAL=memory to run every supported command against the in-memory git
+// backend (no subprocess). e2e files run serially, so a single process-wide
+// backend keyed by repo root keeps each TestRepo's git state isolated.
+const PAL: "production" | "memory" = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+const memBackend: MemGitBackend | null = PAL === "memory" ? new MemGitBackend() : null;
+if (memBackend) {
+  setGitBackend(memBackend);
+}
+
+/** The PAL this test process runs under. */
+export function palMode(): "production" | "memory" {
+  return PAL;
+}
 
 // Commands whose in-process path is unsafe today: they touch the shared global
 // sidequest registry under the real home (sidequest, doctor) or spawn a server /
@@ -148,8 +165,13 @@ export class TestRepo {
     };
   }
 
-  /** Run a git command in the test repo. */
+  /** Run a git command in the test repo (via the backend in memory mode). */
   runGit(args: string[], opts: RunOptions = {}): RunResult {
+    if (memBackend) {
+      const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
+      const r = memBackend.run(args, { cwd: this.cwd, stdin });
+      return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
+    }
     return spawnToResult("git", args, this.cwd, this.env(opts.extraEnv), opts.input);
   }
 
