@@ -172,6 +172,34 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 
 ---
 
+## Stream locks and remote blocking
+
+A sidequest holds the sidequest stream as a local-only lock while the sidequest is
+active. That lock makes the sidequest the authoritative local owner of that line
+of work. While the lock is active, `sd pull`, `sd push`, and `sd sync` run from
+the sidequest worktree are blocked and report that remote work is not allowed
+from this sidequest; they do not mutate the stream or remote state.
+
+The origin worktree can still list, path, finish, abandon, and refresh the
+sidequest. The sidequest's `originAhead` value is the number of commits the
+origin line gained since the fork point, so a non-zero value is a signal to
+refresh or finish soon rather than to attempt a remote round-trip from the
+sidequest.
+
+## Refreshing a sidequest
+
+`sd sidequest refresh [<name>]` re-checks the sidequest's stream state against its
+origin and updates the sidequest metadata, including `originAhead` and the
+current tip. A clean refresh succeeds without changing the sidequest's worktree
+or stream state; it simply reports the latest status.
+
+If the refresh would need to apply a conflicting stream update, or the sidequest
+is already in a conflicted or unsafe state, refresh aborts and reports the
+conflict details instead of forcing a merge. The sidequest stays intact so the
+caller can inspect the conflict, resolve it, or abandon the sidequest.
+
+---
+
 ## Folding back: `sd sidequest finish` ✅
 
 `finish` runs from the **origin worktree** and reuses the shared merge engine:
@@ -227,6 +255,7 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
 | `sd sidequest finish [<name>]` | Merge the sidequest stream back into its origin as a 2-parent commit (no remote), then prune. No name = the lone sidequest of this worktree. Runs inside the origin repo. |
+| `sd sidequest refresh [<name>]` | Refresh the sidequest's stream state and metadata; a clean refresh reports the latest tip/originAhead, while a conflicted or unsafe refresh aborts and reports the conflict instead of mutating state. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). Runs from anywhere. |
 
