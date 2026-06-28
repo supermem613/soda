@@ -1,6 +1,6 @@
-type Scalar = string | number | boolean | null;
+import { resolveContentReferences } from "../diff/bundleStore.js";
 
-export type VdiffRecord = Record<string, Scalar | Scalar[]>;
+export type VdiffRecord = Record<string, unknown>;
 
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
 // as the page/app-window icon. Fill adapts to the tab/titlebar color scheme so it
@@ -16,7 +16,8 @@ const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVI
 
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
-  const json = escapeJsonForHtml(JSON.stringify(bundle));
+  const resolvedBundle = resolveContentReferences(bundle);
+  const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   return `<!doctype html>
 <html lang="en">
 <head>

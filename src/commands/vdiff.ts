@@ -10,6 +10,7 @@ import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import { resolveContentReferences } from "../diff/bundleStore.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
@@ -57,7 +58,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
 function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[]): ResultSet {
   const outPath = path.resolve(process.cwd(), htmlPath);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, renderVdiffHtml(bundle), "utf8");
+  const normalizedBundle = resolveContentReferences(bundle);
+  fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle), "utf8");
 
   const displayPath = path.relative(process.cwd(), outPath).split(path.sep).join("/") || outPath;
   const rs = new ResultSet("vdiff");

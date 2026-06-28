@@ -6,9 +6,25 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
+const here = path.dirname(fileURLToPath(import.meta.url));
+const distCli = path.resolve(here, "..", "..", "..", "dist", "cli.js");
+
+interface BundleRef {
+  kind?: string;
+  ref?: string;
+  encoding?: string;
+  sha256?: string;
+  size?: number;
+  path?: string;
+}
 
 interface Rec {
   kind?: string;
@@ -22,6 +38,12 @@ interface Rec {
   headStart?: number;
   cl_?: string;
   diff?: string;
+  type?: string;
+  orig?: BundleRef;
+  changed?: BundleRef;
+  source?: Record<string, unknown>;
+  readOnly?: boolean;
+  context?: Record<string, unknown>;
 }
 
 function bundle(r: TestRepo): Rec[] {
@@ -32,6 +54,88 @@ function bundle(r: TestRepo): Rec[] {
   assert.equal(payload.command, "diff");
   return payload.data;
 }
+
+describe("diff bundle / content references", () => {
+  it("emits bundleRef records for large text content", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
+    try {
+      r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
+
+      const data = bundle(r);
+      const file = data.find((d) => d.kind === "file" && d.path === "large.txt");
+      assert.ok(file, "large text file record is present");
+      assert.equal(file.type, "text", "large text file is typed as text");
+      assert.ok(file.orig, "large text content has an original bundle reference");
+      assert.ok(file.changed, "large text content has a changed bundle reference");
+      assert.equal(file.orig?.kind, "bundleRef", "orig uses bundleRef form");
+      assert.equal(file.changed?.kind, "bundleRef", "changed uses bundleRef form");
+      assert.match(String(file.orig?.ref), /^content:/, "orig reference resolves from content storage");
+      assert.match(String(file.changed?.ref), /^content:/, "changed reference resolves from content storage");
+      assert.equal(file.orig?.encoding, "utf8", "orig content reference is utf8 encoded");
+      assert.equal(file.changed?.encoding, "utf8", "changed content reference is utf8 encoded");
+      assert.equal(typeof file.orig?.size, "number", "orig bundleRef carries a byte size");
+      assert.equal(typeof file.changed?.size, "number", "changed bundleRef carries a byte size");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("emits bundleRef records for binary content", { skip: skipAll }, () => {
+    const r = new TestRepo();
+    try {
+      r.writeBytes("bin.dat", Buffer.from([0, 1, 2, 3]));
+      r.runGit(["add", "bin.dat"]);
+      r.runGit(["commit", "-qm", "seed binary"]);
+      r.writeBytes("bin.dat", Buffer.from([0, 1, 2, 3, 4, 5]));
+
+      const data = bundle(r);
+      const file = data.find((d) => d.kind === "file" && d.path === "bin.dat");
+      assert.ok(file, "binary file record is present");
+      assert.equal(file.type, "binary", "binary file is typed as binary");
+      assert.ok(file.orig, "binary content has an original bundle reference");
+      assert.ok(file.changed, "binary content has a changed bundle reference");
+      assert.equal(file.orig?.kind, "bundleRef", "orig uses bundleRef form");
+      assert.equal(file.changed?.kind, "bundleRef", "changed uses bundleRef form");
+      assert.match(String(file.orig?.ref), /^content:/, "orig reference resolves from content storage");
+      assert.match(String(file.changed?.ref), /^content:/, "changed reference resolves from content storage");
+      assert.equal(file.orig?.encoding, "base64", "orig content reference is base64 encoded");
+      assert.equal(file.changed?.encoding, "base64", "changed content reference is base64 encoded");
+      assert.equal(typeof file.orig?.sha256, "string", "orig bundleRef carries a sha256");
+      assert.equal(typeof file.changed?.sha256, "string", "changed bundleRef carries a sha256");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("renders offline vdiff HTML from a captured bundle without source-repo access", { skip: skipAll }, () => {
+    const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
+    const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
+    try {
+      r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
+      const diff = r.runSdRaw(["diff"]);
+      assert.equal(diff.status, 0, diff.stderr);
+
+      const diffFile = path.join(offlineDir, "diff.json");
+      const outFile = path.join(offlineDir, "offline.html");
+      fs.writeFileSync(diffFile, diff.stdout);
+
+      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", outFile], {
+        cwd: offlineDir,
+        encoding: "utf8",
+      });
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /data-sd-vdiff-data/);
+      assert.match(html, /seed/);
+      assert.match(html, /yyyyyyyy/);
+      assert.match(html, /xxxxxxxx/);
+    } finally {
+      r.destroy();
+      fs.rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("diff bundle / JSON default", () => {
   it("carries a meta head record, per-file tiles, and per-chunk ownership in one stream", { skip: skipAll }, () => {

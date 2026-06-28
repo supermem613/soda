@@ -1,9 +1,9 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { git } from "../git/plumbing.js";
 import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
+import { buildContentReference, createBundleStore, toTextContent, type DiffBundleStore } from "../diff/bundleStore.js";
 
 export interface ClDiffTarget {
   depotPath: string;
@@ -42,12 +42,14 @@ export interface RenderedClDiff {
   source?: SdDiffSourceMetadata;
   readOnly?: boolean;
   context?: SdDiffContext;
+  bundleStore?: DiffBundleStore;
 }
 
 export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): RenderedClDiff[] {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-diff-"));
   try {
     const emptyPath = path.join(tmpDir, "empty");
+    const bundleStore = createBundleStore();
     fs.writeFileSync(emptyPath, "");
     return targets.map((target, index) => {
       const rawDiff = renderDiffBody(target, index, emptyPath, tmpDir, repoRoot);
@@ -74,8 +76,8 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
         depotSpec: target.depotPath,
         baseRev: null,
         mappedSpec: target.workspacePath,
-        orig: buildContentReference(baseBytes, target.depotPath, target.action === "delete" ? target.workspacePath : target.depotPath),
-        changed: buildContentReference(targetBytes, target.depotPath, target.workspacePath),
+        orig: buildContentReference(baseBytes, target.depotPath, target.action === "delete" ? target.workspacePath : target.depotPath, bundleStore),
+        changed: buildContentReference(targetBytes, target.depotPath, target.workspacePath, bundleStore),
         oldContent: toTextContent(baseBytes),
         newContent: toTextContent(targetBytes),
         source: {
@@ -93,44 +95,12 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
           action: target.action,
           type: target.type,
         },
+        bundleStore,
       };
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-}
-
-function buildContentReference(bytes: Buffer | undefined, depotPath: string, fallbackPath: string): SdDiffContentReference | null {
-  if (!bytes) {
-    return null;
-  }
-  const isText = !bytes.includes(0);
-  if (isText) {
-    const content = bytes.toString("utf8");
-    return {
-      kind: "inline",
-      content,
-      path: depotPath,
-      encoding: "utf8",
-      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-      size: bytes.length,
-    };
-  }
-  return {
-    kind: "opaque",
-    content: bytes.toString("base64"),
-    path: fallbackPath,
-    encoding: "base64",
-    sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-    size: bytes.length,
-  };
-}
-
-function toTextContent(bytes: Buffer | undefined): string | null {
-  if (!bytes || bytes.includes(0)) {
-    return null;
-  }
-  return bytes.toString("utf8");
 }
 
 function renderDiffBody(
