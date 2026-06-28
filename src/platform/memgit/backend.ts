@@ -7,6 +7,8 @@
 // byte.
 
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
 
@@ -58,6 +60,8 @@ export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
   /** Scratch indexes keyed by their GIT_INDEX_FILE path. */
   private readonly scratchIndexes = new Map<string, Map<string, IndexEntry>>();
+  /** Per-repo local config (the few keys soda + the harness read/write). */
+  private readonly configs = new Map<string, Map<string, string>>();
   private commitClock = 1700000000;
 
   /** Get or create the in-memory repo anchored at `repoRoot`. */
@@ -70,6 +74,18 @@ export class MemGitBackend {
     return repo;
   }
 
+  private configFor(repoRoot: string): Map<string, string> {
+    let c = this.configs.get(repoRoot);
+    if (!c) {
+      c = new Map([
+        ["user.name", "tester"],
+        ["user.email", "t@t"],
+      ]);
+      this.configs.set(repoRoot, c);
+    }
+    return c;
+  }
+
   hasRepo(repoRoot: string): boolean {
     return this.repos.has(repoRoot);
   }
@@ -77,6 +93,7 @@ export class MemGitBackend {
   reset(): void {
     this.repos.clear();
     this.scratchIndexes.clear();
+    this.configs.clear();
     this.commitClock = 1700000000;
   }
 
@@ -86,6 +103,27 @@ export class MemGitBackend {
       // Stateless: delegate to real git for byte-identical conflict output.
       const r = spawnSync("git", args, { cwd: opts.cwd, input: opts.stdin });
       return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
+    }
+    // Porcelain the harness/tests use for setup and assertions.
+    switch (sub) {
+      case "init":
+        this.repoFor(opts.cwd);
+        return ok();
+      case "add":
+        return this.add(this.repoFor(opts.cwd), args, opts);
+      case "commit":
+        return this.commit(this.repoFor(opts.cwd), args, opts);
+      case "symbolic-ref":
+        return this.symbolicRef(this.repoFor(opts.cwd), args);
+      case "show":
+        return this.show(this.repoFor(opts.cwd), args);
+      case "log":
+        return this.log(this.repoFor(opts.cwd), args);
+      default:
+        break;
+    }
+    if (sub === "config") {
+      return this.config(this.repoFor(opts.cwd), args);
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
@@ -117,8 +155,6 @@ export class MemGitBackend {
         return this.updateRef(repo, args);
       case "commit-tree":
         return this.commitTree(repo, args, opts);
-      case "config":
-        return this.config(args);
       default:
         return fail(`memgit: unsupported git subcommand '${sub}'`, 128);
     }
@@ -195,13 +231,19 @@ export class MemGitBackend {
   }
 
   private revParse(repo: MemGitRepo, args: string[]): BackendResult {
-    // rev-parse --verify --quiet <rev>^{commit}
+    // rev-parse --verify --quiet <rev>^{commit}  |  <rev>^{tree}
     const rest = args.slice(1).filter((a) => a !== "--verify" && a !== "--quiet");
     const rev = rest[0];
-    const oid = repo.resolveRevToCommit(rev);
+    const treeForm = /\^\{tree\}$/.test(rev);
+    const bare = rev.replace(/\^\{tree\}$/, "");
+    const oid = repo.resolveRevToCommit(bare);
     if (!oid) {
-      // --quiet wants an empty stdout + nonzero status.
-      return args.includes("--quiet") ? { status: 1, stdout: Buffer.alloc(0), stderr: "" } : fail(`fatal: bad revision '${rev}'\n`, 128);
+      return args.includes("--quiet")
+        ? { status: 1, stdout: Buffer.alloc(0), stderr: "" }
+        : fail(`fatal: bad revision '${rev}'\n`, 128);
+    }
+    if (treeForm) {
+      return ok(repo.parseCommit(oid).tree + "\n");
     }
     return ok(oid + "\n");
   }
@@ -400,10 +442,149 @@ export class MemGitBackend {
     return ok(oid + "\n");
   }
 
-  private config(args: string[]): BackendResult {
-    // The only config reads soda makes through git are remote.origin.url and a
-    // per-key get. The in-memory repo has no remote/config, so report "not set".
-    void args;
-    return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+  private config(repo: MemGitRepo, args: string[]): BackendResult {
+    const cfg = this.configForRepo(repo);
+    const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get");
+    // config --get remote.origin.url (no remote in memory) -> not set.
+    if (rest[0] === "remote.origin.url" || (rest[0] ?? "").startsWith("remote.")) {
+      return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+    }
+    if (rest.length >= 2) {
+      // set: config [--local] <key> <value>
+      cfg.set(rest[0], rest[1]);
+      return ok();
+    }
+    // get: config [--local] [--get] <key>
+    const v = cfg.get(rest[0]);
+    return v === undefined ? { status: 1, stdout: Buffer.alloc(0), stderr: "" } : ok(v + "\n");
+  }
+
+  private configForRepo(repo: MemGitRepo): Map<string, string> {
+    for (const [root, r] of this.repos) {
+      if (r === repo) {
+        return this.configFor(root);
+      }
+    }
+    return new Map();
+  }
+
+  // --- porcelain (harness setup + assertions) ----------------------------
+
+  private add(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const rest = args.slice(1).filter((a) => a !== "--");
+    const targets = rest.filter((a) => !a.startsWith("-"));
+    const all = rest.includes("-A") || targets.includes(".") || targets.length === 0;
+    const paths = all ? this.walkWorktree(opts.cwd) : targets.map((t) => t.split(path.sep).join("/"));
+    for (const rel of paths) {
+      const abs = path.join(opts.cwd, rel);
+      if (!fs.existsSync(abs)) {
+        repo.updateIndexRemove(rel);
+        continue;
+      }
+      const content = fs.readFileSync(abs);
+      const oid = repo.writeBlob(content);
+      repo.updateIndexAdd(rel, "100644", oid);
+    }
+    return ok();
+  }
+
+  /** Worktree-relative slash paths under cwd, excluding .git and .sd. */
+  private walkWorktree(root: string): string[] {
+    const out: string[] = [];
+    const walk = (dir: string, prefix: string): void => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name === ".git" || ent.name === ".sd") {
+          continue;
+        }
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          walk(path.join(dir, ent.name), rel);
+        } else {
+          out.push(rel);
+        }
+      }
+    };
+    walk(root, "");
+    return out;
+  }
+
+  private commit(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    let message = "";
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === "-m" || args[i] === "-qm" || args[i] === "-am" || args[i] === "-aqm") {
+        message = args[i + 1] ?? "";
+        i += 1;
+      }
+    }
+    const cfg = this.configForRepo(repo);
+    const tree = repo.writeTree();
+    const parent = repo.resolveHead();
+    const when = this.commitClock++;
+    const ident = { name: cfg.get("user.name") ?? "tester", email: cfg.get("user.email") ?? "t@t", when, tz: "+0000" };
+    const { oid, body } = buildCommit({
+      tree,
+      parents: parent ? [parent] : [],
+      author: ident,
+      committer: ident,
+      message: message.endsWith("\n") ? message : message + "\n",
+    });
+    repo.writeObject("commit", body);
+    // Advance the branch HEAD points at (or detached HEAD).
+    const raw = repo.headRaw();
+    if (raw.startsWith("ref: ")) {
+      repo.setRef(raw.slice(5).trim(), oid);
+    } else {
+      repo.setHead(oid);
+    }
+    void opts;
+    return ok(`[memgit ${oid.slice(0, 7)}] ${message}\n`);
+  }
+
+  private symbolicRef(repo: MemGitRepo, args: string[]): BackendResult {
+    const raw = repo.headRaw();
+    if (!raw.startsWith("ref: ")) {
+      return fail("fatal: ref HEAD is not a symbolic ref\n", 128);
+    }
+    const ref = raw.slice(5).trim();
+    if (args.includes("--short")) {
+      return ok(ref.replace(/^refs\/heads\//, "") + "\n");
+    }
+    return ok(ref + "\n");
+  }
+
+  private show(repo: MemGitRepo, args: string[]): BackendResult {
+    const spec = args.slice(1).find((a) => !a.startsWith("-")) ?? "";
+    const colon = spec.indexOf(":");
+    if (colon !== -1) {
+      const ref = spec.slice(0, colon);
+      const p = spec.slice(colon + 1);
+      const oid = repo.lookupBlobAt(ref, p);
+      if (!oid) {
+        return fail(`fatal: path '${p}' does not exist in '${ref}'\n`, 128);
+      }
+      return ok(repo.readObject(oid).body);
+    }
+    // `git show <commit>` patch/name-status output is out of subset.
+    return fail(
+      "memgit: 'show <commit>' (patch/name-status) is not supported by the in-memory PAL. Tag this test 'real-required'.\n",
+      128,
+    );
+  }
+
+  private log(repo: MemGitRepo, args: string[]): BackendResult {
+    const oneline = args.includes("--oneline");
+    const head = repo.resolveHead();
+    if (!head) {
+      return ok();
+    }
+    const lines: string[] = [];
+    let oid: string | null = head;
+    while (oid) {
+      const c = repo.parseCommit(oid);
+      const subject = c.message.split("\n")[0];
+      lines.push(oneline ? `${oid.slice(0, 7)} ${subject}` : `${oid} ${subject}`);
+      oid = c.parents[0] ?? null;
+    }
+    return ok(lines.length > 0 ? lines.join("\n") + "\n" : "");
   }
 }
