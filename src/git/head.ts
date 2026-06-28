@@ -1,14 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getGitBackend } from "../platform/proc.js";
 
 /**
  * Parse `.git/HEAD` directly without spawning git. This is the hot path for
  * D8 reconciliation; must stay sub-millisecond on warm cache.
  * Returns the current commit SHA, or null if HEAD is detached and unborn
  * (fresh repo with no commits).
+ *
+ * When a git backend is bound (MemoryPal), the ref state lives in the backend,
+ * not on disk, so HEAD/ref resolution comes from there. The gitDir is still
+ * resolved from the filesystem layout, which exists in both PALs.
  */
 export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
   const gitDir = resolveGitDir(repoRoot);
+  const backend = getGitBackend();
+  if (backend) {
+    const { sha, ref } = backend.readHead(repoRoot);
+    return { sha, ref, gitDir };
+  }
   const headFile = path.join(gitDir, "HEAD");
   const head = fs.readFileSync(headFile, "utf8").trim();
 

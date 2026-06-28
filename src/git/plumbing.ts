@@ -1,5 +1,5 @@
-import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import path from "node:path";
+import { runGitRaw } from "../platform/proc.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -9,6 +9,10 @@ import path from "node:path";
  * Each call here is one short-lived `git` subprocess. The D8 lazy reconcile
  * path avoids this by reading .git/HEAD via fs (see git/head.ts). All other
  * commands accept one or two git spawns per invocation as the budget.
+ *
+ * Every call routes through the proc facet (runGitRaw) so MemoryPal can serve
+ * the same argv from an in-memory backend without spawning git. The default
+ * backend is null, so production stays a real subprocess, byte for byte.
  */
 
 export interface GitResult {
@@ -29,38 +33,21 @@ export function git(args: string[], opts: GitRunOptions): GitResult {
   // to a Buffer ourselves so callers can pass either.
   const stdin =
     typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
-  const spawnOpts: SpawnSyncOptions = {
-    cwd: opts.cwd,
-    env: opts.env ?? process.env,
-    input: stdin,
-    encoding: "buffer",
-    maxBuffer: 256 * 1024 * 1024,
-  };
-  const r = spawnSync("git", args, spawnOpts);
-  if (r.error) {
-    throw r.error;
-  }
+  const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
-    status: r.status ?? -1,
-    stdout: r.stdout?.toString("utf8") ?? "",
-    stderr: r.stderr?.toString("utf8") ?? "",
+    status: r.status,
+    stdout: r.stdout.toString("utf8"),
+    stderr: r.stderr,
   };
 }
 
 export function gitBuf(args: string[], opts: GitRunOptions): { status: number; stdout: Buffer; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd: opts.cwd,
-    env: opts.env ?? process.env,
-    input: opts.stdin,
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.error) {
-    throw r.error;
-  }
+  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
-    status: r.status ?? -1,
-    stdout: r.stdout ?? Buffer.alloc(0),
-    stderr: r.stderr?.toString("utf8") ?? "",
+    status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
   };
 }
 

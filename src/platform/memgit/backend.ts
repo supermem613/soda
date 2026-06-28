@@ -90,6 +90,20 @@ export class MemGitBackend {
     return this.repos.has(repoRoot);
   }
 
+  /** Resolve a repo's HEAD for head.ts (sha + symref name), without disk. */
+  readHead(repoRoot: string): { sha: string | null; ref: string | null } {
+    const repo = this.repos.get(repoRoot);
+    if (!repo) {
+      // Unborn repo: HEAD points at the default branch with no commit yet.
+      return { sha: null, ref: "refs/heads/main" };
+    }
+    const raw = repo.headRaw();
+    if (raw.startsWith("ref: ")) {
+      return { sha: repo.resolveHead(), ref: raw.slice(5).trim() };
+    }
+    return { sha: raw || null, ref: null };
+  }
+
   reset(): void {
     this.repos.clear();
     this.scratchIndexes.clear();
