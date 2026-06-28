@@ -72,6 +72,15 @@ export class MemGitRepo {
     return this.objects.has(oid);
   }
 
+  /** Every stored object, for flushing the in-memory store to a real .git. */
+  objectEntries(): Array<{ oid: string; type: GitObjectType; body: Buffer }> {
+    const out: Array<{ oid: string; type: GitObjectType; body: Buffer }> = [];
+    for (const [oid, obj] of this.objects) {
+      out.push({ oid, type: obj.type, body: obj.body });
+    }
+    return out;
+  }
+
   readObject(oid: string): StoredObject {
     const obj = this.objects.get(oid);
     if (!obj) {
@@ -379,6 +388,12 @@ export class MemGitRepo {
     }
     if (this.refs.has(`refs/heads/${name}`)) {
       return this.refs.get(`refs/heads/${name}`) as string;
+    }
+    if (this.refs.has(`refs/remotes/${name}`)) {
+      return this.refs.get(`refs/remotes/${name}`) as string;
+    }
+    if (this.refs.has(`refs/tags/${name}`)) {
+      return this.refs.get(`refs/tags/${name}`) as string;
     }
     if (/^[0-9a-f]{40}$/.test(name) && this.objects.has(name)) {
       return name;

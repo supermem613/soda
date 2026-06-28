@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit } from "./objects.js";
+import { runRemote } from "./bridge.js";
 
 export interface BackendResult {
   status: number;
@@ -36,11 +37,7 @@ function fail(stderr: string, status = 1): BackendResult {
 /** Verbs the in-memory subset deliberately does not emulate. */
 const OUT_OF_SUBSET = new Set([
   "rebase",
-  "fetch",
-  "push",
-  "pull",
   "worktree",
-  "clone",
   "gc",
   "stash",
   "cherry-pick",
@@ -132,7 +129,7 @@ export class MemGitBackend {
         break;
     }
     if (sub === "config") {
-      return this.config(this.repoFor(opts.cwd), args);
+      return this.config(this.repoFor(opts.cwd), args, opts);
     }
     if (sub === "branch") {
       return this.branch(this.repoFor(opts.cwd), args);
@@ -151,6 +148,11 @@ export class MemGitBackend {
     }
     if (sub === "diff") {
       return this.diffVerb(this.repoFor(opts.cwd), args);
+    }
+    // Remote verbs bridge to real git against the worktree's real .git so the
+    // git wire protocol is exercised for real, not emulated.
+    if (sub === "push" || sub === "fetch" || sub === "pull" || sub === "clone" || sub === "ls-remote" || sub === "remote") {
+      return runRemote(this.repoFor(opts.cwd), args, opts.cwd, opts.stdin);
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
@@ -638,12 +640,15 @@ export class MemGitBackend {
     return ok();
   }
 
-  private config(repo: MemGitRepo, args: string[]): BackendResult {
+  private config(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const cfg = this.configForRepo(repo);
     const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get");
-    // config --get remote.origin.url (no remote in memory) -> not set.
-    if (rest[0] === "remote.origin.url" || (rest[0] ?? "").startsWith("remote.")) {
-      return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+    // Remote and upstream config lives in the real .git/config, written there by
+    // `git remote add` through the bridge. Delegate those keys to real git so
+    // reads and writes stay consistent with the on-disk remote state.
+    if ((rest[0] ?? "").startsWith("remote.") || (rest[0] ?? "").startsWith("branch.")) {
+      const r = spawnSync("git", args, { cwd: opts.cwd });
+      return { status: r.status ?? -1, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr?.toString("utf8") ?? "" };
     }
     if (rest.length >= 2) {
       // set: config [--local] <key> <value>

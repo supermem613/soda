@@ -249,7 +249,7 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
 
   it("hard-fails out-of-subset verbs with a real-required hint", () => {
     const be = new MemGitBackend();
-    for (const verb of ["rebase", "fetch", "push", "pull", "worktree", "clone", "gc", "stash", "cherry-pick", "blame"]) {
+    for (const verb of ["rebase", "worktree", "gc", "stash", "cherry-pick", "blame"]) {
       const r = be.run([verb], { cwd: "/x" });
       assert.notEqual(r.status, 0, `${verb} should fail`);
       assert.match(r.stderr, /real-required/);
@@ -280,10 +280,17 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
   });
 
   it("config read reports not-set (status 1) so context build treats origin as absent", () => {
-    const be = new MemGitBackend();
-    const r = be.run(["config", "--get", "remote.origin.url"], { cwd: "/x" });
-    assert.equal(r.status, 1);
-    assert.equal(r.stdout.length, 0);
+    const dir = mkRepo();
+    try {
+      const be = new MemGitBackend();
+      // remote.* config is delegated to the real .git, where an unset key
+      // returns status 1 just as production git does.
+      const r = be.run(["config", "--get", "remote.origin.url"], { cwd: dir });
+      assert.equal(r.status, 1);
+      assert.equal(r.stdout.length, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("status --porcelain=v1 -z reports edits, untracked, and deletes vs HEAD", () => {
