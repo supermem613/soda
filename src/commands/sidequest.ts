@@ -7,7 +7,7 @@ import { SodaError, invalidPendingClName } from "../errors.js";
 import { revParse, isAncestor, revListCount } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
-import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -17,6 +17,8 @@ import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } f
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
+import { readRecords } from "../blackbox/log.js";
+import { blackboxDir } from "../blackbox/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 
@@ -42,7 +44,7 @@ import type { SdContext, GlobalCtx } from "../context.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string }) => {
     const verb = op ?? "list";
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
@@ -70,10 +72,15 @@ export function registerSidequest(globals: SdGlobalOpts) {
         case "path":
           requireName(verb, name);
           return pathSidequest(name!, gctx.homeDir);
+        case "diagnose":
+          return diagnoseSidequests(gctx, name);
+        case "recover":
+          requireName(verb, name);
+          return recoverSidequest(name!, cmdOpts.to, gctx.homeDir);
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -172,6 +179,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   await mutateStreams(ctx.workspaceDir, (s) => {
     if (!s.streams[name]) {
       s.streams[name] = { name, createdAt, tip: baseSha };
+      recordTipHistory(s.streams[name], "sidequest-start", baseSha, null);
     }
     // Pin the sidequest worktree onto its stream so sd run inside it is on <name>.
     s.current[wtName] = name;
@@ -274,6 +282,121 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
     );
   }
   return rs;
+}
+
+function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): StructuredResult {
+  const registry = readGlobalSidequests(gctx.homeDir);
+  const all = Object.values(registry.sidequests);
+  const scoped = name
+    ? all.filter((e) => e.name === name)
+    : gctx.mainRepoRoot
+      ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!))
+      : all;
+  if (name && scoped.length === 0) {
+    throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+  }
+  return structured("sidequest", scoped.map((entry) => diagnoseOne(entry)));
+}
+
+function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
+  const tip = safeStreamTip(entry);
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const mergeBase = tip && originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || null : null;
+  const staleBase = Boolean(mergeBase && mergeBase !== entry.baseSha);
+  const worktreeExists = fs.existsSync(entry.path);
+  const lastPull = lastBlackboxCommand(entry, "pull");
+  return {
+    name: entry.name,
+    stream: entry.stream,
+    state: entry.state,
+    path: entry.path,
+    worktreeExists,
+    repoRoot: entry.repoRoot,
+    originStream: entry.originStream,
+    originRef: entry.originRef,
+    baseSha: entry.baseSha,
+    streamTip: tip,
+    originTip,
+    mergeBase,
+    staleBase,
+    originAhead: originAhead(entry),
+    lastPullEventId: lastPull?.eventId ?? null,
+    lastPullAt: lastPull?.ts ?? null,
+    tipHistory: readTipHistory(entry),
+    recommendation: staleBase ? `Run 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.` : "No semantic sidequest corruption detected.",
+  };
+}
+
+function readTipHistory(entry: SidequestEntry): unknown[] {
+  try {
+    return readStreams(repoWorkspaceDir(entry.repoRoot)).streams[entry.stream]?.tipHistory ?? [];
+  } catch {
+    return [];
+  }
+}
+
+async function recoverSidequest(name: string, to: string | undefined, homeDir: string): Promise<StructuredResult> {
+  if (!to) {
+    throw new SodaError({ sdMessage: "soda: sidequest recover requires --to <tip>." });
+  }
+  const entry = readGlobalSidequests(homeDir).sidequests[name];
+  if (!entry) {
+    throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+  }
+  const tip = pal.history.resolveCommit(to, entry.repoRoot);
+  if (!tip) {
+    throw new SodaError({ sdMessage: `soda: recovery tip ${to} is not a commit in ${entry.repoRoot}.` });
+  }
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const mergeBase = originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || entry.baseSha : entry.baseSha;
+  const update = pal.refs.updateRef(`refs/sd/streams/${entry.stream}`, tip, entry.repoRoot);
+  if (update.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: failed to recover sidequest stream ${entry.stream}: ${update.stderr.trim()}` });
+  }
+  if (fs.existsSync(entry.path)) {
+    pal.worktree.removeForce(entry.path, entry.repoRoot);
+  }
+  const add = pal.worktree.addDetach(entry.path, `refs/sd/streams/${entry.stream}`, entry.repoRoot);
+  if (add.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: recovered ref but failed to refresh worktree: ${add.stderr.trim()}` });
+  }
+  await mutateGlobalSidequests(homeDir, (registry) => {
+    if (registry.sidequests[name]) {
+      registry.sidequests[name].baseSha = mergeBase;
+      registry.sidequests[name].state = "active";
+      delete registry.sidequests[name].mergedCommit;
+    }
+  });
+  await mutateStreams(repoWorkspaceDir(entry.repoRoot), (streams) => {
+    const stream = streams.streams[entry.stream];
+    if (stream) {
+      recordTipHistory(stream, "sidequest-recover", tip);
+      stream.tip = tip;
+    }
+  });
+  return structured("sidequest", [{
+    status: "recovered",
+    name,
+    stream: entry.stream,
+    tip,
+    baseSha: mergeBase,
+    path: entry.path,
+  }]);
+}
+
+function lastBlackboxCommand(entry: SidequestEntry, command: string): { eventId: string; ts: string } | null {
+  try {
+    const records = readRecords(blackboxDir(repoWorkspaceDir(entry.repoRoot)));
+    const hit = records.find(
+      (record) =>
+        record.type === "begin" &&
+        record.command === command &&
+        (record.recovery?.stream === entry.stream || record.recovery?.sidequest === entry.name || record.worktree === entry.wtName),
+    );
+    return hit && hit.type === "begin" ? { eventId: hit.eventId, ts: hit.ts } : null;
+  } catch {
+    return null;
+  }
 }
 
 function pathSidequest(name: string, homeDir: string): ResultSet {
@@ -465,6 +588,14 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   const ours = revParse("HEAD", ctx.repoRoot);
   if (!ours) {
     throw new SodaError({ sdMessage: "soda: the origin worktree has no commits to finish into." });
+  }
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const expectedBase = originTip ? pal.history.mergeBase(theirs, originTip, entry.repoRoot).stdout.trim() || null : null;
+  if (expectedBase && expectedBase !== entry.baseSha) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} metadata is stale; baseSha ${entry.baseSha} no longer matches merge-base ${expectedBase}.`,
+      hint: `Run 'sd sidequest diagnose ${entry.name}', then 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.`,
+    });
   }
 
   const streams = readStreams(ctx.workspaceDir);

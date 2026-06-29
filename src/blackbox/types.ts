@@ -2,6 +2,15 @@ export const BLACKBOX_SCHEMA_VERSION = 1 as const;
 
 export type BlackboxRecord = BeginRecord | EndRecord;
 
+export type RecoveryMeta = {
+  repoRoot?: string;
+  workspaceDir?: string;
+  stream?: string;
+  sidequest?: string;
+  head?: string;
+  ref?: string | null;
+};
+
 type UndoPayloadPlaceholder = {
   /**
    * Reserved for the future undo record payload. Storage preserves the field,
@@ -21,6 +30,7 @@ export type BeginRecord = UndoPayloadPlaceholder & {
   worktree: string | null;
   pid: number;
   sdVersion?: string;
+  recovery?: RecoveryMeta;
 };
 
 export type EndRecord = UndoPayloadPlaceholder & {
@@ -33,4 +43,5 @@ export type EndRecord = UndoPayloadPlaceholder & {
   durationMs: number;
   errorMessage?: string;
   outputPreview?: string;
+  recovery?: RecoveryMeta;
 };

@@ -3,7 +3,7 @@ import path from "node:path";
 import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { StreamsState } from "../domain/types.js";
+import type { Stream, StreamsState } from "../domain/types.js";
 
 const STREAMS_VERSION = 2 as const;
 
@@ -77,4 +77,10 @@ export async function mutateStreams(
     writeJsonAtomic(streamsPath(workspaceDir), next);
     return next;
   });
+}
+
+export function recordTipHistory(stream: Stream, op: string, newTip: string, oldTip: string | null | undefined = stream.tip): void {
+  const history = stream.tipHistory ?? [];
+  history.push({ at: new Date().toISOString(), op, oldTip: oldTip ?? null, newTip });
+  stream.tipHistory = history.slice(-25);
 }

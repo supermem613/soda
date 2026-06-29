@@ -6,6 +6,8 @@ import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/au
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
+import { scanOrphans } from "./orphan.js";
+import { worktreeName } from "../git/head.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -126,15 +128,15 @@ async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Pro
 }
 
 export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
-  return [
+  const checks = [
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
-    // Add more checks here. Pattern: each check is a pure function returning
-    // CheckResult. Failures should always carry a `hint` with remediation.
+    await checkSemanticRecovery(globals),
   ];
+  return checks;
 }
 
 /**
@@ -179,6 +181,24 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
   };
 }
 
+async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult> {
+  try {
+    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    const ctx = {
+      repoRoot,
+      workspaceDir: repoWorkspaceDir(repoRoot),
+      wtName: worktreeName(repoRoot),
+      homeDir: (globals.host ?? { homeDir: () => process.env.USERPROFILE ?? process.env.HOME ?? "" }).homeDir(),
+    } as Parameters<typeof scanOrphans>[0];
+    const count = scanOrphans(ctx).count;
+    return count === 0
+      ? { name: "semantic-recovery", ok: true, detail: "no sd recovery artifacts found" }
+      : { name: "semantic-recovery", ok: false, detail: `${count} sd recovery artifact(s) found`, hint: "run `sd orphan scan` and `sd sidequest diagnose` for details" };
+  } catch (err) {
+    return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(err as Error).message}` };
+  }
+}
+
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
   const fix = opts.fix === true;
   // Plain `doctor` is read-only and blackbox-exempt. `doctor --fix` mutates the
@@ -200,6 +220,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
     if (r.hint) {
       fields.push({ tag: "hint", value: r.hint });
     }
+
     rs.addRecord(fields);
   }
   const out = formatResult(rs);

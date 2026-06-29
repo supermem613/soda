@@ -139,6 +139,9 @@ Commands:
   - help [options] [topic]
     Show help for a command or topic
 
+  - recovery [options] [op]
+    Inspect, export, or import soda recovery state
+
   - schema [options] [path...]
     Emit the machine-readable command catalog
 

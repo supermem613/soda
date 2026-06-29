@@ -1,0 +1,96 @@
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { TestRepo } from "../harness.js";
+
+describe("sd sidequest diagnose", () => {
+  it("reports sidequest invariants and blackbox pull evidence", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-diagnose-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+
+      const diagnose = await repo.runSd(["sidequest", "diagnose", "feat"]);
+      assert.equal(diagnose.status, 0, diagnose.stderr || diagnose.stdout);
+      const data = JSON.parse(diagnose.stdout).data as Array<{
+        name: string;
+        stream: string;
+        state: string;
+        worktreeExists: boolean;
+        baseSha: string;
+        streamTip: string;
+        staleBase: boolean;
+        lastPullEventId: string | null;
+        tipHistory: Array<{ op: string; newTip: string }>;
+      }>;
+      assert.equal(data.length, 1);
+      assert.equal(data[0].name, "feat");
+      assert.equal(data[0].stream, "feat");
+      assert.equal(data[0].state, "active");
+      assert.equal(data[0].worktreeExists, true);
+      assert.match(data[0].baseSha, /^[0-9a-f]{40}$/);
+      assert.match(data[0].streamTip, /^[0-9a-f]{40}$/);
+      assert.equal(data[0].staleBase, false);
+      assert.equal(data[0].lastPullEventId, null);
+      assert.equal(data[0].tipHistory[0].op, "sidequest-start");
+      assert.equal(data[0].tipHistory[0].newTip, data[0].streamTip);
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a sidequest stream and worktree to a selected tip", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-recover-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const sqPath = JSON.parse(start.stdout).data[0].path as string;
+      const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+
+      fs.writeFileSync(path.join(sqPath, "README.md"), "sidequest\n");
+      const submit = await repo.runSdIn(sqPath, ["submit", "-d", "sidequest edit"]);
+      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+
+      const moved = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+      assert.notEqual(moved, original);
+
+      const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
+      assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
+
+      const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string; tipHistory: Array<{ op: string }> };
+      assert.equal(diagnosed.streamTip, original);
+      assert.ok(diagnosed.tipHistory.some((entry) => entry.op === "sidequest-recover"));
+      assert.equal(fs.readFileSync(path.join(sqPath, "README.md"), "utf8"), "base\n");
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses finish when sidequest base metadata is stale", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-stale-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const registryPath = path.join(repo.home, ".sd", "sidequests.json");
+      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8"));
+      registry.sidequests.feat.baseSha = "0".repeat(40);
+      fs.writeFileSync(registryPath, JSON.stringify(registry, null, 2) + "\n");
+
+      const finish = await repo.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0);
+      const err = JSON.parse(finish.stdout);
+      assert.match(err.error, /metadata is stale|baseSha|merge-base/);
+      assert.match(err.hint, /sidequest diagnose feat/);
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

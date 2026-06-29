@@ -1,1 +1,1 @@
-{"ok":true,"command":"apply","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"<CL>","fileCount":1,"paths":["a.txt"]}]}
+{"ok":true,"command":"apply","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"<CL>","fileCount":1,"paths":["a.txt"],"provenance":{"blackboxEventId":"<UUID>","sourceHead":"<SHA40>","sourceRef":"refs/heads/main","sourceRepoRoot":"<CWD>","sourceSidequest":"","sourceStream":"default","sourceWorktree":"main"}}]}

@@ -5,17 +5,36 @@ soda records `sd` command activity in a local-only, on-disk append-only log unde
 command data with no redaction, so treat it like any other local developer file.
 
 The log exists for local forensics: diagnosing hangs, crashes, and failed
-commands. It also provides the command history needed for future undo and redo
-work.
+commands. It also provides the command history needed for future undo, redo, and
+recovery work.
+
+## Recovery principle
+
+The blackbox is the forensic timeline, not the whole backup. It should answer
+"what command happened, from which worktree/stream, and what compact state
+pointers changed?" It must not be the only place where recoverable state lives.
+
+Recovery has two layers:
+
+1. **Blackbox evidence** — command begin/end records with recovery metadata:
+   repo/workspace, worktree, stream, sidequest, head/ref, and compact state
+   pointers. Use `sd blackbox query` to find the likely cause of a failure.
+2. **State archives** — `sd recovery export` / `sd recovery import` carry the
+   authoritative soda metadata and pending worktree bytes needed to restore
+   work elsewhere. A state archive still requires the matching git objects/refs;
+   blackbox cannot re-create missing git commits.
+
+Do not rebuild state from `outputPreview`. It is capped, formatted stdout and
+can change between soda versions.
 
 ## What is captured
 
 Each captured command writes:
 
 - `begin`: write-ahead before the command runs, with `command`, `argv`, `cwd`,
-  `worktree`, `pid`, and `ts`.
+  `worktree`, `pid`, `ts`, and optional `recovery` metadata.
 - `end`: after the command finishes or errors, with `status`, `exitCode`,
-  `durationMs`, and `outputPreview`.
+  `durationMs`, `outputPreview`, and optional `recovery` metadata.
 
 A hang is a `begin` record with no matching `end` record.
 
@@ -66,4 +85,10 @@ The ring is bounded by these config keys:
 ## Read commands
 
 - `sd blackbox show [--limit N]`
+- `sd blackbox query [--worktree W] [--stream S] [--sidequest S] [--command C] [--status ok|error] [--since ISO] [--limit N]`
+- `sd blackbox export --output blackbox.zip`
+- `sd blackbox import --from blackbox.zip`
 - `sd blackbox latest`
+
+`blackbox import` restores a diagnostic copy of the ring. It does not mutate repo
+or workspace state.

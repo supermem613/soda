@@ -6,7 +6,7 @@ import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
 import { pal } from "../git/pal.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
 import { encodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { writeArchive, type DpkEntry } from "../pack/zip.js";
@@ -15,6 +15,8 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { transformDiffBundleToDpk } from "../diff/dpkTransform.js";
+import { readHeadDirect } from "../git/head.js";
+import { currentStream, readStreams } from "../workspace/streams.js";
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
@@ -93,6 +95,7 @@ export function registerPack(globals: SdGlobalOpts) {
           }
           const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
           const meta = await buildMeta(ctx.repoRoot, description, ctx.workspaceDir);
+          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.blackboxEventId);
           manifestText = encodeManifest(meta, records);
         } else {
           const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cl);
@@ -101,7 +104,9 @@ export function registerPack(globals: SdGlobalOpts) {
           }
           records.push(...built.records);
           entries.push(...built.entries);
-          manifestText = built.manifestText;
+          const meta = await buildMeta(ctx.repoRoot, pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`, ctx.workspaceDir);
+          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.blackboxEventId);
+          manifestText = encodeManifest(meta, built.records);
         }
 
         const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
@@ -117,6 +122,20 @@ export function registerPack(globals: SdGlobalOpts) {
         },
       ]);
     });
+  };
+}
+
+function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, blackboxEventId: string | undefined): Record<string, string> {
+  const head = readHeadDirect(repoRoot);
+  const stream = currentStream(readStreams(workspaceDir), wtName);
+  return {
+    sourceRepoRoot: repoRoot,
+    sourceWorktree: wtName,
+    sourceStream: stream,
+    sourceSidequest: stream === DEFAULT_STREAM ? "" : stream,
+    sourceHead: head.sha ?? "",
+    sourceRef: head.ref ?? "",
+    blackboxEventId: blackboxEventId ?? "",
   };
 }
 

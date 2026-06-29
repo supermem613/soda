@@ -126,6 +126,7 @@ export function registerApply(globals: SdGlobalOpts) {
           cl,
           fileCount: plan.length,
           paths: plan.map((s) => depotToRepoRel(s.depot)),
+          provenance: decoded.meta.provenance ?? {},
         },
       ]);
     });

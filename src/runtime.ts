@@ -16,8 +16,10 @@ import { newEventId } from "./blackbox/eventId.js";
 import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord } from "./blackbox/types.js";
 import { ensureSdExcluded, findRepoRoot, repoWorkspaceDir } from "./workspace/paths.js";
 import { profileBlackboxDir } from "./config/paths.js";
-import { worktreeName } from "./git/head.js";
+import { readHeadDirect, worktreeName } from "./git/head.js";
 import { buildGlobalContext, type GlobalCtx } from "./context.js";
+import { currentStream, readStreams } from "./workspace/streams.js";
+import { DEFAULT_STREAM } from "./domain/types.js";
 
 export { depotToRepoRel };
 
@@ -25,6 +27,7 @@ export interface BlackboxCapture {
   dir: string;
   eventId: string;
   startedAtMs: number;
+  recovery?: BeginRecord["recovery"];
 }
 
 /**
@@ -39,6 +42,7 @@ export async function runCommand(
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
+  globals.blackboxEventId = capture?.eventId;
   let ctx: SdContext;
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
@@ -93,6 +97,7 @@ export async function runGlobalCommand(
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
+  globals.blackboxEventId = capture?.eventId;
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);
@@ -124,6 +129,24 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
       } catch {
         worktree = null;
       }
+      const recovery = readRecoveryMeta(repoRoot, workspaceDir, worktree);
+      const eventId = newEventId();
+      // This write must happen before context build. A hang there needs a durable
+      // begin without a matching end, and any capture failure must stay invisible.
+      const begin: BeginRecord = {
+        v: BLACKBOX_SCHEMA_VERSION,
+        type: "begin",
+        eventId,
+        ts: new Date().toISOString(),
+        command: name,
+        argv: process.argv.slice(2),
+        cwd: globals.workingDir ?? process.cwd(),
+        worktree,
+        pid: process.pid,
+        recovery,
+      };
+      appendRecord(dir, begin);
+      return { dir, eventId, startedAtMs, recovery };
     } else {
       // No repo to anchor to (a global sidequest verb run from outside any repo):
       // record into the profile blackbox so principle 7 still holds.
@@ -168,9 +191,34 @@ export function writeBlackboxEnd(
       durationMs: Date.now() - capture.startedAtMs,
       errorMessage: end.errorMessage,
       outputPreview: end.outputPreview,
+      recovery: capture.recovery,
     });
   } catch {
     // Capture is local forensic data only. Command behavior wins over recording.
+  }
+}
+
+function readRecoveryMeta(repoRoot: string, workspaceDir: string, worktree: string | null): BeginRecord["recovery"] {
+  try {
+    const head = readHeadDirect(repoRoot);
+    let stream: string | undefined;
+    if (worktree) {
+      try {
+        stream = currentStream(readStreams(workspaceDir), worktree);
+      } catch {
+        stream = undefined;
+      }
+    }
+    return {
+      repoRoot,
+      workspaceDir,
+      stream,
+      sidequest: stream && stream !== DEFAULT_STREAM ? stream : undefined,
+      head: head.sha ?? undefined,
+      ref: head.ref,
+    };
+  } catch {
+    return { repoRoot, workspaceDir };
   }
 }
 

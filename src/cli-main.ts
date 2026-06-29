@@ -217,6 +217,15 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .command("blackbox [op]")
     .description("Inspect the local-only command event log")
     .option("--limit <n>", "maximum records for show (default: 50)")
+    .option("--worktree <name>", "query: filter by worktree name")
+    .option("--stream <name>", "query: filter by stream name")
+    .option("--sidequest <name>", "query: filter by sidequest name")
+    .option("--command <name>", "query: filter by command name")
+    .option("--event-id <id>", "query: filter by blackbox event id")
+    .option("--since <iso>", "query: filter records at or after an ISO timestamp")
+    .option("--status <ok|error>", "query: filter by end status")
+    .option("--output <file>", "export: write a forensic blackbox archive")
+    .option("--from <file>", "import: read a forensic blackbox archive")
     .action(lazyAction(async () => {
       const { registerBlackbox } = await import("./commands/blackbox.js");
       return registerBlackbox(globals) as CommandAction;
@@ -399,9 +408,20 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
+    .command("recovery [op]")
+    .description("Inspect, export, or import soda recovery state")
+    .option("-o, --output <file>", "export: output state archive path")
+    .option("--from <file>", "input state archive path")
+    .action(lazyAction(async () => {
+      const { registerRecovery } = await import("./commands/recovery.js");
+      return registerRecovery(globals) as CommandAction;
+    }));
+
+  program
     .command("sidequest [op] [name]")
     .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
+    .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("./commands/sidequest.js");

@@ -316,12 +316,20 @@ export interface Stream {
   createdAt: string;
   /** Commit the stream tip points at; mirrors refs/sd/streams/<name>. */
   tip?: string;
+  tipHistory?: StreamTipHistoryEntry[];
   /** Remote the stream publishes to once bound (Phase C). Default "origin". */
   remote?: string;
   /** Remote branch this stream is bound to (Phase C); user-chosen, never auto. */
   remoteBranch?: string;
   /** Stream tip soda last published to remoteBranch; the CAS / lease anchor. */
   lastPushedTip?: string;
+}
+
+export interface StreamTipHistoryEntry {
+  at: string;
+  op: string;
+  oldTip?: string | null;
+  newTip: string;
 }
 
 /**
@@ -408,6 +416,7 @@ export interface SdGlobalOpts {
   password?: string;
   workingDir?: string;
   host?: PlatformHost;
+  blackboxEventId?: string;
   iniFile?: string;
   maxResults?: number;
   verbose?: boolean;
