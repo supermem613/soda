@@ -68,7 +68,9 @@ import {
   diffCachedQuiet,
   catFileType,
   configShowOrigin,
+  mergeBase,
   statusPorcelainV1Z,
+  statusBranchV2Z,
   showBlobBuf,
 } from './ops.js';
 
@@ -105,6 +107,7 @@ export const pal = {
     writeTree,
     statusPorcelain,
     statusFull: statusPorcelainV1Z,
+    statusBranch: statusBranchV2Z,
   },
   commit: {
     commitTree,
@@ -139,6 +142,7 @@ export const pal = {
     lookupBlobsAtBatch,
     resolveRev,
     splitPathRev,
+    mergeBase,
   },
   merge: {
     mergeCommits,

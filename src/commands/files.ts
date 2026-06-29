@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readHeadDirect } from "../git/head.js";
 import { splitPathRev, resolveRev } from "../git/revspec.js";
 import { SodaError } from "../errors.js";
@@ -47,7 +47,7 @@ export function registerFiles(globals: SdGlobalOpts) {
       }
       const regexes = patternsRel.map((p) => globToRegex(p));
 
-      const r = git(["ls-tree", "-r", "--name-only", ref], { cwd: ctx.repoRoot });
+      const r = pal.commit.lsTreeNameOnly(ref, ctx.repoRoot);
       if (r.status !== 0) {
         return rs;
       }

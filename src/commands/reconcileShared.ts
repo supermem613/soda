@@ -6,7 +6,7 @@ import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
-import { git, originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
@@ -970,7 +970,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       fr.tip &&
       localDefault &&
       fr.tip !== localDefault &&
-      git(["merge-base", "--is-ancestor", localDefault, fr.tip], { cwd: ctx.repoRoot }).status === 0
+      pal.history.isAncestor(localDefault, fr.tip, ctx.repoRoot)
     ) {
       // Record the prospective base only. The local default ref is advanced
       // after the opened-files guard passes, so a refused pull never leaves a
@@ -1215,7 +1215,7 @@ function streamCarriedConflictRecord(
 }
 
 function mergeBaseOf(repoRoot: string, a: string, b: string): string | null {
-  const r = git(["merge-base", a, b], { cwd: repoRoot });
+  const r = pal.history.mergeBase(a, b, repoRoot);
   if (r.status !== 0) {
     return null;
   }

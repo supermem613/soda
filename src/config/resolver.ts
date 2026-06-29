@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { SodaError } from "../errors.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { ensureDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import {
@@ -190,7 +190,7 @@ export class ConfigResolver {
       return null;
     }
     const gitKey = key === "pack.client" ? "soda.client" : key;
-    const r = git(["config", "--show-origin", "--get", gitKey], { cwd: this.repoRoot });
+    const r = pal.diff.configShowOrigin(gitKey, this.repoRoot);
     if (r.status !== 0) {
       return null;
     }

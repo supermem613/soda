@@ -2,7 +2,8 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readHeadDirect } from "../git/head.js";
-import { git, revParse } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
+import { revParse } from "../git/plumbing.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -90,7 +91,7 @@ function stackCommits(
     return [];
   }
   // Newest first. NUL-free tab separator between sha and subject.
-  const r = git(["log", "--format=%H%x09%s", `${base}..${tip}`], { cwd: repoRoot });
+  const r = pal.commit.logFormat(["--format=%H%x09%s", `${base}..${tip}`], repoRoot);
   if (r.status !== 0) {
     return [];
   }
@@ -107,7 +108,7 @@ function mergeBase(repoRoot: string, a: string | null, b: string | null): string
   if (!a || !b) {
     return null;
   }
-  const r = git(["merge-base", a, b], { cwd: repoRoot });
+  const r = pal.history.mergeBase(a, b, repoRoot);
   if (r.status !== 0) {
     return null;
   }

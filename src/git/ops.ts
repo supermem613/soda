@@ -189,9 +189,20 @@ export function configShowOrigin(key: string, cwd: string): GitResult {
   return git(["config", "--show-origin", "--get", key], { cwd });
 }
 
+export function mergeBase(a: string, b: string, cwd: string): GitResult {
+  return git(["merge-base", a, b], { cwd });
+}
+
 export function statusPorcelainV1Z(cwd: string): GitResult {
   return git(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
+    { cwd },
+  );
+}
+
+export function statusBranchV2Z(cwd: string): GitResult {
+  return git(
+    ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
   );
 }

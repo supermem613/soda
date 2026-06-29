@@ -6,7 +6,7 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, formatStructured } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { normalizePath, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -171,18 +171,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
       .flatMap((ch) => ch.files)
       .map((file) => normalizePath(file.workspacePath)),
   );
-  const r = git(
-    [
-      "status",
-      "--porcelain=v2",
-      "--branch",
-      "-z",
-      "--no-renames",
-      "--untracked-files=all",
-      "--ignore-submodules=all",
-    ],
-    { cwd: repoRoot },
-  );
+  const r = pal.index.statusBranch(repoRoot);
   if (r.status !== 0) {
     return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], token: "git-status-unavailable" };
   }

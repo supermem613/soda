@@ -1,6 +1,6 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 interface FilelogRevision {
@@ -28,7 +28,7 @@ export function registerFilelog(globals: SdGlobalOpts) {
         const abs = resolveFileArg(f, ctx);
         const rel = repoRelative(abs, ctx);
         const depot = toDepotPath(abs, ctx);
-        const r = git(["log", `-${max}`, "--pretty=format:%H%x09%s%x09%ad", "--date=iso-strict", "--follow", "--", rel], { cwd: ctx.repoRoot });
+        const r = pal.commit.logFormat([`-${max}`, "--pretty=format:%H%x09%s%x09%ad", "--date=iso-strict", "--follow", "--", rel], ctx.repoRoot);
         if (r.status !== 0) {
           continue;
         }

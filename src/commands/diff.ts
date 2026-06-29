@@ -4,7 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
-import { catBlob, git, resolveCommit } from "../git/plumbing.js";
+import { catBlob, resolveCommit } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
@@ -50,7 +51,7 @@ export function buildDiffResultSet(
       if (!submittedSha) {
         throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
       }
-      const r = git(["show", "--no-color", "--patch", submittedSha], { cwd: ctx.repoRoot });
+      const r = pal.commit.show(["--no-color", "--patch", submittedSha], ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
       }

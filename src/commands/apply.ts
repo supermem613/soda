@@ -4,7 +4,7 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
-import { git, gitBuf } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { nextCl } from "../workspace/counter.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { readArchive } from "../pack/zip.js";
@@ -191,7 +191,8 @@ function preflightAll(
       throw fileAlreadyOpened(depotToRepoRel(r.depotSpec), existing.file.action, existing.cl);
     }
 
-    const stagedCheck = git(["diff", "--cached", "--quiet", "HEAD", "--", path.relative(repoRoot, absPath).split(path.sep).join("/")], { cwd: repoRoot });
+    const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
+    const stagedCheck = pal.diff.cachedQuiet(rel, repoRoot);
     if (stagedCheck.status === 1) {
       throw new SodaError({
         sdMessage: `${r.depotSpec} - has staged changes in the git index.`,
@@ -313,7 +314,7 @@ function readPendingSafe(workspaceDir: string, wtName: string) {
 
 function readHeadBuf(absPath: string, repoRoot: string): Buffer | null {
   const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
-  const r = gitBuf(["show", `HEAD:${rel}`], { cwd: repoRoot });
+  const r = pal.objects.showBlob(`HEAD:${rel}`, repoRoot);
   return r.status === 0 ? r.stdout : null;
 }
 

@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -30,9 +30,9 @@ export function registerChanges(globals: SdGlobalOpts) {
 
       // Walk git log on HEAD, lazily minting CL numbers.
       // %an is author name, %ae is author email.
-      const r = git(
-        ["log", `-${max}`, "--pretty=format:%H%x09%s%x09%ad%x09%an%x09%ae", "--date=iso-strict"],
-        { cwd: ctx.repoRoot },
+      const r = pal.commit.logFormat(
+        [`-${max}`, "--pretty=format:%H%x09%s%x09%ad%x09%an%x09%ae", "--date=iso-strict"],
+        ctx.repoRoot,
       );
       if (r.status !== 0) {
         return rs;

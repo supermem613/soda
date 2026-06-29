@@ -1,6 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git, resolveCommit } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
+import { resolveCommit } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -24,7 +25,7 @@ export function registerDescribe(globals: SdGlobalOpts) {
           );
           continue;
         }
-        const r = git(["show", "--no-color", "--name-status", "--patch", sha], { cwd: ctx.repoRoot });
+        const r = pal.commit.show(["--no-color", "--name-status", "--patch", sha], ctx.repoRoot);
         if (r.status !== 0) {
           rs.addRecord(
             [{ tag: "error", value: `unknown changelist ${cl}` }],
