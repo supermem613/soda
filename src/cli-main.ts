@@ -224,6 +224,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("--event-id <id>", "query: filter by blackbox event id")
     .option("--since <iso>", "query: filter records at or after an ISO timestamp")
     .option("--status <ok|error>", "query: filter by end status")
+    .option("--output <file>", "export: write a forensic blackbox archive")
+    .option("--from <file>", "import: read a forensic blackbox archive")
     .action(lazyAction(async () => {
       const { registerBlackbox } = await import("./commands/blackbox.js");
       return registerBlackbox(globals) as CommandAction;

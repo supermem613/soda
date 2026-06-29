@@ -1,5 +1,8 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { TestRepo } from "../harness.js";
 
@@ -10,8 +13,11 @@ interface Envelope {
     record?: BlackboxRecord | null;
     count?: number;
     records?: BlackboxRecord[];
+    file?: string;
+    segments?: number;
+    importedDir?: string;
   };
-}
+};
 
 interface BlackboxRecord {
   type: "begin" | "end";
@@ -76,6 +82,19 @@ describe("blackbox read verbs", () => {
       const queryEnvelope = parseEnvelope(query.stdout);
       assert.ok(queryEnvelope.data.records?.some((record) => record.eventId === begin!.eventId));
       assert.ok(queryEnvelope.data.records?.every((record) => record.eventId === begin!.eventId));
+
+      const archive = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "soda-blackbox-")), "blackbox.zip");
+      const exported = await repo.runSd(["blackbox", "export", "--output", archive]);
+      assert.equal(exported.status, 0, exported.stderr || exported.stdout);
+      const exportEnvelope = parseEnvelope(exported.stdout);
+      assert.equal(exportEnvelope.data.file, archive);
+      assert.ok((exportEnvelope.data.segments ?? 0) > 0, "export wrote at least one segment");
+
+      const imported = await repo.runSd(["blackbox", "import", "--from", archive]);
+      assert.equal(imported.status, 0, imported.stderr || imported.stdout);
+      const importEnvelope = parseEnvelope(imported.stdout);
+      assert.ok(importEnvelope.data.importedDir, "import reports diagnostic directory");
+      assert.ok(fs.existsSync(importEnvelope.data.importedDir!), "import writes diagnostic copy");
     } finally {
       repo.destroy();
     }
