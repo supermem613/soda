@@ -2,6 +2,7 @@
   "comment": "The interop set is routed to the production PAL in CI mode; all other discovered files run on memory in CI/default modes.",
   "interop": [
     "test/interop/git-assumptions-guard.test.ts",
+    "test/interop/sidequest-refresh-interop.test.ts",
     "test/interop/sd-git-interop.test.ts"
   ]
 }

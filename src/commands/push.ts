@@ -26,7 +26,7 @@ import { activeSidequestFor } from "../sidequest/active.js";
 export function registerPush(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean }) => {
     return runCommand("push", globals, async (ctx) => {
-      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
       if (sidequest) {
         throw new SodaError({
           sdMessage: "soda: sidequests are local-only; sd push is not allowed from inside the sidequest.",

@@ -282,7 +282,7 @@ function pathSidequest(name: string, homeDir: string): ResultSet {
 }
 
 function resolveRefreshTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
-  const registry = readGlobalSidequests();
+  const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
   if (name) {
     const entry = registry.sidequests[name];
@@ -323,15 +323,15 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
   }
 
   if (currentTip === entry.baseSha) {
-    const updateRef = git(["update-ref", streamRef, originTip], { cwd: entry.repoRoot });
+    const updateRef = pal.refs.updateRef(streamRef, originTip, entry.repoRoot);
     if (updateRef.status !== 0) {
       throw new SodaError({ sdMessage: `soda: failed to move sidequest stream ${entry.stream} to ${originTip}: ${updateRef.stderr.trim()}` });
     }
-    const checkout = git(["checkout", "--detach", originTip], { cwd: entry.path });
+    const checkout = pal.worktree.checkoutDetach(originTip, entry.path);
     if (checkout.status !== 0) {
       throw new SodaError({ sdMessage: `soda: failed to move sidequest worktree ${entry.name} to ${originTip}: ${checkout.stderr.trim()}` });
     }
-    await mutateGlobalSidequests(undefined, (s) => {
+    await mutateGlobalSidequests(ctx.homeDir, (s) => {
       const e = s.sidequests[entry.name];
       if (e) {
         e.baseSha = originTip;
@@ -340,17 +340,17 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
     return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
   }
 
-  const rebase = git(["rebase", "--onto", originTip, entry.baseSha], { cwd: entry.path });
+  const rebase = pal.merge.rebaseOnto(originTip, entry.baseSha, "HEAD", entry.path);
   if (rebase.status === 0) {
     const rebasedTip = revParse("HEAD", entry.path);
     if (!rebasedTip) {
       throw new SodaError({ sdMessage: `soda: refresh rebase completed but could not resolve the new sidequest tip.` });
     }
-    const updateRef = git(["update-ref", streamRef, rebasedTip], { cwd: entry.repoRoot });
+    const updateRef = pal.refs.updateRef(streamRef, rebasedTip, entry.repoRoot);
     if (updateRef.status !== 0) {
       throw new SodaError({ sdMessage: `soda: failed to update sidequest stream ${entry.stream} to ${rebasedTip}: ${updateRef.stderr.trim()}` });
     }
-    await mutateGlobalSidequests(undefined, (s) => {
+    await mutateGlobalSidequests(ctx.homeDir, (s) => {
       const e = s.sidequests[entry.name];
       if (e) {
         e.baseSha = originTip;
@@ -359,11 +359,11 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
     return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
   }
 
-  const conflicts = git(["diff", "--name-only", "--diff-filter=U"], { cwd: entry.path }).stdout
+  const conflicts = pal.diff.unmergedNames(entry.path).stdout
     .split(/\r?\n/)
     .map((p) => p.trim())
     .filter(Boolean);
-  const abort = git(["rebase", "--abort"], { cwd: entry.path });
+  const abort = pal.merge.rebaseAbort(entry.path);
   if (abort.status !== 0) {
     throw new SodaError({ sdMessage: `soda: refresh hit a conflict and rebase abort failed: ${abort.stderr.trim()}` });
   }

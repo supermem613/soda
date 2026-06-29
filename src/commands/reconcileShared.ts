@@ -74,7 +74,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const { label } = opts;
   const head = readHeadDirect(ctx.repoRoot);
   const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
-  const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+  const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && stream !== DEFAULT_STREAM) {
     throw new SodaError({
       sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,

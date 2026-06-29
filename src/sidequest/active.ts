@@ -10,9 +10,9 @@ type SidequestRegistryEntry = {
   name?: string;
 };
 
-export function activeSidequestFor(repoRoot: string, wtName: string): SidequestRegistryEntry | undefined {
+export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
-  const registry = readGlobalSidequests() as { sidequests?: Record<string, SidequestRegistryEntry> };
+  const registry = readGlobalSidequests(homeDir) as { sidequests?: Record<string, SidequestRegistryEntry> };
   return Object.values(registry.sidequests ?? {}).find(
     (entry) =>
       entry.wtName === wtName &&

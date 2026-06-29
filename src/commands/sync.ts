@@ -29,7 +29,7 @@ import { activeSidequestFor } from "../sidequest/active.js";
 export function registerSync(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { f?: boolean; n?: boolean; r?: string }) => {
     return runCommand("sync", globals, async (ctx) => {
-      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
       if (sidequest) {
         throw new SodaError({
           sdMessage: "soda: sidequests are local-only; sd sync is not allowed from inside the sidequest.",
