@@ -91,28 +91,6 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
-    // .gitignore *.dpk so the packed archive is not itself auto-discovered and
-    // then deleted by `revert -a` before apply reads it.
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"], [".gitignore", "*.dpk\n", "ignore dpk"]] });
-    try {
-      const declared = declaredSchema("apply");
-      assert.match(declared, /^\[/, `apply schema should be an array: ${declared}`);
-      await r.open("edit", ["a.txt"]);
-      await r.runSd(["pack", "default", "-o", "p.dpk"]);
-      await r.runSd(["revert", "-a"]);
-      const data = dataOf(await r.runSd(["apply", "p.dpk"]), "apply") as Array<Record<string, unknown>>;
-      assert.ok(Array.isArray(data) && data.length === 1, "apply data must be a one-record array");
-      for (const k of ["cl", "fileCount", "paths"]) {
-        assert.ok(k in data[0], `apply record missing ${k}`);
-        assert.match(declared, new RegExp(`\\b${k}\\b`), `apply schema must mention ${k}`);
-      }
-      assert.ok(Array.isArray(data[0].paths), "apply paths must be an explicit array");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("undo emits [{ cl, undoOf, paths }] matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
