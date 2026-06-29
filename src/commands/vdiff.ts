@@ -47,19 +47,19 @@ export function registerVdiff(globals: SdGlobalOpts) {
         ...buildMergeRecords(ctx),
       ];
       if (cmdOpts.html) {
-        return writeHtmlResult(cmdOpts.html, getBundle());
+        return writeHtmlResult(cmdOpts.html, getBundle(), ctx.repoRoot);
       }
       return serveResult(getBundle, (action) => handleVdiffAction(ctx, action, getBundle));
     });
   };
 }
 
-function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[]): ResultSet {
-  const outPath = path.resolve(process.cwd(), htmlPath);
+function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.cwd()): ResultSet {
+  const outPath = path.resolve(cwd, htmlPath);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, renderVdiffHtml(bundle), "utf8");
 
-  const displayPath = path.relative(process.cwd(), outPath).split(path.sep).join("/") || outPath;
+  const displayPath = path.relative(cwd, outPath).split(path.sep).join("/") || outPath;
   const rs = new ResultSet("vdiff");
   rs.addRecord(
     [

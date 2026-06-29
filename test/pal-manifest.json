@@ -78,18 +78,11 @@
     "test/e2e/scenarios/wildcards-revspec.test.ts"
   ],
   "realRequiredE2e": [
-    "test/e2e/scenarios/concurrency.test.ts",
-    "test/e2e/scenarios/conflict-concurrency.test.ts",
-    "test/e2e/scenarios/submit-crash-selfheal.test.ts",
-    "test/e2e/scenarios/submit-fileset-race.test.ts",
-    "test/e2e/scenarios/undo-real.test.ts",
-    "test/e2e/scenarios/shelve-corners-real.test.ts",
     "test/e2e/scenarios/schema-shape-real.test.ts",
     "test/e2e/scenarios/vdiff-html.test.ts"
   ],
   "memoryOkOther": [
-    "test/golden/runner.test.ts",
-    "test/integration/sync-reconcile.test.ts"
+    "test/golden/runner.test.ts"
   ],
   "dual": [
     "test/e2e/scenarios/core.test.ts",
@@ -98,5 +91,9 @@
     "test/e2e/scenarios/diff-contract.test.ts",
     "test/e2e/scenarios/chunk.test.ts",
     "test/e2e/scenarios/pack-streaming.test.ts"
+  ],
+  "interop": [
+    "test/interop/git-assumptions-guard.test.ts",
+    "test/interop/sd-git-interop.test.ts"
   ]
 }

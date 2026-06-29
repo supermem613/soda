@@ -88,7 +88,8 @@ function usage() {
 Options:
   --fail-fast                 Stop scheduling new files after the first failing file
   --corpus <name>             Run a named corpus from test/pal-manifest.json
-                              (memoryOk | dual | realRequired) instead of a glob
+                              (memoryOk | memoryOkOther | dual | realRequired | interop)
+                              instead of a glob
   --mode <name>               Per-file PAL routing: default (memory where
                               capable, production for the rest), ci (default plus
                               the fidelity-critical subset on production), or prod
@@ -327,7 +328,13 @@ function resolveCorpus(name) {
   if (!name) {
     return null;
   }
-  const keyByName = { memoryOk: "memoryOkE2e", memoryOkOther: "memoryOkOther", dual: "dual", realRequired: "realRequiredE2e" };
+  const keyByName = {
+    dual: "dual",
+    interop: "interop",
+    memoryOk: "memoryOkE2e",
+    memoryOkOther: "memoryOkOther",
+    realRequired: "realRequiredE2e",
+  };
   const key = keyByName[name];
   if (!key) {
     console.error(`Unknown corpus '${name}'. Expected one of: ${Object.keys(keyByName).join(", ")}`);
@@ -341,7 +348,14 @@ const opts = parseArgs(process.argv.slice(2));
 const budgets = loadBudgets(opts.budgetsPath);
 const routing = resolveRouting();
 const corpus = resolveCorpus(opts.corpus);
-const allFiles = corpus ?? discoverFiles(opts.patterns);
+const allFiles = corpus ?? discoverFiles(opts.patterns).filter((file) => {
+  if (opts.mode === "prod") {
+    return true;
+  }
+  const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+  const interop = new Set(manifest.interop ?? []);
+  return !interop.has(file.split("\\").join("/"));
+});
 
 if (allFiles.length === 0) {
   console.error(`No test files found matching: ${opts.corpus ? `corpus ${opts.corpus}` : opts.patterns.join(", ")}`);

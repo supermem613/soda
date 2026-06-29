@@ -512,7 +512,7 @@ export const scenarios: GoldenScenario[] = [
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "one\ntwo\nthree\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "one\nTWO\nthree\n" });
-      return { repo, result: await repo.runSd(["vdiff", "--html", "vdiff.html"]) };
+      return { repo, result: await repo.runSd(["vdiff", "--html", repo.abs("vdiff.html")]) };
     },
   },
   {

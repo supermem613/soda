@@ -1503,10 +1503,11 @@ export class MemGitBackend {
 
     const parent = repo.parseCommit(sha).parents[0] ?? null;
     const showNameStatus = args.includes("--name-status");
-    return ok(this.renderShowCommit(repo, sha, parent, showNameStatus));
+    const showPatch = args.includes("--patch") || args.includes("-p");
+    return ok(this.renderShowCommit(repo, sha, parent, showNameStatus, showPatch && !showNameStatus));
   }
 
-  private renderShowCommit(repo: MemGitRepo, oid: string, parent: string | null, showNameStatus: boolean): string {
+  private renderShowCommit(repo: MemGitRepo, oid: string, parent: string | null, showNameStatus: boolean, showPatch: boolean): string {
     const c = repo.parseCommit(oid);
     const lines: string[] = [
       `commit ${oid}`,
@@ -1522,7 +1523,11 @@ export class MemGitBackend {
         lines.push(...entries.map((entry) => `${entry.status}\t${entry.path}`));
       }
     }
-    return `${lines.join("\n")}\n`;
+    let out = `${lines.join("\n")}\n`;
+    if (showPatch) {
+      out += this.renderPatch(repo, parent, oid);
+    }
+    return out;
   }
 
   private renderShowMessage(message: string): string[] {
