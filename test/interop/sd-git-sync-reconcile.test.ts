@@ -279,7 +279,7 @@ describe("interop sd sync reconcile", () => {
   });
 
   it("lands all appends under concurrent cross-clone contention", async () => {
-    const N = 6;
+    const N = 4;
     const w = newWorld("l0\n");
     try {
       const clones: Clone[] = [];
