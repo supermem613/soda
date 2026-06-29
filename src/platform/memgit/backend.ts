@@ -831,7 +831,10 @@ export class MemGitBackend {
       return ok();
     }
     // get: config [--local] [--get] [--show-origin] <key>
-    const v = cfg.get(rest[0]);
+    let v = cfg.get(rest[0]);
+    if (v === undefined) {
+      v = this.gitConfigFromDisk(this.rootFor(repo), rest[0]);
+    }
     if (v === undefined) {
       return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
@@ -848,6 +851,32 @@ export class MemGitBackend {
       }
     }
     return ".";
+  }
+
+  // Read a single key from the repo's real .git/config so values seeded by a
+  // harness git config (the bootstrap path) resolve under memory too. Section
+  // keys collapse to dotted form, e.g. [user] name -> user.name.
+  private gitConfigFromDisk(root: string, key: string): string | undefined {
+    let text: string;
+    try {
+      text = fs.readFileSync(`${root}/.git/config`, "utf8");
+    } catch {
+      return undefined;
+    }
+    let section = "";
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      const sec = line.match(/^\[(\S+)(?:\s+"(.*)")?\]$/);
+      if (sec) {
+        section = sec[2] ? `${sec[1]}.${sec[2]}` : sec[1];
+        continue;
+      }
+      const kv = line.match(/^([^=]+)=(.*)$/);
+      if (kv && `${section}.${kv[1].trim()}` === key) {
+        return kv[2].trim();
+      }
+    }
+    return undefined;
   }
 
   private configForRepo(repo: MemGitRepo): Map<string, string> {
