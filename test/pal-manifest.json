@@ -1,5 +1,5 @@
 {
-  "comment": "Per-file PAL routing for the three test modes. npm test (default): memory for memoryOkE2e + unit, production for everything else; ALL files run. npm run test:ci: same but criticalE2e also runs on production for fidelity. npm run test:prod: every file on production. A file is memory-capable only if every one of its tests passes on the in-memory backend; the rest (spawned-process concurrency, crash/barrier oracles, vdiff spawn-only, irreducible real companions, and other real-git-setup files) are real-required and run on production in every mode.",
+  "comment": "Per-file PAL routing for the three test modes. npm test (default): memory for memoryOkE2e + memoryOkOther + unit, production for everything else; ALL files run. npm run test:ci: same but criticalE2e also runs on production for fidelity. npm run test:prod: every file on production. A file is memory-capable only if every one of its tests passes on the in-memory backend; the rest (spawned-process concurrency, crash/barrier oracles, vdiff spawn-only, irreducible real companions, and other real-git-setup files) are real-required and run on production in every mode.",
   "memoryOkE2e": [
     "test/e2e/scenarios/blackbox-coverage.test.ts",
     "test/e2e/scenarios/blackbox.test.ts",
@@ -86,6 +86,10 @@
     "test/e2e/scenarios/shelve-corners-real.test.ts",
     "test/e2e/scenarios/schema-shape-real.test.ts",
     "test/e2e/scenarios/vdiff-html.test.ts"
+  ],
+  "memoryOkOther": [
+    "test/golden/runner.test.ts",
+    "test/integration/sync-reconcile.test.ts"
   ],
   "dual": [
     "test/e2e/scenarios/core.test.ts",

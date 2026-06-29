@@ -43,10 +43,12 @@ const PAL_MANIFEST = "test/pal-manifest.json";
  */
 function resolveRouting() {
   let memoryOkE2e = new Set();
+  let memoryOkOther = new Set();
   let criticalE2e = new Set();
   try {
     const m = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
     memoryOkE2e = new Set(m.memoryOkE2e ?? []);
+    memoryOkOther = new Set(m.memoryOkOther ?? []);
     criticalE2e = new Set(m.criticalE2e ?? []);
   } catch (err) {
     if (!(err && err.code === "ENOENT")) {
@@ -54,7 +56,7 @@ function resolveRouting() {
     }
   }
   const memoryCapable = (f) =>
-    f.startsWith("test/unit/") || (f.startsWith("test/e2e/") && memoryOkE2e.has(f));
+    f.startsWith("test/unit/") || memoryOkOther.has(f) || (f.startsWith("test/e2e/") && memoryOkE2e.has(f));
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
@@ -325,7 +327,7 @@ function resolveCorpus(name) {
   if (!name) {
     return null;
   }
-  const keyByName = { memoryOk: "memoryOkE2e", dual: "dual", realRequired: "realRequiredE2e" };
+  const keyByName = { memoryOk: "memoryOkE2e", memoryOkOther: "memoryOkOther", dual: "dual", realRequired: "realRequiredE2e" };
   const key = keyByName[name];
   if (!key) {
     console.error(`Unknown corpus '${name}'. Expected one of: ${Object.keys(keyByName).join(", ")}`);

@@ -1,20 +1,22 @@
-import { describe, it, before } from "node:test";
+import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync, spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { runCli } from "../../src/cli/runCli.js";
+import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 
 /**
  * Integration coverage for the divergence reconciler driven through `sd sync`
  * (the pull + publish super-set). `sd pull` shares the same engine without the
  * publish half.
  *
- * Each clone runs the built sd binary against a shared bare remote with its
- * OWN isolated HOME so ~/.sd workspace state and the per-repo lock do not
- * coordinate across clones. The only cross-clone coordinator is the remote
- * ref fast-forward compare-and-swap, which is exactly the mechanism under
- * test. These tests prove:
+ * Each clone runs sd in-process against a shared bare remote with its OWN
+ * isolated HOME so ~/.sd workspace state and the per-repo lock do not coordinate
+ * across clones. The only cross-clone coordinator is the remote ref
+ * fast-forward compare-and-swap, which is exactly the mechanism under test.
+ * These tests prove:
  *   1. Two divergent append-only edits union with zero loss.
  *   2. A true same-path conflict aborts and changes nothing.
  *   3. N concurrent appenders all land under real contention (the friction
@@ -22,7 +24,6 @@ import { spawnSync, spawn } from "node:child_process";
  *   4. The raw git mechanism rejects a divergent append, the red baseline.
  */
 
-const DIST_CLI = path.resolve(process.cwd(), "dist", "cli.js");
 
 // soda is JSON-only: every sd command emits a JSON envelope on stdout, and
 // SodaError failures are JSON on stdout too (not human text on stderr). These
@@ -55,22 +56,50 @@ function git(args: string[], cwd: string, home?: string): RunResult {
   return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-function sd(args: string[], cwd: string, home: string): RunResult {
-  const r = spawnSync("node", [DIST_CLI, ...args], { cwd, env: cloneEnv(home), encoding: "utf8" });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function makeHost(home: string): { host: PlatformHost; stdout: () => string; stderr: () => string } {
+  let stdout = "";
+  let stderr = "";
+  let exitCode = 0;
+
+  return {
+    host: {
+      out: (s) => {
+        stdout += s;
+      },
+      err: (s) => {
+        stderr += s;
+      },
+      setExitCode: (code) => {
+        exitCode = code;
+      },
+      exit: (code) => {
+        throw new ExitSignal(code);
+      },
+      homeDir: () => home,
+      exitCode: () => exitCode,
+    },
+    stdout: () => stdout,
+    stderr: () => stderr,
+  };
 }
 
-function sdAsync(args: string[], cwd: string, home: string): Promise<RunResult> {
-  return new Promise((resolve) => {
-    const child = spawn("node", [DIST_CLI, ...args], { cwd, env: cloneEnv(home) });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d: string) => (stdout += d));
-    child.stderr.on("data", (d: string) => (stderr += d));
-    child.on("close", (code) => resolve({ status: code ?? -1, stdout, stderr }));
-  });
+async function sd(args: string[], cwd: string, home: string): Promise<RunResult> {
+  const capture = makeHost(home);
+  let status = 0;
+  try {
+    status = await runCli(args, capture.host, { workingDir: cwd });
+  } catch (err) {
+    if (err instanceof ExitSignal) {
+      status = err.code;
+    } else {
+      throw err;
+    }
+  }
+  return { status, stdout: capture.stdout(), stderr: capture.stderr() };
+}
+
+async function sdAsync(args: string[], cwd: string, home: string): Promise<RunResult> {
+  return sd(args, cwd, home);
 }
 
 interface World {
@@ -160,13 +189,7 @@ function installRejectHook(remote: string, message: string): void {
 }
 
 describe("integration sd sync reconcile", () => {
-  before(() => {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
-    }
-  });
-
-  it("unions two divergent append-only edits with zero loss", () => {
+  it("unions two divergent append-only edits with zero loss", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -174,12 +197,12 @@ describe("integration sd sync reconcile", () => {
 
       // A appends and publishes first; remote becomes l0,lA.
       appendCommit(a, "lA\n");
-      const ra = sd(["sync"], a.dir, a.home);
+      const ra = await sd(["sync"], a.dir, a.home);
       assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
 
       // B appended from the same base and is now divergent from the remote.
       appendCommit(b, "lB\n");
-      const rb = sd(["sync"], b.dir, b.home);
+      const rb = await sd(["sync"], b.dir, b.home);
       assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
       const rbRec = JSON.parse(rb.stdout).data[0];
       assert.equal(rbRec.status, "reconciled");
@@ -193,7 +216,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("aborts on a true same-path conflict and changes nothing", () => {
+  it("aborts on a true same-path conflict and changes nothing", async () => {
     const w = newWorld("shared\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -202,7 +225,7 @@ describe("integration sd sync reconcile", () => {
       // Both rewrite the same line differently. Not append-only -> conflict.
       fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
       git(["commit", "-qam", "a edit"], a.dir, a.home);
-      const ra = sd(["sync"], a.dir, a.home);
+      const ra = await sd(["sync"], a.dir, a.home);
       assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
       const remoteAfterA = remoteTip(w.remote);
 
@@ -210,7 +233,7 @@ describe("integration sd sync reconcile", () => {
       git(["commit", "-qam", "b edit"], b.dir, b.home);
       const bTipBefore = git(["rev-parse", "main"], b.dir, b.home).stdout.trim();
 
-      const rb = sd(["sync"], b.dir, b.home);
+      const rb = await sd(["sync"], b.dir, b.home);
       assert.notEqual(rb.status, 0, "B sync must abort on conflict");
       const rbErr = JSON.parse(rb.stdout).error;
       assert.match(rbErr, /conflict/i);
@@ -263,7 +286,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("raw git push rejects a divergent append (red baseline)", () => {
+  it("raw git push rejects a divergent append (red baseline)", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -280,7 +303,7 @@ describe("integration sd sync reconcile", () => {
       assert.match(push.stderr, /rejected|non-fast-forward|fetch first/i);
 
       // sd sync then lands B's line on top with zero loss.
-      const rb = sd(["sync"], b.dir, b.home);
+      const rb = await sd(["sync"], b.dir, b.home);
       assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
       assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
     } finally {
@@ -288,7 +311,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("surfaces a permanent push reject loudly instead of exhausting retries", () => {
+  it("surfaces a permanent push reject loudly instead of exhausting retries", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -298,7 +321,7 @@ describe("integration sd sync reconcile", () => {
       appendCommit(a, "lA\n");
       installRejectHook(w.remote, "pre-receive hook declined: protected branch");
 
-      const ra = sd(["sync"], a.dir, a.home);
+      const ra = await sd(["sync"], a.dir, a.home);
 
       assert.notEqual(ra.status, 0, "sync must fail on a permanent push reject");
       // The real remote reason is surfaced, not swallowed by a retry loop.
@@ -319,7 +342,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("sd pull on an ahead branch does not block on opened files", () => {
+  it("sd pull on an ahead branch does not block on opened files", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -330,7 +353,7 @@ describe("integration sd sync reconcile", () => {
       // Make a real uncommitted change so log.jsonl is auto-discovered as
       // opened; soda has no mark-for-edit verb.
       fs.appendFileSync(path.join(a.dir, "log.jsonl"), "uncommitted\n");
-      const open = sd(["opened"], a.dir, a.home);
+      const open = await sd(["opened"], a.dir, a.home);
       assert.equal(open.status, 0, `opened failed: ${open.stderr}`);
       const openFiles = (JSON.parse(open.stdout).data.changelists ?? []).flatMap(
         (c: { files?: Array<{ path?: string }> }) => c.files ?? [],
@@ -340,7 +363,7 @@ describe("integration sd sync reconcile", () => {
         `log.jsonl should be opened: ${open.stdout}`,
       );
 
-      const pull = sd(["pull"], a.dir, a.home);
+      const pull = await sd(["pull"], a.dir, a.home);
       assert.equal(pull.status, 0, `pull must not block on opened files when ahead: ${pull.stderr}`);
       assert.match(JSON.parse(pull.stdout).data[0].status, /ahead/i);
       // pull never publishes, so the remote stays at the base.
@@ -350,11 +373,11 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("sd pull -n against an invalid remote surfaces the fetch error", () => {
+  it("sd pull -n against an invalid remote surfaces the fetch error", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
-      const out = sd(["pull", "-n", "-r", "definitelymissing"], a.dir, a.home);
+      const out = await sd(["pull", "-n", "-r", "definitelymissing"], a.dir, a.home);
       assert.notEqual(out.status, 0, "invalid-remote preview must error, not report up-to-date");
       assert.match(out.stderr + out.stdout, /fetch|remote|definitelymissing/i);
       assert.doesNotMatch(out.stdout, /up.to.date/i, "a failed fetch must not masquerade as up-to-date");
@@ -363,11 +386,11 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("sd push -n against an invalid remote surfaces the fetch error", () => {
+  it("sd push -n against an invalid remote surfaces the fetch error", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
-      const out = sd(["push", "-n", "-r", "definitelymissing"], a.dir, a.home);
+      const out = await sd(["push", "-n", "-r", "definitelymissing"], a.dir, a.home);
       assert.notEqual(out.status, 0, "invalid-remote preview must error, not report would-publish");
       assert.match(out.stderr + out.stdout, /fetch|remote|definitelymissing/i);
       assert.doesNotMatch(out.stdout, /would publish/i, "a failed fetch must not masquerade as would-publish");
@@ -376,7 +399,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("sd sync -n against a missing upstream branch reports a pending publish, not up-to-date", () => {
+  it("sd sync -n against a missing upstream branch reports a pending publish, not up-to-date", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -386,7 +409,7 @@ describe("integration sd sync reconcile", () => {
       assert.equal(git(["checkout", "-q", "-b", "feature"], a.dir, a.home).status, 0);
       appendCommit(a, "lA\n");
 
-      const preview = sd(["sync", "-n"], a.dir, a.home);
+      const preview = await sd(["sync", "-n"], a.dir, a.home);
       assert.equal(preview.status, 0, `sync -n failed: ${preview.stderr}`);
       const previewRec = JSON.parse(preview.stdout).data[0];
       // A missing upstream is a pending publish: status "preview", every local
@@ -402,7 +425,7 @@ describe("integration sd sync reconcile", () => {
       );
 
       // The real sync then publishes the branch the preview promised.
-      const sync = sd(["sync"], a.dir, a.home);
+      const sync = await sd(["sync"], a.dir, a.home);
       assert.equal(sync.status, 0, `sync failed: ${sync.stderr}`);
       assert.equal(
         git(["--git-dir", w.remote, "rev-parse", "--verify", "-q", "feature"], w.remote).status,
@@ -414,7 +437,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("preview on an unborn branch mirrors the real no-commits failure", () => {
+  it("preview on an unborn branch mirrors the real no-commits failure", async () => {
     const w = newWorld("l0\n");
     try {
       // A fresh repo on an unborn main has nothing to reconcile or publish. The
@@ -422,12 +445,12 @@ describe("integration sd sync reconcile", () => {
       // 0-commit would-publish or a false up-to-date.
       const f = freshRepo(w.root, w.remote, "f");
 
-      const real = sd(["pull"], f.dir, f.home);
+      const real = await sd(["pull"], f.dir, f.home);
       assert.notEqual(real.status, 0, "real pull on an unborn branch must error");
       assert.match(JSON.parse(real.stdout).error, /no commits/i);
 
       for (const verb of [["pull", "-n"], ["sync", "-n"]]) {
-        const out = sd(verb, f.dir, f.home);
+        const out = await sd(verb, f.dir, f.home);
         assert.notEqual(out.status, 0, `${verb.join(" ")} on an unborn branch must error`);
         const err = JSON.parse(out.stdout);
         assert.match(err.error, /no commits/i);
@@ -438,7 +461,7 @@ describe("integration sd sync reconcile", () => {
     }
   });
 
-  it("sd pull omits the pushed field in machine output; sd sync keeps it", () => {
+  it("sd pull omits the pushed field in machine output; sd sync keeps it", async () => {
     const w = newWorld("l0\n");
     try {
       const a = makeClone(w.root, w.remote, "a");
@@ -447,11 +470,11 @@ describe("integration sd sync reconcile", () => {
       // publishing path, so pull must omit it and sync must keep it.
       appendCommit(a, "lA\n");
 
-      const pull = JSON.parse(sd(["pull"], a.dir, a.home).stdout);
+      const pull = JSON.parse((await sd(["pull"], a.dir, a.home)).stdout);
       assert.equal(pull.ok, true);
       assert.ok(!Object.prototype.hasOwnProperty.call(pull.data[0], "pushed"), "sd pull must omit pushed");
 
-      const sync = JSON.parse(sd(["sync"], a.dir, a.home).stdout);
+      const sync = JSON.parse((await sd(["sync"], a.dir, a.home)).stdout);
       assert.equal(sync.ok, true);
       assert.ok(Object.prototype.hasOwnProperty.call(sync.data[0], "pushed"), "sd sync must keep pushed");
       assert.equal(sync.data[0].pushed, true, "sync published the ahead commit");
