@@ -28,6 +28,15 @@ function readSidequestRegistryEntry(r: TestRepo, name: string): { baseSha: strin
   return registry.sidequests[name];
 }
 
+function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<string, unknown>): void {
+  const p = path.join(r.home, ".sd", "sidequests.json");
+  const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
+    sidequests: Record<string, Record<string, unknown>>;
+  };
+  registry.sidequests[name] = { ...registry.sidequests[name], ...patch };
+  fs.writeFileSync(p, JSON.stringify(registry, null, 2) + "\n");
+}
+
 describe("sd sidequest — native worktree lifecycle", () => {
   it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
@@ -314,6 +323,24 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const list1 = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
       const after = list1.data.find((d) => d.name === "feat")!;
       assert.equal(after.originAhead, 2, "originAhead counts the commits the origin gained since the fork point");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a sidequest whose repoRoot is the same repo under a different path spelling", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+
+      rewriteSidequestRegistryEntry(r, "feat", { repoRoot: path.join(r.cwd, ".") });
+
+      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, `refresh should find the aliased repoRoot: ${refresh.stderr || refresh.stdout}`);
+      assert.equal(JSON.parse(refresh.stdout).data[0].status, "up-to-date", "refresh targets the sidequest in the same repo");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

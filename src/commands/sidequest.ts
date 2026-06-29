@@ -86,6 +86,18 @@ function requireName(verb: string, name: string | undefined): void {
   }
 }
 
+function samePath(a: string, b: string): boolean {
+  const canonical = (p: string): string => {
+    const resolved = path.resolve(p);
+    try {
+      return fs.realpathSync.native(resolved);
+    } catch {
+      return resolved;
+    }
+  };
+  return canonical(a) === canonical(b);
+}
+
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
 function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
@@ -243,7 +255,7 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
-  const scoped = gctx.mainRepoRoot ? all.filter((e) => e.repoRoot === gctx.mainRepoRoot) : all;
+  const scoped = gctx.mainRepoRoot ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!)) : all;
   const rs = new ResultSet("sidequest");
   for (const e of scoped.sort((a, b) => a.name.localeCompare(b.name))) {
     rs.addRecord(
@@ -286,12 +298,12 @@ function resolveRefreshTarget(ctx: SdContext, name: string | undefined): Sideque
   const here = mainRepoRootOf(ctx.repoRoot);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || entry.repoRoot !== here) {
+    if (!entry || !samePath(entry.repoRoot, here)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
-  const mine = Object.values(registry.sidequests).filter((e) => e.repoRoot === here && e.wtName === ctx.wtName);
+  const mine = Object.values(registry.sidequests).filter((e) => samePath(e.repoRoot, here) && e.wtName === ctx.wtName);
   if (mine.length === 1) {
     return mine[0];
   }
@@ -389,13 +401,13 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   const here = mainRepoRootOf(ctx.repoRoot);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || entry.repoRoot !== here) {
+    if (!entry || !samePath(entry.repoRoot, here)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
   const mine = Object.values(registry.sidequests).filter(
-    (e) => e.repoRoot === here && e.originWtName === ctx.wtName,
+    (e) => samePath(e.repoRoot, here) && e.originWtName === ctx.wtName,
   );
   if (mine.length === 1) {
     return mine[0];
