@@ -61,6 +61,7 @@
     "test/e2e/scenarios/sidequest-global.test.ts",
     "test/e2e/scenarios/sidequest-lifecycle.test.ts",
     "test/e2e/scenarios/sidequest-orphan.test.ts",
+    "test/e2e/scenarios/vdiff-html.test.ts",
     "test/e2e/scenarios/vdiff-merge.test.ts",
     "test/e2e/scenarios/wildcards-revspec.test.ts",
     "test/e2e/scenarios/wrapper.test.ts",
@@ -78,11 +79,12 @@
     "test/e2e/scenarios/wildcards-revspec.test.ts"
   ],
   "realRequiredE2e": [
-    "test/e2e/scenarios/schema-shape-real.test.ts",
-    "test/e2e/scenarios/vdiff-html.test.ts"
+    "test/e2e/scenarios/schema-shape-real.test.ts"
   ],
   "memoryOkOther": [
-    "test/golden/runner.test.ts"
+    "test/golden/runner.test.ts",
+    "test/integration/conflicts-command.test.ts",
+    "test/integration/vscode-extension-build.test.ts"
   ],
   "dual": [
     "test/e2e/scenarios/core.test.ts",
