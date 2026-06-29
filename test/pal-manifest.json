@@ -56,6 +56,7 @@
     "test/e2e/scenarios/sync-rev-label.test.ts",
     "test/e2e/scenarios/undo.test.ts",
     "test/e2e/scenarios/shelve-corners.test.ts",
+    "test/e2e/scenarios/schema-shape-real.test.ts",
     "test/e2e/scenarios/schema-shape.test.ts",
     "test/e2e/scenarios/selfheal-consumed-opened.test.ts",
     "test/e2e/scenarios/sidequest-global.test.ts",
@@ -78,9 +79,7 @@
     "test/e2e/scenarios/default-format.test.ts",
     "test/e2e/scenarios/wildcards-revspec.test.ts"
   ],
-  "realRequiredE2e": [
-    "test/e2e/scenarios/schema-shape-real.test.ts"
-  ],
+  "realRequiredE2e": [],
   "memoryOkOther": [
     "test/golden/runner.test.ts",
     "test/integration/conflicts-command.test.ts",

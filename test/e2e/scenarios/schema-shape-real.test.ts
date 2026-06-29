@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { buildSchema } from "../../../src/registry.js";
 import { TestRepo, distAvailable } from "../harness.js";
 
@@ -23,16 +26,16 @@ function dataOf(res: { status: number; stdout: string; stderr: string }, command
 
 describe("schema shape: declared output.schema matches emitted shape (real)", () => {
   it("apply emits [{ cl, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
-    // .gitignore *.dpk so the packed archive is not itself auto-discovered and
-    // then deleted by `revert -a` before apply reads it.
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"], [".gitignore", "*.dpk\n", "ignore dpk"]] });
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-schema-shape-"));
+    const dpkPath = path.join(tempDir, "p.dpk");
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("apply");
       assert.match(declared, /^\[/, `apply schema should be an array: ${declared}`);
       await r.open("edit", ["a.txt"]);
-      await r.runSd(["pack", "default", "-o", "p.dpk"]);
+      await r.runSd(["pack", "default", "-o", dpkPath]);
       await r.runSd(["revert", "-a"]);
-      const data = dataOf(await r.runSd(["apply", "p.dpk"]), "apply") as Array<Record<string, unknown>>;
+      const data = dataOf(await r.runSd(["apply", dpkPath]), "apply") as Array<Record<string, unknown>>;
       assert.ok(Array.isArray(data) && data.length === 1, "apply data must be a one-record array");
       for (const k of ["cl", "fileCount", "paths"]) {
         assert.ok(k in data[0], `apply record missing ${k}`);
@@ -40,7 +43,11 @@ describe("schema shape: declared output.schema matches emitted shape (real)", ()
       }
       assert.ok(Array.isArray(data[0].paths), "apply paths must be an explicit array");
     } finally {
-      r.destroy();
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } finally {
+        r.destroy();
+      }
     }
   });
 });
