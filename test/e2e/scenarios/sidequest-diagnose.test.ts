@@ -24,6 +24,7 @@ describe("sd sidequest diagnose", () => {
         streamTip: string;
         staleBase: boolean;
         lastPullEventId: string | null;
+        tipHistory: Array<{ op: string; newTip: string }>;
       }>;
       assert.equal(data.length, 1);
       assert.equal(data[0].name, "feat");
@@ -34,6 +35,8 @@ describe("sd sidequest diagnose", () => {
       assert.match(data[0].streamTip, /^[0-9a-f]{40}$/);
       assert.equal(data[0].staleBase, false);
       assert.equal(data[0].lastPullEventId, null);
+      assert.equal(data[0].tipHistory[0].op, "sidequest-start");
+      assert.equal(data[0].tipHistory[0].newTip, data[0].streamTip);
     } finally {
       repo.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -59,8 +62,9 @@ describe("sd sidequest diagnose", () => {
       const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
       assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
 
-      const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string };
+      const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string; tipHistory: Array<{ op: string }> };
       assert.equal(diagnosed.streamTip, original);
+      assert.ok(diagnosed.tipHistory.some((entry) => entry.op === "sidequest-recover"));
       assert.equal(fs.readFileSync(path.join(sqPath, "README.md"), "utf8"), "base\n");
     } finally {
       repo.destroy();

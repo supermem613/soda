@@ -7,7 +7,7 @@ import { SodaError, invalidPendingClName } from "../errors.js";
 import { revParse, isAncestor, revListCount } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
-import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -179,6 +179,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   await mutateStreams(ctx.workspaceDir, (s) => {
     if (!s.streams[name]) {
       s.streams[name] = { name, createdAt, tip: baseSha };
+      recordTipHistory(s.streams[name], "sidequest-start", baseSha, null);
     }
     // Pin the sidequest worktree onto its stream so sd run inside it is on <name>.
     s.current[wtName] = name;
@@ -321,8 +322,17 @@ function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
     originAhead: originAhead(entry),
     lastPullEventId: lastPull?.eventId ?? null,
     lastPullAt: lastPull?.ts ?? null,
+    tipHistory: readTipHistory(entry),
     recommendation: staleBase ? `Run 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.` : "No semantic sidequest corruption detected.",
   };
+}
+
+function readTipHistory(entry: SidequestEntry): unknown[] {
+  try {
+    return readStreams(repoWorkspaceDir(entry.repoRoot)).streams[entry.stream]?.tipHistory ?? [];
+  } catch {
+    return [];
+  }
 }
 
 async function recoverSidequest(name: string, to: string | undefined, homeDir: string): Promise<StructuredResult> {
@@ -355,6 +365,13 @@ async function recoverSidequest(name: string, to: string | undefined, homeDir: s
       registry.sidequests[name].baseSha = mergeBase;
       registry.sidequests[name].state = "active";
       delete registry.sidequests[name].mergedCommit;
+    }
+  });
+  await mutateStreams(repoWorkspaceDir(entry.repoRoot), (streams) => {
+    const stream = streams.streams[entry.stream];
+    if (stream) {
+      recordTipHistory(stream, "sidequest-recover", tip);
+      stream.tip = tip;
     }
   });
   return structured("sidequest", [{
