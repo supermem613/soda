@@ -658,8 +658,8 @@ export class MemGitBackend {
       }
       const linked = main.linkedWorktree();
       linked.setHead(oid);
-      this.repos.set(dir, linked);
-      this.configs.set(dir, this.configFor(opts.cwd));
+      this.repos.set(this.repoKey(dir), linked);
+      this.configs.set(this.repoKey(dir), this.configFor(opts.cwd));
       this.materializeWorktree(linked, oid, dir);
       fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(opts.cwd, ".git", "worktrees", path.basename(dir))}\n`);
       return ok();
@@ -671,22 +671,24 @@ export class MemGitBackend {
       } catch (err) {
         return fail((err as Error).message, 1);
       }
-      this.repos.delete(dir);
-      this.configs.delete(dir);
+      this.repos.delete(this.repoKey(dir));
+      this.configs.delete(this.repoKey(dir));
       return ok();
     }
     if (verb === "move") {
       const from = args[2];
       const to = args[3];
-      const repo = this.repos.get(from);
+      const fromKey = this.repoKey(from);
+      const toKey = this.repoKey(to);
+      const repo = this.repos.get(fromKey);
       if (repo) {
-        this.repos.delete(from);
-        this.repos.set(to, repo);
+        this.repos.delete(fromKey);
+        this.repos.set(toKey, repo);
       }
-      const cfg = this.configs.get(from);
+      const cfg = this.configs.get(fromKey);
       if (cfg) {
-        this.configs.delete(from);
-        this.configs.set(to, cfg);
+        this.configs.delete(fromKey);
+        this.configs.set(toKey, cfg);
       }
       return ok();
     }
@@ -1022,14 +1024,14 @@ export class MemGitBackend {
       }
       repo.readTree(repo.parseCommit(targetOid).tree);
       this.applyTreeDiff(repo, head, targetOid, opts.cwd);
-      this.conflictStates.delete(opts.cwd);
+      this.conflictStates.delete(this.repoKey(opts.cwd));
       return ok();
     }
     const conflictPaths = this.mergeConflictPaths(repo, head, targetOid);
     if (conflictPaths.length > 0) {
-      this.conflictStates.set(opts.cwd, { conflictPaths });
+      this.conflictStates.set(this.repoKey(opts.cwd), { conflictPaths });
     } else {
-      this.conflictStates.delete(opts.cwd);
+      this.conflictStates.delete(this.repoKey(opts.cwd));
     }
     return fail("error: could not apply changes during merge; resolve conflicts.\n", 1);
   }
@@ -1043,7 +1045,7 @@ export class MemGitBackend {
    */
   private rebase(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     if (args.includes("--abort") || args.includes("--quit") || args.includes("--continue") || args.includes("--skip")) {
-      this.conflictStates.delete(opts.cwd);
+      this.conflictStates.delete(this.repoKey(opts.cwd));
       return ok();
     }
     const ontoIdx = args.indexOf("--onto");
@@ -1055,7 +1057,7 @@ export class MemGitBackend {
     const head = repo.resolveHead();
     const outcome = rebaseOnto(repo, newbase, oldbase);
     if (!outcome.ok) {
-      this.conflictStates.set(opts.cwd, { conflictPaths: outcome.conflictPaths ?? [] });
+      this.conflictStates.set(this.repoKey(opts.cwd), { conflictPaths: outcome.conflictPaths ?? [] });
       return fail("error: could not apply commit during rebase; resolve conflicts.\n", 1);
     }
     const raw = repo.headRaw();
@@ -1066,7 +1068,7 @@ export class MemGitBackend {
     }
     repo.readTree(repo.parseCommit(outcome.newTip as string).tree);
     this.applyTreeDiff(repo, head, outcome.newTip as string, opts.cwd);
-    this.conflictStates.delete(opts.cwd);
+    this.conflictStates.delete(this.repoKey(opts.cwd));
     return ok();
   }
 
@@ -1272,7 +1274,7 @@ export class MemGitBackend {
     const ignored = this.loadIgnore(opts.cwd);
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
-    const conflictPaths = new Set(this.conflictStates.get(opts.cwd)?.conflictPaths ?? []);
+    const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
     for (const rel of this.walkWorktree(opts.cwd)) {
       if (ignored(rel)) {
         continue;

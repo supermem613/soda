@@ -148,6 +148,37 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
     }
   });
 
+  it("resolves linked worktrees through canonical path aliases", () => {
+    const dir = mkRepo();
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "backend-worktree-")));
+    try {
+      const be = new MemGitBackend();
+      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
+      configIdentity(dir, be);
+      commitMirror(dir, be, "a.txt", "one\n", "one");
+      const head = be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
+      assert.equal(be.run(["update-ref", "refs/sd/streams/feat", head], { cwd: dir }).status, 0);
+
+      const aliasedRoot = path.join(root, "..", path.basename(root));
+      const aliasedWorktree = path.join(aliasedRoot, "feat");
+      assert.equal(be.run(["worktree", "add", "--detach", aliasedWorktree, "refs/sd/streams/feat"], { cwd: dir }).status, 0);
+
+      const canonicalWorktree = path.resolve(aliasedWorktree);
+      assert.equal(be.run(["rev-parse", "HEAD"], { cwd: canonicalWorktree }).stdout.toString().trim(), head);
+      fs.writeFileSync(path.join(canonicalWorktree, "a.txt"), "two\n");
+      assert.equal(be.run(["add", "."], { cwd: canonicalWorktree }).status, 0);
+      assert.equal(be.run(["commit", "-m", "two"], { cwd: canonicalWorktree }).status, 0);
+      assert.notEqual(
+        be.run(["rev-parse", "HEAD"], { cwd: canonicalWorktree }).stdout.toString().trim(),
+        head,
+        "committing through the canonical path advances the linked in-memory repo",
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("checkout --detach moves HEAD to an earlier commit and materializes the tree", () => {
     const dir = mkRepo();
     try {
