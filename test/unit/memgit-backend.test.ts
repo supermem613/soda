@@ -247,12 +247,14 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
     }
   });
 
-  it("hard-fails out-of-subset verbs with a real-required hint", () => {
+  it("hard-fails out-of-subset verbs with an interop-only hint", () => {
     const be = new MemGitBackend();
     for (const verb of ["gc", "stash", "cherry-pick", "blame"]) {
       const r = be.run([verb], { cwd: "/x" });
       assert.notEqual(r.status, 0, `${verb} should fail`);
-      assert.match(r.stderr, /real-required/);
+      assert.match(r.stderr, /test\/interop/);
+      assert.match(r.stderr, /npm run test:interop/);
+      assert.match(r.stderr, /not tag real-required/);
     }
   });
 

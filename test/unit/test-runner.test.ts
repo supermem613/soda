@@ -31,10 +31,8 @@ describe("test runner", () => {
       const run = spawnSync(process.execPath, ["test/run.mjs", rel], {
         cwd: REPO_ROOT,
         encoding: "utf8",
-        // Pin the production PAL so this runner self-test exercises the
-        // unfiltered file-discovery path regardless of the PAL the outer suite
-        // runs under. On the memory PAL run.mjs filters to the curated corpus,
-        // which would reject this temp fixture file.
+        // Pin the production PAL so this runner self-test exercises the e2e
+        // runner directly regardless of the PAL the outer suite runs under.
         env: { ...process.env, SODA_TEST_PAL: "production" },
       });
 

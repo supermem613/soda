@@ -7,10 +7,11 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
 // Any subprocess primitive (child_process: spawn/spawnSync/exec/execFile/fork)
-// bypasses the pal. Production confines it to proc.ts; tests confine it to a
-// frozen set of parity oracles and real-git scenarios. The list is enumerated,
-// never a prefix: a NEW file touching child_process fails this guard and forces
-// a review so production routes through pal and new tests drive sd, not git.
+// bypasses the PAL. The interop-only ProductionPal confines it to proc.ts;
+// tests keep a frozen allow-list of memgit and interop oracles. The list is
+// enumerated, never a prefix: a NEW file touching child_process fails this guard
+// and forces a review so production routes through the PAL and new tests drive
+// sd, not raw git.
 const ALLOW = new Set([
   "src/platform/proc.ts",
   // the guards themselves reference child_process to scan for it
@@ -26,11 +27,10 @@ const ALLOW = new Set([
   "test/unit/diff-parity.test.ts",
   "test/unit/mergefile-parity.test.ts",
   "test/unit/test-runner.test.ts",
-  // real-git harness + scenarios pinned to production until their oracle is sd
+  // interop harness + scenarios pinned to the ProductionPal until their oracle is sd
   "test/e2e/harness.ts",
   "test/golden/scenarios.ts",
   "test/integration/blackbox-capture.test.ts",
-  "test/integration/e2e.test.ts",
   "test/integration/vscode-extension-build.test.ts",
   "test/interop/git-assumptions-guard.test.ts",
   "test/interop/sd-git-interop.test.ts",

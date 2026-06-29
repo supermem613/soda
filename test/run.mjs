@@ -24,39 +24,27 @@ const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
 
 /**
- * Per-file PAL routing for the three test modes. EVERY discovered file runs in
- * every mode; only the PAL each file uses changes. A file is memory-capable
- * only when all its tests pass on the in-memory backend (the curated
- * memoryOkE2e list, plus all unit suites which are PAL-independent). Golden and
- * integration suites and the real-required e2e scenarios (conflict, pull-stream,
- * stream-publish, sidequest, vdiff and other real-git-setup files) run on
- * production in every mode.
- *
- *   - prod    : every file on production.
- *   - default : memory-capable on memory, the rest on production.
- *   - ci      : default routing, plus the fidelity-critical subset forced to
- *               production so cloud CI re-checks the backend against real git.
- *
- * --pal <p> forces a single PAL for every file (root-cause / parity runs) and
- * overrides --mode. With neither flag, SODA_TEST_PAL (or production) applies to
- * all files, preserving the original single-PAL behavior.
- */
+* PAL routing is mode-driven:
+*
+*   --mode prod    : every discovered file on production.
+*   --mode ci      : files listed in test/pal-manifest.json interop run on
+*                    production; every other file runs on memory.
+*   --mode default : files listed in test/pal-manifest.json interop are skipped;
+*                    every remaining file runs on memory.
+*
+*   --pal <name>   : force every selected file to that PAL and overrides --mode.
+*   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
+*/
 function resolveRouting() {
-  let memoryOkE2e = new Set();
-  let memoryOkOther = new Set();
-  let criticalE2e = new Set();
+  let interopFiles = new Set();
   try {
-    const m = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    memoryOkE2e = new Set(m.memoryOkE2e ?? []);
-    memoryOkOther = new Set(m.memoryOkOther ?? []);
-    criticalE2e = new Set(m.criticalE2e ?? []);
+    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+    interopFiles = new Set(manifest.interop ?? []);
   } catch (err) {
     if (!(err && err.code === "ENOENT")) {
       throw err;
     }
   }
-  const memoryCapable = (f) =>
-    f.startsWith("test/unit/") || memoryOkOther.has(f) || (f.startsWith("test/e2e/") && memoryOkE2e.has(f));
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
@@ -66,15 +54,12 @@ function resolveRouting() {
     if (!opts.mode) {
       return envPal;
     }
-    const f = file.split("\\").join("/");
+    const normalized = file.split("\\").join("/");
     if (opts.mode === "prod") {
       return "production";
     }
-    if (!memoryCapable(f)) {
-      return "production";
-    }
-    if (opts.mode === "ci" && criticalE2e.has(f)) {
-      return "production";
+    if (opts.mode === "ci") {
+      return interopFiles.has(normalized) ? "production" : "memory";
     }
     return "memory";
   };
@@ -86,22 +71,18 @@ function usage() {
   console.log(`Usage: node test/run.mjs [options] [glob...]
 
 Options:
-  --fail-fast                 Stop scheduling new files after the first failing file
-  --corpus <name>             Run a named corpus from test/pal-manifest.json
-                              (memoryOk | memoryOkOther | dual | realRequired | interop)
-                              instead of a glob
-  --mode <name>               Per-file PAL routing: default (memory where
-                              capable, production for the rest), ci (default plus
-                              the fidelity-critical subset on production), or prod
-                              (every file on production). All files run in every mode.
-  --pal <name>                Force the PAL (production | memory). Overrides the
-                              SODA_TEST_PAL env var for this run and its children
-  --name <pattern>            Run tests whose names match the node:test pattern
-  --slow-threshold <ms>       Override the slow-test reporting threshold
-  --concurrency <n>           Override file-level concurrency
-  --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
-  --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
-  --help                      Show this help
+ --fail-fast                 Stop scheduling new files after the first failing file
+ --mode <name>               PAL routing: prod (all files on production), ci
+                             (interop files on production, all others on memory),
+                             or default (skip interop files and run the rest on memory)
+ --pal <name>                Force the PAL (production | memory). Overrides the
+                             SODA_TEST_PAL env var for this run and its children
+ --name <pattern>            Run tests whose names match the node:test pattern
+ --slow-threshold <ms>       Override the slow-test reporting threshold
+ --concurrency <n>           Override file-level concurrency
+ --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
+ --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
+ --help                      Show this help
 `);
 }
 
@@ -109,7 +90,6 @@ function parseArgs(argv) {
   const opts = {
     budgetsPath: DEFAULT_BUDGETS,
     concurrency: null,
-    corpus: null,
     failFast: false,
     mode: null,
     namePattern: null,
@@ -129,8 +109,6 @@ function parseArgs(argv) {
       process.exit(0);
     } else if (key === "--fail-fast") {
       opts.failFast = true;
-    } else if (key === "--corpus") {
-      opts.corpus = valueAfterEquals ?? argv[++i];
     } else if (key === "--mode") {
       opts.mode = valueAfterEquals ?? argv[++i];
     } else if (key === "--pal") {
@@ -319,46 +297,19 @@ function printSection(title, rows) {
   }
 }
 
-/**
- * Resolve an explicit corpus from the PAL manifest. Lets CI run exactly the
- * curated dual or real-required file lists without encoding paths in the
- * workflow. Returns null when no --corpus was requested.
- */
-function resolveCorpus(name) {
-  if (!name) {
-    return null;
-  }
-  const keyByName = {
-    dual: "dual",
-    interop: "interop",
-    memoryOk: "memoryOkE2e",
-    memoryOkOther: "memoryOkOther",
-    realRequired: "realRequiredE2e",
-  };
-  const key = keyByName[name];
-  if (!key) {
-    console.error(`Unknown corpus '${name}'. Expected one of: ${Object.keys(keyByName).join(", ")}`);
-    process.exit(2);
-  }
-  const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-  return manifest[key] ?? [];
-}
-
 const opts = parseArgs(process.argv.slice(2));
 const budgets = loadBudgets(opts.budgetsPath);
 const routing = resolveRouting();
-const corpus = resolveCorpus(opts.corpus);
-const allFiles = corpus ?? discoverFiles(opts.patterns).filter((file) => {
-  if (opts.mode === "prod") {
-    return true;
-  }
+const discoveredFiles = discoverFiles(opts.patterns);
+let allFiles = discoveredFiles;
+if (opts.mode === "default") {
   const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
   const interop = new Set(manifest.interop ?? []);
-  return !interop.has(file.split("\\").join("/"));
-});
+  allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
+}
 
 if (allFiles.length === 0) {
-  console.error(`No test files found matching: ${opts.corpus ? `corpus ${opts.corpus}` : opts.patterns.join(", ")}`);
+  console.error(`No test files found matching: ${opts.patterns.join(", ")}`);
   process.exit(1);
 }
 

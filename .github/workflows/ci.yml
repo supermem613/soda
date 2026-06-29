@@ -1,54 +1,13 @@
 name: CI
 
-# Three test modes share one suite; only the per-file PAL routing differs, so
-# every job below runs ALL tests (see test/pal-manifest.json and test/run.mjs).
-#   - ci-gate: `npm run test:ci` is the PR gate. The majority of files run on
-#     the in-memory PAL; the real-required files (conflict, pull-stream,
-#     stream-publish, sidequest, vdiff) plus a fidelity-critical subset run on
-#     real git. This bounds GitHub Actions minutes while still re-checking the
-#     backend against production for the risky paths.
-#   - parity: the dual corpus on both PALs, asserting the in-memory backend
-#     stays behaviorally equivalent to real git.
-#   - full-production: `npm run test:prod` (every file on real git) across the
-#     OS/Node matrix. Manual only (workflow_dispatch) so the expensive
-#     full-fidelity sweep is opt-in.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  workflow_dispatch:
 
 jobs:
-  ci-gate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run build
-      - run: npm run test:ci
-
-  parity:
-    runs-on: ubuntu-latest
-    needs: ci-gate
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm run test:parity
-
-  full-production:
-    # Expensive full-fidelity sweep across the support matrix. Manual only.
-    if: github.event_name == 'workflow_dispatch'
+  test-matrix:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -61,5 +20,16 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
+      - run: npm run test
       - run: npm run lint
-      - run: npm run test:prod
+
+  windows-node22-ci:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run ci

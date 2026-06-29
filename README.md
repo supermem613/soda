@@ -313,12 +313,14 @@ day-to-day specifics that flow from them.
 ## Development
 
 ```bash
-npm run build               # eslint + tsc
-npm run lint                # type-check (src + test)
-npm test                    # all tests
-npm run test:unit           # unit only
-npm run test:integration    # integration only (spawns real git)
-npm run clean               # remove dist/
+npm run build
+npm run lint
+npm test
+npm run test:ci
+npm run test:prod
+npm run test:interop
+npm run ci
+npm run clean
 ```
 
 CI runs on Ubuntu + Windows via GitHub Actions
@@ -342,8 +344,8 @@ src/
   commands/             # one file per `sd` command
 test/
   run.mjs               # HOME-sandboxed cross-platform test runner
-  unit/                 # pure-logic tests (no git)
-  integration/          # spawns real git + real sd binary
+  interop/              # real-git interop coverage
+  e2e/                 # end-to-end scenarios
 ```
 
 ## Roadmap
