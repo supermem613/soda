@@ -101,6 +101,10 @@ export function worktreePrune(cwd: string): GitResult {
   return git(["worktree", "prune"], { cwd });
 }
 
+export function worktreeListPorcelain(cwd: string): GitResult {
+  return git(["worktree", "list", "--porcelain"], { cwd });
+}
+
 export function branchCreate(name: string, cwd: string): GitResult {
   return git(["branch", name], { cwd });
 }

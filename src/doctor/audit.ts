@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { profileBlackboxDir, profileDir, profileSidequestsRoot } from "../config/paths.js";
-import { git } from "../git/plumbing.js";
+import { worktreeListPorcelain } from "../git/ops.js";
 import { findRepoRoot, repoWorkspaceDir, shelvesRoot, worktreesRoot } from "../workspace/paths.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SidequestEntry } from "../domain/types.js";
@@ -128,7 +128,7 @@ function readGitWorktreePaths(repoRoot: string): Set<string> {
   if (!fs.existsSync(path.join(repoRoot, ".git"))) {
     return new Set<string>();
   }
-  const result = git(["worktree", "list", "--porcelain"], { cwd: repoRoot });
+  const result = worktreeListPorcelain(repoRoot);
   if (result.status !== 0) {
     return new Set<string>();
   }

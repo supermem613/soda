@@ -58,10 +58,10 @@ function findStructuralCheck(records: DoctorRecord[], scope: "profile" | "repo")
 }
 
 describe("sd doctor health checks", () => {
-  it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, () => {
+  it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      const start = r.runSd(["sidequest", "start", "broken-worktree"]);
+      const start = await r.runSd(["sidequest", "start", "broken-worktree"]);
       assert.equal(start.status, 0, "sidequest start");
 
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
@@ -72,7 +72,7 @@ describe("sd doctor health checks", () => {
       const worktreePath = entry.path;
       fs.rmSync(path.join(worktreePath, ".git"), { recursive: true, force: true });
 
-      const read = r.runSd(["doctor"]);
+      const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 1, "plain doctor should report the broken active sidequest");
       const record = findDoctorCheck(doctorData(read.stdout), (check) => {
         const haystack = `${check.name} ${check.detail}`.toLowerCase();
@@ -89,7 +89,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("reports structural problems in both the profile and repo .sd locations without fixing them", { skip: skipDist }, () => {
+  it("reports structural problems in both the profile and repo .sd locations without fixing them", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
@@ -100,7 +100,7 @@ describe("sd doctor health checks", () => {
       fs.mkdirSync(repoIssueDir, { recursive: true });
       fs.writeFileSync(path.join(repoIssueDir, "note.txt"), "repo\n");
 
-      const read = r.runSd(["doctor"]);
+      const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 1, "plain doctor should report structural issues");
 
       const profileCheck = findStructuralCheck(doctorData(read.stdout), "profile");
@@ -117,7 +117,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("repairs only safe structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, () => {
+  it("repairs only safe structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
@@ -161,9 +161,8 @@ describe("sd doctor health checks", () => {
         "utf8",
       );
 
-      const fix = r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "--fix"]);
       assert.equal(fix.status, 1, "doctor --fix should fail when unsafe structural issues remain retained");
-
       assert.ok(!fs.existsSync(profileSafeIssueDir), "doctor --fix removes the safe profile structural issue");
       assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor --fix removes the safe repo structural issue");
       assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor --fix removes empty sidequest bookkeeping");
