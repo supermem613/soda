@@ -9,11 +9,11 @@ import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord } from "../..
 import { SodaError } from "../../../src/errors.js";
 import { runBlackbox } from "../../../src/commands/blackbox.js";
 
-function withRepo(fn: (repoRoot: string) => void): void {
+async function withRepo(fn: (repoRoot: string) => void | Promise<void>): Promise<void> {
   const repoRoot = mkdtempSync(join(tmpdir(), "sd-blackbox-command-"));
   try {
     mkdirSync(join(repoRoot, ".git"));
-    fn(repoRoot);
+    await fn(repoRoot);
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
   }
@@ -47,13 +47,13 @@ function endRecord(eventId: string): EndRecord {
 
 describe("blackbox command", () => {
   it("shows recent records newest first with a limit", () => {
-    withRepo((repoRoot) => {
+    return withRepo(async (repoRoot) => {
       const dir = join(repoRoot, ".sd", "blackbox");
       appendRecord(dir, beginRecord("event-1", repoRoot, "opened"));
       appendRecord(dir, endRecord("event-1"));
       appendRecord(dir, beginRecord("event-2", repoRoot, "diff"));
 
-      const result = runBlackbox({ workingDir: repoRoot }, "show", { limit: "2" });
+      const result = await runBlackbox({ workingDir: repoRoot }, "show", { limit: "2" });
 
       assert.equal(result.command, "blackbox");
       assert.deepEqual(result.data, {
@@ -64,25 +64,25 @@ describe("blackbox command", () => {
   });
 
   it("returns the latest record", () => {
-    withRepo((repoRoot) => {
+    return withRepo(async (repoRoot) => {
       const dir = join(repoRoot, ".sd", "blackbox");
       appendRecord(dir, beginRecord("event-1", repoRoot, "opened"));
       appendRecord(dir, endRecord("event-1"));
 
-      const result = runBlackbox({ workingDir: repoRoot }, "latest", {});
+      const result = await runBlackbox({ workingDir: repoRoot }, "latest", {});
 
       assert.deepEqual(result.data, { record: endRecord("event-1") });
     });
   });
 
   it("rejects an unknown operation with a clear hint", () => {
-    withRepo((repoRoot) => {
-      assert.throws(
+    return withRepo(async (repoRoot) => {
+      await assert.rejects(
         () => runBlackbox({ workingDir: repoRoot }, "wat", {}),
         (err: unknown) =>
           err instanceof SodaError &&
           err.sdMessage === 'soda: unknown blackbox operation "wat".' &&
-          err.hint === "Use one of: show, latest.",
+          err.hint === "Use one of: show, query, export, import, latest.",
       );
     });
   });
