@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir, cpus } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { minimatch } from "minimatch";
 import { spawn } from "node:child_process";
 
@@ -22,6 +22,25 @@ const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
+
+/**
+* Output grammar:
+*   PASS tests=<n> files=<n> pass=<n> fail=<n> skip=<n> durationMs=<ms>
+*   FAIL <file>   failed=<n>   total=<n>   durationMs=<ms>
+*   ::error file=<file>,line=<line>,col=<col>,title=<title>::<message>
+*
+* Passing runs emit a single stable PASS summary. Failing files emit a FAIL header,
+* replay the captured TAP detail, and then any extracted GitHub annotations.
+* Slowest files, slowest tests, threshold tests, and skipped tests are only
+* shown when --verbose is passed.
+*/
+
+const style = {
+  green: (value) => `\x1b[32m${value}\x1b[0m`,
+  red: (value) => `\x1b[31m${value}\x1b[0m`,
+  yellow: (value) => `\x1b[33m${value}\x1b[0m`,
+  dim: (value) => `\x1b[2m${value}\x1b[0m`,
+};
 
 /**
 * PAL routing is mode-driven:
@@ -82,6 +101,8 @@ Options:
  --concurrency <n>           Override file-level concurrency
  --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
  --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
+ --verbose                   Show slowest files, slowest tests, threshold tests,
+                             and skipped tests sections
  --help                      Show this help
 `);
 }
@@ -97,6 +118,7 @@ function parseArgs(argv) {
     patterns: [],
     reportPath: DEFAULT_REPORT,
     slowThresholdMs: null,
+    verbose: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -113,6 +135,8 @@ function parseArgs(argv) {
       opts.mode = valueAfterEquals ?? argv[++i];
     } else if (key === "--pal") {
       opts.pal = valueAfterEquals ?? argv[++i];
+    } else if (key === "--verbose") {
+      opts.verbose = true;
     } else if (key === "--name") {
       opts.namePattern = valueAfterEquals ?? argv[++i];
     } else if (key === "--slow-threshold") {
@@ -179,6 +203,80 @@ function defaultConcurrency(patterns) {
     ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
+}
+
+function normalizeOutputPath(file) {
+  if (!file) {
+    return "";
+  }
+  const normalized = file.split("\\").join("/");
+  try {
+    const relativePath = relative(process.cwd(), normalized);
+    if (relativePath && !relativePath.startsWith("..") && !relativePath.startsWith("/")) {
+      return relativePath.split("\\").join("/");
+    }
+  } catch {
+    // Fall through to the original path.
+  }
+  return normalized;
+}
+
+function extractTapFailureMetadata(stdout) {
+  const titleMatch = stdout.match(/^\s*not ok\s+\d+\s+-\s+(.+)$/m);
+  const title = titleMatch ? titleMatch[1].trim() : "";
+  const locationMatch = stdout.match(/^\s*location:\s*'([^']+)'/m);
+  const location = locationMatch ? locationMatch[1] : "";
+  const locationParts = location.match(/^(.*):(\d+):(\d+)$/);
+
+  let message = "";
+  const multilineMatch = stdout.match(/^\s*(error|message):\s*\|-(?:\r?\n)((?:^\s{4}.*(?:\r?\n|$))*)/m);
+  if (multilineMatch) {
+    message = multilineMatch[2]
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (!message) {
+    const inlineMatch = stdout.match(/^\s*(error|message):\s*'([^']+)'/m);
+    if (inlineMatch) {
+      message = inlineMatch[2].trim();
+    }
+  }
+  if (!message) {
+    const stackMatch = stdout.match(/^\s*stack:\s*\|-(?:\r?\n)((?:^\s{4}.*(?:\r?\n|$))*)/m);
+    if (stackMatch) {
+      message = stackMatch[2]
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(" ");
+    }
+  }
+
+  return {
+    title,
+    message: message || "test failed",
+    location: locationParts ? { file: locationParts[1], line: locationParts[2], column: locationParts[3] } : null,
+  };
+}
+
+function extractGitHubAnnotations(stdout, file) {
+  const metadata = extractTapFailureMetadata(stdout);
+  if (!metadata.title && !metadata.message) {
+    return [];
+  }
+  const location = metadata.location;
+  if (!location) {
+    return [];
+  }
+  const pathPart = normalizeOutputPath(location.file);
+  const line = location.line;
+  const column = location.column;
+  const title = metadata.title || "test";
+  const message = metadata.message || "test failed";
+  const annotationTarget = pathPart || normalizeOutputPath(file);
+  return [`::error file=${annotationTarget},line=${line},col=${column},title=${title}::${message}`];
 }
 
 function parseTapTestTimings(stdout, file) {
@@ -291,10 +389,15 @@ function printSection(title, rows) {
   if (rows.length === 0) {
     return;
   }
-  console.log(`# ${title}`);
+  console.log(style.dim(`# ${title}`));
   for (const row of rows) {
     console.log(row);
   }
+}
+
+function summaryLine(label, elapsedMs) {
+  const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} skip=${totalSkip} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
+  return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -357,7 +460,14 @@ try {
         palCounts[pal] += 1;
         runFile(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
           results.push(r);
-          process.stdout.write(r.stdout);
+          const relPath = normalizeOutputPath(r.file);
+          if (r.code !== 0) {
+            console.log(`${style.red("FAIL")} ${relPath}   failed=${r.fail}   total=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
+            process.stdout.write(r.stdout);
+            for (const annotation of extractGitHubAnnotations(r.stdout, relPath)) {
+              console.log(annotation);
+            }
+          }
           totalTests += r.tests;
           totalPass += r.pass;
           totalFail += r.fail;
@@ -405,32 +515,35 @@ try {
     .sort((a, b) => b.durationMs - a.durationMs);
   const skippedTests = allTests.filter((t) => t.status === "skip").slice(0, 20);
 
-  console.log("");
-  console.log("# Test Summary");
-  console.log(`#   files ${results.length}/${allFiles.length} | tests ${totalTests} | pass ${totalPass} | fail ${totalFail} | skip ${totalSkip}`);
-  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`);
+  if (failedFiles.length) {
+    console.log("");
+  }
+  console.log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs));
+  console.log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
   if (opts.namePattern) {
-    console.log(`#   name pattern ${opts.namePattern}`);
+    console.log(style.dim(`# name pattern ${opts.namePattern}`));
   }
 
-  printSection("Failures", failedFiles.map((f) => `#   ${f}`));
+  printSection("Failures", failedFiles.map((f) => style.red(`#   ${f}`)));
   printSection(
     "Budget violations",
-    budgetViolations.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
+    budgetViolations.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
   );
-  printSection(
-    "Slowest files",
-    slowFiles.map((r) => `#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`),
-  );
-  printSection(
-    "Slowest tests",
-    slowTests.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
-  );
-  printSection(
-    `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
-    thresholdTests.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
-  );
-  printSection("Skipped tests", skippedTests.map((t) => `#   ${t.file}  ${t.name}`));
+  if (opts.verbose) {
+    printSection(
+      "Slowest files",
+      slowFiles.map((r) => style.yellow(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`)),
+    );
+    printSection(
+      "Slowest tests",
+      slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+    );
+    printSection(
+      `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
+      thresholdTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+    );
+    printSection("Skipped tests", skippedTests.map((t) => style.dim(`#   ${t.file}  ${t.name}`)));
+  }
 
   writeReport(opts.reportPath, {
     budgetsPath: opts.budgetsPath,

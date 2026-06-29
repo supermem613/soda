@@ -9,6 +9,33 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function writeTestFile(testDir: string, name: string, body: readonly string[]): string {
+  const filePath = path.join(testDir, name);
+  fs.writeFileSync(filePath, body.join(os.EOL));
+  return filePath;
+}
+
+function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}) {
+  return spawnSync(process.execPath, ["test/run.mjs", ...args], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: { ...process.env, SODA_TEST_PAL: "production", ...envOverrides },
+  });
+}
+
+const ansi = String.raw`\x1b\[[0-9;]*m`;
+const ansiRegex = new RegExp(ansi, "g");
+const coloredPassRegex = new RegExp(`${ansi}PASS${ansi}`);
+const coloredFailRegex = new RegExp(`${ansi}FAIL${ansi}`);
+
+function stripAnsi(value: string): string {
+  return value.replace(ansiRegex, "");
+}
+
 describe("test runner", () => {
   it("runs e2e files without in-file node:test concurrency", () => {
     const testDir = path.join(REPO_ROOT, "test", "e2e", `.runner-concurrency-${process.pid}`);
@@ -28,17 +55,87 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = spawnSync(process.execPath, ["test/run.mjs", rel], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        // Pin the production PAL so this runner self-test exercises the e2e
-        // runner directly regardless of the PAL the outer suite runs under.
-        env: { ...process.env, SODA_TEST_PAL: "production" },
-      });
+      const run = runRunner([rel]);
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
     } finally {
       fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits a quiet colored pass summary without raw TAP on success", () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
+    const testFile = writeTestFile(tempDir, "pass.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'test("passes", () => {',
+      "  assert.equal(1 + 1, 2);",
+      "});",
+      "",
+    ]);
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = runRunner(["--mode", "default", rel]);
+      const plain = stripAnsi(run.stdout);
+
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.match(run.stdout, coloredPassRegex);
+      assert.match(plain, /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
+      assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
+      assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
+      assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("colors slow verbose entries and replays failure detail with annotations", () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
+    const passingFile = writeTestFile(tempDir, "verbose-pass.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'test("passes", () => {',
+      "  assert.equal(1 + 1, 2);",
+      "});",
+      "",
+    ]);
+    const failingFile = writeTestFile(tempDir, "verbose-fail.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'test("fails", () => {',
+      '  assert.fail("boom");',
+      "});",
+      "",
+    ]);
+
+    try {
+      const passRel = path.relative(REPO_ROOT, passingFile).split(path.sep).join("/");
+      const failRel = path.relative(REPO_ROOT, failingFile).split(path.sep).join("/");
+      const quietRun = runRunner(["--mode", "default", passRel]);
+      const quietPlain = stripAnsi(quietRun.stdout);
+      assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
+      assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
+      assert.doesNotMatch(quietPlain, /^# Slowest tests$/m);
+
+      const verboseRun = runRunner(["--mode", "default", "--verbose", passRel]);
+      const verbosePlain = stripAnsi(verboseRun.stdout);
+      assert.equal(verboseRun.status, 0, verboseRun.stderr || verboseRun.stdout);
+      assert.match(verbosePlain, /^# Slowest files$/m);
+      assert.match(verbosePlain, /^# Slowest tests$/m);
+      assert.match(verboseRun.stdout, new RegExp(`${ansi}#\\s+\\d+\\.\\d+s\\s+test/unit/\\.runner-output-.*verbose-pass\\.test\\.ts`));
+
+      const failRun = runRunner(["--mode", "default", failRel]);
+      const failPlain = stripAnsi(failRun.stdout);
+      assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
+      assert.match(failRun.stdout, coloredFailRegex);
+      assert.match(failPlain, new RegExp(`^FAIL ${escapeRegex(failRel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+      assert.match(failPlain, /not ok\s+\d+\s+-\s+fails/m);
+      assert.match(failPlain, /::error file=/m);
+      assert.match(failPlain, new RegExp(`::error file=${escapeRegex(failRel)},line=\\d+,col=\\d+,title=fails::`));
+      assert.match(failPlain, /boom/);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
