@@ -8,6 +8,32 @@ or paraphrasing any code from Microsoft sources. The spec below captures
 only the publicly observable byte layout of `.dpk` files, which is not
 itself copyrightable.
 
+## Design principle: one change, two forms
+
+A single logical change can be carried in two first-class forms:
+
+- `sd pack` writes the portable `DPK` archive form for transport and archival.
+- `sd diff` emits the inspectable lossless change-bundle form for tooling and
+  rendering.
+- `--dpk`, `--diff`, and `--stream` select the representation to emit for a
+  change. The DPK <-> diff transform is the canonical round-trip target; `sd apply`
+  is a separate execution path and is not required for a record to be
+  representable losslessly.
+
+Unified patch text remains a derived projection over that change bundle, not the
+canonical source of truth. The implementation-level bundle fields are the ones
+that can be carried in both the archive and the diff view today:
+
+- `action` (`edit`, `add`, `delete`)
+- `type` (`text`, `binary`)
+- `ocd` (which content facets exist)
+- `depotSpec` / `baseRev` / `mappedSpec`
+- the content facets (`orig`, `changed`, optional `diff`)
+
+The DPK archive is the transport form; the diff bundle is the inspectable form,
+and the same logical change can round-trip through both without requiring apply
+support.
+
 ## Container
 
 A `.dpk` file is a standard PKZIP archive (magic bytes `50 4B 03 04`).

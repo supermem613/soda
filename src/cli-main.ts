@@ -143,7 +143,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   program
     .command("diff [files...]")
     .description("Diff opened files against have-revision")
-    .option("-c <cl>", "filter by changelist")
+    .option("-c <cl>", "filter by pending changelist or committed change")
+    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview")
     .action(lazyAction(async () => {
       const { registerDiff } = await import("./commands/diff.js");
       return registerDiff(globals) as CommandAction;
@@ -151,6 +152,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   program
     .command("vdiff")
     .description("Serve or write the standalone visual diff surface")
+    .option("-c <commit>", "show a committed change as a read-only bundle")
+    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--bundle <file>", "deprecated alias for --from-diff")

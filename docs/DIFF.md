@@ -30,6 +30,19 @@ together and lets the user reassign chunks.
 
 ---
 
+## Canonical change-bundle record
+
+The canonical machine contract for a change is a full-content change-bundle
+record with explicit facets (`orig`, `changed`, optional `diff`) and the
+implementation-supported metadata (`action`, `type`, `ocd`, `depotSpec`,
+`baseRev`, `mappedSpec`). The `sd diff` stream is the inspectable projection of
+this bundle; the DPK archive form is the transport/archival projection of the
+same logical change. The `--diff`, `--dpk`, and `--stream` flags select the
+representation to emit, and the round-trip is distinct from `sd apply` support.
+During rollout, existing renderer compatibility remains by continuing to support
+the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
+canonical record.
+
 ## `sd vdiff` window mode
 
 ```bash

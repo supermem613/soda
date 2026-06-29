@@ -1,0 +1,173 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { TestRepo } from "../harness.js";
+import { buildContext } from "../../../src/context.js";
+import { buildDiffResultSet } from "../../../src/commands/diff.js";
+import { formatResult } from "../../../src/formatters/index.js";
+import { transformDiffBundleToDpk } from "../../../src/diff/dpkTransform.js";
+import { decodeManifest, encodeManifest, facetNames, facetStem } from "../../../src/pack/manifest.js";
+import { buildMeta } from "../../../src/pack/pending.js";
+import { readArchive, writeArchive } from "../../../src/pack/zip.js";
+import { registerPack } from "../../../src/commands/pack.js";
+
+function patchStdout() {
+  const chunks: string[] = [];
+  const orig = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
+    if (typeof chunk === "string") {
+      chunks.push(chunk);
+    } else if (chunk instanceof Uint8Array) {
+      chunks.push(Buffer.from(chunk).toString("utf8"));
+    }
+    if (typeof encoding === "function") {
+      encoding();
+    } else if (typeof cb === "function") {
+      cb();
+    }
+    return true;
+  }) as typeof process.stdout.write;
+  return {
+    chunks,
+    restore: () => {
+      process.stdout.write = orig;
+    },
+  };
+}
+
+async function createPendingDpk(repo: TestRepo, outPath: string): Promise<void> {
+  const patched = patchStdout();
+  const oldCwd = process.cwd();
+  process.chdir(repo.cwd);
+  try {
+    await registerPack({ workingDir: repo.cwd })("default", { o: outPath } as never);
+  } finally {
+    patched.restore();
+    process.chdir(oldCwd);
+  }
+}
+
+async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): Promise<Record<string, unknown>[]> {
+  const archive = await readArchive(dpkPath);
+  const manifestText = archive.get("_MANIFEST")?.toString("utf8");
+  assert.ok(manifestText, "pack manifest is present");
+  const manifest = decodeManifest(manifestText);
+  const bundle: Record<string, unknown>[] = [];
+  for (const record of manifest.records) {
+    const stem = facetStem(record.seqno, record.depotSpec, record.baseRev);
+    const names = facetNames(stem);
+    const pathValue = record.depotSpec.replace(/^\/\/depot\//, "");
+    const bundleRecord: Record<string, unknown> = {
+      kind: "file",
+      path: pathValue,
+      action: record.action,
+      format: record.type,
+      type: record.type,
+      ocd: record.ocd,
+      depotSpec: record.depotSpec,
+      baseRev: record.baseRev,
+      mappedSpec: record.mappedSpec,
+    };
+    if (record.ocd.charAt(0) === "o") {
+      const origBytes = archive.get(names.orig);
+      assert.ok(origBytes, `orig facet exists for ${record.depotSpec}`);
+      bundleRecord.orig = { kind: "inline", content: origBytes.toString("utf8"), path: record.depotSpec, encoding: "utf8" };
+    }
+    if (record.ocd.charAt(1) === "c") {
+      const changedBytes = archive.get(names.changed);
+      assert.ok(changedBytes, `changed facet exists for ${record.depotSpec}`);
+      bundleRecord.changed = { kind: "inline", content: changedBytes.toString("utf8"), path: record.depotSpec, encoding: "utf8" };
+    }
+    bundle.push(bundleRecord);
+  }
+  return bundle;
+}
+
+async function packBundleToDpk(bundlePath: string, repoRoot: string, outPath: string): Promise<void> {
+  const transform = transformDiffBundleToDpk(bundlePath);
+  const meta = await buildMeta(repoRoot, "canonical bundle", path.join(repoRoot, ".sd"));
+  const manifestText = encodeManifest(meta, transform.records);
+  await writeArchive(outPath, [{ name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") }, ...transform.entries]);
+}
+
+async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<Record<string, unknown>[]> {
+  const ctx = await buildContext({ cwd: repo.cwd, globals: { workingDir: repo.cwd } });
+  const rs = await buildDiffResultSet(ctx, [], {}, true);
+  const payload = JSON.parse(formatResult(rs)).data as Array<Record<string, unknown>>;
+  return payload
+    .filter((record) => record.kind === "file")
+    .map((record) => {
+      let ocd = record.ocd;
+      if (typeof ocd !== "string" || ocd.length !== 3) {
+        if (record.action === "add") {
+          ocd = "_c_";
+        } else if (record.action === "delete") {
+          ocd = record.type === "binary" ? "___" : "o__";
+        } else {
+          ocd = "oc_";
+        }
+      }
+      return {
+        ...record,
+        ocd,
+        mappedSpec: record.depotSpec,
+      };
+    });
+}
+
+describe("diff bundle / DPK round trip", () => {
+  it("round-trips a DPK through a canonical diff bundle back into an applyable DPK", async () => {
+    const source = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
+    const target = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
+    try {
+      source.open("edit", ["a.txt"], { content: "after\n" });
+
+      const sourceDpk = path.join(source.cwd, "source.dpk");
+      await createPendingDpk(source, sourceDpk);
+
+      const bundlePath = path.join(source.cwd, "bundle.json");
+      const bundle = await buildCanonicalBundleFromDpk(source.cwd, sourceDpk);
+      fs.writeFileSync(bundlePath, JSON.stringify(bundle));
+
+      const repackedDpk = path.join(source.cwd, "repacked.dpk");
+      await packBundleToDpk(bundlePath, source.cwd, repackedDpk);
+
+      const apply = target.runSd(["apply", repackedDpk]);
+      assert.equal(apply.status, 0, apply.stderr || apply.stdout);
+      assert.equal(target.readFile("a.txt"), "after\n");
+    } finally {
+      source.destroy();
+      target.destroy();
+    }
+  });
+
+  it("packs a review-created canonical bundle with changed facets into an applyable DPK", async () => {
+    const source = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
+    const target = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
+    try {
+      source.open("edit", ["a.txt"], { content: "after\n" });
+
+      const bundlePath = path.join(source.cwd, "review-bundle.json");
+      const bundle = await bundleFromWorkspaceDiff(source);
+      assert.ok(bundle.some((record) => record.changed), "bundle includes changed facet data");
+      fs.writeFileSync(bundlePath, JSON.stringify(bundle));
+
+      const outPath = path.join(source.cwd, "review.dpk");
+      await packBundleToDpk(bundlePath, source.cwd, outPath);
+
+      const apply = target.runSd(["apply", outPath]);
+      assert.equal(apply.status, 0, apply.stderr || apply.stdout);
+      assert.equal(target.readFile("a.txt"), "after\n");
+
+      const archive = await readArchive(outPath);
+      const manifestText = archive.get("_MANIFEST")?.toString("utf8");
+      assert.ok(manifestText, "packed DPK has a manifest");
+      const manifest = decodeManifest(manifestText);
+      assert.equal(manifest.records[0].ocd, "oc_");
+    } finally {
+      source.destroy();
+      target.destroy();
+    }
+  });
+});

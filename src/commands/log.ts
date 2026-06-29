@@ -3,9 +3,9 @@ import { runCommand } from "../runtime.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
-import { revParse } from "../git/plumbing.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 
 interface LogCommit {
   sha: string;
@@ -38,7 +38,7 @@ export function registerLog(globals: SdGlobalOpts) {
       const head = readHeadDirect(ctx.repoRoot);
       const defaultBranch =
         state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : "main");
-      const defaultTip = revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
+      const defaultTip = pal.history.revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
 
       const names = Object.keys(state.streams).sort((a, b) =>
         a === current ? -1 : b === current ? 1 : a < b ? -1 : a > b ? 1 : 0,
@@ -47,24 +47,23 @@ export function registerLog(globals: SdGlobalOpts) {
       for (const name of names) {
         const isCurrent = name === current;
         const binding = name === DEFAULT_STREAM ? undefined : state.streams[name];
-        let base: string | null;
-        let tip: string | null;
-        if (name === DEFAULT_STREAM) {
-          tip = defaultTip;
-          base = revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot);
-        } else {
-          tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
-          // For a bound stream, the unpushed stack is what is NOT yet on its
-          // remote branch, so measure against that ref (0 after a full publish).
-          // When the remote-tracking ref is not present yet, the binding's
-          // last pushed tip is the next best base before falling back to the
-          // fork-point from default.
-          const remoteRef = binding?.remoteBranch
-            ? revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot)
+        const tip = name === DEFAULT_STREAM ? defaultTip : pal.history.revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
+        const remoteRef =
+          name !== DEFAULT_STREAM && binding?.remoteBranch
+            ? pal.history.revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot)
             : null;
-          base = remoteRef ?? binding?.lastPushedTip ?? mergeBase(ctx.repoRoot, defaultTip, tip);
-        }
-        const stack = stackCommits(ctx.repoRoot, base, tip);
+        const previewTarget = resolveStreamPreviewTarget({
+          repoRoot: ctx.repoRoot,
+          streamName: name,
+          defaultTip,
+          tip,
+          defaultBaseRef: name === DEFAULT_STREAM ? pal.history.revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot) : null,
+          baseSha: name === DEFAULT_STREAM ? null : (binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
+          remoteBaseRef: remoteRef ?? binding?.lastPushedTip ?? null,
+        });
+        const base = previewTarget.base;
+        const resolvedTip = previewTarget.tip;
+        const stack = stackCommits(ctx.repoRoot, base, resolvedTip);
 
         const stream: LogStream = {
           name,
@@ -103,15 +102,4 @@ function stackCommits(
       const i = line.indexOf("\t");
       return i < 0 ? { sha: line, subject: "" } : { sha: line.slice(0, i), subject: line.slice(i + 1) };
     });
-}
-
-function mergeBase(repoRoot: string, a: string | null, b: string | null): string | null {
-  if (!a || !b) {
-    return null;
-  }
-  const r = pal.history.mergeBase(a, b, repoRoot);
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout.trim() || null;
 }

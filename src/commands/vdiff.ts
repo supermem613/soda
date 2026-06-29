@@ -10,6 +10,7 @@ import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import { resolveContentReferences } from "../diff/bundleStore.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
@@ -21,7 +22,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean }) => {
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
     if (capturedDiffPath || cmdOpts.stdin) {
       try {
@@ -42,12 +43,12 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // The bundle carries both the diff records and, when a merge is in progress,
       // the 3-way merge records, so the same window surfaces conflicts and the
       // /action loop returns refreshed merge state after each resolve.
-      const getBundle = () => [
-        ...resultSetToRecords(buildDiffResultSet(ctx, [], {}, true)),
+      const getBundle = async () => [
+        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true)),
         ...buildMergeRecords(ctx),
       ];
       if (cmdOpts.html) {
-        return writeHtmlResult(cmdOpts.html, getBundle(), ctx.repoRoot);
+        return writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot);
       }
       return serveResult(getBundle, (action) => handleVdiffAction(ctx, action, getBundle));
     });
@@ -57,7 +58,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
 function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.cwd()): ResultSet {
   const outPath = path.resolve(cwd, htmlPath);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, renderVdiffHtml(bundle), "utf8");
+  const normalizedBundle = resolveContentReferences(bundle);
+  fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle), "utf8");
 
   const displayPath = path.relative(cwd, outPath).split(path.sep).join("/") || outPath;
   const rs = new ResultSet("vdiff");

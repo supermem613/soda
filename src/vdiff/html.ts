@@ -1,6 +1,6 @@
-type Scalar = string | number | boolean | null;
+import { resolveContentReferences } from "../diff/bundleStore.js";
 
-export type VdiffRecord = Record<string, Scalar | Scalar[]>;
+export type VdiffRecord = Record<string, unknown>;
 
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
 // as the page/app-window icon. Fill adapts to the tab/titlebar color scheme so it
@@ -16,7 +16,8 @@ const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVI
 
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
-  const json = escapeJsonForHtml(JSON.stringify(bundle));
+  const resolvedBundle = resolveContentReferences(bundle);
+  const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -359,7 +360,7 @@ function showFile(f,link){
   if(activeEl)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   if(link)link.classList.add('active');
-  activeEditUnlocked=!!editLocks[fileKey(f)];
+  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
@@ -521,8 +522,106 @@ function wholeFileAccept(m,ref){
   }
 }
 
+function isRecordEditable(f){
+  return !isRecordReadOnly(f);
+}
+
+function isRecordReadOnly(f){
+  return !!(f&&f.readOnly===true);
+}
+
+function getRecordDiff(f){
+  var diff=typeof f.diff==='string'?f.diff:'';
+  if(diff)return diff;
+  var oldText=getCanonicalText(f,['oldContent','oldText','beforeContent','before','old']);
+  var newText=getCanonicalText(f,['newContent','newText','afterContent','after','new']);
+  if(oldText==null&&newText==null)return '';
+  if(oldText==null)oldText='';
+  if(newText==null)newText='';
+  return buildCanonicalDiff(oldText,newText,hasFullContentRecord(f));
+}
+
+function hasFullContentRecord(f){
+  return typeof f.oldContent==='string' || typeof f.newContent==='string' ||
+    (f.orig&&typeof f.orig==='object'&&typeof f.orig.content==='string') ||
+    (f.changed&&typeof f.changed==='object'&&typeof f.changed.content==='string');
+}
+
+function getCanonicalText(f,names){
+  for(var i=0;i<names.length;i++){
+    var value=f[names[i]];
+    if(typeof value==='string'){return value;}
+    if(value!=null&&value!==''){return String(value);}
+  }
+  if(names[0]&&String(names[0]).toLowerCase().indexOf('old')===0){
+    var oldRef=f.orig;
+    if(oldRef&&typeof oldRef==='object'&&typeof oldRef.content==='string')return oldRef.content;
+  }else if(names[0]&&String(names[0]).toLowerCase().indexOf('new')===0){
+    var newRef=f.changed;
+    if(newRef&&typeof newRef==='object'&&typeof newRef.content==='string')return newRef.content;
+  }
+  return null;
+}
+
+function buildCanonicalDiff(oldText,newText,fullContext){
+  var oldLines=splitContentLines(oldText);
+  var newLines=splitContentLines(newText);
+  if(fullContext){return buildFullContextDiff(oldLines,newLines);}
+  var prefix=0;
+  while(prefix<oldLines.length&&prefix<newLines.length&&oldLines[prefix]===newLines[prefix])prefix++;
+  var oldLen=oldLines.length-prefix;
+  var newLen=newLines.length-prefix;
+  var suffix=0;
+  while(suffix<oldLen&&suffix<newLen&&oldLines[oldLines.length-1-suffix]===newLines[newLines.length-1-suffix])suffix++;
+  var oldMiddle=oldLines.slice(prefix,oldLines.length-suffix);
+  var newMiddle=newLines.slice(prefix,newLines.length-suffix);
+  if(!oldMiddle.length&&!newMiddle.length)return '';
+  var header='@@ -'+(prefix+1)+','+Math.max(oldMiddle.length,1)+' +'+(prefix+1)+','+Math.max(newMiddle.length,1)+' @@';
+  var out=[header];
+  for(var i=0;i<oldMiddle.length;i++)out.push('-'+oldMiddle[i]);
+  for(var j=0;j<newMiddle.length;j++)out.push('+'+newMiddle[j]);
+  return out.join('\n');
+}
+
+function buildFullContextDiff(oldLines,newLines){
+  var memo=Array.from({length:oldLines.length+1},function(){return Array(newLines.length+1).fill(0);});
+  for(var i=oldLines.length-1;i>=0;i--){
+    for(var j=newLines.length-1;j>=0;j--){
+      if(oldLines[i]===newLines[j])memo[i][j]=memo[i+1][j+1]+1;
+      else memo[i][j]=Math.max(memo[i+1][j],memo[i][j+1]);
+    }
+  }
+  var ops=[];
+  var i=0,j=0;
+  while(i<oldLines.length||j<newLines.length){
+    if(i<oldLines.length&&j<newLines.length&&oldLines[i]===newLines[j]){
+      ops.push({kind:'ctx',text:newLines[j]});
+      i++;j++;
+    }else if(j<newLines.length&&(i===oldLines.length||memo[i][j+1]>=memo[i+1][j])){
+      ops.push({kind:'add',text:newLines[j]});
+      j++;
+    }else if(i<oldLines.length){
+      ops.push({kind:'del',text:oldLines[i]});
+      i++;
+    }
+  }
+  var header='@@ -1,'+oldLines.length+' +1,'+newLines.length+' @@';
+  var out=[header];
+  for(var k=0;k<ops.length;k++){
+    var op=ops[k];
+    out.push((op.kind==='add'?'+':op.kind==='del'?'-':' ')+op.text);
+  }
+  return out.join('\n');
+}
+
+function splitContentLines(text){
+  var lines=String(text==null?'':text).split(/\r?\n/);
+  if(lines.length&&lines[lines.length-1]==='')lines.pop();
+  return lines;
+}
+
 function splitLines(diff){
-  var lines=String(diff||'').split(/\\r?\\n/);
+  var lines=String(diff||'').split(/\r?\n/);
   if(lines.length&&lines[lines.length-1]==='')lines.pop();
   return lines;
 }
@@ -531,7 +630,7 @@ function parseDiffRows(diff){
   var lines=splitLines(diff),rows=[],oldLine=0,newLine=0;
   for(var i=0;i<lines.length;i++){
     var raw=lines[i];
-    var h=raw.match(/^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/);
+    var h=raw.match(/^@@ -([0-9]+)(?:,[0-9]+)? [+]([0-9]+)(?:,[0-9]+)? @@/);
     if(h){oldLine=Number(h[1]);newLine=Number(h[2]);continue;}
     if(!raw)continue;
     var p=raw.charAt(0);
@@ -599,7 +698,7 @@ function buildRow(row,f,lang,group){
   var ln=document.createElement('td');ln.className='ln';ln.textContent=String(row.line||'');
   var mk=document.createElement('td');mk.className='mk';mk.textContent=mark;
   var tx=document.createElement('td');tx.className='tx';
-  if(chg&&activeEditUnlocked){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
+  if(chg&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
   return tr;
@@ -609,7 +708,7 @@ function renderUnified(f,lang){
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
-  appendRows(tbl,parseDiffRows(f.diff),f,lang);
+  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang);
   return tbl;
 }
 
@@ -618,7 +717,7 @@ function renderSplit(f,lang){
   wrap.className='split-grid';
   wrap.setAttribute('data-language',lang);
   var leftLines=[],rightLines=[];
-  var rows=parseDiffRows(f.diff);
+  var rows=parseDiffRows(getRecordDiff(f));
   for(var j=0;j<rows.length;j++){
     var row=rows[j];
     if(row.kind==='del')leftLines.push(row);
@@ -756,9 +855,11 @@ function fileKey(f){
 function updateEditLock(){
   var btn=document.getElementById('edit-lock');
   if(!btn)return;
+  var readOnly=isRecordReadOnly(activeFile);
+  btn.disabled=readOnly;
   btn.setAttribute('data-edit-state',activeEditUnlocked?'unlocked':'locked');
-  btn.setAttribute('aria-label',activeEditUnlocked?'Lock editing':'Unlock editing');
-  btn.title=activeEditUnlocked?'Lock editing':'Unlock editing';
+  btn.setAttribute('aria-label',readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing'));
+  btn.title=readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing');
 }
 
 var viewBtns=document.querySelectorAll('.view-btn');
@@ -896,8 +997,8 @@ function changelistAction(action,cl){
 }
 
 function executeAction(action){
-  if(activeEditUnlocked){
-    toast('Lock editing before action');
+  if(activeEditUnlocked||isRecordReadOnly(activeFile)){
+    toast(activeEditUnlocked?'Lock editing before action':'Read-only record');
     return;
   }
   fetch(liveActionUrl,{

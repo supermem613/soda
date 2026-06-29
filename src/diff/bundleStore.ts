@@ -1,0 +1,125 @@
+import crypto from "node:crypto";
+import type { SdDiffContentReference } from "../domain/types.js";
+
+export interface DiffBundleStoreEntry {
+  kind: "inline" | "opaque";
+  content: string;
+  path: string;
+  encoding: "utf8" | "base64";
+  sha256: string;
+  size: number;
+}
+
+export interface DiffBundleStore {
+  entries: Record<string, DiffBundleStoreEntry>;
+}
+
+export interface DiffBundleReference extends Record<string, unknown> {
+  kind: "bundleRef";
+  ref: string;
+  path: string;
+  encoding: "utf8" | "base64";
+  sha256: string;
+  size: number;
+}
+
+const INLINE_MAX_BYTES = 16 * 1024;
+
+export function createBundleStore(): DiffBundleStore {
+  return { entries: {} };
+}
+
+export function buildContentReference(
+  bytes: Buffer | undefined,
+  depotPath: string,
+  fallbackPath: string,
+  bundleStore?: DiffBundleStore,
+): SdDiffContentReference | null {
+  if (!bytes) {
+    return null;
+  }
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const size = bytes.length;
+  if (shouldInlineContent(bytes)) {
+    return {
+      kind: "inline",
+      content: bytes.toString("utf8"),
+      path: depotPath,
+      encoding: "utf8",
+      sha256,
+      size,
+    } as unknown as SdDiffContentReference;
+  }
+
+  const store = bundleStore ?? createBundleStore();
+  const ref = `content:${sha256}:${size}`;
+  const entry = store.entries[ref];
+  if (!entry) {
+    const isText = !bytes.includes(0);
+    store.entries[ref] = {
+      kind: isText ? "inline" : "opaque",
+      content: isText ? bytes.toString("utf8") : bytes.toString("base64"),
+      path: fallbackPath,
+      encoding: isText ? "utf8" : "base64",
+      sha256,
+      size,
+    };
+  }
+  return {
+    kind: "bundleRef",
+    ref,
+    path: fallbackPath,
+    encoding: bytes.includes(0) ? "base64" : "utf8",
+    sha256,
+    size,
+  } as unknown as SdDiffContentReference;
+}
+
+export function toTextContent(bytes: Buffer | undefined): string | null {
+  if (!bytes || !shouldInlineContent(bytes)) {
+    return null;
+  }
+  return bytes.toString("utf8");
+}
+
+export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleStore): T {
+  return resolveContentReferencesImpl(value, bundleStore) as T;
+}
+
+function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleStore): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (record.kind === "bundleRef" && typeof record.ref === "string") {
+      const entry = bundleStore?.entries[record.ref];
+      if (entry) {
+        return {
+          ...entry,
+          path: typeof record.path === "string" ? record.path : entry.path,
+          encoding: entry.encoding,
+          sha256: entry.sha256,
+          size: entry.size,
+        };
+      }
+    }
+
+    const next: Record<string, unknown> = {};
+    const nestedStore = (record.bundleStore && typeof record.bundleStore === "object")
+      ? (record.bundleStore as DiffBundleStore)
+      : bundleStore;
+    for (const [key, child] of Object.entries(record)) {
+      if (key === "bundleStore") {
+        continue;
+      }
+      next[key] = resolveContentReferencesImpl(child, nestedStore);
+    }
+    return next;
+  }
+  return value;
+}
+
+function shouldInlineContent(bytes: Buffer): boolean {
+  return !bytes.includes(0) && bytes.length <= INLINE_MAX_BYTES;
+}

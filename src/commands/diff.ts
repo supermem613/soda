@@ -4,13 +4,15 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
-import { catBlob, resolveCommit } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
-import { DEFAULT_CL, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
+import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
+import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
+import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
+import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 import type { SdContext } from "../context.js";
 
 /**
@@ -21,8 +23,11 @@ import type { SdContext } from "../context.js";
  * holding the have-rev blob.
  */
 export function registerDiff(globals: SdGlobalOpts) {
-  return async (files: string[], cmdOpts: { c?: string }) => {
+  return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string }) => {
     return runCommand("diff", globals, async (ctx) => {
+      if (cmdOpts.fromDpk) {
+        return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
+      }
       // JSON-only: the structured bundle (meta + file + chunk records) is the
       // sole diff output. The old lean --text patch path is gone.
       return buildDiffResultSet(ctx, files, cmdOpts, true);
@@ -30,16 +35,56 @@ export function registerDiff(globals: SdGlobalOpts) {
   };
 }
 
-export function buildDiffResultSet(
+export async function buildDiffResultSet(
   ctx: SdContext,
   files: string[],
-  cmdOpts: { c?: string },
+  cmdOpts: { c?: string; stream?: string },
   bundle: boolean,
-): ResultSet {
+): Promise<ResultSet> {
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
 
   const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
+
+  if (cmdOpts.stream) {
+    const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
+    if (bundle) {
+      const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
+      rs.addRecord(
+        [{ tag: "kind", value: "meta" }, { tag: "head", value: head }],
+        `head ${head}`,
+      );
+    }
+    for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot)) {
+      rendered.readOnly = true;
+      const recordFields = [
+        ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+        { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+        { tag: "action", value: rendered.action },
+        ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+        { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+        { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+        { tag: "format", value: rendered.format },
+        { tag: "additions", value: rendered.additions },
+        { tag: "deletions", value: rendered.deletions },
+        { tag: "diff", value: rendered.diff },
+        ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+        ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+        ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+        ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+        ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+        ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+        ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+        ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
+        ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
+        ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+        ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+        ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+      ];
+      rs.addRecord(recordFields, rendered.display);
+    }
+    return rs;
+  }
 
   if (cmdOpts.c) {
     const ch = pending.changelists[cmdOpts.c];
@@ -47,22 +92,46 @@ export function buildDiffResultSet(
       // Not a pending CL: resolve as a git commit and show it. The
       // displayed change id is the full sha so output never carries a
       // short, ambiguity-prone form.
-      const submittedSha = resolveCommit(cmdOpts.c, ctx.repoRoot);
+      const submittedSha = pal.history.resolveCommit(cmdOpts.c, ctx.repoRoot);
       if (!submittedSha) {
         throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
       }
-      const r = pal.commit.show(["--no-color", "--patch", submittedSha], ctx.repoRoot);
-      if (r.status !== 0) {
-        throw new SodaError({ sdMessage: `Change ${cmdOpts.c} unknown.` });
+      const diffTargets = await buildCommittedDiffTargets(ctx, submittedSha);
+      if (bundle) {
+        const head = readHeadDirect(ctx.repoRoot);
+        rs.addRecord(
+          [{ tag: "kind", value: "meta" }, { tag: "head", value: head.sha ?? "" }],
+          `head ${head.sha ?? ""}`,
+        );
       }
-      rs.addRecord(
-        [
-          { tag: "cl", value: submittedSha },
-          { tag: "commit", value: submittedSha },
-          { tag: "diff", value: r.stdout },
-        ],
-        `Change ${submittedSha} by soda on ${new Date().toISOString()}\n\n${r.stdout}`,
-      );
+      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
+        rendered.readOnly = true;
+        const recordFields = [
+          ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+          { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+          { tag: "action", value: rendered.action },
+          ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+          { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+          { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+          { tag: "format", value: rendered.format },
+          { tag: "additions", value: rendered.additions },
+          { tag: "deletions", value: rendered.deletions },
+          { tag: "diff", value: rendered.diff },
+          ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+          ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+          ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+          ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+          ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+          ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+          ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+          ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
+          ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
+          ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+          ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+          ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+        ];
+        rs.addRecord(recordFields, rendered.display);
+      }
       return rs;
     }
     for (const [index, f] of ch.files.entries()) {
@@ -112,9 +181,11 @@ export function buildDiffResultSet(
       depotPath: t.depot,
       workspacePath: t.abs,
       action: t.action,
+      type: t.type,
+      haveRev: t.haveRev,
       change: t.change,
       header: t.header,
-      baseBlob: t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : undefined,
+      baseBlob: t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : undefined,
       targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
     };
     // Chunk-scoped diff: when a changelist is named and the file is split
@@ -124,7 +195,7 @@ export function buildDiffResultSet(
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
         const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-        const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : null);
+        const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : null);
         if (headBytes !== null) {
           const workBytes = fs.readFileSync(t.abs);
           dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
@@ -154,21 +225,31 @@ export function buildDiffResultSet(
   }
 
   for (const rendered of renderedDiffTargets) {
-    rs.addRecord(
-      [
-        ...(bundle ? [{ tag: "kind", value: "file" }] : []),
-        { tag: "path", value: depotToRepoRel(rendered.depotPath) },
-        { tag: "action", value: rendered.action },
-        ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
-        { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
-        { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
-        { tag: "format", value: rendered.format },
-        { tag: "additions", value: rendered.additions },
-        { tag: "deletions", value: rendered.deletions },
-        { tag: "diff", value: rendered.diff },
-      ],
-      rendered.display,
-    );
+    const recordFields = [
+      ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+      { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+      { tag: "action", value: rendered.action },
+      ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+      { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+      { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+      { tag: "format", value: rendered.format },
+      { tag: "additions", value: rendered.additions },
+      { tag: "deletions", value: rendered.deletions },
+      { tag: "diff", value: rendered.diff },
+      ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+      ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+      ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+      ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+      ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+      ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+      ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+      ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
+      ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
+      ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+      ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+      ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+    ];
+    rs.addRecord(recordFields, rendered.display);
   }
   // Offline bundle: per-chunk ownership, once per unique edited text file.
   // Same engine `sd chunks` uses, so the bundle and the live read agree.
@@ -180,7 +261,7 @@ export function buildDiffResultSet(
       }
       seen.add(t.depot);
       const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-      const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : null);
+      const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : null);
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
@@ -231,6 +312,18 @@ type RenderedDiffTarget = {
   format: string;
   additions: number;
   deletions: number;
+  type?: string;
+  ocd?: string;
+  depotSpec?: string;
+  baseRev?: number | null;
+  mappedSpec?: string;
+  orig?: unknown;
+  changed?: unknown;
+  oldContent?: string | null;
+  newContent?: string | null;
+  source?: unknown;
+  readOnly?: boolean;
+  context?: unknown;
 };
 
 function fallbackRenderedTarget(target: ClDiffTarget): RenderedDiffTarget {
@@ -247,6 +340,80 @@ function fallbackRenderedTarget(target: ClDiffTarget): RenderedDiffTarget {
     additions: 0,
     deletions: 0,
   };
+}
+
+async function buildCommittedDiffTargets(ctx: SdContext, commitSha: string): Promise<ClDiffTarget[]> {
+  const parent = pal.history.revParse(`${commitSha}^`, ctx.repoRoot);
+  const baseTree = parent ?? makeEmptyTree(ctx.repoRoot);
+  const items = await enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, commitSha);
+  return items.map((item): ClDiffTarget => ({
+    depotPath: item.repoRel,
+    workspacePath: item.repoRel,
+    action: item.action,
+    type: item.type,
+    baseBlob: item.oldBlob ?? undefined,
+    targetBlob: item.newBlob ?? undefined,
+    change: commitSha,
+  }));
+}
+
+async function buildStreamPreviewDiffTargets(ctx: SdContext, streamName: string): Promise<{ diffTargets: ClDiffTarget[]; head: string | null }> {
+  const defaultHead = readHeadDirect(ctx.repoRoot);
+  const defaultTip = defaultHead.sha ?? null;
+  const tipSha = await resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip);
+  const previewTarget = resolveStreamPreviewTarget({
+    repoRoot: ctx.repoRoot,
+    streamName,
+    defaultTip,
+    tip: tipSha,
+    defaultBaseRef: null,
+    baseSha: null,
+    remoteBaseRef: null,
+  });
+
+  const baseTree = previewTarget.base ?? makeEmptyTree(ctx.repoRoot);
+  const tipTree = previewTarget.tip ?? defaultTip ?? makeEmptyTree(ctx.repoRoot);
+  const items = await enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, tipTree);
+
+  return {
+    head: previewTarget.tip,
+    diffTargets: items.map((item): ClDiffTarget => ({
+      depotPath: item.repoRel,
+      workspacePath: item.repoRel,
+      action: item.action,
+      type: item.type,
+      baseBlob: item.oldBlob ?? undefined,
+      targetBlob: item.newBlob ?? undefined,
+      change: streamName === DEFAULT_STREAM ? "default" : streamName,
+    })),
+  };
+}
+
+async function resolveStreamTipSha(repoRoot: string, streamName: string, fallback: string | null): Promise<string | null> {
+  if (streamName === DEFAULT_STREAM) {
+    return fallback;
+  }
+  const direct = pal.history.revParse(streamName, repoRoot);
+  if (direct) {
+    return direct;
+  }
+  const refs = pal.history.revParse(`refs/heads/${streamName}`, repoRoot);
+  if (refs) {
+    return refs;
+  }
+  return fallback;
+}
+
+function makeEmptyTree(repoRoot: string): string {
+  const r = pal.commit.mktree(repoRoot);
+  if (r.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: could not construct an empty tree for ${repoRoot}: ${r.stderr.trim()}` });
+  }
+  return r.stdout.trim();
+}
+
+function asResultValue(value: unknown): string | number | boolean | null {
+  return value as never;
 }
 
 function firstDescriptionLine(description: string): string {

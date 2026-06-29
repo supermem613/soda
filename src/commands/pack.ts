@@ -1,25 +1,20 @@
+import fs from "node:fs";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
-import { resolveCommit } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
-import {
-  encodeManifest,
-  facetNames,
-  facetStem,
-  type PackRecord,
-  type PackAction,
-  type PackType,
-} from "../pack/manifest.js";
+import { encodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { writeArchive, type DpkEntry } from "../pack/zip.js";
 import { buildMeta, buildPendingArchive } from "../pack/pending.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
+import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
+import { transformDiffBundleToDpk } from "../diff/dpkTransform.js";
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
@@ -36,8 +31,33 @@ import { depotToWorkspace } from "../domain/depotPath.js";
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
 export function registerPack(globals: SdGlobalOpts) {
-  return async (cl: string | undefined, cmdOpts: { o?: string }) => {
+  return async (cl: string | undefined, cmdOpts: { o?: string; fromDiff?: string; [key: string]: unknown }) => {
     return runCommand("pack", globals, async (ctx) => {
+      const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+      if (fromDiff) {
+        const bundlePath = path.resolve(process.cwd(), fromDiff);
+        if (!fs.existsSync(bundlePath)) {
+          throw new SodaError({ sdMessage: `soda: cannot open ${fromDiff}: file not found` });
+        }
+        const transform = transformDiffBundleToDpk(bundlePath);
+        if (transform.records.length === 0) {
+          throw new SodaError({ sdMessage: `soda: diff bundle ${fromDiff} has no files; nothing to pack.` });
+        }
+        const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${path.basename(bundlePath, path.extname(bundlePath))}.dpk`);
+        const meta = await buildMeta(ctx.repoRoot, transform.description ?? `Pack of canonical diff bundle ${path.basename(bundlePath)}`, ctx.workspaceDir);
+        const manifestText = encodeManifest(meta, transform.records);
+        const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
+        await writeArchive(outFile, [manifestEntry, ...transform.entries]);
+        return new StructuredResult("pack", [
+          {
+            cl: path.basename(bundlePath, path.extname(bundlePath)),
+            file: outFile,
+            fileCount: transform.records.length,
+            paths: transform.records.map((r) => depotToRepoRel(r.depotSpec)),
+          },
+        ]);
+      }
+
       if (!cl) {
         throw new SodaError({ sdMessage: "Usage: pack <change> [-o <file.dpk>]" });
       }
@@ -48,7 +68,7 @@ export function registerPack(globals: SdGlobalOpts) {
       // print and name the archive with is the full sha for submitted CLs.
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const isPending = cl === DEFAULT_CL || !!pending.changelists[cl];
-      const submittedSha = isPending ? null : resolveCommit(cl, ctx.repoRoot);
+      const submittedSha = isPending ? null : pal.history.resolveCommit(cl, ctx.repoRoot);
       if (!isPending && !submittedSha) {
         throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
       }
@@ -121,102 +141,38 @@ async function collectSubmittedRecords(
   }
   const parent = parts[1];
 
-  const diff = pal.diff.nameStatusZ(`${parent}..${sha}`, repoRoot);
-  if (diff.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: diff ${parent}..${sha} failed: ${diff.stderr.trim()}` });
-  }
-  const items = parseDiffNameStatusZ(diff.stdout);
-  // Lexicographic order keeps the output deterministic across runs.
-  items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+  const items = await enumerateCommittedHistoryItems(repoRoot, parent, sha);
 
   let seq = 0;
   for (const it of items) {
     const depot = `//depot/${it.repoRel}`;
-    let action: PackAction;
-    let ocd: string;
-    let baseRev: number;
-    switch (it.status) {
-      case "A": action = "add"; ocd = "_c_"; baseRev = 0; break;
-      case "M": action = "edit"; ocd = "oc_"; baseRev = 1; break;
-      case "D": action = "delete"; baseRev = 1;
-        // Type from parent blob; if missing fall back to text.
-        ocd = "o__";
-        break;
-      default:
-        throw new SodaError({ sdMessage: `${depot} - unsupported diff status "${it.status}".` });
-    }
-    // Type detection uses the parent blob for delete/edit, the new
-    // blob for add. Read once and reuse.
-    const newBlob = action === "delete" ? null : await readBlobBuf(repoRoot, sha, it.repoRel);
-    const oldBlob = action === "add" ? null : await readBlobBuf(repoRoot, parent, it.repoRel);
-    const probe = newBlob ?? oldBlob ?? Buffer.alloc(0);
-    const type: PackType = isBinaryBuf(probe) ? "binary" : "text";
-    if (action === "delete" && type === "binary") {
-      ocd = "___";
-    }
-
     const record: PackRecord = {
       seqno: seq,
-      action,
-      type,
-      ocd,
+      action: it.action,
+      type: it.type,
+      ocd: it.ocd,
       depotSpec: depot,
-      baseRev,
+      baseRev: it.baseRev,
       mappedSpec: depot,
     };
     records.push(record);
 
-    const stem = facetStem(seq, depot, baseRev);
+    const stem = facetStem(seq, depot, it.baseRev);
     const names = facetNames(stem);
 
-    if (ocd.charAt(0) === "o" && oldBlob !== null) {
-      entries.push({ name: names.orig, data: oldBlob });
+    if (it.ocd.charAt(0) === "o" && it.oldBlob !== null) {
+      entries.push({ name: names.orig, data: it.oldBlob });
     }
-    if (ocd.charAt(1) === "c" && newBlob !== null) {
-      entries.push({ name: names.changed, data: newBlob });
+    if (it.ocd.charAt(1) === "c" && it.newBlob !== null) {
+      entries.push({ name: names.changed, data: it.newBlob });
     }
     seq++;
   }
 }
 
-interface DiffItem {
-  status: "A" | "M" | "D";
-  repoRel: string;
-}
-
-function parseDiffNameStatusZ(stdout: string): DiffItem[] {
-  const out: DiffItem[] = [];
-  // Format: <status>\0<path>\0<status>\0<path>\0...
-  const tokens = stdout.split("\0");
-  for (let i = 0; i + 1 < tokens.length; i += 2) {
-    const status = tokens[i];
-    const repoRel = tokens[i + 1];
-    if (status === "A" || status === "M" || status === "D") {
-      out.push({ status, repoRel });
-    }
-  }
-  return out;
-}
-
-async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Promise<Buffer | null> {
-  const r = pal.objects.showBlob(`${sha}:${repoRel}`, repoRoot);
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout;
-}
-
 async function loadSubmittedDescription(submittedSha: string, repoRoot: string): Promise<string> {
   const r = pal.commit.logFormat(["-1", "--format=%B", submittedSha], repoRoot);
   return r.status === 0 ? r.stdout.replace(/\n+$/, "") : "";
-}
-
-function isBinaryBuf(buf: Buffer): boolean {
-  // Same heuristic as edit.detectFileType for buffers we already have
-  // in memory. Detect NUL byte in first 8KB; that catches all the
-  // executable / image / archive cases we encounter in practice.
-  const probe = buf.subarray(0, Math.min(buf.length, 8192));
-  return probe.indexOf(0) >= 0;
 }
 
 // Re-exported only so the test harness can use the same path-mapping
