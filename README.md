@@ -187,15 +187,19 @@ change auto-tracks into the `default` changelist.
 
 A **sidequest** is a named, disposable git linked worktree bound 1:1 to a stream:
 an isolated unit of work an agent **starts**, builds, then **finishes** (folds back
-into the main **local** repo with no remote) or **abandons**. See
-[`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for the full model (and why it is a
-"sidequest" lifecycle, not a neutral jj-style "workspace").
+into the main **local** repo with no remote) or **abandons**. Sidequests are
+**local-only**: while a sidequest is active, remote `sd pull`, `sd push`, and `sd
+sync` from that worktree are blocked because they would mutate the shared stream
+state from the wrong checkout. See [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for
+the full model (and why it is a "sidequest" lifecycle, not a neutral jj-style
+"workspace").
 
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). Returns the worktree `path` so an agent can work there. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead` — commits the origin gained since the fork point). |
 | `sd sidequest finish [<name>]` | Run from the origin worktree: merge the sidequest stream back as a 2-parent merge commit (no remote), surfacing conflicts as data, then prune the worktree, stream ref, and state. Source-leased so a still-running agent's later commits are never stranded. No name = the lone sidequest of this worktree. |
+| `sd sidequest refresh [<name>]` | Refresh the sidequest's stream state and metadata; a clean refresh reports the latest tip and `originAhead`, while a conflicted or unsafe refresh aborts and reports the conflict instead of mutating state. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (a CLI can't change your shell's cwd; use for `cd`/scripting). |
 

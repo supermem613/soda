@@ -8,7 +8,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
 
   program
     .command("sidequest [op] [name]")
-    .description("Start, list, finish, abandon, or locate a sidequest (a disposable worktree bound to a stream)")
+    .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {

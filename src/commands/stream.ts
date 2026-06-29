@@ -1,16 +1,15 @@
-import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readPending, mutateState } from "../workspace/pending.js";
-import { mainGitDir, readHeadDirect } from "../git/head.js";
+import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
-import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { activeSidequestFor } from "../sidequest/active.js";
 
 /**
  * sd stream [<name>] — manage hidden, named lines of work (Phase A).
@@ -106,19 +105,11 @@ async function deleteStream(
   return rs;
 }
 
-function mainRepoRootOf(repoRoot: string): string {
-  return path.dirname(mainGitDir(repoRoot));
-}
-
 async function switchStream(
-  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string; homeDir: string },
   name: string,
 ): Promise<ResultSet> {
-  const mainRepoRoot = mainRepoRootOf(ctx.repoRoot);
-  const registry = readGlobalSidequests();
-  const sidequest = Object.values(registry.sidequests).find(
-    (entry) => entry.wtName === ctx.wtName && entry.repoRoot === mainRepoRoot && entry.state === "active",
-  );
+  const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && name !== sidequest.stream) {
     throw new SodaError({
       sdMessage: `soda: sidequest ${sidequest.name} is bound to stream ${sidequest.stream}; switching away would leave it behind.`,

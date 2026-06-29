@@ -13,6 +13,7 @@ import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
+import { activeSidequestFor } from "../sidequest/active.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
@@ -72,12 +73,19 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
 async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
   const { label } = opts;
   const head = readHeadDirect(ctx.repoRoot);
+  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+  const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+  if (sidequest && stream !== DEFAULT_STREAM) {
+    throw new SodaError({
+      sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,
+      hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
+    });
+  }
 
   // On a named stream, HEAD is detached at the stream tip. Reconcile means
   // "rebase my stream onto the advanced base", not the branch fast-forward
   // path below. The default stream and any attached branch keep the original
   // behavior untouched.
-  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
 
   // Recover from an interrupted prior reconcile FIRST, on BOTH the branch and
   // stream paths, before any early return or fresh capture, so the carried edit

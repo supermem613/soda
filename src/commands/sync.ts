@@ -5,6 +5,7 @@ import { readStreams, currentStream } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { activeSidequestFor } from "../sidequest/active.js";
 
 /**
  * sd sync — reconcile inbound and publish in one step (pull + push).
@@ -28,6 +29,14 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerSync(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { f?: boolean; n?: boolean; r?: string }) => {
     return runCommand("sync", globals, async (ctx) => {
+      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+      if (sidequest) {
+        throw new SodaError({
+          sdMessage: "soda: sidequests are local-only; sd sync is not allowed from inside the sidequest.",
+          hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
+        });
+      }
+
       // sync no longer carries the @<rev> / <path>@<rev> time-travel forms.
       // Point each removed form at its dedicated verb rather than silently
       // ignoring the argument.

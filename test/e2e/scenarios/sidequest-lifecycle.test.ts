@@ -20,6 +20,14 @@ function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
 }
 
+function readSidequestRegistryEntry(r: TestRepo, name: string): { baseSha: string; stream: string; originRef: string; path: string } {
+  const p = path.join(r.home, ".sd", "sidequests.json");
+  const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
+    sidequests: Record<string, { baseSha: string; stream: string; originRef: string; path: string }>;
+  };
+  return registry.sidequests[name];
+}
+
 describe("sd sidequest — native worktree lifecycle", () => {
   it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
@@ -144,6 +152,97 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       assert.ok(fs.existsSync(sqPath), "the sidequest worktree is intact after a refused finish");
       assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses stream switches from inside a sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
+
+      const list = await r.runSdIn(sqPath, ["stream"]);
+      assert.equal(list.status, 0, `bare stream listing from inside the sidequest failed: ${list.stderr || list.stdout}`);
+
+      const rebind = await r.runSdIn(sqPath, ["stream", "feat"]);
+      assert.equal(rebind.status, 0, `re-running the bound stream failed: ${rebind.stderr || rebind.stdout}`);
+
+      const switched = await r.runSdIn(sqPath, ["stream", "other"]);
+      assert.notEqual(switched.status, 0, "switching away from the bound stream inside the sidequest is refused");
+      const err = JSON.parse(switched.stdout).error as string;
+      assert.match(err, /sidequest\s+feat/i, "the refusal names the sidequest");
+      assert.match(err, /bound stream|switch(?:ing)? away/i, "the refusal mentions the bound stream or switching away");
+
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/other"]).status,
+        0,
+        "the attempted switch does not create a new stream ref",
+      );
+
+      const after = await r.runSdIn(sqPath, ["stream"]);
+      assert.equal(after.status, 0, `stream listing after refusal failed: ${after.stderr || after.stdout}`);
+      const current = (JSON.parse(after.stdout) as { data: Array<{ name?: string; current?: boolean }> }).data.find(
+        (d) => d.name === "feat",
+      );
+      assert.ok(current, "the feat record remains listed");
+      assert.equal(current!.current, true, "the feat record is still current");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses local-only publish and reconcile commands from inside an active sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
+
+      const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+
+      for (const args of [
+        ["push"],
+        ["push", "-n"],
+        ["push", "remote-branch"],
+      ] as Array<string[]>) {
+        const result = await r.runSdIn(sqPath, args);
+        assert.notEqual(result.status, 0, `sd ${args.join(" ")} should be refused from inside the sidequest`);
+        const error = JSON.parse(result.stdout).error as string;
+        assert.match(error, /sidequests are local-only/i, "the refusal says sidequests are local-only");
+        assert.match(error, /sd push/i, "the refusal mentions sd push");
+        assert.equal(
+          r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
+          streamBefore,
+          `sd ${args.join(" ")} leaves the sidequest stream intact`,
+        );
+      }
+
+      const sync = await r.runSdIn(sqPath, ["sync"]);
+      assert.notEqual(sync.status, 0, "sd sync should be refused from inside the sidequest");
+      const syncError = JSON.parse(sync.stdout).error as string;
+      assert.match(syncError, /sidequests are local-only/i, "sync refusal says sidequests are local-only");
+      assert.match(syncError, /sd sync/i, "sync refusal mentions sd sync");
+
+      const pull = await r.runSdIn(sqPath, ["pull"]);
+      assert.notEqual(pull.status, 0, "sd pull should be refused from inside the sidequest");
+      const pullError = JSON.parse(pull.stdout).error as string;
+      assert.match(pullError, /sidequests are local-only/i, "pull refusal says sidequests are local-only");
+      assert.match(pullError, /sd pull/i, "pull refusal mentions sd pull");
+
+      assert.equal(
+        r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
+        streamBefore,
+        "the sidequest stream ref is unchanged after push/sync/pull guards",
+      );
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -307,4 +406,96 @@ describe("sd sidequest — native worktree lifecycle", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("refreshes a sidequest cleanly after origin advancement and updates its baseSha", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "side.txt"), "side\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "submit in sidequest");
+      const beforeTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+
+      r.externalCommit("origin.txt", "origin\n", "origin advance");
+      const originTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
+      const refreshed = JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string; stream?: string };
+      assert.equal(refreshed.status, "refreshed", "clean refresh reports refreshed");
+      assert.equal(refreshed.name, "feat", "refresh names the sidequest");
+      assert.equal(refreshed.stream, "feat", "refresh names the stream");
+
+      const afterTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+      assert.notEqual(afterTip, beforeTip, "refresh advances the sidequest stream tip");
+      assert.equal(r.runGit(["show", `${afterTip}:side.txt`]).stdout, "side\n", "refresh preserves the sidequest work");
+      assert.equal(r.runGit(["show", `${afterTip}:origin.txt`]).stdout, "origin\n", "refresh carries the origin change onto the sidequest tip");
+      assert.equal(fs.readFileSync(path.join(sqPath, "side.txt"), "utf8"), "side\n", "refresh preserves the sidequest worktree file");
+      assert.equal(fs.readFileSync(path.join(sqPath, "origin.txt"), "utf8"), "origin\n", "refresh updates the sidequest worktree with the origin change");
+
+      const entry = readSidequestRegistryEntry(r, "feat");
+      assert.equal(entry.baseSha, originTip, "refresh repins baseSha to the new origin tip");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports conflicts for a refresh and leaves the stream/base unchanged", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "submit in sidequest");
+      fs.writeFileSync(path.join(r.cwd, "app.txt"), "origin\n");
+      assert.equal((await r.runSd(["submit", "-d", "origin edit"])).status, 0, "origin advances on the same line");
+
+      const beforeTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+      const beforeBase = readSidequestRegistryEntry(r, "feat").baseSha;
+
+      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
+      const conflicted = JSON.parse(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
+      assert.equal(conflicted.status, "conflicted", "conflicting refresh reports conflicted");
+      assert.deepEqual(conflicted.conflicts, [{ path: "app.txt" }], "conflicting refresh reports the conflicted path");
+
+      const afterTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+      assert.equal(afterTip, beforeTip, "conflicting refresh leaves the sidequest stream tip unchanged");
+      const entry = readSidequestRegistryEntry(r, "feat");
+      assert.equal(entry.baseSha, beforeBase, "conflicting refresh leaves baseSha unchanged");
+      assert.equal(fs.existsSync(path.join(r.cwd, ".git", "rebase-merge")), false, "conflicting refresh aborts rebase state");
+      assert.equal(fs.existsSync(path.join(r.cwd, ".git", "rebase-apply")), false, "conflicting refresh removes rebase-apply state");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes the current sidequest when invoked without a name from inside the sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      r.externalCommit("origin.txt", "origin\n", "origin advance");
+      const refresh = await r.runSdIn(sqPath, ["sidequest", "refresh"]);
+      assert.equal(refresh.status, 0, `refresh from inside the sidequest failed: ${refresh.stderr || refresh.stdout}`);
+      const refreshed = JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string };
+      assert.equal(refreshed.status, "refreshed", "nameless refresh reports refreshed");
+      assert.equal(refreshed.name, "feat", "nameless refresh resolves the current sidequest");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
 });

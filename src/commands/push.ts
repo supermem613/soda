@@ -8,6 +8,7 @@ import { readStreams, currentStream, mutateStreams } from "../workspace/streams.
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { activeSidequestFor } from "../sidequest/active.js";
 
 /**
  * sd push [-r <remote>] [-n] — publish the current branch with a plain
@@ -25,6 +26,14 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerPush(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean }) => {
     return runCommand("push", globals, async (ctx) => {
+      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName);
+      if (sidequest) {
+        throw new SodaError({
+          sdMessage: "soda: sidequests are local-only; sd push is not allowed from inside the sidequest.",
+          hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
+        });
+      }
+
       // On a named stream (detached HEAD at refs/sd/streams/<name>), push
       // publishes the stream tip to a bound remote BRANCH, not the current git
       // branch. The default stream is the real branch and keeps the plain path.
