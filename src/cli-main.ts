@@ -217,6 +217,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .command("blackbox [op]")
     .description("Inspect the local-only command event log")
     .option("--limit <n>", "maximum records for show (default: 50)")
+    .option("--worktree <name>", "query: filter by worktree name")
+    .option("--stream <name>", "query: filter by stream name")
+    .option("--sidequest <name>", "query: filter by sidequest name")
+    .option("--command <name>", "query: filter by command name")
+    .option("--event-id <id>", "query: filter by blackbox event id")
+    .option("--since <iso>", "query: filter records at or after an ISO timestamp")
+    .option("--status <ok|error>", "query: filter by end status")
     .action(lazyAction(async () => {
       const { registerBlackbox } = await import("./commands/blackbox.js");
       return registerBlackbox(globals) as CommandAction;

@@ -18,6 +18,15 @@ interface BlackboxRecord {
   eventId: string;
   ts: string;
   command?: string;
+  worktree?: string | null;
+  recovery?: {
+    repoRoot?: string;
+    workspaceDir?: string;
+    stream?: string;
+    sidequest?: string;
+    head?: string;
+    ref?: string | null;
+  };
 }
 
 function parseEnvelope(stdout: string): Envelope {
@@ -57,6 +66,16 @@ describe("blackbox read verbs", () => {
         assertRecordShape(record);
       }
       assert.ok(showEnvelope.data.records.some((record) => record.type === "begin" && record.command === "opened"));
+      const begin = showEnvelope.data.records.find((record) => record.type === "begin" && record.command === "opened");
+      assert.ok(begin?.recovery?.repoRoot, "begin records include recovery repoRoot");
+      assert.ok(begin?.recovery?.workspaceDir, "begin records include recovery workspaceDir");
+      assert.equal(begin?.recovery?.stream, "default", "begin records include current stream");
+
+      const query = await repo.runSd(["blackbox", "query", "--command", "opened", "--worktree", begin!.worktree ?? ""]);
+      assert.equal(query.status, 0, query.stderr || query.stdout);
+      const queryEnvelope = parseEnvelope(query.stdout);
+      assert.ok(queryEnvelope.data.records?.some((record) => record.eventId === begin!.eventId));
+      assert.ok(queryEnvelope.data.records?.every((record) => record.eventId === begin!.eventId));
     } finally {
       repo.destroy();
     }
