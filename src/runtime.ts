@@ -42,6 +42,7 @@ export async function runCommand(
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
+  globals.blackboxEventId = capture?.eventId;
   let ctx: SdContext;
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
@@ -96,6 +97,7 @@ export async function runGlobalCommand(
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
+  globals.blackboxEventId = capture?.eventId;
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);

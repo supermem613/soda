@@ -607,6 +607,10 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
       assert.equal(rec.mappedSpec, "//depot/src/foo.txt");
       assert.equal(rec.action, "edit");
       assert.equal(rec.ocd, "oc_");
+      assert.equal(dec.meta.provenance?.sourceStream, "default");
+      assert.ok(dec.meta.provenance?.sourceWorktree);
+      assert.match(dec.meta.provenance?.sourceHead ?? "", /^[0-9a-f]{40}$/);
+      assert.match(dec.meta.provenance?.blackboxEventId ?? "", /^[0-9a-f-]{36}$/i);
     } finally {
       r.destroy();
     }

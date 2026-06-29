@@ -408,6 +408,7 @@ export interface SdGlobalOpts {
   password?: string;
   workingDir?: string;
   host?: PlatformHost;
+  blackboxEventId?: string;
   iniFile?: string;
   maxResults?: number;
   verbose?: boolean;

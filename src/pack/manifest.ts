@@ -52,6 +52,7 @@ export interface PackMeta {
   client: string;
   datime: number;
   description: string;
+  provenance?: Record<string, string>;
 }
 
 export interface PackRecord {
@@ -127,6 +128,9 @@ export function encodeManifest(meta: PackMeta, records: PackRecord[]): string {
   for (const line of descLines) {
     out.push(`Description:${line}`);
   }
+  for (const [key, value] of Object.entries(meta.provenance ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    out.push(`X-Soda-${key}:${value}`);
+  }
   for (const r of records) {
     out.push(encodeRecordV6(r));
   }
@@ -153,6 +157,7 @@ export function decodeManifest(text: string): DecodedManifest {
   let user = "";
   let client = "";
   let datime = 0;
+  const provenance: Record<string, string> = {};
   const descParts: string[] = [];
   let descSeen = false;
 
@@ -189,6 +194,10 @@ export function decodeManifest(text: string): DecodedManifest {
             descSeen = true;
             break;
           default:
+            if (key.startsWith("X-Soda-")) {
+              provenance[key.slice("X-Soda-".length)] = value;
+              break;
+            }
             throw new SodaError({
               sdMessage: `soda: unknown manifest header field "${key}".`,
             });
@@ -225,7 +234,7 @@ export function decodeManifest(text: string): DecodedManifest {
   const description = descSeen ? descParts.join("\n") : "";
 
   return {
-    meta: { versionRead: version, port, user, client, datime, description },
+    meta: { versionRead: version, port, user, client, datime, description, provenance },
     records,
     integrations,
   };
