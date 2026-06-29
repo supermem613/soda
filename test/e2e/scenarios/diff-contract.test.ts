@@ -2,9 +2,9 @@
 // diff layer's entire input is this contract, so this test fails loudly if any
 // field is renamed, dropped, retyped, or if an action stops emitting the agreed
 // shape. soda is JSON-only: `sd diff` always carries the full machine bundle (a
-// base-anchor `meta` record, per-file `file` tiles, and per-chunk `chunk`
-// ownership). Keep this in sync with the RenderedClDiff / ChunkView interfaces
-// and docs/DIFF.md only by deliberate, reviewed change.
+// base-anchor `meta` record, per-file `file` tiles with visual-diff content, and
+// per-chunk `chunk` ownership). Keep this in sync with the RenderedClDiff /
+// ChunkView interfaces and docs/DIFF.md only by deliberate, reviewed change.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -23,10 +23,67 @@ interface DiffRecord {
   additions: number;
   deletions: number;
   diff: string;
+  type: string;
+  ocd: string;
+  depotSpec: string;
+  baseRev: string | null;
+  mappedSpec: string;
+  orig?: DiffContent;
+  changed?: DiffContent;
+  oldContent: string | null;
+  newContent: string | null;
+  source: {
+    kind: string;
+    formatVersion: number;
+    origin: string;
+    producedAt: string;
+  };
+  readOnly: boolean;
+  context: {
+    recordIndex: number;
+    workspacePath: string;
+    depotPath: string;
+    action: string;
+    type: string;
+  };
 }
 
-// A grouped file tile carries kind + the nine diff fields.
-const FILE_KEYS = ["kind", "path", "action", "cl", "oldPath", "newPath", "format", "additions", "deletions", "diff"];
+interface DiffContent {
+  kind: "inline" | "bundleRef";
+  content?: string;
+  ref?: string;
+  path: string;
+  encoding: string;
+  sha256: string;
+  size: number;
+}
+
+const BASE_FILE_KEYS = [
+  "kind",
+  "path",
+  "action",
+  "oldPath",
+  "newPath",
+  "format",
+  "additions",
+  "deletions",
+  "diff",
+  "type",
+  "ocd",
+  "depotSpec",
+  "baseRev",
+  "mappedSpec",
+  "oldContent",
+  "newContent",
+  "source",
+  "readOnly",
+  "context",
+];
+const GROUPED_FILE_KEYS = [...BASE_FILE_KEYS, "cl"];
+const EDIT_FILE_KEYS = [...GROUPED_FILE_KEYS, "orig", "changed"];
+const ADD_FILE_KEYS = [...GROUPED_FILE_KEYS, "changed"];
+const DELETE_FILE_KEYS = [...GROUPED_FILE_KEYS, "orig"];
+const EXPLICIT_EDIT_FILE_KEYS = [...BASE_FILE_KEYS, "orig", "changed"];
 
 async function diffData(r: TestRepo, args: string[] = []): Promise<DiffRecord[]> {
   const out = await r.runSdRaw(["diff", ...args]);
@@ -52,6 +109,37 @@ function assertFieldTypes(rec: DiffRecord): void {
   assert.equal(typeof rec.additions, "number", "additions is a number");
   assert.equal(typeof rec.deletions, "number", "deletions is a number");
   assert.equal(typeof rec.diff, "string", "diff is a string");
+  assert.equal(typeof rec.type, "string", "type is a string");
+  assert.equal(typeof rec.ocd, "string", "ocd is a string");
+  assert.equal(typeof rec.depotSpec, "string", "depotSpec is a string");
+  assert.equal(typeof rec.mappedSpec, "string", "mappedSpec is a string");
+  assert.ok(rec.baseRev === null || typeof rec.baseRev === "string", "baseRev is nullable string");
+  assert.ok(rec.oldContent === null || typeof rec.oldContent === "string", "oldContent is nullable string");
+  assert.ok(rec.newContent === null || typeof rec.newContent === "string", "newContent is nullable string");
+  assert.equal(rec.source.kind, "sd-diff", "source kind identifies sd diff");
+  assert.equal(rec.source.formatVersion, 1, "source format version is locked");
+  assert.equal(typeof rec.source.origin, "string", "source origin is a string");
+  assert.equal(typeof rec.source.producedAt, "string", "source timestamp is a string");
+  assert.equal(typeof rec.readOnly, "boolean", "readOnly is a boolean");
+  assert.equal(typeof rec.context.recordIndex, "number", "context recordIndex is a number");
+  assert.equal(typeof rec.context.workspacePath, "string", "context workspacePath is a string");
+  assert.equal(typeof rec.context.depotPath, "string", "context depotPath is a string");
+  assert.equal(typeof rec.context.action, "string", "context action is a string");
+  assert.equal(typeof rec.context.type, "string", "context type is a string");
+}
+
+function assertContentTypes(content: DiffContent | undefined, label: string): void {
+  assert.ok(content, `${label} content exists`);
+  assert.ok(content.kind === "inline" || content.kind === "bundleRef", `${label} content kind is known`);
+  if (content.kind === "inline") {
+    assert.equal(typeof content.content, "string", `${label} inline content body is a string`);
+  } else {
+    assert.match(String(content.ref), /^content:/, `${label} bundle reference resolves from content storage`);
+  }
+  assert.equal(typeof content.path, "string", `${label} content path is a string`);
+  assert.equal(typeof content.encoding, "string", `${label} content encoding is a string`);
+  assert.equal(typeof content.sha256, "string", `${label} content sha is a string`);
+  assert.equal(typeof content.size, "number", `${label} content size is a number`);
 }
 
 describe("diff contract / grouped file tiles", () => {
@@ -61,8 +149,10 @@ describe("diff contract / grouped file tiles", () => {
       await r.open("edit", ["a.txt"], { content: "one\nTWO\n" });
       const rec = fileRecord(await diffData(r), "a.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort(), "exactly kind + nine fields");
+      assert.deepEqual(Object.keys(rec).sort(), EDIT_FILE_KEYS.sort(), "exactly the grouped edit file-tile fields");
       assertFieldTypes(rec);
+      assertContentTypes(rec.orig, "orig");
+      assertContentTypes(rec.changed, "changed");
       assert.equal(rec.action, "edit");
       assert.equal(typeof rec.cl, "string", "grouped diff tags each file with its CL");
       assert.match(rec.diff, /^@@ /, "edit diff is chunk-only unified text");
@@ -78,8 +168,9 @@ describe("diff contract / grouped file tiles", () => {
       await r.open("add", ["new.txt"], { content: "alpha\nbeta\n" });
       const rec = fileRecord(await diffData(r), "new.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
+      assert.deepEqual(Object.keys(rec).sort(), ADD_FILE_KEYS.sort());
       assertFieldTypes(rec);
+      assertContentTypes(rec.changed, "changed");
       assert.equal(rec.action, "add");
       assert.ok(rec.additions >= 2, "add counts new lines");
       assert.equal(rec.deletions, 0, "add deletes nothing");
@@ -94,8 +185,9 @@ describe("diff contract / grouped file tiles", () => {
       await r.open("delete", ["gone.txt"]);
       const rec = fileRecord(await diffData(r), "gone.txt");
 
-      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
+      assert.deepEqual(Object.keys(rec).sort(), DELETE_FILE_KEYS.sort());
       assertFieldTypes(rec);
+      assertContentTypes(rec.orig, "orig");
       assert.equal(rec.action, "delete");
       assert.equal(rec.additions, 0, "delete adds nothing");
       assert.ok(rec.deletions >= 3, "delete counts removed lines");
@@ -113,8 +205,10 @@ describe("diff contract / grouped file tiles", () => {
       r.writeBytes("b.bin", Buffer.from([0, 9, 9, 0, 254, 10, 7]));
 
       const rec = fileRecord(await diffData(r), "b.bin");
-      assert.deepEqual(Object.keys(rec).sort(), [...FILE_KEYS].sort());
+      assert.deepEqual(Object.keys(rec).sort(), EDIT_FILE_KEYS.sort());
       assertFieldTypes(rec);
+      assertContentTypes(rec.orig, "orig");
+      assertContentTypes(rec.changed, "changed");
       assert.equal(rec.action, "edit");
       assert.equal(rec.additions, 0, "binary has no line additions");
       assert.equal(rec.deletions, 0, "binary has no line deletions");
@@ -146,15 +240,16 @@ describe("diff contract / grouped file tiles", () => {
 });
 
 describe("diff contract / explicit-file tiles", () => {
-  it("an explicit-file tile omits the cl field but keeps kind and the other eight", { skip: skipAll }, async () => {
+  it("an explicit-file tile omits the cl field but keeps the visual-diff bundle", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "ONE\n" });
       const rec = fileRecord(await diffData(r, ["a.txt"]), "a.txt");
 
-      const expected = FILE_KEYS.filter((k) => k !== "cl").sort();
-      assert.deepEqual(Object.keys(rec).sort(), expected, "explicit tile has kind + eight fields, no cl");
+      assert.deepEqual(Object.keys(rec).sort(), EXPLICIT_EDIT_FILE_KEYS.sort(), "explicit tile has no cl");
       assertFieldTypes(rec);
+      assertContentTypes(rec.orig, "orig");
+      assertContentTypes(rec.changed, "changed");
     } finally {
       r.destroy();
     }

@@ -123,7 +123,8 @@ Commands:
 
   == Sidequests ==
   - sidequest [options] [op] [name]
-    Start, list, finish, abandon, or locate a sidequest (a disposable worktree bound to a stream)
+    Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree
+    bound to a stream; remote pull/push/sync are blocked while active)
 
   == Setup and help ==
   - blackbox [options] [op]
