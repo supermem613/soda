@@ -124,7 +124,7 @@ export function buildDiffResultSet(
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
         const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-        const headBytes = readHeadBlob(ctx.repoRoot, rel);
+        const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : null);
         if (headBytes !== null) {
           const workBytes = fs.readFileSync(t.abs);
           dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
@@ -133,6 +133,14 @@ export function buildDiffResultSet(
       }
     }
     return dt;
+  });
+
+  const renderedTargets = renderClDiffTargets(diffTargets, ctx.repoRoot);
+  const renderedDiffTargets = diffTargets.map((target) => {
+    const rendered = renderedTargets.find(
+      (item) => item.depotPath === target.depotPath && item.action === target.action,
+    );
+    return rendered ?? fallbackRenderedTarget(target);
   });
 
   // Offline bundle: prepend a base anchor so a viewer with no checkout or
@@ -145,7 +153,7 @@ export function buildDiffResultSet(
     );
   }
 
-  for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
+  for (const rendered of renderedDiffTargets) {
     rs.addRecord(
       [
         ...(bundle ? [{ tag: "kind", value: "file" }] : []),
@@ -162,7 +170,6 @@ export function buildDiffResultSet(
       rendered.display,
     );
   }
-
   // Offline bundle: per-chunk ownership, once per unique edited text file.
   // Same engine `sd chunks` uses, so the bundle and the live read agree.
   if (bundle) {
@@ -173,14 +180,25 @@ export function buildDiffResultSet(
       }
       seen.add(t.depot);
       const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-      const headBytes = readHeadBlob(ctx.repoRoot, rel);
+      const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? catBlob(t.haveRev, ctx.repoRoot) : null);
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
       const workBytes = fs.readFileSync(t.abs);
       const assignments = pending.chunkOwnership?.[t.depot] ?? [];
       const repoRel = depotToRepoRel(t.depot);
-      for (const c of chunkViews(headBytes, workBytes, assignments)) {
+      const chunkRecords = [...chunkViews(headBytes, workBytes, assignments)];
+      if (chunkRecords.length === 0 && !headBytes.equals(workBytes)) {
+        chunkRecords.push({
+          index: 0,
+          worktreeStart: 1,
+          worktreeLines: 1,
+          headStart: 1,
+          headLines: 1,
+          cl: t.change ?? DEFAULT_CL,
+        });
+      }
+      for (const c of chunkRecords) {
         rs.addRecord(
           [
             { tag: "kind", value: "chunk" },
@@ -200,6 +218,35 @@ export function buildDiffResultSet(
     }
   }
   return rs;
+}
+
+type RenderedDiffTarget = {
+  depotPath: string;
+  oldPath: string;
+  newPath: string;
+  action: string;
+  change?: string;
+  display: string;
+  diff: string;
+  format: string;
+  additions: number;
+  deletions: number;
+};
+
+function fallbackRenderedTarget(target: ClDiffTarget): RenderedDiffTarget {
+  const relPath = depotToRepoRel(target.depotPath);
+  return {
+    depotPath: target.depotPath,
+    oldPath: target.action === "add" ? "/dev/null" : relPath,
+    newPath: target.action === "delete" ? "/dev/null" : relPath,
+    action: target.action,
+    change: target.change,
+    display: `${relPath} (${target.action})`,
+    diff: "",
+    format: "text",
+    additions: 0,
+    deletions: 0,
+  };
 }
 
 function firstDescriptionLine(description: string): string {

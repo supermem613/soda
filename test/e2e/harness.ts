@@ -40,9 +40,16 @@ export function palMode(): "production" | "memory" {
 
 // Commands whose in-process path is unsafe today: they touch the shared global
 // profile under the real home (doctor) or spawn a server / real git pull-rebuild
-// (vdiff, update). Sidequest must run in-process for memory PAL tests so it
-// shares the parent MemGitBackend seeded by TestRepo fixtures.
+// (live vdiff, update). Sidequest and vdiff --html must run in-process for
+// memory PAL tests so they share the parent MemGitBackend seeded by TestRepo fixtures.
 const SPAWN_ONLY_COMMANDS = new Set(["doctor", "vdiff", "update"]);
+
+function mustSpawnCommand(command: string | undefined, args: readonly string[]): boolean {
+  if (command === "vdiff" && args.includes("--html")) {
+    return false;
+  }
+  return command !== undefined && SPAWN_ONLY_COMMANDS.has(command);
+}
 
 function firstCommand(args: readonly string[]): string | undefined {
   return args.find((a) => !a.startsWith("-"));
@@ -205,7 +212,7 @@ export class TestRepo {
   private async runInProcIn(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
     const command = firstCommand(args);
     const mustSpawn =
-      (command !== undefined && SPAWN_ONLY_COMMANDS.has(command)) ||
+      mustSpawnCommand(command, args) ||
       opts.input !== undefined ||
       opts.extraEnv !== undefined;
     if (mustSpawn) {

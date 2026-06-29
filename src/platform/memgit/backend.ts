@@ -1491,8 +1491,6 @@ export class MemGitBackend {
       }
       return ok(repo.readObject(oid).body);
     }
-    // `git show <commit>`: emit the commit's patch (and optional name-status),
-    // synthesized as the parent->commit tree diff.
     const sha = repo.tryResolveOid(spec);
     if (!sha) {
       return fail(`fatal: bad revision '${spec}'\n`, 128);
@@ -1502,24 +1500,49 @@ export class MemGitBackend {
     if (summaryOnly) {
       return ok(this.renderShowSummary(repo, sha, format ?? "%s%n%b"));
     }
+
     const parent = repo.parseCommit(sha).parents[0] ?? null;
-    const wantPatch = args.includes("--name-status") || args.includes("--patch") || args.includes("-p");
-    if (!wantPatch) {
-      return ok("");
+    const showNameStatus = args.includes("--name-status");
+    return ok(this.renderShowCommit(repo, sha, parent, showNameStatus));
+  }
+
+  private renderShowCommit(repo: MemGitRepo, oid: string, parent: string | null, showNameStatus: boolean): string {
+    const c = repo.parseCommit(oid);
+    const lines: string[] = [
+      `commit ${oid}`,
+      `Author: ${c.author.name} <${c.author.email}>`,
+      `Date:   ${this.formatShowDate(c.author)}`,
+      "",
+      ...this.renderShowMessage(c.message),
+    ];
+    if (showNameStatus) {
+      const entries = this.treeNameStatus(repo, parent, oid);
+      if (entries.length > 0) {
+        lines.push("");
+        lines.push(...entries.map((entry) => `${entry.status}\t${entry.path}`));
+      }
     }
-    let out = this.renderShowSummary(repo, sha, "%s%n%b");
-    if (out.length > 0) {
-      out += "\n";
+    return `${lines.join("\n")}\n`;
+  }
+
+  private renderShowMessage(message: string): string[] {
+    const trimmed = message.replace(/\r?\n+$/, "");
+    if (!trimmed) {
+      return [];
     }
-    if (args.includes("--name-status")) {
-      out += this.treeNameStatus(repo, parent, sha)
-        .map((e) => `${e.status}\t${e.path}\n`)
-        .join("");
-    }
-    if (args.includes("--patch") || args.includes("-p")) {
-      out += this.renderPatch(repo, parent, sha);
-    }
-    return ok(out);
+    return trimmed.split(/\r?\n/).map((line) => (line.length > 0 ? `    ${line}` : ""));
+  }
+
+  private formatShowDate(author: { when: number; tz?: string }): string {
+    const d = new Date(author.when * 1000);
+    const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+    const date = d.getDate();
+    const hours = String(d.getHours()).padStart(2, "0");
+    const minutes = String(d.getMinutes()).padStart(2, "0");
+    const seconds = String(d.getSeconds()).padStart(2, "0");
+    const tz = author.tz ?? "+0000";
+    return `${day} ${month} ${date} ${hours}:${minutes}:${seconds} ${d.getFullYear()} ${tz}`;
   }
 
   private parseShowFormat(args: string[]): string | null {
