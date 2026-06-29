@@ -42,6 +42,7 @@
     "test/e2e/scenarios/route-laziness.test.ts",
     "test/e2e/scenarios/status-startup.test.ts",
     "test/e2e/scenarios/stream.test.ts",
+    "test/e2e/scenarios/undo.test.ts",
     "test/e2e/scenarios/vdiff-merge.test.ts",
     "test/e2e/scenarios/wildcards-revspec.test.ts",
     "test/e2e/scenarios/workspace-integrity.test.ts",
@@ -80,7 +81,7 @@
     "test/e2e/scenarios/submit-crash-selfheal.test.ts",
     "test/e2e/scenarios/submit-fileset-race.test.ts",
     "test/e2e/scenarios/sync-rev-label.test.ts",
-    "test/e2e/scenarios/undo.test.ts",
+    "test/e2e/scenarios/undo-real.test.ts",
     "test/e2e/scenarios/vdiff-html.test.ts",
     "test/e2e/scenarios/wrapper.test.ts"
   ],

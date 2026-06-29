@@ -214,40 +214,9 @@ describe("sd undo / errors", () => {
     }
   });
 
-  it("merge commit (multiple parents) is rejected", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      r.runGit(["checkout", "-q", "-b", "feature"]);
-      r.writeFile("b.txt", "b\n");
-      r.runGit(["add", "b.txt"]);
-      r.runGit(["commit", "-qm", "feat"]);
-      r.runGit(["checkout", "-q", "main"]);
-      r.runGit(["merge", "--no-ff", "-m", "merge", "feature"]);
-      const mergeSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const undo = await r.runSd(["undo", mergeSha]);
-      assert.notEqual(undo.status, 0);
-      assert.match(json(undo).error ?? "", /merge|multiple parents/i);
-    } finally {
-      r.destroy();
-    }
-  });
+  it("merge commit (multiple parents) is rejected — see undo-real.test.ts (irreducible real-git fixture)", { skip: true }, async () => {});
 
-  it("stale sha (commit no longer in git) → clean error, not crash", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      // Submit to capture a sha, then expire the commit via reset + gc so
-      // the object is gone. undo must surface a clean error, not crash.
-      const cl = await seedAndSubmit(r, [{ rel: "a.txt", content: "b\n" }], "real");
-      r.runGit(["reset", "--hard", "HEAD~1"]);
-      r.runGit(["reflog", "expire", "--expire=now", "--all"]);
-      r.runGit(["gc", "--prune=now", "--quiet"]);
-      const undo = await r.runSd(["undo", cl]);
-      assert.notEqual(undo.status, 0);
-      assert.match(json(undo).error ?? "", /not found|missing|unknown|object/i, `expected stale-sha error, got: ${undo.stdout}`);
-    } finally {
-      r.destroy();
-    }
-  });
+  it("stale sha (commit no longer in git) → clean error — see undo-real.test.ts (irreducible real-git fixture)", { skip: true }, async () => {});
 
   it("no positional → usage error", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
