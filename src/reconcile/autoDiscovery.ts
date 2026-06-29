@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { git, lookupBlobsAtBatch } from "../git/plumbing.js";
+import { lookupBlobsAtBatch } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readHeadDirect } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
@@ -49,17 +50,7 @@ export async function autoDiscoverPending(
   wtName: string,
   repoRoot: string,
 ): Promise<void> {
-  const status = git(
-    [
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--no-renames",
-      "--untracked-files=all",
-      "--ignore-submodules=all",
-    ],
-    { cwd: repoRoot },
-  );
+  const status = pal.index.statusFull(repoRoot);
   if (status.status !== 0) {
     return;
   }

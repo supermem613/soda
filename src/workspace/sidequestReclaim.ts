@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { mainGitDir } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { profileSidequestsRoot } from "../config/paths.js";
@@ -30,8 +30,8 @@ export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, roo
 export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
   // --force removes git's admin record and the tracked files; on a cwd-pinned
   // dir it leaves an empty husk and returns non-zero, which is fine here.
-  git(["worktree", "remove", "--force", dir], { cwd: repoRoot });
-  git(["worktree", "prune"], { cwd: repoRoot });
+  pal.worktree.removeForce(dir, repoRoot);
+  pal.worktree.prune(repoRoot);
   if (!fs.existsSync(dir)) {
     return true;
   }

@@ -5,7 +5,7 @@ import { readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { depotToRepoRel } from "../runtime.js";
-import { gitBuf } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { ConfigResolver } from "../config/resolver.js";
 import {
   encodeManifest,
@@ -201,7 +201,7 @@ function toPackAction(a: OpenAction): PackAction {
 
 function readHeadBlobBuf(absPath: string, repoRoot: string): Buffer | null {
   const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
-  const r = gitBuf(["show", `HEAD:${rel}`], { cwd: repoRoot });
+  const r = pal.objects.showBlob(`HEAD:${rel}`, repoRoot);
   if (r.status !== 0) {
     return null;
   }

@@ -1,4 +1,4 @@
-import { gitBuf } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 
 /**
  * HEAD blob reader shared by the chunk-aware byte paths. Per-changelist byte
@@ -8,6 +8,6 @@ import { gitBuf } from "../git/plumbing.js";
 
 /** HEAD blob bytes for a repo-relative path, or null when absent from HEAD. */
 export function readHeadBlob(repoRoot: string, repoRel: string): Buffer | null {
-  const r = gitBuf(["show", `HEAD:${repoRel}`], { cwd: repoRoot });
+  const r = pal.objects.showBlob(`HEAD:${repoRel}`, repoRoot);
   return r.status === 0 ? r.stdout : null;
 }

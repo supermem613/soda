@@ -62,6 +62,8 @@ import {
   diffCachedQuiet,
   catFileType,
   configShowOrigin,
+  statusPorcelainV1Z,
+  showBlobBuf,
 } from './ops.js';
 
 import { selfUpdate, selfBuild, launchBrowserWindow } from '../platform/proc.js';
@@ -73,6 +75,7 @@ export const pal = {
     hashObjectNoWrite,
     hashObjectForPathNoWrite,
     catBlob,
+    showBlob: showBlobBuf,
   },
   refs: {
     updateRefCas,
@@ -91,6 +94,7 @@ export const pal = {
     updateIndexForceRemovePathspec,
     writeTree,
     statusPorcelain,
+    statusFull: statusPorcelainV1Z,
   },
   commit: {
     commitTree,

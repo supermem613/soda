@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { mainGitDir } from "../git/head.js";
 import { profileSidequestsRoot } from "../config/paths.js";
 import {
@@ -51,7 +51,7 @@ function tryRelocateWorktree(mainRepoRoot: string, entry: LegacySidequestEntry):
     return entry.path;
   }
   fs.mkdirSync(root, { recursive: true });
-  const mv = git(["worktree", "move", entry.path, target], { cwd: mainRepoRoot });
+  const mv = pal.worktree.move(entry.path, target, mainRepoRoot);
   if (mv.status !== 0) {
     return entry.path;
   }

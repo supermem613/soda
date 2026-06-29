@@ -1,4 +1,4 @@
-import { git, type GitResult, type GitRunOptions } from "./plumbing.js";
+import { git, gitBuf, type GitResult } from "./plumbing.js";
 
 /**
  * Sanctioned typed git operations. Commands must call these (via the pal facade)
@@ -163,4 +163,15 @@ export function catFileType(sha: string, cwd: string): GitResult {
 
 export function configShowOrigin(key: string, cwd: string): GitResult {
   return git(["config", "--show-origin", "--get", key], { cwd });
+}
+
+export function statusPorcelainV1Z(cwd: string): GitResult {
+  return git(
+    ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
+    { cwd },
+  );
+}
+
+export function showBlobBuf(spec: string, cwd: string): { status: number; stdout: Buffer; stderr: string } {
+  return gitBuf(["show", spec], { cwd });
 }
