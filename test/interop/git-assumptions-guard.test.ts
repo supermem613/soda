@@ -5,6 +5,8 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 
+import { ensureSdExcluded } from "../../src/workspace/paths.js";
+
 interface RunResult {
   status: number;
   stdout: string;
@@ -79,6 +81,22 @@ function cleanup(world: World): void {
 }
 
 describe("interop git assumptions guard", () => {
+  it("ensureSdExcluded keeps .sd out of real git status", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-git-guard-"));
+    try {
+      assert.equal(git(["init", "-q", "-b", "main"], root).status, 0);
+      fs.mkdirSync(path.join(root, ".sd"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".sd", "marker"), "x", "utf8");
+      ensureSdExcluded(root);
+
+      const status = git(["status", "--porcelain", "--", ".sd"], root);
+      assert.equal(status.status, 0, status.stderr);
+      assert.equal(status.stdout, "");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("raw git push rejects a divergent append", () => {
     const world = newWorld("l0\n");
     try {
