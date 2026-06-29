@@ -36,6 +36,19 @@ Status legend (commands): ✅ shipped & tested · 🟡 partial · ❌ in-scope b
 · 🔮 deferred · ⛔ out of scope. Scenario status: **shipped** · **partial** ·
 **north star** (designed, not built).
 
+Current implementation focus for the change bundle work:
+
+- Committed-hash references anchor a change record to the revision that produced
+  it.
+- Stream preview (`--stream`) exposes the logical change as a sequential, inspectable
+  stream for tooling and offline rendering.
+- The full-content bundle form is the canonical inspectable representation.
+- Content references are carried where a record can be represented by pointer
+  rather than duplicate bytes.
+- DPK round-trip progress is real: `sd pack` and `sd diff` share the same logical
+  change model, but `sd apply` remains a separate execution path rather than a
+  claim of general-purpose import/export support.
+
 Run `sd schema` for the machine-readable catalog. For each git workflow mapped
 to its `sd` form, see [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md).
 

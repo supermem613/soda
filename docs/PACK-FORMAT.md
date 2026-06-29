@@ -12,13 +12,27 @@ itself copyrightable.
 
 A single logical change can be carried in two first-class forms:
 
-- `DPK` is the packed archive form for transport and archival.
-- `sd diff` is the inspectable JSON change-bundle form for tooling and rendering.
+- `sd pack` writes the portable `DPK` archive form for transport and archival.
+- `sd diff` emits the inspectable lossless change-bundle form for tooling and
+  rendering.
+- `--dpk`, `--diff`, and `--stream` select the representation to emit for a
+  change. The DPK <-> diff transform is the canonical round-trip target; `sd apply`
+  is a separate execution path and is not required for a record to be
+  representable losslessly.
 
 Unified patch text remains a derived projection over that change bundle, not the
-canonical source of truth. The design goal is a lossless `DPK <-> sd diff`
-transform, which is distinct from `sd apply` support: a record can be
-represented losslessly as a change bundle even if soda does not yet apply it.
+canonical source of truth. The implementation-level bundle fields are the ones
+that can be carried in both the archive and the diff view today:
+
+- `action` (`edit`, `add`, `delete`)
+- `type` (`text`, `binary`)
+- `ocd` (which content facets exist)
+- `depotSpec` / `baseRev` / `mappedSpec`
+- the content facets (`orig`, `changed`, optional `diff`)
+
+The DPK archive is the transport form; the diff bundle is the inspectable form,
+and the same logical change can round-trip through both without requiring apply
+support.
 
 ## Container
 

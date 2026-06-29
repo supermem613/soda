@@ -78,11 +78,19 @@ command, flag, and output shape.
 
 ### Packs you can rewind
 
-`sd pack` snapshots any changelist into a portable, self-contained `.dpk`
-archive that lives **outside** the branch. Use a pack to back a step up, rewind
-to it, ship it to another machine, or replay it later — without ever rewriting
-git history. The `.dpk` format is documented in
-[`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md).
+`soda` treats a change as one logical thing with two first-class forms:
+
+- `sd pack` writes the portable `.dpk` archive form for transport and archival.
+- `sd diff` emits the inspectable lossless change-bundle form for tooling and
+  rendering.
+- The `--dpk`, `--diff`, and `--stream` flags select the representation to emit
+  for a change, and the DPK <-> diff transform is a round-trip concern distinct
+  from `sd apply` support.
+
+Use a pack to back a step up, rewind to it, ship it to another machine, or
+replay it later — without ever rewriting git history. The `.dpk` format is
+ocumented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
+contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
 ### Your repo stays plain git
 
