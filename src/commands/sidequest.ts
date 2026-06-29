@@ -4,7 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
-import { git, revParse, isAncestor, revListCount } from "../git/plumbing.js";
+import { revParse, isAncestor, revListCount } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
@@ -138,16 +139,16 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   fs.mkdirSync(root, { recursive: true });
 
   // Mint the stream ref at the fork point WITHOUT switching the origin worktree.
-  const mk = git(["update-ref", `refs/sd/streams/${name}`, baseSha], { cwd: ctx.repoRoot });
+  const mk = pal.refs.updateRef(`refs/sd/streams/${name}`, baseSha, ctx.repoRoot);
   if (mk.status !== 0) {
     throw new SodaError({ sdMessage: `soda: failed to create sidequest stream ref: ${mk.stderr.trim()}` });
   }
 
   // Add the linked worktree, detached at the stream tip. --detach is required so
   // two worktrees never share a branch checkout.
-  const add = git(["worktree", "add", "--detach", sqPath, `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
+  const add = pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
   if (add.status !== 0) {
-    git(["update-ref", "-d", `refs/sd/streams/${name}`, baseSha], { cwd: ctx.repoRoot });
+    pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
     throw new SodaError({ sdMessage: `soda: failed to add sidequest worktree: ${add.stderr.trim()}` });
   }
   const wtName = worktreeName(sqPath);
@@ -186,8 +187,8 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     s.sidequests[name] = entry;
   });
   if (lostRace) {
-    git(["worktree", "remove", "--force", sqPath], { cwd: ctx.repoRoot });
-    git(["update-ref", "-d", `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
+    pal.worktree.removeForce(sqPath, ctx.repoRoot);
+    pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot);
     await mutateStreams(ctx.workspaceDir, (s) => {
       delete s.current[wtName];
       delete s.streams[name];
@@ -494,7 +495,7 @@ function assertSidequestClean(entry: SidequestEntry, verb: string): void {
   // auto-discovery only runs for the worktree a command runs in, so raw edits
   // made in the sidequest are invisible in pending.json until an sd command runs
   // there. `git status` is the source of truth and catches them.
-  const status = git(["status", "--porcelain"], { cwd: entry.path });
+  const status = pal.index.statusPorcelain(entry.path);
   if (status.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: could not inspect sidequest ${entry.name} worktree at ${entry.path}: ${status.stderr.trim()}`,
@@ -560,12 +561,12 @@ async function pruneSidequest(
   const workspaceDir = repoWorkspaceDir(repoRoot);
 
   if (opts.leaseTip) {
-    const del = git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`, opts.leaseTip], { cwd: repoRoot });
+    const del = pal.refs.deleteRef(`refs/sd/streams/${entry.stream}`, repoRoot, opts.leaseTip);
     if (del.status !== 0) {
       return "leaseFailed";
     }
   } else {
-    git(["update-ref", "-d", `refs/sd/streams/${entry.stream}`], { cwd: repoRoot });
+    pal.refs.deleteRef(`refs/sd/streams/${entry.stream}`, repoRoot);
   }
 
   // The stream is logically dead now. Tear down soda bookkeeping under the origin

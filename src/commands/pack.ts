@@ -4,7 +4,8 @@ import { depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
-import { git, gitBuf, resolveCommit } from "../git/plumbing.js";
+import { resolveCommit } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
 import {
@@ -107,7 +108,7 @@ async function collectSubmittedRecords(
 ): Promise<void> {
   // git diff --name-status --no-renames sha^..sha gives one A/M/D line per
   // affected path. -z splits NUL so paths with spaces survive.
-  const parents = git(["rev-list", "--parents", "-n", "1", sha], { cwd: repoRoot });
+  const parents = pal.commit.revListParents(sha, repoRoot);
   if (parents.status !== 0) {
     throw new SodaError({ sdMessage: `soda: cannot inspect commit ${sha}: ${parents.stderr.trim()}` });
   }
@@ -120,7 +121,7 @@ async function collectSubmittedRecords(
   }
   const parent = parts[1];
 
-  const diff = git(["diff", "-z", "--name-status", "--no-renames", `${parent}..${sha}`], { cwd: repoRoot });
+  const diff = pal.diff.nameStatusZ(`${parent}..${sha}`, repoRoot);
   if (diff.status !== 0) {
     throw new SodaError({ sdMessage: `soda: diff ${parent}..${sha} failed: ${diff.stderr.trim()}` });
   }
@@ -198,7 +199,7 @@ function parseDiffNameStatusZ(stdout: string): DiffItem[] {
 }
 
 async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Promise<Buffer | null> {
-  const r = gitBuf(["show", `${sha}:${repoRel}`], { cwd: repoRoot });
+  const r = pal.objects.showBlob(`${sha}:${repoRel}`, repoRoot);
   if (r.status !== 0) {
     return null;
   }
@@ -206,7 +207,7 @@ async function readBlobBuf(repoRoot: string, sha: string, repoRel: string): Prom
 }
 
 async function loadSubmittedDescription(submittedSha: string, repoRoot: string): Promise<string> {
-  const r = git(["log", "-1", "--format=%B", submittedSha], { cwd: repoRoot });
+  const r = pal.commit.logFormat(["-1", "--format=%B", submittedSha], repoRoot);
   return r.status === 0 ? r.stdout.replace(/\n+$/, "") : "";
 }
 

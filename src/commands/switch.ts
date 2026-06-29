@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runMutatingCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { SodaError } from "../errors.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -27,8 +27,7 @@ export function registerSwitch(globals: SdGlobalOpts) {
           hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
         });
       }
-      const args = cmdOpts.c ? ["switch", "-c", name] : ["switch", name];
-      const r = git(args, { cwd: ctx.repoRoot });
+      const r = cmdOpts.c ? pal.worktree.switchCreate(name, ctx.repoRoot) : pal.worktree.switchTo(name, ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({
           sdMessage: `sd switch: ${r.stderr.trim() || `cannot switch to '${name}'.`}`,

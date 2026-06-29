@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { resolveRev } from "../git/revspec.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
@@ -73,7 +73,7 @@ export function registerGoto(globals: SdGlobalOpts) {
       // journal is stranded. Hold the carry guard across the move so a concurrent
       // pull cannot write the journal between the check and the checkout.
       await guardedMutation(ctx.workspaceDir, ctx.wtName, "moving the workspace", async () => {
-        const co = git(["checkout", sha], { cwd: ctx.repoRoot });
+        const co = pal.worktree.checkout(sha, ctx.repoRoot);
         if (co.status !== 0) {
           throw new SodaError({ sdMessage: `soda: failed to goto ${rev}: ${co.stderr.trim()}` });
         }

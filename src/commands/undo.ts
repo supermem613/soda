@@ -4,7 +4,8 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
-import { git, gitBuf, lookupBlobAt, resolveCommit } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
+import { lookupBlobAt, resolveCommit } from "../git/plumbing.js";
 import { nextCl } from "../workspace/counter.js";
 import { detectFileType } from "../domain/fileType.js";
 import type { OpenAction, SdGlobalOpts } from "../domain/types.js";
@@ -89,7 +90,7 @@ export function registerUndo(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
       }
 
-      const typeCheck = git(["cat-file", "-t", sha], { cwd: ctx.repoRoot });
+      const typeCheck = pal.commit.catFileType(sha, ctx.repoRoot);
       if (typeCheck.status !== 0 || typeCheck.stdout.trim() !== "commit") {
         throw new SodaError({
           sdMessage: `soda: change ${cl} points at missing or non-commit object ${sha}.`,
@@ -97,7 +98,7 @@ export function registerUndo(globals: SdGlobalOpts) {
         });
       }
 
-      const parents = git(["rev-list", "--parents", "-n", "1", sha], { cwd: ctx.repoRoot });
+      const parents = pal.commit.revListParents(sha, ctx.repoRoot);
       if (parents.status !== 0) {
         throw new Error(`rev-list --parents failed: ${parents.stderr}`);
       }
@@ -112,10 +113,7 @@ export function registerUndo(globals: SdGlobalOpts) {
       }
       const parent = parentShas[0];
 
-      const diff = git(
-        ["diff", "-z", "--name-status", "--no-renames", `${parent}..${sha}`],
-        { cwd: ctx.repoRoot },
-      );
+      const diff = pal.diff.nameStatusZ(`${parent}..${sha}`, ctx.repoRoot);
       if (diff.status !== 0) {
         throw new Error(`git diff failed: ${diff.stderr}`);
       }
@@ -125,8 +123,7 @@ export function registerUndo(globals: SdGlobalOpts) {
       }
 
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      const head = git(["rev-parse", "HEAD"], { cwd: ctx.repoRoot });
-      const headSha = head.status === 0 ? head.stdout.trim() : null;
+      const headSha = pal.history.revParse("HEAD", ctx.repoRoot);
 
       const inverses: InverseAction[] = [];
       for (const e of entries) {
@@ -148,10 +145,7 @@ export function registerUndo(globals: SdGlobalOpts) {
 
         // Staged-index guard: refuse if the path is staged differently from
         // HEAD. -f does NOT bypass this; sd never mutates the user's index.
-        const stagedDiff = git(
-          ["diff", "--cached", "--quiet", "HEAD", "--", rel],
-          { cwd: ctx.repoRoot },
-        );
+        const stagedDiff = pal.diff.cachedQuiet(rel, ctx.repoRoot);
         if (stagedDiff.status === 1) {
           throw new SodaError({
             sdMessage: `${depot} - has staged changes in the git index.`,
@@ -189,7 +183,7 @@ export function registerUndo(globals: SdGlobalOpts) {
               hint: `Remove '${rel}' first or move it aside.`,
             });
           }
-          const cat = gitBuf(["cat-file", "blob", `${parent}:${rel}`], { cwd: ctx.repoRoot });
+          const cat = pal.objects.showBlob(`${parent}:${rel}`, ctx.repoRoot);
           if (cat.status !== 0) {
             throw new Error(`cat-file ${parent}:${rel}: ${cat.stderr}`);
           }
@@ -208,7 +202,7 @@ export function registerUndo(globals: SdGlobalOpts) {
         if (!parentBlob) {
           throw new Error(`internal: parent blob missing for M entry ${rel}`);
         }
-        const catM = gitBuf(["cat-file", "blob", `${parent}:${rel}`], { cwd: ctx.repoRoot });
+        const catM = pal.objects.showBlob(`${parent}:${rel}`, ctx.repoRoot);
         if (catM.status !== 0) {
           throw new Error(`cat-file ${parent}:${rel}: ${catM.stderr}`);
         }

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { git, catBlob, revParse, isAncestor } from "../git/plumbing.js";
+import { catBlob, revParse, isAncestor } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { withCarryGuard, assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { withLock } from "../workspace/locks.js";
@@ -66,7 +67,7 @@ export function registerMerge(globals: SdGlobalOpts) {
  *  remove it when the commit does not have it. */
 function restorePathToCommit(repoRoot: string, commit: string, rel: string): void {
   const abs = path.join(repoRoot, rel);
-  const m = git(["ls-tree", commit, "--", rel], { cwd: repoRoot }).stdout.trim().match(/^(\d+) \w+ ([0-9a-f]+)\t/);
+  const m = pal.commit.lsTreePath(commit, rel, repoRoot).stdout.trim().match(/^(\d+) \w+ ([0-9a-f]+)\t/);
   if (!m) {
     if (fs.existsSync(abs)) {
       fs.rmSync(abs);

@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -28,7 +28,7 @@ export function registerLabel(globals: SdGlobalOpts) {
       const rs = new ResultSet("label");
 
       if (cmdOpts.o) {
-        const r = git(["tag", "-d", name], { cwd: ctx.repoRoot });
+        const r = pal.refs.tagDelete(name, ctx.repoRoot);
         if (r.status !== 0) {
           throw new SodaError({ sdMessage: `soda: could not delete label ${name}: ${r.stderr.trim()}` });
         }
@@ -39,10 +39,9 @@ export function registerLabel(globals: SdGlobalOpts) {
         return rs;
       }
 
-      const args = cmdOpts.t
-        ? ["tag", "-a", name, "-m", cmdOpts.t]
-        : ["tag", name];
-      const r = git(args, { cwd: ctx.repoRoot });
+      const r = cmdOpts.t
+        ? pal.refs.tagAnnotated(name, cmdOpts.t, ctx.repoRoot)
+        : pal.refs.tagCreate(name, ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({ sdMessage: `soda: could not create label ${name}: ${r.stderr.trim()}` });
       }
@@ -67,8 +66,7 @@ export function registerLabels(globals: SdGlobalOpts) {
   return async (pattern: string | undefined) => {
     return runCommand("labels", globals, async (ctx) => {
       const rs = new ResultSet("labels");
-      const args = pattern ? ["tag", "--list", pattern] : ["tag", "--list"];
-      const r = git(args, { cwd: ctx.repoRoot });
+      const r = pal.refs.tagList(pattern, ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({ sdMessage: `soda: could not list labels: ${r.stderr.trim()}` });
       }

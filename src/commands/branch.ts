@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -19,7 +19,7 @@ export function registerBranch(globals: SdGlobalOpts) {
       const rs = new ResultSet("branch");
 
       if (cmdOpts.d !== undefined) {
-        const r = git(["branch", "-d", cmdOpts.d], { cwd: ctx.repoRoot });
+        const r = pal.refs.branchDelete(cmdOpts.d, ctx.repoRoot);
         if (r.status !== 0) {
           throw new SodaError({
             sdMessage: `sd branch: cannot delete '${cmdOpts.d}': ${r.stderr.trim()}`,
@@ -37,7 +37,7 @@ export function registerBranch(globals: SdGlobalOpts) {
       }
 
       if (name !== undefined) {
-        const r = git(["branch", name], { cwd: ctx.repoRoot });
+        const r = pal.refs.branchCreate(name, ctx.repoRoot);
         if (r.status !== 0) {
           throw new SodaError({
             sdMessage: `sd branch: cannot create '${name}': ${r.stderr.trim()}`,
@@ -54,10 +54,7 @@ export function registerBranch(globals: SdGlobalOpts) {
         return rs;
       }
 
-      const r = git(
-        ["branch", "--format=%(refname:short)%09%(HEAD)%09%(objectname:short)"],
-        { cwd: ctx.repoRoot },
-      );
+      const r = pal.refs.branchListFormatted(ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({ sdMessage: `sd branch: ${r.stderr.trim() || "could not list branches."}` });
       }

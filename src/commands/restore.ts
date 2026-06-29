@@ -1,6 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { resolveRev, splitPathRev } from "../git/revspec.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { SodaError } from "../errors.js";
@@ -62,7 +62,7 @@ export function registerRestore(globals: SdGlobalOpts) {
       // overwrites the worktree path; hold the carry guard across the checkout so
       // a concurrent pull cannot write the journal between the check and the write.
       await guardedMutation(ctx.workspaceDir, ctx.wtName, "restoring a file", async () => {
-        const co = git(["checkout", sha, "--", rel], { cwd: ctx.repoRoot });
+        const co = pal.worktree.checkoutPath(sha, rel, ctx.repoRoot);
         if (co.status !== 0) {
           throw new SodaError({ sdMessage: `soda: failed to restore ${rel}@${rev}: ${co.stderr.trim()}` });
         }

@@ -3,8 +3,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readPending, mutateState } from "../workspace/pending.js";
-import { readHeadDirect, mainGitDir } from "../git/head.js";
-import { git, revParse } from "../git/plumbing.js";
+import { readHeadDirect } from "../git/head.js";
+import { pal } from "../git/pal.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
@@ -89,7 +89,7 @@ async function deleteStream(
   }
 
   // Remove the anchoring ref (best-effort: a missing ref is fine).
-  git(["update-ref", "-d", `refs/sd/streams/${name}`], { cwd: ctx.repoRoot });
+  pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot);
 
   await mutateStreams(ctx.workspaceDir, (s) => {
     delete s.streams[name];
@@ -146,7 +146,7 @@ async function switchStream(
   // current commit, so it never moves the tree.
   const targetCommit =
     name === DEFAULT_STREAM
-      ? (baseBranch ? revParse(`refs/heads/${baseBranch}`, ctx.repoRoot) : null)
+      ? (baseBranch ? pal.history.revParse(`refs/heads/${baseBranch}`, ctx.repoRoot) : null)
       : (state.streams[name]?.tip ?? head.sha);
 
   // Guard: a worktree-moving switch with opened files would strand pending
@@ -167,7 +167,7 @@ async function switchStream(
     if (!baseBranch) {
       throw new SodaError({ sdMessage: "soda: no base branch recorded to return to." });
     }
-    const co = git(["checkout", baseBranch], { cwd: ctx.repoRoot });
+    const co = pal.worktree.checkout(baseBranch, ctx.repoRoot);
     if (co.status !== 0) {
       throw new SodaError({ sdMessage: `soda: failed to switch to ${baseBranch}: ${co.stderr.trim()}` });
     }
@@ -178,12 +178,12 @@ async function switchStream(
         throw new SodaError({ sdMessage: "soda: cannot start a stream on an unborn HEAD." });
       }
       tip = head.sha;
-      const mk = git(["update-ref", `refs/sd/streams/${name}`, tip], { cwd: ctx.repoRoot });
+      const mk = pal.refs.updateRef(`refs/sd/streams/${name}`, tip, ctx.repoRoot);
       if (mk.status !== 0) {
         throw new SodaError({ sdMessage: `soda: failed to create stream ref: ${mk.stderr.trim()}` });
       }
     }
-    const co = git(["checkout", "--detach", tip], { cwd: ctx.repoRoot });
+    const co = pal.worktree.checkoutDetach(tip, ctx.repoRoot);
     if (co.status !== 0) {
       throw new SodaError({ sdMessage: `soda: failed to check out stream ${name}: ${co.stderr.trim()}` });
     }
@@ -200,7 +200,7 @@ async function switchStream(
   });
   // The switch intentionally moved HEAD; record it so the next command's D8
   // drift check does not flag this as an external rewrite.
-  const movedTo = revParse("HEAD", ctx.repoRoot);
+  const movedTo = pal.history.revParse("HEAD", ctx.repoRoot);
   await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = movedTo;
     s.lastReconcileAt = new Date().toISOString();
