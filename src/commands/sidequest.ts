@@ -17,6 +17,8 @@ import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } f
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
+import { readRecords } from "../blackbox/log.js";
+import { blackboxDir } from "../blackbox/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 
@@ -70,10 +72,12 @@ export function registerSidequest(globals: SdGlobalOpts) {
         case "path":
           requireName(verb, name);
           return pathSidequest(name!, gctx.homeDir);
+        case "diagnose":
+          return diagnoseSidequests(gctx, name);
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -274,6 +278,63 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
     );
   }
   return rs;
+}
+
+function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): StructuredResult {
+  const registry = readGlobalSidequests(gctx.homeDir);
+  const all = Object.values(registry.sidequests);
+  const scoped = name
+    ? all.filter((e) => e.name === name)
+    : gctx.mainRepoRoot
+      ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!))
+      : all;
+  if (name && scoped.length === 0) {
+    throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+  }
+  return structured("sidequest", scoped.map((entry) => diagnoseOne(entry)));
+}
+
+function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
+  const tip = safeStreamTip(entry);
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const mergeBase = tip && originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || null : null;
+  const staleBase = Boolean(mergeBase && mergeBase !== entry.baseSha);
+  const worktreeExists = fs.existsSync(entry.path);
+  const lastPull = lastBlackboxCommand(entry, "pull");
+  return {
+    name: entry.name,
+    stream: entry.stream,
+    state: entry.state,
+    path: entry.path,
+    worktreeExists,
+    repoRoot: entry.repoRoot,
+    originStream: entry.originStream,
+    originRef: entry.originRef,
+    baseSha: entry.baseSha,
+    streamTip: tip,
+    originTip,
+    mergeBase,
+    staleBase,
+    originAhead: originAhead(entry),
+    lastPullEventId: lastPull?.eventId ?? null,
+    lastPullAt: lastPull?.ts ?? null,
+    recommendation: staleBase ? `Run 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.` : "No semantic sidequest corruption detected.",
+  };
+}
+
+function lastBlackboxCommand(entry: SidequestEntry, command: string): { eventId: string; ts: string } | null {
+  try {
+    const records = readRecords(blackboxDir(repoWorkspaceDir(entry.repoRoot)));
+    const hit = records.find(
+      (record) =>
+        record.type === "begin" &&
+        record.command === command &&
+        (record.recovery?.stream === entry.stream || record.recovery?.sidequest === entry.name || record.worktree === entry.wtName),
+    );
+    return hit && hit.type === "begin" ? { eventId: hit.eventId, ts: hit.ts } : null;
+  } catch {
+    return null;
+  }
 }
 
 function pathSidequest(name: string, homeDir: string): ResultSet {
