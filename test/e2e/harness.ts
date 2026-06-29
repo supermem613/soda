@@ -659,6 +659,7 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   // CL that `sd undo` / `sd apply` create) to a stable token.
   out = out.replace(/"[0-9a-f]{4}\.\d+"/g, '"<CL>"');
   // Generic SHA placeholders.
+  out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, "<UUID>");
   out = out.replace(/\b[0-9a-f]{40}\b/g, "<SHA40>");
   out = out.replace(/\b[0-9a-f]{12}\b/g, "<SHA12>");
   out = out.replace(/\b[0-9a-f]{7,11}\b/g, "<SHA>");

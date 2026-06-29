@@ -139,10 +139,20 @@ Commands:
   - help [options] [topic]
     Show help for a command or topic
 
+  - orphan [options] [op]
+    Inspect orphaned sd recovery artifacts
+
   - schema [options] [path...]
     Emit the machine-readable command catalog
 
   - update [options]
     Self-update: git pull, npm install, and rebuild sd
+
+  == Other ==
+  - export-state [options]
+    Export soda workspace state into a portable archive
+
+  - import-state [options]
+    Import soda workspace state from an archive
 
 Run 'sd help <command>' for details on a command.
