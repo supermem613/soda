@@ -572,6 +572,14 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   if (!ours) {
     throw new SodaError({ sdMessage: "soda: the origin worktree has no commits to finish into." });
   }
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const expectedBase = originTip ? pal.history.mergeBase(theirs, originTip, entry.repoRoot).stdout.trim() || null : null;
+  if (expectedBase && expectedBase !== entry.baseSha) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} metadata is stale; baseSha ${entry.baseSha} no longer matches merge-base ${expectedBase}.`,
+      hint: `Run 'sd sidequest diagnose ${entry.name}', then 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.`,
+    });
+  }
 
   const streams = readStreams(ctx.workspaceDir);
   const originStream = currentStream(streams, ctx.wtName);

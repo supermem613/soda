@@ -67,4 +67,26 @@ describe("sd sidequest diagnose", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("refuses finish when sidequest base metadata is stale", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-stale-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const registryPath = path.join(repo.home, ".sd", "sidequests.json");
+      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8"));
+      registry.sidequests.feat.baseSha = "0".repeat(40);
+      fs.writeFileSync(registryPath, JSON.stringify(registry, null, 2) + "\n");
+
+      const finish = await repo.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0);
+      const err = JSON.parse(finish.stdout);
+      assert.match(err.error, /metadata is stale|baseSha|merge-base/);
+      assert.match(err.hint, /sidequest diagnose feat/);
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
