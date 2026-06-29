@@ -39,4 +39,32 @@ describe("sd sidequest diagnose", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("recovers a sidequest stream and worktree to a selected tip", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-recover-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const sqPath = JSON.parse(start.stdout).data[0].path as string;
+      const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+
+      fs.writeFileSync(path.join(sqPath, "README.md"), "sidequest\n");
+      const submit = await repo.runSdIn(sqPath, ["submit", "-d", "sidequest edit"]);
+      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+
+      const moved = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+      assert.notEqual(moved, original);
+
+      const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
+      assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
+
+      const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string };
+      assert.equal(diagnosed.streamTip, original);
+      assert.equal(fs.readFileSync(path.join(sqPath, "README.md"), "utf8"), "base\n");
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
