@@ -5,6 +5,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
+import { pal } from "../git/pal.js";
 import { git, originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
@@ -285,14 +286,14 @@ async function integrateStreamBranch(
       });
     }
     const ff = opts.force
-      ? git(["reset", "--hard", theirs], { cwd: ctx.repoRoot })
-      : git(["merge", "--ff-only", theirs], { cwd: ctx.repoRoot });
+      ? pal.worktree.resetHard(theirs, ctx.repoRoot)
+      : pal.merge.mergeFfOnly(theirs, ctx.repoRoot);
     if (ff.status !== 0) {
       throw new SodaError({
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward stream ${stream} to ${upstream}: ${ff.stderr.trim()}`,
       });
     }
-    git(["update-ref", `refs/sd/streams/${stream}`, theirs], { cwd: ctx.repoRoot });
+    pal.refs.updateRef(`refs/sd/streams/${stream}`, theirs, ctx.repoRoot);
     worktreeUpdated = true;
   }
 
@@ -754,7 +755,7 @@ function cleanCarried(ctx: SdContext, carried: CarriedFile[]): void {
         fs.rmSync(c.abs);
       }
     } else {
-      git(["checkout", "HEAD", "--", c.repoRel], { cwd: ctx.repoRoot });
+      pal.worktree.checkoutPath("HEAD", c.repoRel, ctx.repoRoot);
     }
   }
 }
@@ -902,7 +903,7 @@ async function recoverCarryJournal(ctx: SdContext): Promise<boolean> {
       return false;
     }
     // Drop any half-finished rebase so HEAD is a definite commit before re-apply.
-    git(["rebase", "--abort"], { cwd: ctx.repoRoot });
+    pal.merge.rebaseAbort(ctx.repoRoot);
     const carried = journalToCarried(ctx, journal);
     const { conflicts, markerWrites } = reapplyCarried(ctx, carried);
     writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 1, conflicts });
@@ -1015,7 +1016,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
 
   // Advance the local default to the fetched tip before rebasing the stream.
   if (defaultTip !== localDefault) {
-    git(["update-ref", `refs/heads/${defaultBranch}`, defaultTip], { cwd: ctx.repoRoot });
+    pal.refs.updateRef(`refs/heads/${defaultBranch}`, defaultTip, ctx.repoRoot);
   }
 
   return withLock(ctx.workspaceDir, async (): Promise<
@@ -1034,17 +1035,17 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     // the record is durable (case 2 / viewFlushed takes over from there).
     writeCarryJournal(ctx.workspaceDir, ctx.wtName, carryToJournalFiles(carried));
     cleanCarried(ctx, carried);
-    const rb = git(["rebase", "--onto", defaultTip, oldBase, "HEAD"], { cwd: ctx.repoRoot });
+    const rb = pal.merge.rebaseOnto(defaultTip, oldBase, "HEAD", ctx.repoRoot);
     if (rb.status !== 0) {
       // First-class conflict: capture the unmerged paths, then abort so git is
       // never left mid-rebase and the stream tip and worktree are restored. The
       // stream's commits are not lost; they remain at refs/sd/streams/<stream>.
-      const unmerged = git(["diff", "--name-only", "--diff-filter=U"], { cwd: ctx.repoRoot });
+      const unmerged = pal.diff.unmergedNames(ctx.repoRoot);
       const conflictPaths = unmerged.stdout
         .split("\n")
         .map((p) => p.trim())
         .filter((p) => p.length > 0);
-      git(["rebase", "--abort"], { cwd: ctx.repoRoot });
+      pal.merge.rebaseAbort(ctx.repoRoot);
       // Put the carried pending edits back so an aborted rebase loses nothing.
       restoreCarried(carried);
       deleteCarryJournal(ctx.workspaceDir, ctx.wtName);
@@ -1052,7 +1053,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     }
     const newTip = revParse("HEAD", ctx.repoRoot);
     if (newTip) {
-      git(["update-ref", `refs/sd/streams/${stream}`, newTip], { cwd: ctx.repoRoot });
+      pal.refs.updateRef(`refs/sd/streams/${stream}`, newTip, ctx.repoRoot);
     }
     // Re-apply the carried pending edits onto the new base. A pending edit that
     // overlaps the rebased base becomes a structured conflict record plus a

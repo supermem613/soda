@@ -9,7 +9,8 @@ import { readMergeTransaction, deleteMergeTransaction } from "../workspace/merge
 import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { git, hashObjectForPath, hashObjectForPathNoWrite, revParse } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, revParse } from "../git/plumbing.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -159,7 +160,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
 
     // Seed scratch index from HEAD.
     if (head.sha) {
-      const r = git(["read-tree", head.sha], { cwd: ctx.repoRoot, env });
+      const r = pal.index.readTree(head.sha, { cwd: ctx.repoRoot, env });
       if (r.status !== 0) {
         throw new Error(`read-tree failed: ${r.stderr}`);
       }
@@ -179,7 +180,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         // --force-remove drops the entry from the index even when the file
         // is still on disk. Plain --remove only removes entries when the
         // file is already gone, which is not what sd delete wants here.
-        const r = git(["update-index", "--force-remove", rel], { cwd: ctx.repoRoot, env });
+        const r = pal.index.updateIndexForceRemove(rel, { cwd: ctx.repoRoot, env });
         if (r.status !== 0) {
           throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
         }
@@ -211,10 +212,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         }
         const blob = hashObjectForPath(content, ctx.repoRoot, rel);
         const mode = currentFileMode(f.workspacePath);
-        const r = git(
-          ["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`],
-          { cwd: ctx.repoRoot, env },
-        );
+        const r = pal.index.updateIndexCacheinfo(mode, blob, rel, { cwd: ctx.repoRoot, env });
         if (r.status !== 0) {
           throw new Error(`update-index --add ${rel}: ${r.stderr}`);
         }
@@ -223,18 +221,14 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       submittedDepotFiles.push(f.depotPath);
     }
 
-    const wt = git(["write-tree"], { cwd: ctx.repoRoot, env });
+    const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
     if (wt.status !== 0) {
       throw new Error(`write-tree: ${wt.stderr}`);
     }
     const tree = wt.stdout.trim();
 
     const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
-    const args = [...resolver.gitConfigArgs(), "commit-tree", tree, "-m", description];
-    if (head.sha) {
-      args.push("-p", head.sha);
-    }
-    const ct = git(args, { cwd: ctx.repoRoot });
+    const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, head.sha ? [head.sha] : [], { cwd: ctx.repoRoot });
     if (ct.status !== 0) {
       throw new Error(`commit-tree: ${ct.stderr}`);
     }
@@ -254,7 +248,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // not move HEAD. Repoint the detached HEAD at the new commit so the
     // worktree stays on the stream tip.
     if (onStream) {
-      const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
       if (mv.status !== 0) {
         throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
       }
@@ -391,7 +385,7 @@ function mergeDescription(t: MergeTransaction): string {
  */
 function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): boolean {
   const abs = path.join(repoRoot, rel);
-  const ls = git(["ls-tree", commit, "--", rel], { cwd: repoRoot });
+  const ls = pal.commit.lsTreePath(commit, rel, repoRoot);
   const m = ls.stdout.trim().match(/^(\d+) \w+ ([0-9a-f]+)\t/);
   const commitMode = m ? m[1] : null;
   const commitBlob = m ? m[2] : null;
@@ -413,10 +407,10 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
  */
 function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: string[]): void {
   for (const rel of paths) {
-    const ls = git(["ls-tree", commit, "--", rel], { cwd: repoRoot });
+    const ls = pal.commit.lsTreePath(commit, rel, repoRoot);
     const line = ls.stdout.trim();
     if (!line) {
-      const r = git(["update-index", "--force-remove", rel], { cwd: repoRoot });
+      const r = pal.index.updateIndexForceRemove(rel, { cwd: repoRoot });
       if (r.status !== 0) {
         process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
       }
@@ -426,7 +420,7 @@ function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: str
     if (!m) {
       continue;
     }
-    const r = git(["update-index", "--add", "--cacheinfo", `${m[1]},${m[2]},${rel}`], { cwd: repoRoot });
+    const r = pal.index.updateIndexCacheinfo(m[1], m[2], rel, { cwd: repoRoot });
     if (r.status !== 0) {
       process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
     }
@@ -497,7 +491,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       fs.rmSync(idxPath, { force: true });
     }
     const env = { ...process.env, GIT_INDEX_FILE: idxPath };
-    const rt = git(["read-tree", t.partialTree], { cwd: ctx.repoRoot, env });
+    const rt = pal.index.readTree(t.partialTree, { cwd: ctx.repoRoot, env });
     if (rt.status !== 0) {
       throw new Error(`read-tree failed: ${rt.stderr}`);
     }
@@ -507,7 +501,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       const abs = path.join(ctx.repoRoot, rel);
       mergedPaths.push(rel);
       if (!fs.existsSync(abs)) {
-        const r = git(["update-index", "--force-remove", "--", rel], { cwd: ctx.repoRoot, env });
+        const r = pal.index.updateIndexForceRemovePathspec(rel, { cwd: ctx.repoRoot, env });
         if (r.status !== 0) {
           throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
         }
@@ -516,7 +510,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       assertNotSymlink(abs, rel);
       const blob = hashObjectForPath(fs.readFileSync(abs), ctx.repoRoot, rel);
       const mode = currentFileMode(abs);
-      const r = git(["update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`], { cwd: ctx.repoRoot, env });
+      const r = pal.index.updateIndexCacheinfo(mode, blob, rel, { cwd: ctx.repoRoot, env });
       if (r.status !== 0) {
         throw new Error(`update-index --add ${rel}: ${r.stderr}`);
       }
@@ -525,7 +519,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // index refresh below.
     const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
 
-    const wt = git(["write-tree"], { cwd: ctx.repoRoot, env });
+    const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
     if (wt.status !== 0) {
       throw new Error(`write-tree: ${wt.stderr}`);
     }
@@ -533,10 +527,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
 
     const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
     const description = cmdOpts.d ?? mergeDescription(t);
-    const ct = git(
-      [...resolver.gitConfigArgs(), "commit-tree", tree, "-p", t.currentCommit, "-p", t.incomingCommit, "-m", description],
-      { cwd: ctx.repoRoot },
-    );
+    const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, [t.currentCommit, t.incomingCommit], { cwd: ctx.repoRoot });
     if (ct.status !== 0) {
       throw new Error(`commit-tree: ${ct.stderr}`);
     }
@@ -551,7 +542,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // commit; repointing it with --no-deref here would silently detach it.
     const head = readHeadDirect(ctx.repoRoot);
     if (head.ref !== t.targetRef) {
-      const mv = git(["update-ref", "--no-deref", "HEAD", newSha], { cwd: ctx.repoRoot });
+      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
       if (mv.status !== 0) {
         throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
       }
