@@ -1,0 +1,166 @@
+import fs from "node:fs";
+import path from "node:path";
+import { StructuredResult } from "../domain/StructuredResult.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+import { SodaError } from "../errors.js";
+import { readHeadDirect, mainGitDir } from "../git/head.js";
+import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
+import { runCommand, runMutatingCommand } from "../runtime.js";
+import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
+import { readPending } from "../workspace/pending.js";
+
+interface ExportStateOptions {
+  output?: string;
+}
+
+interface ImportStateOptions {
+  from?: string;
+}
+
+const MANIFEST = "manifest.json";
+const SIDEQUESTS = "sidequests.json";
+const WORKSPACE_PREFIX = "workspace/";
+const WORKTREE_PREFIX = "worktree/";
+
+export function registerExportState(globals: SdGlobalOpts) {
+  return async (opts: ExportStateOptions) => {
+    return runCommand("export-state", globals, async (ctx) => {
+      if (!opts.output) {
+        throw new SodaError({ sdMessage: "soda: export-state requires --output <file>." });
+      }
+      const out = path.resolve(opts.output);
+      const head = readHeadDirect(ctx.repoRoot);
+      const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
+      const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
+      const worktreeEntries = pendingWorktreeFiles(ctx.workspaceDir, ctx.wtName);
+      const workspaceEntries = workspaceFiles(ctx.workspaceDir).map((rel): DpkEntry => ({
+        name: `${WORKSPACE_PREFIX}${rel}`,
+        sourcePath: path.join(ctx.workspaceDir, rel),
+      }));
+      const manifest = {
+        kind: "soda-state-export",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        repoRoot: mainRepoRoot,
+        worktree: ctx.wtName,
+        head: head.sha,
+        ref: head.ref,
+        workspaceFiles: workspaceEntries.length,
+        worktreeFiles: worktreeEntries.length,
+        sidequests: Object.keys(sidequests.sidequests).length,
+      };
+      await writeArchive(out, [
+        { name: MANIFEST, data: Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8") },
+        { name: SIDEQUESTS, data: Buffer.from(JSON.stringify(sidequests, null, 2) + "\n", "utf8") },
+        ...workspaceEntries,
+        ...worktreeEntries,
+      ]);
+      return new StructuredResult("export-state", { file: out, workspaceFiles: workspaceEntries.length, sidequests: manifest.sidequests });
+    });
+  };
+}
+
+export function registerImportState(globals: SdGlobalOpts) {
+  return async (opts: ImportStateOptions) => {
+    return runMutatingCommand("import-state", globals, "importing soda state", async (ctx) => {
+      if (!opts.from) {
+        throw new SodaError({ sdMessage: "soda: import-state requires --from <file>." });
+      }
+      const archive = await readArchive(path.resolve(opts.from));
+      if (!archive.has(MANIFEST)) {
+        throw new SodaError({ sdMessage: "soda: import-state archive is missing manifest.json." });
+      }
+      let workspaceFiles = 0;
+      for (const [entry, data] of archive) {
+        if (!entry.startsWith(WORKSPACE_PREFIX)) {
+          continue;
+        }
+        const rel = entry.slice(WORKSPACE_PREFIX.length);
+        assertSafeArchivePath(rel);
+        const dest = path.join(ctx.workspaceDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, data);
+        workspaceFiles += 1;
+      }
+      let worktreeFiles = 0;
+      for (const [entry, data] of archive) {
+        if (!entry.startsWith(WORKTREE_PREFIX)) {
+          continue;
+        }
+        const rel = entry.slice(WORKTREE_PREFIX.length);
+        assertSafeArchivePath(rel);
+        const dest = path.join(ctx.repoRoot, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, data);
+        worktreeFiles += 1;
+      }
+      const sidequests = archive.get(SIDEQUESTS);
+      let sidequestCount = 0;
+      if (sidequests) {
+        const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
+        const parsed = JSON.parse(sidequests.toString("utf8")) as ReturnType<typeof readGlobalSidequests>;
+        await mutateGlobalSidequests(ctx.homeDir, (registry) => {
+          for (const [name, entry] of Object.entries(parsed.sidequests ?? {})) {
+            registry.sidequests[name] = { ...entry, repoRoot: mainRepoRoot };
+            sidequestCount += 1;
+          }
+        });
+      }
+      return new StructuredResult("import-state", { workspaceFiles, worktreeFiles, sidequests: sidequestCount });
+    });
+  };
+}
+
+function pendingWorktreeFiles(workspaceDir: string, wtName: string): DpkEntry[] {
+  const entries: DpkEntry[] = [];
+  const pending = readPending(workspaceDir, wtName);
+  for (const changelist of Object.values(pending.changelists)) {
+    for (const file of changelist.files) {
+      if (file.action === "delete" || !fs.existsSync(file.workspacePath)) {
+        continue;
+      }
+      const rel = path.relative(path.dirname(workspaceDir), file.workspacePath).split(path.sep).join("/");
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        continue;
+      }
+      entries.push({ name: `${WORKTREE_PREFIX}${rel}`, sourcePath: file.workspacePath });
+    }
+  }
+  return entries;
+}
+
+function workspaceFiles(workspaceDir: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "blackbox") {
+        continue;
+      }
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs, rel);
+      } else if (entry.isFile()) {
+        out.push(rel);
+      }
+    }
+  };
+  if (fs.existsSync(workspaceDir)) {
+    walk(workspaceDir, "");
+  }
+  return out.sort();
+}
+
+function scopedSidequests(homeDir: string, repoRoot: string): ReturnType<typeof readGlobalSidequests> {
+  const registry = readGlobalSidequests(homeDir);
+  const sidequests = Object.fromEntries(
+    Object.entries(registry.sidequests).filter(([, entry]) => path.resolve(entry.repoRoot) === path.resolve(repoRoot)),
+  );
+  return { version: registry.version, sidequests };
+}
+
+function assertSafeArchivePath(rel: string): void {
+  if (rel === "" || rel.includes("\0") || path.isAbsolute(rel) || rel.split("/").includes("..")) {
+    throw new SodaError({ sdMessage: `soda: unsafe state archive path ${JSON.stringify(rel)}.` });
+  }
+}

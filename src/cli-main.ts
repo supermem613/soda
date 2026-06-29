@@ -408,6 +408,24 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
+    .command("export-state")
+    .description("Export soda workspace state into a portable archive")
+    .option("-o, --output <file>", "output state archive path")
+    .action(lazyAction(async () => {
+      const { registerExportState } = await import("./commands/stateArchive.js");
+      return registerExportState(globals) as CommandAction;
+    }));
+
+  program
+    .command("import-state")
+    .description("Import soda workspace state from an archive")
+    .option("--from <file>", "input state archive path")
+    .action(lazyAction(async () => {
+      const { registerImportState } = await import("./commands/stateArchive.js");
+      return registerImportState(globals) as CommandAction;
+    }));
+
+  program
     .command("sidequest [op] [name]")
     .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
