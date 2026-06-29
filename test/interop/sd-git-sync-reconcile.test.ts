@@ -102,18 +102,35 @@ interface World {
   remote: string;
 }
 
-/** Build a bare remote seeded with `baseContent` at `log.jsonl` on main. */
-function newWorld(baseContent: string): World {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
-  const remote = path.join(root, "remote.git");
-  git(["init", "--bare", "-b", "main", remote], root);
+const seededRemoteCache = new Map<string, string>();
 
-  const seed = makeClone(root, remote, "seed");
+function prepareSeededRemote(baseContent: string): string {
+  const cachedRemote = seededRemoteCache.get(baseContent);
+  if (cachedRemote) {
+    return cachedRemote;
+  }
+
+  const templateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-template-")));
+  const remote = path.join(templateRoot, "remote.git");
+  git(["init", "--bare", "-b", "main", remote], templateRoot);
+
+  const seed = makeClone(templateRoot, remote, "seed");
   fs.writeFileSync(path.join(seed.dir, "log.jsonl"), baseContent);
   git(["add", "log.jsonl"], seed.dir, seed.home);
   git(["commit", "-qm", "base"], seed.dir, seed.home);
   const push = git(["push", "-q", "origin", "main"], seed.dir, seed.home);
   assert.equal(push.status, 0, `seed push failed: ${push.stderr}`);
+
+  seededRemoteCache.set(baseContent, remote);
+  return remote;
+}
+
+/** Build a bare remote seeded with `baseContent` at `log.jsonl` on main. */
+function newWorld(baseContent: string): World {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
+  const remote = path.join(root, "remote.git");
+  const cachedRemote = prepareSeededRemote(baseContent);
+  fs.cpSync(cachedRemote, remote, { recursive: true, force: true });
   return { root, remote };
 }
 
@@ -122,13 +139,26 @@ interface Clone {
   home: string;
 }
 
+function writeRepoConfig(dir: string, name: string): void {
+  const configPath = path.join(dir, ".git", "config");
+  const config = `
+[user]
+    email = ${name}@t
+    name = ${name}
+[commit]
+    gpgsign = false
+[core]
+    autocrlf = false
+`;
+  fs.appendFileSync(configPath, config);
+}
+
 function makeClone(root: string, remote: string, name: string): Clone {
   const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
   const dir = path.join(root, `clone-${name}`);
   const c = git(["clone", "-q", remote, dir], root, home);
   assert.equal(c.status, 0, `clone failed: ${c.stderr}`);
-  git(["config", "user.email", `${name}@t`], dir, home);
-  git(["config", "user.name", name], dir, home);
+  writeRepoConfig(dir, name);
   return { dir, home };
 }
 
@@ -143,8 +173,7 @@ function freshRepo(root: string, remote: string, name: string): Clone {
   fs.mkdirSync(dir, { recursive: true });
   assert.equal(git(["init", "-q", "-b", "main", dir], root, home).status, 0);
   git(["remote", "add", "origin", remote], dir, home);
-  git(["config", "user.email", `${name}@t`], dir, home);
-  git(["config", "user.name", name], dir, home);
+  writeRepoConfig(dir, name);
   return { dir, home };
 }
 
