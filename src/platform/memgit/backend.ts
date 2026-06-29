@@ -110,7 +110,14 @@ export class MemGitBackend {
   }
 
   run(args: string[], opts: BackendOpts): BackendResult {
-    const sub = args[0];
+    // Identity overrides arrive as leading `-c user.x=..` pairs (soda's
+    // gitConfigArgs before commit-tree). Skip them to find the real verb;
+    // commit-tree itself still scans args for those overrides.
+    let head = 0;
+    while (args[head] === "-c") {
+      head += 2;
+    }
+    const sub = args[head];
     if (sub === "merge-file") {
       // Handrolled in-process 3-way merge (zero-IO PAL prototype). Validated
       // byte-for-byte against real git by test/unit/mergefile-parity.test.ts.
