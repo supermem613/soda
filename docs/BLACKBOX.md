@@ -19,7 +19,7 @@ Recovery has two layers:
 1. **Blackbox evidence** — command begin/end records with recovery metadata:
    repo/workspace, worktree, stream, sidequest, head/ref, and compact state
    pointers. Use `sd blackbox query` to find the likely cause of a failure.
-2. **State archives** — `sd export-state` / `sd import-state` carry the
+2. **State archives** — `sd recovery export` / `sd recovery import` carry the
    authoritative soda metadata and pending worktree bytes needed to restore
    work elsewhere. A state archive still requires the matching git objects/refs;
    blackbox cannot re-create missing git commits.

@@ -36,7 +36,7 @@ change:
 
 8. **Recovery is blackbox evidence plus explicit state.** Blackbox records the
    forensic timeline and compact recovery pointers. It is not the sole backup.
-   Recoverable soda state must have an explicit artifact (`sd export-state`,
+   Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
    validated and restored. Do not parse `outputPreview` to rebuild state.
 

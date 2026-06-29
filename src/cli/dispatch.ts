@@ -43,7 +43,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["blackbox", "meta"],
   ["config", "meta"],
   ["doctor", "meta"],
-  ["orphan", "meta"],
+  ["recovery", "meta"],
   ["schema", "meta"],
   ["update", "meta"],
   ["branch", "repo"],

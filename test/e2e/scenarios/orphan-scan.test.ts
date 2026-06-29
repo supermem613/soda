@@ -16,7 +16,7 @@ describe("sd orphan scan", () => {
       const shelve = await repo.runSd(["shelve"]);
       assert.equal(shelve.status, 0, shelve.stderr || shelve.stdout);
 
-      const scan = await repo.runSd(["orphan", "scan"]);
+      const scan = await repo.runSd(["recovery", "scan"]);
       assert.equal(scan.status, 0, scan.stderr || scan.stdout);
       const data = JSON.parse(scan.stdout).data as {
         sidequests: Array<{ name: string; worktreeExists: boolean; streamTip: string | null }>;

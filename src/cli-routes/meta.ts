@@ -66,11 +66,13 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("orphan [op]")
-    .description("Inspect orphaned sd recovery artifacts")
+    .command("recovery [op]")
+    .description("Inspect, export, or import soda recovery state")
+    .option("-o, --output <file>", "export: output state archive path")
+    .option("--from <file>", "import: input state archive path")
     .action(lazyAction(async () => {
-      const { registerOrphan } = await import("../commands/orphan.js");
-      return registerOrphan(globals) as CommandAction;
+      const { registerRecovery } = await import("../commands/recovery.js");
+      return registerRecovery(globals) as CommandAction;
     }));
 
   await parseRouteProgram(program, remaining, globals);

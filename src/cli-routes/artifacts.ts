@@ -48,23 +48,5 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerApply(globals) as CommandAction;
     }));
 
-  program
-    .command("export-state")
-    .description("Export soda workspace state into a portable archive")
-    .option("-o, --output <file>", "output state archive path")
-    .action(lazyAction(async () => {
-      const { registerExportState } = await import("../commands/stateArchive.js");
-      return registerExportState(globals) as CommandAction;
-    }));
-
-  program
-    .command("import-state")
-    .description("Import soda workspace state from an archive")
-    .option("--from <file>", "input state archive path")
-    .action(lazyAction(async () => {
-      const { registerImportState } = await import("../commands/stateArchive.js");
-      return registerImportState(globals) as CommandAction;
-    }));
-
   await parseRouteProgram(program, remaining, globals);
 }

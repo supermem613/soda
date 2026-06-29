@@ -408,29 +408,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
-    .command("export-state")
-    .description("Export soda workspace state into a portable archive")
-    .option("-o, --output <file>", "output state archive path")
-    .action(lazyAction(async () => {
-      const { registerExportState } = await import("./commands/stateArchive.js");
-      return registerExportState(globals) as CommandAction;
-    }));
-
-  program
-    .command("import-state")
-    .description("Import soda workspace state from an archive")
+    .command("recovery [op]")
+    .description("Inspect, export, or import soda recovery state")
+    .option("-o, --output <file>", "export: output state archive path")
     .option("--from <file>", "input state archive path")
     .action(lazyAction(async () => {
-      const { registerImportState } = await import("./commands/stateArchive.js");
-      return registerImportState(globals) as CommandAction;
-    }));
-
-  program
-    .command("orphan [op]")
-    .description("Inspect orphaned sd recovery artifacts")
-    .action(lazyAction(async () => {
-      const { registerOrphan } = await import("./commands/orphan.js");
-      return registerOrphan(globals) as CommandAction;
+      const { registerRecovery } = await import("./commands/recovery.js");
+      return registerRecovery(globals) as CommandAction;
     }));
 
   program
