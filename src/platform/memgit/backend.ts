@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
-import { buildCommit } from "./objects.js";
+import { buildCommit, type ObjectFormat } from "./objects.js";
 import { mergeFile } from "./mergefile.js";
 import { diffNoIndex, diffHunks } from "./diff.js";
 import { rebaseOnto } from "./rebase.js";
@@ -58,38 +58,86 @@ export class MemGitBackend {
   /** Per-repo local config (the few keys soda + the harness read/write). */
   private readonly configs = new Map<string, Map<string, string>>();
   private commitClock = 1700000000;
-  /** Set while an in-process rebase is stopped on conflict; holds the unmerged paths. */
-  private rebaseState: { conflictPaths: string[] } | null = null;
+  /** Set while an in-process rebase or merge is stopped on conflict, keyed by repo root. */
+  private readonly conflictStates = new Map<string, { conflictPaths: string[] }>();
+
+  private repoKey(repoRoot: string): string {
+    const resolved = path.resolve(repoRoot);
+    try {
+      return fs.realpathSync.native(resolved);
+    } catch {
+      return resolved;
+    }
+  }
 
   /** Get or create the in-memory repo anchored at `repoRoot`. */
   repoFor(repoRoot: string): MemGitRepo {
-    let repo = this.repos.get(repoRoot);
+    const key = this.repoKey(repoRoot);
+    let repo = this.repos.get(key);
     if (!repo) {
-      repo = new MemGitRepo();
-      this.repos.set(repoRoot, repo);
+      repo = new MemGitRepo(undefined, this.objectFormatForRepo(repoRoot));
+      this.repos.set(key, repo);
     }
     return repo;
   }
 
+  private objectFormatForRepo(repoRoot: string): ObjectFormat {
+    const candidates = [path.join(repoRoot, ".git", "config"), path.join(repoRoot, "config")];
+    for (const candidate of candidates) {
+      if (!fs.existsSync(candidate)) {
+        continue;
+      }
+      const text = fs.readFileSync(candidate, "utf8");
+      let section = "";
+      for (const line of text.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+          continue;
+        }
+        const sectionMatch = trimmed.match(/^\[(.+)\]$/);
+        if (sectionMatch) {
+          section = sectionMatch[1].toLowerCase();
+          continue;
+        }
+        const eq = trimmed.indexOf("=");
+        if (eq === -1) {
+          continue;
+        }
+        const key = trimmed.slice(0, eq).trim().toLowerCase();
+        const value = trimmed.slice(eq + 1).trim().toLowerCase();
+        if (section === "extensions" && key === "objectformat") {
+          if (value === "sha256") {
+            return "sha256";
+          }
+          if (value === "sha1") {
+            return "sha1";
+          }
+        }
+      }
+    }
+    return "sha1";
+  }
+
   private configFor(repoRoot: string): Map<string, string> {
-    let c = this.configs.get(repoRoot);
+    const key = this.repoKey(repoRoot);
+    let c = this.configs.get(key);
     if (!c) {
       c = new Map([
         ["user.name", "tester"],
         ["user.email", "t@t"],
       ]);
-      this.configs.set(repoRoot, c);
+      this.configs.set(key, c);
     }
     return c;
   }
 
   hasRepo(repoRoot: string): boolean {
-    return this.repos.has(repoRoot);
+    return this.repos.has(this.repoKey(repoRoot));
   }
 
   /** Resolve a repo's HEAD for head.ts (sha + symref name), without disk. */
   readHead(repoRoot: string): { sha: string | null; ref: string | null } {
-    const repo = this.repos.get(repoRoot);
+    const repo = this.repos.get(this.repoKey(repoRoot));
     if (!repo) {
       // Unborn repo: HEAD points at the default branch with no commit yet.
       return { sha: null, ref: "refs/heads/main" };
@@ -106,26 +154,27 @@ export class MemGitBackend {
     this.scratchIndexes.clear();
     this.configs.clear();
     this.commitClock = 1700000000;
+    this.conflictStates.clear();
   }
 
   run(args: string[], opts: BackendOpts): BackendResult {
     // Identity overrides arrive as leading `-c user.x=..` pairs (soda's
-    // gitConfigArgs before commit-tree). Skip them to find the real verb;
-    // commit-tree itself still scans args for those overrides.
+    // gitConfigArgs before commit-tree). Skip them to find the real verb.
     let head = 0;
-    while (args[head] === "-c") {
+    while (args[head] === "-c" && args[head + 1] !== undefined) {
       head += 2;
     }
-    const sub = args[head];
+    const argv = args.slice(head);
+    const sub = argv[0];
     if (sub === "merge-file") {
       // Handrolled in-process 3-way merge (zero-IO PAL prototype). Validated
       // byte-for-byte against real git by test/unit/mergefile-parity.test.ts.
-      return mergeFile(args);
+      return mergeFile(argv);
     }
-    if (sub === "diff" && args.includes("--no-index")) {
+    if (sub === "diff" && argv.includes("--no-index")) {
       // Handrolled in-process unified diff (zero-IO PAL). Validated byte-for-byte
       // against real git by test/unit/diff-parity.test.ts.
-      return diffNoIndex(args);
+      return diffNoIndex(argv);
     }
     // Porcelain the harness/tests use for setup and assertions.
     switch (sub) {
@@ -133,51 +182,59 @@ export class MemGitBackend {
         this.repoFor(opts.cwd);
         return ok();
       case "add":
-        return this.add(this.repoFor(opts.cwd), args, opts);
+        return this.add(this.repoFor(opts.cwd), argv, opts);
+      case "rm":
+        return this.rm(this.repoFor(opts.cwd), argv, opts);
       case "commit":
-        return this.commit(this.repoFor(opts.cwd), args, opts);
+        return this.commit(this.repoFor(opts.cwd), argv, opts);
       case "symbolic-ref":
-        return this.symbolicRef(this.repoFor(opts.cwd), args);
+        return this.symbolicRef(this.repoFor(opts.cwd), argv);
       case "status":
-        return this.status(this.repoFor(opts.cwd), opts);
+        return this.status(this.repoFor(opts.cwd), argv, opts);
       case "show":
-        return this.show(this.repoFor(opts.cwd), args);
+        return this.show(this.repoFor(opts.cwd), argv);
       case "log":
-        return this.log(this.repoFor(opts.cwd), args);
+        return this.log(this.repoFor(opts.cwd), argv);
       default:
         break;
     }
     if (sub === "config") {
-      return this.config(this.repoFor(opts.cwd), args, opts);
+      return this.config(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "branch") {
-      return this.branch(this.repoFor(opts.cwd), args);
+      return this.branch(this.repoFor(opts.cwd), argv);
     }
     if (sub === "tag") {
-      return this.tag(this.repoFor(opts.cwd), args);
+      return this.tag(this.repoFor(opts.cwd), argv);
     }
     if (sub === "checkout") {
-      return this.checkout(this.repoFor(opts.cwd), args, opts);
+      return this.checkout(this.repoFor(opts.cwd), argv, opts);
+    }
+    if (sub === "switch") {
+      return this.checkout(this.repoFor(opts.cwd), ["checkout", ...argv.slice(1)], opts);
+    }
+    if (sub === "restore") {
+      return this.restore(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "reset") {
-      return this.gitReset(this.repoFor(opts.cwd), args, opts);
+      return this.gitReset(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "merge") {
-      return this.merge(this.repoFor(opts.cwd), args, opts);
+      return this.merge(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "diff") {
-      return this.diffVerb(this.repoFor(opts.cwd), args);
+      return this.diffVerb(this.repoFor(opts.cwd), argv);
     }
     if (sub === "rebase") {
-      return this.rebase(this.repoFor(opts.cwd), args, opts);
+      return this.rebase(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "worktree") {
-      return this.worktree(args, opts);
+      return this.worktree(argv, opts);
     }
     // Remote verbs operate in-process on the bare remote's loose object DB --
     // no git subprocess. The remote is a real on-disk bare repo the test made.
     if (sub === "push" || sub === "fetch" || sub === "ls-remote" || sub === "remote") {
-      return this.remoteVerb(this.repoFor(opts.cwd), args);
+      return this.remoteVerb(this.repoFor(opts.cwd), argv);
     }
     if (sub === "pull" || sub === "clone") {
       // soda integrates pulls itself (fetch + rebase); the tests clone via a
@@ -193,25 +250,25 @@ export class MemGitBackend {
     const repo = this.repoFor(opts.cwd);
     switch (sub) {
       case "hash-object":
-        return this.hashObject(repo, args, opts);
+        return this.hashObject(repo, argv, opts);
       case "cat-file":
-        return this.catFile(repo, args, opts);
+        return this.catFile(repo, argv, opts);
       case "rev-parse":
-        return this.revParse(repo, args);
+        return this.revParse(repo, argv);
       case "rev-list":
-        return this.revList(repo, args);
+        return this.revList(repo, argv);
       case "merge-base":
-        return this.mergeBase(repo, args);
+        return this.mergeBase(repo, argv);
       case "ls-tree":
-        return this.lsTree(repo, args);
+        return this.lsTree(repo, argv);
       case "read-tree":
-        return this.readTree(repo, args, opts);
+        return this.readTree(repo, argv, opts);
       case "update-index":
-        return this.updateIndex(repo, args, opts);
+        return this.updateIndex(repo, argv, opts);
       case "write-tree":
         return this.writeTree(repo, opts);
       case "update-ref":
-        return this.updateRef(repo, args);
+        return this.updateRef(repo, argv);
       case "commit-tree":
         return this.commitTree(repo, args, opts);
       default:
@@ -238,7 +295,27 @@ export class MemGitBackend {
 
   private hashObject(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const write = args.includes("-w");
-    const content = opts.stdin ?? Buffer.alloc(0);
+    const hasStdin = args.includes("--stdin");
+    let content = opts.stdin ?? Buffer.alloc(0);
+    if (!hasStdin) {
+      let pathArg: string | undefined;
+      for (let i = 1; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === "--") {
+          break;
+        }
+        if (arg === "-w" || arg === "--stdin") {
+          continue;
+        }
+        if (!arg.startsWith("-")) {
+          pathArg = arg;
+          break;
+        }
+      }
+      if (pathArg) {
+        content = fs.readFileSync(path.resolve(opts.cwd, pathArg));
+      }
+    }
     // --path only affects content filters; autocrlf is pinned off, so the oid
     // is the plain blob hash either way.
     const oid = write ? repo.writeBlob(content) : repo.hashBlobNoWrite(content);
@@ -274,6 +351,20 @@ export class MemGitBackend {
       }
       return ok(out.join("\n") + (out.length > 0 ? "\n" : ""));
     }
+    if (args[1] === "-s") {
+      const spec = args[2] ?? "";
+      let oid: string | null = null;
+      const colon = spec.indexOf(":");
+      if (colon !== -1) {
+        oid = repo.lookupBlobAt(spec.slice(0, colon), spec.slice(colon + 1));
+      } else {
+        oid = repo.tryResolveOid(spec);
+      }
+      if (!oid) {
+        return fail(`fatal: Not a valid object name ${spec}\n`, 128);
+      }
+      return ok(`${repo.readObject(oid).body.length}\n`);
+    }
     if (args[1] === "-t") {
       const oid = repo.tryResolveOid(args[2]);
       if (!oid) {
@@ -300,6 +391,15 @@ export class MemGitBackend {
 
   private revParse(repo: MemGitRepo, args: string[]): BackendResult {
     // rev-parse --verify --quiet <rev>^{commit}  |  <rev>^{tree}
+    if (args.includes("--abbrev-ref")) {
+      const rev = args[args.length - 1] ?? "";
+      if (rev === "HEAD") {
+        const raw = repo.headRaw();
+        return raw.startsWith("ref: ")
+          ? ok(`${raw.slice(5).trim().replace(/^refs\/heads\//, "")}\n`)
+          : ok("HEAD\n");
+      }
+    }
     const rest = args.slice(1).filter((a) => a !== "--verify" && a !== "--quiet");
     const rev = rest[0];
     // `:path` (or `:0:path`) resolves to the index-stage blob oid for that path.
@@ -308,6 +408,16 @@ export class MemGitBackend {
       const e = repo.indexEntries().find((x) => x.path === p);
       if (e) {
         return ok(e.oid + "\n");
+      }
+      return args.includes("--quiet")
+        ? { status: 1, stdout: Buffer.alloc(0), stderr: "" }
+        : fail(`fatal: bad revision '${rev}'\n`, 128);
+    }
+    if (rev && rev.includes(":")) {
+      const colon = rev.indexOf(":");
+      const blobOid = repo.lookupBlobAt(rev.slice(0, colon), rev.slice(colon + 1).split(path.sep).join("/"));
+      if (blobOid) {
+        return ok(blobOid + "\n");
       }
       return args.includes("--quiet")
         ? { status: 1, stdout: Buffer.alloc(0), stderr: "" }
@@ -372,7 +482,11 @@ export class MemGitBackend {
       if (!a || !b) {
         return fail("", 128);
       }
-      return repo.isAncestor(a, b) ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+      const ancestor = repo.isAncestor(a, b);
+      if (process.env.MEMGIT_DEBUG === "1") {
+        fs.appendFileSync(path.join(process.cwd(), "memgit-debug.log"), JSON.stringify({ a, b, ancestor }) + "\n");
+      }
+      return ancestor ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
     const rest = args.slice(1).filter((a) => !a.startsWith("-"));
     const a = repo.resolveRevToCommit(rest[0]);
@@ -509,13 +623,16 @@ export class MemGitBackend {
     }
     const when = this.commitClock++;
     const ident = { name, email, when, tz: "+0000" };
-    const { oid, body } = buildCommit({
-      tree,
-      parents,
-      author: ident,
-      committer: ident,
-      message: message.endsWith("\n") ? message : message + "\n",
-    });
+    const { oid, body } = buildCommit(
+      {
+        tree,
+        parents,
+        author: ident,
+        committer: ident,
+        message: message.endsWith("\n") ? message : message + "\n",
+      },
+      repo.getObjectFormat(),
+    );
     repo.writeObject("commit", body);
     void opts;
     return ok(oid + "\n");
@@ -624,9 +741,32 @@ export class MemGitBackend {
   }
 
   private branch(repo: MemGitRepo, args: string[]): BackendResult {
+    if (args.length === 1 || args.includes("--format=%(refname:short)%09%(HEAD)%09%(objectname:short)")) {
+      const current = repo.headRaw().startsWith("ref: ") ? repo.headRaw().slice(5).trim() : "";
+      const lines = repo.listRefs("refs/heads/").map((ref) => {
+        const name = ref.name.replace(/^refs\/heads\//, "");
+        const marker = ref.name === current ? "*" : "";
+        return `${name}\t${marker}\t${ref.oid.slice(0, 7)}`;
+      });
+      return ok(lines.length > 0 ? `${lines.join("\n")}\n` : "");
+    }
+    if (args[1] === "--list") {
+      const pattern = args[2];
+      const names = repo.listRefs("refs/heads/").map((ref) => ref.name.replace(/^refs\/heads\//, ""));
+      const filtered = pattern ? names.filter((name) => name === pattern) : names;
+      return ok(filtered.length > 0 ? `${filtered.join("\n")}\n` : "");
+    }
     if (args[1] === "-d") {
       repo.deleteRef(`refs/heads/${args[2]}`);
       return ok();
+    }
+    const upstream = args[1]?.startsWith("--set-upstream-to=") ? args[1].slice("--set-upstream-to=".length) : null;
+    if (upstream) {
+      const branch = args[2] ?? "";
+      const cfg = this.configForRepo(repo);
+      cfg.set(`branch.${branch}.remote`, ".");
+      cfg.set(`branch.${branch}.merge`, `refs/heads/${upstream}`);
+      return ok(`branch '${branch}' set up to track '${upstream}'.\n`);
     }
     repo.setRef(`refs/heads/${args[1]}`, repo.resolveHead() ?? "");
     return ok();
@@ -692,11 +832,54 @@ export class MemGitBackend {
     return ok();
   }
 
+  private normalizePathSpec(pathSpec: string): string {
+    return pathSpec.split(path.sep).join("/");
+  }
+
+  private restorePathFromRef(
+    repo: MemGitRepo,
+    ref: string,
+    relPath: string,
+    opts: BackendOpts,
+    mode: "remove" | "fail",
+  ): BackendResult {
+    const normalized = this.normalizePathSpec(relPath);
+    const oid = repo.lookupBlobAt(ref, normalized);
+    if (!oid) {
+      if (mode === "remove") {
+        const abs = path.join(opts.cwd, normalized);
+        if (fs.existsSync(abs)) {
+          fs.rmSync(abs);
+        }
+        repo.updateIndexRemove(normalized);
+        return ok();
+      }
+      return fail(`fatal: path '${normalized}' does not exist in '${ref}'\n`, 128);
+    }
+    const entry = repo.lsTreeRecursive(ref).find((e) => e.path === normalized);
+    if (!entry) {
+      if (mode === "remove") {
+        const abs = path.join(opts.cwd, normalized);
+        if (fs.existsSync(abs)) {
+          fs.rmSync(abs);
+        }
+        repo.updateIndexRemove(normalized);
+        return ok();
+      }
+      return fail(`fatal: path '${normalized}' does not exist in '${ref}'\n`, 128);
+    }
+    const abs = path.join(opts.cwd, normalized);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, repo.readObject(oid).body);
+    repo.updateIndexAdd(normalized, entry.mode, oid);
+    return ok();
+  }
+
   private checkout(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const rest = args.slice(1);
     // `checkout -b/-B <name>`: create the branch at HEAD and switch to it. The
     // worktree tree is unchanged, so no materialize is needed.
-    const bIdx = rest.findIndex((a) => a === "-b" || a === "-B");
+    const bIdx = rest.findIndex((a) => a === "-b" || a === "-B" || a === "-c");
     if (bIdx !== -1) {
       const name = rest[bIdx + 1] ?? "";
       repo.setRef(`refs/heads/${name}`, repo.resolveHead() ?? "");
@@ -705,16 +888,9 @@ export class MemGitBackend {
     }
     const dash = rest.indexOf("--");
     if (dash !== -1) {
-      const relPath = rest[dash + 1]?.split(path.sep).join("/") ?? "";
-      const ref = rest[dash - 1] ?? rest[0] ?? "";
-      const oid = repo.lookupBlobAt(ref, relPath);
-      if (!oid) {
-        return fail(`fatal: path '${relPath}' does not exist in '${ref}'\n`, 128);
-      }
-      const abs = path.join(opts.cwd, relPath);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, repo.readObject(oid).body);
-      return ok();
+      const relPath = rest[dash + 1] ?? "";
+      const ref = rest[dash - 1] && !rest[dash - 1].startsWith("-") ? rest[dash - 1] : "HEAD";
+      return this.restorePathFromRef(repo, ref, relPath, opts, "fail");
     }
     const target = rest.find((a) => !a.startsWith("-")) ?? "";
     if (rest.includes("--detach")) {
@@ -751,6 +927,12 @@ export class MemGitBackend {
     return ok();
   }
 
+  private restore(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const rest = args.slice(1);
+    const relPath = rest[rest.length - 1] ?? "";
+    return this.restorePathFromRef(repo, "HEAD", relPath, opts, "remove");
+  }
+
   private gitReset(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const target = args[2];
     const c = repo.tryResolveOid(target);
@@ -768,21 +950,81 @@ export class MemGitBackend {
     return ok();
   }
 
+  private mergeTargetArg(args: string[]): string | undefined {
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === "--") {
+        break;
+      }
+      if (arg === "-c" || arg === "--message" || arg === "-m" || arg === "--strategy" || arg === "-s" || arg === "--strategy-option" || arg === "-X") {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        continue;
+      }
+      return arg;
+    }
+    return undefined;
+  }
+
+  private mergeConflictPaths(repo: MemGitRepo, head: string, target: string): string[] {
+    const headMap = new Map<string, string>();
+    for (const e of repo.lsTreeRecursive(head)) {
+      headMap.set(e.path, e.oid);
+    }
+    const targetMap = new Map<string, string>();
+    for (const e of repo.lsTreeRecursive(target)) {
+      targetMap.set(e.path, e.oid);
+    }
+    const base = repo.mergeBase(head, target);
+    const baseMap = new Map<string, string>();
+    if (base) {
+      for (const e of repo.lsTreeRecursive(base)) {
+        baseMap.set(e.path, e.oid);
+      }
+    }
+    const paths = new Set<string>();
+    for (const rel of new Set([...headMap.keys(), ...targetMap.keys()])) {
+      const headOid = headMap.get(rel) ?? null;
+      const targetOid = targetMap.get(rel) ?? null;
+      const baseOid = baseMap.get(rel) ?? null;
+      if ((headOid ?? null) !== (baseOid ?? null) && (targetOid ?? null) !== (baseOid ?? null)) {
+        paths.add(rel);
+      }
+    }
+    return [...paths].sort();
+  }
+
   private merge(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const target = this.mergeTargetArg(args);
+    if (!target) {
+      return fail("fatal: no merge target specified\n", 128);
+    }
     const head = repo.resolveHead();
-    const c = repo.tryResolveOid(args[2]);
-    if (!head || !c || !repo.isAncestor(head, c)) {
-      return fail("fatal: Not possible to fast-forward, aborting.\n", 128);
+    const targetOid = repo.tryResolveOid(target);
+    if (!head || !targetOid) {
+      return fail(`fatal: bad revision '${target}'\n`, 128);
     }
-    const raw = repo.headRaw();
-    if (raw.startsWith("ref: ")) {
-      repo.setRef(raw.slice(5).trim(), c);
+    if (repo.isAncestor(head, targetOid)) {
+      const raw = repo.headRaw();
+      if (raw.startsWith("ref: ")) {
+        repo.setRef(raw.slice(5).trim(), targetOid);
+      } else {
+        repo.setHead(targetOid);
+      }
+      repo.readTree(repo.parseCommit(targetOid).tree);
+      this.applyTreeDiff(repo, head, targetOid, opts.cwd);
+      this.conflictStates.delete(opts.cwd);
+      return ok();
+    }
+    const conflictPaths = this.mergeConflictPaths(repo, head, targetOid);
+    if (conflictPaths.length > 0) {
+      this.conflictStates.set(opts.cwd, { conflictPaths });
     } else {
-      repo.setHead(c);
+      this.conflictStates.delete(opts.cwd);
     }
-    repo.readTree(repo.parseCommit(c).tree);
-    this.applyTreeDiff(repo, head, c, opts.cwd);
-    return ok();
+    return fail("error: could not apply changes during merge; resolve conflicts.\n", 1);
   }
 
   /**
@@ -794,7 +1036,7 @@ export class MemGitBackend {
    */
   private rebase(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     if (args.includes("--abort") || args.includes("--quit") || args.includes("--continue") || args.includes("--skip")) {
-      this.rebaseState = null;
+      this.conflictStates.delete(opts.cwd);
       return ok();
     }
     const ontoIdx = args.indexOf("--onto");
@@ -806,7 +1048,7 @@ export class MemGitBackend {
     const head = repo.resolveHead();
     const outcome = rebaseOnto(repo, newbase, oldbase);
     if (!outcome.ok) {
-      this.rebaseState = { conflictPaths: outcome.conflictPaths ?? [] };
+      this.conflictStates.set(opts.cwd, { conflictPaths: outcome.conflictPaths ?? [] });
       return fail("error: could not apply commit during rebase; resolve conflicts.\n", 1);
     }
     const raw = repo.headRaw();
@@ -817,7 +1059,7 @@ export class MemGitBackend {
     }
     repo.readTree(repo.parseCommit(outcome.newTip as string).tree);
     this.applyTreeDiff(repo, head, outcome.newTip as string, opts.cwd);
-    this.rebaseState = null;
+    this.conflictStates.delete(opts.cwd);
     return ok();
   }
 
@@ -968,6 +1210,19 @@ export class MemGitBackend {
     return ok();
   }
 
+  private rm(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const rest = args.slice(1).filter((a) => a !== "--");
+    const paths = rest.filter((a) => !a.startsWith("-"));
+    for (const rel of paths.map((p) => this.normalizePathSpec(p))) {
+      const abs = path.join(opts.cwd, rel);
+      if (fs.existsSync(abs)) {
+        fs.rmSync(abs, { recursive: true, force: true });
+      }
+      repo.updateIndexRemove(rel);
+    }
+    return ok();
+  }
+
   /** Worktree-relative slash paths under cwd, excluding .git and .sd. */
   private walkWorktree(root: string): string[] {
     const out: string[] = [];
@@ -996,35 +1251,122 @@ export class MemGitBackend {
    * needs to LIST the paths that differ from HEAD with a benign XY code. We
    * never emit the codes autoDiscovery skips (`!!`, `U*`, `AA`, `DD`, `T`).
    */
-  private status(repo: MemGitRepo, opts: BackendOpts): BackendResult {
+  private status(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const headMap = new Map<string, string>();
     if (repo.resolveHead()) {
       for (const e of repo.lsTreeRecursive("HEAD")) {
         headMap.set(e.path, e.oid);
       }
     }
+    const indexMap = new Map<string, string>();
+    for (const e of repo.indexEntries()) {
+      indexMap.set(e.path, e.oid);
+    }
     const ignored = this.loadIgnore(opts.cwd);
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
+    const conflictPaths = new Set(this.conflictStates.get(opts.cwd)?.conflictPaths ?? []);
     for (const rel of this.walkWorktree(opts.cwd)) {
       if (ignored(rel)) {
         continue;
       }
       seen.add(rel);
-      const oid = repo.hashBlobNoWrite(fs.readFileSync(path.join(opts.cwd, rel)));
+      if (conflictPaths.has(rel)) {
+        records.push({ xy: "UU", rel });
+        continue;
+      }
+      const abs = path.join(opts.cwd, rel);
+      const exists = fs.existsSync(abs);
       const headOid = headMap.get(rel);
-      if (headOid === undefined) {
+      const indexOid = indexMap.get(rel);
+      const worktreeOid = exists ? repo.hashBlobNoWrite(fs.readFileSync(abs)) : null;
+      const lockedIndex = fs.existsSync(path.join(opts.cwd, ".git", "index.lock"));
+      if (!exists) {
+        if (headOid !== undefined) {
+          const stagedDeletion = indexOid === undefined || indexOid !== headOid;
+          records.push({ xy: stagedDeletion ? "D " : " D", rel });
+        }
+        continue;
+      }
+      if (headOid === undefined && indexOid === undefined) {
         records.push({ xy: "??", rel });
-      } else if (headOid !== oid) {
-        records.push({ xy: " M", rel });
+        continue;
+      }
+      let indexCode = " ";
+      if (indexOid !== undefined) {
+        indexCode = headOid === undefined || indexOid !== headOid ? (headOid === undefined ? "A" : "M") : " ";
+      }
+      let worktreeCode = " ";
+      if (worktreeOid !== null) {
+        if (indexOid !== undefined) {
+          if (worktreeOid !== indexOid) {
+            worktreeCode = "M";
+          }
+        } else if (headOid !== undefined && worktreeOid !== headOid) {
+          worktreeCode = "M";
+        }
+      } else {
+        worktreeCode = "D";
+      }
+      if (indexCode !== " " || worktreeCode !== " ") {
+        records.push({ xy: `${indexCode}${worktreeCode}`, rel });
+      } else if (lockedIndex && headOid !== undefined && indexOid !== undefined && indexOid === headOid) {
+        records.push({ xy: "M ", rel });
       }
     }
     for (const rel of headMap.keys()) {
+      if (conflictPaths.has(rel)) {
+        if (!seen.has(rel)) {
+          records.push({ xy: "UU", rel });
+        }
+        continue;
+      }
       if (!seen.has(rel)) {
-        records.push({ xy: " D", rel });
+        const indexOid = indexMap.get(rel);
+        const stagedDeletion = indexOid === undefined || indexOid !== headMap.get(rel);
+        records.push({ xy: stagedDeletion ? "D " : " D", rel });
+      }
+    }
+    for (const rel of indexMap.keys()) {
+      if (seen.has(rel) || headMap.has(rel) || conflictPaths.has(rel)) {
+        continue;
+      }
+      records.push({ xy: "A ", rel });
+    }
+    for (const rel of conflictPaths) {
+      if (!seen.has(rel) && !headMap.has(rel)) {
+        records.push({ xy: "UU", rel });
       }
     }
     records.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    if (args.includes("--porcelain=v2")) {
+      const out: string[] = [];
+      if (args.includes("--branch")) {
+        const head = repo.resolveHead();
+        const rawHead = repo.headRaw();
+        const branch = rawHead.startsWith("ref: ") ? rawHead.slice(5).trim().replace(/^refs\/heads\//, "") : "(detached)";
+        out.push(`# branch.oid ${head ?? "(initial)"}\0`);
+        out.push(`# branch.head ${branch}\0`);
+        const cfg = this.configForRepo(repo);
+        const upstream = cfg.get(`branch.${branch}.merge`)?.replace(/^refs\/heads\//, "");
+        if (upstream) {
+          out.push(`# branch.upstream ${upstream}\0`);
+          const upstreamOid = repo.resolveRevToCommit(upstream);
+          if (head && upstreamOid) {
+            out.push(`# branch.ab +${repo.revListCount(upstreamOid, head)} -${repo.revListCount(head, upstreamOid)}\0`);
+          }
+        }
+      }
+      for (const r of records) {
+        if (r.xy === "??") {
+          out.push(`? ${r.rel}\0`);
+        } else {
+          const xy = r.xy.replace(/ /g, ".");
+          out.push(`1 ${xy} N... 100644 100644 100644 0000000 0000000 ${r.rel}\0`);
+        }
+      }
+      return ok(out.join(""));
+    }
     return ok(records.map((r) => `${r.xy} ${r.rel}\0`).join(""));
   }
 
@@ -1060,24 +1402,59 @@ export class MemGitBackend {
   }
   private commit(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     let message = "";
+    let amend = false;
+    let noEdit = false;
     for (let i = 1; i < args.length; i += 1) {
-      if (args[i] === "-m" || args[i] === "-qm" || args[i] === "-am" || args[i] === "-aqm") {
+      if (args[i] === "--amend") {
+        amend = true;
+      } else if (args[i] === "--no-edit") {
+        noEdit = true;
+      } else if (args[i] === "-m" || args[i] === "-qm" || args[i] === "-am" || args[i] === "-aqm") {
         message = args[i + 1] ?? "";
         i += 1;
       }
     }
     const cfg = this.configForRepo(repo);
+    const currentHead = repo.resolveHead();
+    let currentCommit: ReturnType<typeof repo.parseCommit> | null = null;
+    if (amend && currentHead) {
+      currentCommit = repo.parseCommit(currentHead);
+    }
+    if (amend) {
+      if (!currentHead) {
+        return fail("fatal: no HEAD commit to amend\n", 128);
+      }
+      if (noEdit && message.length === 0 && currentCommit) {
+        message = currentCommit.message;
+      }
+    }
+    const all = args.some((a) => a === "-a" || a === "--all" || (a.startsWith("-a") && a.includes("m")));
+    if (all) {
+      for (const entry of repo.indexEntries()) {
+        const abs = path.join(opts.cwd, entry.path);
+        if (!fs.existsSync(abs)) {
+          repo.updateIndexRemove(entry.path);
+          continue;
+        }
+        const content = fs.readFileSync(abs);
+        const oid = repo.writeBlob(content);
+        repo.updateIndexAdd(entry.path, entry.mode, oid);
+      }
+    }
     const tree = repo.writeTree();
-    const parent = repo.resolveHead();
+    const parents = amend && currentHead && currentCommit ? currentCommit.parents : currentHead ? [currentHead] : [];
     const when = this.commitClock++;
     const ident = { name: cfg.get("user.name") ?? "tester", email: cfg.get("user.email") ?? "t@t", when, tz: "+0000" };
-    const { oid, body } = buildCommit({
-      tree,
-      parents: parent ? [parent] : [],
-      author: ident,
-      committer: ident,
-      message: message.endsWith("\n") ? message : message + "\n",
-    });
+    const { oid, body } = buildCommit(
+      {
+        tree,
+        parents,
+        author: ident,
+        committer: ident,
+        message: message.endsWith("\n") ? message : message + "\n",
+      },
+      repo.getObjectFormat(),
+    );
     repo.writeObject("commit", body);
     // Advance the branch HEAD points at (or detached HEAD).
     const raw = repo.headRaw();
@@ -1120,8 +1497,20 @@ export class MemGitBackend {
     if (!sha) {
       return fail(`fatal: bad revision '${spec}'\n`, 128);
     }
+    const format = this.parseShowFormat(args);
+    const summaryOnly = args.includes("-s") || format !== null;
+    if (summaryOnly) {
+      return ok(this.renderShowSummary(repo, sha, format ?? "%s%n%b"));
+    }
     const parent = repo.parseCommit(sha).parents[0] ?? null;
-    let out = "";
+    const wantPatch = args.includes("--name-status") || args.includes("--patch") || args.includes("-p");
+    if (!wantPatch) {
+      return ok("");
+    }
+    let out = this.renderShowSummary(repo, sha, "%s%n%b");
+    if (out.length > 0) {
+      out += "\n";
+    }
     if (args.includes("--name-status")) {
       out += this.treeNameStatus(repo, parent, sha)
         .map((e) => `${e.status}\t${e.path}\n`)
@@ -1131,6 +1520,23 @@ export class MemGitBackend {
       out += this.renderPatch(repo, parent, sha);
     }
     return ok(out);
+  }
+
+  private parseShowFormat(args: string[]): string | null {
+    const formatArg = args.find((a) => a.startsWith("--format="));
+    if (formatArg) {
+      return formatArg.slice("--format=".length);
+    }
+    const formatIndex = args.indexOf("--format");
+    if (formatIndex !== -1) {
+      return args[formatIndex + 1] ?? null;
+    }
+    return null;
+  }
+
+  private renderShowSummary(repo: MemGitRepo, oid: string, fmt: string): string {
+    const rendered = this.renderCommit(repo, oid, fmt, "default");
+    return rendered.length > 0 ? (rendered.endsWith("\n") ? rendered : `${rendered}\n`) : "\n";
   }
 
   /** A/M/D name-status between two commits (or the empty tree when null). */
@@ -1205,11 +1611,12 @@ export class MemGitBackend {
     }
     // Unmerged listing: soda resolves conflicts itself via merge-file, so the
     // in-memory index never holds unmerged (U) entries -- EXCEPT when an
-    // in-process rebase stopped on conflict, where the unmerged paths are held
-    // in rebaseState for soda to read before it aborts.
+    // in-process rebase or merge stopped on conflict, where the unmerged paths are held
+    // in per-repo conflict state for soda to read before it aborts.
     if (args.includes("--diff-filter=U")) {
-      if (this.rebaseState) {
-        return ok(this.rebaseState.conflictPaths.map((p) => `${p}\n`).join(""));
+      const conflictState = this.conflictStates.get(this.rootFor(repo));
+      if (conflictState) {
+        return ok(conflictState.conflictPaths.map((p) => `${p}\n`).join(""));
       }
       return ok();
     }

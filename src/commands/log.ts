@@ -56,12 +56,13 @@ export function registerLog(globals: SdGlobalOpts) {
           tip = revParse(`refs/sd/streams/${name}`, ctx.repoRoot);
           // For a bound stream, the unpushed stack is what is NOT yet on its
           // remote branch, so measure against that ref (0 after a full publish).
-          // The fork-point from default is the fallback when the remote-tracking
-          // ref is not present yet.
+          // When the remote-tracking ref is not present yet, the binding's
+          // last pushed tip is the next best base before falling back to the
+          // fork-point from default.
           const remoteRef = binding?.remoteBranch
             ? revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, ctx.repoRoot)
             : null;
-          base = remoteRef ?? mergeBase(ctx.repoRoot, defaultTip, tip);
+          base = remoteRef ?? binding?.lastPushedTip ?? mergeBase(ctx.repoRoot, defaultTip, tip);
         }
         const stack = stackCommits(ctx.repoRoot, base, tip);
 

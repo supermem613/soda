@@ -1,23 +1,28 @@
 // Git object hashing for the in-memory git core (MemoryPal). The git object
 // format is fixed and stable: an object is `<type> <len>\0<body>` and its id is
-// the SHA-1 of that. Producing byte-identical bodies yields ids byte-identical
+// the repo's configured object-format hash. Producing byte-identical bodies yields ids byte-identical
 // to `git hash-object`, so the in-memory core stays a faithful stand-in for the
 // stable plumbing subset (blobs, trees, commits) without spawning git.
 
 import { createHash } from "node:crypto";
 
 export type GitObjectType = "blob" | "tree" | "commit" | "tag";
+export type ObjectFormat = "sha1" | "sha256";
 
-/** Wrap a body in the git object envelope and return its SHA-1 oid + stored bytes. */
-export function hashObject(type: GitObjectType, body: Buffer): { oid: string; stored: Buffer } {
+/** Wrap a body in the git object envelope and return its oid + stored bytes. */
+export function hashObject(
+  type: GitObjectType,
+  body: Buffer,
+  objectFormat: ObjectFormat = "sha1",
+): { oid: string; stored: Buffer } {
   const header = Buffer.from(`${type} ${body.length}\0`, "utf8");
   const stored = Buffer.concat([header, body]);
-  const oid = createHash("sha1").update(stored).digest("hex");
+  const oid = createHash(objectFormat === "sha256" ? "sha256" : "sha1").update(stored).digest("hex");
   return { oid, stored };
 }
 
-export function hashBlob(content: Buffer): string {
-  return hashObject("blob", content).oid;
+export function hashBlob(content: Buffer, objectFormat: ObjectFormat = "sha1"): string {
+  return hashObject("blob", content, objectFormat).oid;
 }
 
 export interface TreeEntry {
@@ -31,9 +36,9 @@ export interface TreeEntry {
 /**
  * Build a git tree object body and oid. git orders tree entries by name as raw
  * bytes, but a directory (mode 40000) sorts as if its name had a trailing '/'.
- * Each entry is `<mode> <name>\0` followed by the 20 raw oid bytes.
+ * Each entry is `<mode> <name>\0` followed by the raw oid bytes.
  */
-export function buildTree(entries: TreeEntry[]): { oid: string; body: Buffer } {
+export function buildTree(entries: TreeEntry[], objectFormat: ObjectFormat = "sha1"): { oid: string; body: Buffer } {
   const sortKey = (e: TreeEntry): Buffer =>
     Buffer.from(e.mode === "40000" ? `${e.name}/` : e.name, "utf8");
   const sorted = [...entries].sort((a, b) => Buffer.compare(sortKey(a), sortKey(b)));
@@ -43,7 +48,7 @@ export function buildTree(entries: TreeEntry[]): { oid: string; body: Buffer } {
     parts.push(Buffer.from(e.oid, "hex"));
   }
   const body = Buffer.concat(parts);
-  return { oid: hashObject("tree", body).oid, body };
+  return { oid: hashObject("tree", body, objectFormat).oid, body };
 }
 
 export interface CommitIdentity {
@@ -72,7 +77,7 @@ function identityLine(id: CommitIdentity): string {
  * per parent in order, `author`, `committer`, a blank line, then the message
  * verbatim. This matches `git commit-tree` byte for byte for a given identity.
  */
-export function buildCommit(input: CommitInput): { oid: string; body: Buffer } {
+export function buildCommit(input: CommitInput, objectFormat: ObjectFormat = "sha1"): { oid: string; body: Buffer } {
   const lines: string[] = [`tree ${input.tree}`];
   for (const p of input.parents) {
     lines.push(`parent ${p}`);
@@ -82,5 +87,5 @@ export function buildCommit(input: CommitInput): { oid: string; body: Buffer } {
   lines.push("");
   lines.push(input.message);
   const body = Buffer.from(lines.join("\n"), "utf8");
-  return { oid: hashObject("commit", body).oid, body };
+  return { oid: hashObject("commit", body, objectFormat).oid, body };
 }

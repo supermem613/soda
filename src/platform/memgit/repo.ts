@@ -3,7 +3,7 @@
 // stays byte-faithful to git (see objects.ts) so oids round-trip with a real
 // repo. No subprocess, no disk: objects and refs live in maps.
 
-import { buildTree, hashObject, type GitObjectType, type TreeEntry } from "./objects.js";
+import { buildTree, hashObject, type GitObjectType, type ObjectFormat, type TreeEntry } from "./objects.js";
 
 export interface StoredObject {
   type: GitObjectType;
@@ -54,24 +54,33 @@ export class MemGitRepo {
   private readonly objects: Map<string, StoredObject>;
   /** Loose/packed refs: full refname -> oid. */
   private readonly refs: Map<string, string>;
+  private readonly objectFormat: ObjectFormat;
   /** HEAD is either a symref ("ref: refs/heads/x") or a detached oid. */
   private head = "ref: refs/heads/main";
   /** The flat staging index, path -> entry. */
   private index = new Map<string, IndexEntry>();
 
-  constructor(shared?: { objects: Map<string, StoredObject>; refs: Map<string, string> }) {
+  constructor(
+    shared?: { objects: Map<string, StoredObject>; refs: Map<string, string> },
+    objectFormat: ObjectFormat = "sha1",
+  ) {
     this.objects = shared?.objects ?? new Map<string, StoredObject>();
     this.refs = shared?.refs ?? new Map<string, string>();
+    this.objectFormat = objectFormat;
   }
 
   linkedWorktree(): MemGitRepo {
-    return new MemGitRepo({ objects: this.objects, refs: this.refs });
+    return new MemGitRepo({ objects: this.objects, refs: this.refs }, this.objectFormat);
+  }
+
+  getObjectFormat(): ObjectFormat {
+    return this.objectFormat;
   }
 
   // --- object store -------------------------------------------------------
 
   writeObject(type: GitObjectType, body: Buffer): string {
-    const { oid, stored } = hashObject(type, body);
+    const { oid, stored } = hashObject(type, body, this.objectFormat);
     this.objects.set(oid, { type, body });
     void stored;
     return oid;
@@ -104,12 +113,16 @@ export class MemGitRepo {
 
   /** Blob oid without storing the object (git hash-object without -w). */
   hashBlobNoWrite(content: Buffer): string {
-    return hashObject("blob", content).oid;
+    return hashObject("blob", content, this.objectFormat).oid;
+  }
+
+  private isFullOid(spec: string): boolean {
+    return /^[0-9a-f]+$/.test(spec) && spec.length === (this.objectFormat === "sha256" ? 64 : 40);
   }
 
   /** Resolve a string to a stored object oid: a full oid, or a rev expression. */
   tryResolveOid(spec: string): string | null {
-    if (/^[0-9a-f]{40}$/.test(spec) && this.objects.has(spec)) {
+    if (this.isFullOid(spec) && this.objects.has(spec)) {
       return spec;
     }
     const commit = this.resolveRevToCommit(spec);
@@ -235,7 +248,7 @@ export class MemGitRepo {
     for (const [name, dir] of node.dirs) {
       entries.push({ mode: "40000", name, oid: this.writeNode(dir) });
     }
-    const { oid, body } = buildTree(entries);
+    const { oid, body } = buildTree(entries, this.objectFormat);
     if (!this.objects.has(oid)) {
       this.objects.set(oid, { type: "tree", body });
     }
@@ -250,15 +263,16 @@ export class MemGitRepo {
     }
     const out: TreeEntry[] = [];
     const buf = obj.body;
+    const oidBytes = this.objectFormat === "sha256" ? 32 : 20;
     let i = 0;
     while (i < buf.length) {
       const space = buf.indexOf(0x20, i);
       const mode = buf.toString("utf8", i, space);
       const nul = buf.indexOf(0x00, space + 1);
       const name = buf.toString("utf8", space + 1, nul);
-      const oid = buf.toString("hex", nul + 1, nul + 21);
+      const oid = buf.toString("hex", nul + 1, nul + 1 + oidBytes);
       out.push({ mode, name, oid });
-      i = nul + 21;
+      i = nul + 1 + oidBytes;
     }
     return out;
   }
@@ -367,17 +381,33 @@ export class MemGitRepo {
   resolveRevToCommit(rev: string): string | null {
     let expr = rev.trim();
     expr = expr.replace(/\^\{commit\}$/, "");
+
+    let parentCount = 0;
+    const parentMatch = expr.match(/(\^+)$/);
+    if (parentMatch) {
+      parentCount = parentMatch[1].length;
+      expr = expr.slice(0, -parentCount);
+    }
+
     let tilde = 0;
     const m = expr.match(/^(.*)~(\d+)$/);
     if (m) {
       expr = m[1];
       tilde = Number(m[2]);
     }
+
     let oid = this.resolveName(expr);
     if (!oid) {
       return null;
     }
     for (let i = 0; i < tilde; i += 1) {
+      const parents = this.commitParents(oid);
+      if (parents.length === 0) {
+        return null;
+      }
+      oid = parents[0];
+    }
+    for (let i = 0; i < parentCount; i += 1) {
       const parents = this.commitParents(oid);
       if (parents.length === 0) {
         return null;
@@ -404,7 +434,7 @@ export class MemGitRepo {
     if (this.refs.has(`refs/tags/${name}`)) {
       return this.refs.get(`refs/tags/${name}`) as string;
     }
-    if (/^[0-9a-f]{40}$/.test(name) && this.objects.has(name)) {
+    if (this.isFullOid(name) && this.objects.has(name)) {
       return name;
     }
     return null;
