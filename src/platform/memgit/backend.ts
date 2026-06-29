@@ -658,8 +658,10 @@ export class MemGitBackend {
       }
       const linked = main.linkedWorktree();
       linked.setHead(oid);
-      this.repos.set(this.repoKey(dir), linked);
-      this.configs.set(this.repoKey(dir), this.configFor(opts.cwd));
+      fs.mkdirSync(dir, { recursive: true });
+      const dirKey = this.repoKey(dir);
+      this.repos.set(dirKey, linked);
+      this.configs.set(dirKey, this.configFor(opts.cwd));
       this.materializeWorktree(linked, oid, dir);
       fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(opts.cwd, ".git", "worktrees", path.basename(dir))}\n`);
       return ok();

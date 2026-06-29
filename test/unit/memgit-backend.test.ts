@@ -161,7 +161,9 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
 
       const aliasedRoot = path.join(root, "..", path.basename(root));
       const aliasedWorktree = path.join(aliasedRoot, "feat");
+      assert.ok(!fs.existsSync(aliasedWorktree), "the worktree target starts absent");
       assert.equal(be.run(["worktree", "add", "--detach", aliasedWorktree, "refs/sd/streams/feat"], { cwd: dir }).status, 0);
+      assert.ok(fs.existsSync(aliasedWorktree), "worktree add creates the target before canonical use");
 
       const canonicalWorktree = path.resolve(aliasedWorktree);
       assert.equal(be.run(["rev-parse", "HEAD"], { cwd: canonicalWorktree }).stdout.toString().trim(), head);
