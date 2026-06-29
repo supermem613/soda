@@ -823,15 +823,31 @@ export class MemGitBackend {
   private config(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     void opts;
     const cfg = this.configForRepo(repo);
-    const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get");
+    const showOrigin = args.includes("--show-origin");
+    const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get" && a !== "--show-origin");
     if (rest.length >= 2) {
       // set: config [--local] <key> <value>
       cfg.set(rest[0], rest[1]);
       return ok();
     }
-    // get: config [--local] [--get] <key>
+    // get: config [--local] [--get] [--show-origin] <key>
     const v = cfg.get(rest[0]);
-    return v === undefined ? { status: 1, stdout: Buffer.alloc(0), stderr: "" } : ok(v + "\n");
+    if (v === undefined) {
+      return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+    }
+    // git --show-origin prefixes the value with `file:<path>\t`; the only origin
+    // memgit models is the repo-local config, so report that path.
+    const out = showOrigin ? `file:${this.rootFor(repo)}/.git/config\t${v}\n` : `${v}\n`;
+    return ok(out);
+  }
+
+  private rootFor(repo: MemGitRepo): string {
+    for (const [root, r] of this.repos) {
+      if (r === repo) {
+        return root;
+      }
+    }
+    return ".";
   }
 
   private configForRepo(repo: MemGitRepo): Map<string, string> {
