@@ -58,6 +58,19 @@ function findStructuralCheck(records: DoctorRecord[], scope: "profile" | "repo")
 }
 
 describe("sd doctor health checks", () => {
+  it("always includes semantic recovery diagnostics", { skip: skipDist }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 0, read.stdout);
+      const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
+      assert.ok(semantic, "doctor includes semantic recovery diagnostics by default");
+      assert.equal(semantic!.ok, true);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {

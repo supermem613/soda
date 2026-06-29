@@ -10,6 +10,7 @@ import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { worktreesRoot } from "../workspace/paths.js";
+import type { SdContext } from "../context.js";
 
 export function registerOrphan(globals: SdGlobalOpts) {
   return async (op: string | undefined) => {
@@ -17,34 +18,33 @@ export function registerOrphan(globals: SdGlobalOpts) {
       if ((op ?? "scan") !== "scan") {
         throw new SodaError({ sdMessage: `soda: unknown orphan operation "${op ?? ""}".`, hint: "Use: sd orphan scan." });
       }
-      const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-      const sidequests = Object.values(readGlobalSidequests(ctx.homeDir).sidequests)
-        .filter((entry) => samePath(entry.repoRoot, mainRepoRoot))
-        .map((entry) => {
-          const streamTip = pal.history.revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
-          return {
-            kind: "sidequest",
-            name: entry.name,
-            state: entry.state,
-            path: entry.path,
-            stream: entry.stream,
-            streamTip,
-            worktreeExists: fs.existsSync(entry.path),
-            issue: streamTip === null ? "missing-stream-ref" : fs.existsSync(entry.path) ? null : "missing-worktree",
-          };
-        });
-      const shelves = listShelves(ctx.workspaceDir).map((name) => ({ kind: "shelf", name }));
-      const carryJournals = listWorktreeNames(ctx.workspaceDir)
-        .filter((wtName) => carryJournalExists(ctx.workspaceDir, wtName))
-        .map((wtName) => ({ kind: "carry-journal", worktree: wtName }));
-      return new StructuredResult("orphan", {
-        sidequests,
-        shelves,
-        carryJournals,
-        count: sidequests.length + shelves.length + carryJournals.length,
-      });
+      return new StructuredResult("orphan", scanOrphans(ctx));
     });
   };
+}
+
+export function scanOrphans(ctx: SdContext): { sidequests: unknown[]; shelves: unknown[]; carryJournals: unknown[]; count: number } {
+  const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
+  const sidequests = Object.values(readGlobalSidequests(ctx.homeDir).sidequests)
+    .filter((entry) => samePath(entry.repoRoot, mainRepoRoot))
+    .map((entry) => {
+      const streamTip = pal.history.revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
+      return {
+        kind: "sidequest",
+        name: entry.name,
+        state: entry.state,
+        path: entry.path,
+        stream: entry.stream,
+        streamTip,
+        worktreeExists: fs.existsSync(entry.path),
+        issue: streamTip === null ? "missing-stream-ref" : fs.existsSync(entry.path) ? null : "missing-worktree",
+      };
+    });
+  const shelves = listShelves(ctx.workspaceDir).map((name) => ({ kind: "shelf", name }));
+  const carryJournals = listWorktreeNames(ctx.workspaceDir)
+    .filter((wtName) => carryJournalExists(ctx.workspaceDir, wtName))
+    .map((wtName) => ({ kind: "carry-journal", worktree: wtName }));
+  return { sidequests, shelves, carryJournals, count: sidequests.length + shelves.length + carryJournals.length };
 }
 
 function listWorktreeNames(workspaceDir: string): string[] {

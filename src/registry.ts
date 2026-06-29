@@ -29,7 +29,7 @@ export interface CommandSpec {
 export const commandSpecs: CommandSpec[] = [
   {
     path: ["doctor"],
-    summary: "Verify environment and configuration; with --fix, run structural checks and apply conservative repairs.",
+    summary: "Verify environment, configuration, and recovery semantics; with --fix, run structural checks and apply conservative repairs.",
     effect: "read",
     input: {
       positionals: [],
