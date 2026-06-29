@@ -93,10 +93,6 @@ async function sd(args: string[], cwd: string, home: string): Promise<RunResultE
   return { status, stdout: capture.stdout(), stderr: capture.stderr() };
 }
 
-async function sdAsync(args: string[], cwd: string, home: string): Promise<RunResultEnvelope> {
-  return sd(args, cwd, home);
-}
-
 interface World {
   root: string;
   remote: string;
@@ -162,21 +158,6 @@ function makeClone(root: string, remote: string, name: string): Clone {
   return { dir, home };
 }
 
-/**
- * A fresh repo on an unborn `main` (no commits yet) whose origin points at the
- * shared remote. Used to prove preview mirrors the real "no commits" failure
- * rather than inventing a publish.
- */
-function freshRepo(root: string, remote: string, name: string): Clone {
-  const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
-  const dir = path.join(root, `fresh-${name}`);
-  fs.mkdirSync(dir, { recursive: true });
-  assert.equal(git(["init", "-q", "-b", "main", dir], root, home).status, 0);
-  git(["remote", "add", "origin", remote], dir, home);
-  writeRepoConfig(dir, name);
-  return { dir, home };
-}
-
 /** Append a line to log.jsonl and commit it locally (no push). */
 function appendCommit(c: Clone, line: string): void {
   fs.appendFileSync(path.join(c.dir, "log.jsonl"), line);
@@ -188,10 +169,6 @@ function appendCommit(c: Clone, line: string): void {
 /** Read log.jsonl directly from the bare remote's main tip. */
 function remoteLog(remote: string): string {
   return git(["--git-dir", remote, "show", "main:log.jsonl"], remote).stdout;
-}
-
-function remoteTip(remote: string): string {
-  return git(["--git-dir", remote, "rev-parse", "main"], remote).stdout.trim();
 }
 
 function cleanup(w: World): void {
@@ -220,97 +197,17 @@ exit 1
   fs.chmodSync(hook, 0o755);
 }
 
+function freshRepo(root: string, remote: string, name: string): Clone {
+  const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
+  const dir = path.join(root, `fresh-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(git(["init", "-q", "-b", "main", dir], root, home).status, 0);
+  git(["remote", "add", "origin", remote], dir, home);
+  writeRepoConfig(dir, name);
+  return { dir, home };
+}
+
 describe("interop sd sync reconcile", () => {
-  it("unions two divergent append-only edits with zero loss", async () => {
-    const w = newWorld("l0\n");
-    try {
-      const a = makeClone(w.root, w.remote, "a");
-      const b = makeClone(w.root, w.remote, "b");
-
-      appendCommit(a, "lA\n");
-      const ra = await sd(["sync"], a.dir, a.home);
-      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
-
-      appendCommit(b, "lB\n");
-      const rb = await sd(["sync"], b.dir, b.home);
-      assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
-      const rbRec = JSON.parse(rb.stdout).data[0];
-      assert.equal(rbRec.status, "reconciled");
-      assert.equal(rbRec.branch, "main");
-      assert.equal(rbRec.upstream, "origin/main");
-
-      assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
-    } finally {
-      cleanup(w);
-    }
-  });
-
-  it("aborts on a true same-path conflict and changes nothing", async () => {
-    const w = newWorld("shared\n");
-    try {
-      const a = makeClone(w.root, w.remote, "a");
-      const b = makeClone(w.root, w.remote, "b");
-
-      fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
-      git(["commit", "-qam", "a edit"], a.dir, a.home);
-      const ra = await sd(["sync"], a.dir, a.home);
-      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
-      const remoteAfterA = remoteTip(w.remote);
-
-      fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
-      git(["commit", "-qam", "b edit"], b.dir, b.home);
-      const bTipBefore = git(["rev-parse", "main"], b.dir, b.home).stdout.trim();
-
-      const rb = await sd(["sync"], b.dir, b.home);
-      assert.notEqual(rb.status, 0, "B sync must abort on conflict");
-      const rbErr = JSON.parse(rb.stdout).error;
-      assert.match(rbErr, /conflict/i);
-      assert.match(rbErr, /log\.jsonl/);
-
-      assert.equal(remoteTip(w.remote), remoteAfterA, "remote moved on abort");
-      assert.equal(
-        git(["rev-parse", "main"], b.dir, b.home).stdout.trim(),
-        bTipBefore,
-        "B local ref moved on abort",
-      );
-    } finally {
-      cleanup(w);
-    }
-  });
-
-  it("lands all appends under concurrent cross-clone contention", async () => {
-    const N = 4;
-    const w = newWorld("l0\n");
-    try {
-      const clones: Clone[] = [];
-      for (let i = 0; i < N; i += 1) {
-        const c = makeClone(w.root, w.remote, `c${i}`);
-        appendCommit(c, `line-${i}\n`);
-        clones.push(c);
-      }
-
-      const results = await Promise.all(clones.map((c) => sdAsync(["sync"], c.dir, c.home)));
-      results.forEach((r, i) => {
-        assert.equal(r.status, 0, `clone ${i} sync failed: ${r.stderr}`);
-      });
-
-      const finalLog = remoteLog(w.remote);
-      const lines = finalLog.split("\n").filter((l) => l.length > 0);
-      assert.equal(lines.length, N + 1, `expected ${N + 1} lines, got:\n${finalLog}`);
-      assert.equal(lines[0], "l0");
-      for (let i = 0; i < N; i += 1) {
-        const needle = `line-${i}`;
-        assert.equal(
-          lines.filter((l) => l === needle).length,
-          1,
-          `${needle} not present exactly once in:\n${finalLog}`,
-        );
-      }
-    } finally {
-      cleanup(w);
-    }
-  });
-
   it("surfaces a permanent push reject loudly instead of exhausting retries", async () => {
     const w = newWorld("l0\n");
     try {

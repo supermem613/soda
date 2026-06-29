@@ -5,7 +5,9 @@
     "test/interop/sd-git-concurrency.test.ts",
     "test/interop/sd-git-real-fixtures.test.ts",
     "test/interop/sd-git-submit-crash.test.ts",
-    "test/interop/sd-git-sync-reconcile.test.ts",
+    "test/interop/sd-git-sync-two-way.test.ts",
+    "test/interop/sd-git-sync-contention.test.ts",
+    "test/interop/sd-git-sync-edge.test.ts",
     "test/interop/sidequest-refresh-interop.test.ts"
   ]
 }
