@@ -39,10 +39,10 @@ export function palMode(): "production" | "memory" {
 }
 
 // Commands whose in-process path is unsafe today: they touch the shared global
-// sidequest registry under the real home (sidequest, doctor) or spawn a server /
-// real git pull-rebuild (vdiff, update). These keep the spawn path until the
-// platform facets land in a later phase.
-const SPAWN_ONLY_COMMANDS = new Set(["sidequest", "doctor", "vdiff", "update"]);
+// profile under the real home (doctor) or spawn a server / real git pull-rebuild
+// (vdiff, update). Sidequest must run in-process for memory PAL tests so it
+// shares the parent MemGitBackend seeded by TestRepo fixtures.
+const SPAWN_ONLY_COMMANDS = new Set(["doctor", "vdiff", "update"]);
 
 function firstCommand(args: readonly string[]): string | undefined {
   return args.find((a) => !a.startsWith("-"));

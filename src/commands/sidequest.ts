@@ -63,10 +63,10 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return listSidequests(gctx);
         case "abandon":
           requireName(verb, name);
-          return abandonSidequest(name!, Boolean(cmdOpts.f));
+          return abandonSidequest(name!, Boolean(cmdOpts.f), gctx.homeDir);
         case "path":
           requireName(verb, name);
-          return pathSidequest(name!);
+          return pathSidequest(name!, gctx.homeDir);
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
@@ -91,7 +91,7 @@ function mainRepoRootOf(repoRoot: string): string {
 async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
-  await sweepOrphanedSidequests(ctx.repoRoot);
+  await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
 
   if (!isValidPendingClName(name)) {
     throw invalidPendingClName(name);
@@ -107,7 +107,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     });
   }
   // Names are GLOBALLY unique: a sidequest is addressable from any repo by name.
-  if (readGlobalSidequests().sidequests[name]) {
+  if (readGlobalSidequests(ctx.homeDir).sidequests[name]) {
     throw new SodaError({
       sdMessage: `soda: a sidequest named ${name} already exists.`,
       hint: "Sidequest names are global; 'sd sidequest' lists them. Choose another name.",
@@ -128,7 +128,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
-  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt);
+  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir);
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
     throw new SodaError({
@@ -179,7 +179,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   // decision happens here while the registry is held. The loser rolls back every
   // artifact it created so a lost race never leaves orphaned worktree/stream state.
   let lostRace = false;
-  await mutateGlobalSidequests(undefined, (s) => {
+  await mutateGlobalSidequests(ctx.homeDir, (s) => {
     if (s.sidequests[name]) {
       lostRace = true;
       return;
@@ -236,7 +236,7 @@ function safeStreamTip(entry: SidequestEntry): string | null {
 }
 
 function listSidequests(gctx: GlobalCtx): ResultSet {
-  const registry = readGlobalSidequests();
+  const registry = readGlobalSidequests(gctx.homeDir);
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
@@ -261,8 +261,8 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
   return rs;
 }
 
-function pathSidequest(name: string): ResultSet {
-  const entry = readGlobalSidequests().sidequests[name];
+function pathSidequest(name: string, homeDir: string): ResultSet {
+  const entry = readGlobalSidequests(homeDir).sidequests[name];
   if (!entry) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
@@ -280,7 +280,7 @@ function pathSidequest(name: string): ResultSet {
 
 /** Resolve the sidequest a nameless `finish` targets: the lone one for this worktree. */
 function resolveFinishTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
-  const registry = readGlobalSidequests();
+  const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
   if (name) {
     const entry = registry.sidequests[name];
@@ -371,9 +371,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
-    const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours });
+    const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours }, ctx.homeDir);
     if (outcome === "leaseFailed") {
-      await markFinishing(entry.name);
+      await markFinishing(entry.name, ctx.homeDir);
       return finishResult(entry.name, ours, null, false);
     }
     return finishResult(entry.name, ours, null, outcome === "removed");
@@ -418,7 +418,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   if (conflicts.length > 0) {
     // Leave the sidequest alive and mark it finishing: the user resolves in the
     // origin worktree, runs 'sd submit', then 'sd sidequest abandon <name>'.
-    await markFinishing(entry.name);
+    await markFinishing(entry.name, ctx.homeDir);
     // Nest the conflict list (OUTPUT.md s6) rather than emitting a
     // kind-discriminated flat stream of one summary record plus N path records.
     return structured("sidequest", [
@@ -441,7 +441,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   // lease failure means the sidequest advanced; keep it finishing for retry. A
   // dir that cannot be removed leaves the entry orphaned (set inside prune), with
   // the merge already committed and folded.
-  const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit });
+  const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name);
     return finishResult(entry.name, mergeCommit, [ours, theirs], false);
@@ -450,23 +450,23 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
 }
 
 /** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
-async function markFinishing(name: string): Promise<void> {
-  await mutateGlobalSidequests(undefined, (s) => {
+async function markFinishing(name: string, homeDir: string): Promise<void> {
+  await mutateGlobalSidequests(homeDir, (s) => {
     if (s.sidequests[name]) {
       s.sidequests[name].state = "finishing";
     }
   });
 }
 
-async function abandonSidequest(name: string, force: boolean): Promise<ResultSet> {
-  const entry = readGlobalSidequests().sidequests[name];
+async function abandonSidequest(name: string, force: boolean, homeDir: string): Promise<ResultSet> {
+  const entry = readGlobalSidequests(homeDir).sidequests[name];
   if (!entry) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
   if (!force) {
     assertSidequestClean(entry, "abandon");
   }
-  const outcome = await pruneSidequest(entry, { leaseTip: null, mergedCommit: null });
+  const outcome = await pruneSidequest(entry, { leaseTip: null, mergedCommit: null }, homeDir);
 
   const rs = new ResultSet("sidequest");
   if (outcome === "orphaned") {
@@ -546,12 +546,13 @@ type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
 async function pruneSidequest(
   entry: SidequestEntry,
   opts: { leaseTip: string | null; mergedCommit: string | null },
+  homeDir: string,
 ): Promise<PruneOutcome> {
   if (!repoPresent(entry)) {
     if (fs.existsSync(entry.path)) {
       fs.rmSync(entry.path, { recursive: true, force: true });
     }
-    await mutateGlobalSidequests(undefined, (s) => {
+    await mutateGlobalSidequests(homeDir, (s) => {
       delete s.sidequests[entry.name];
     });
     return "removed";
@@ -578,7 +579,7 @@ async function pruneSidequest(
   });
 
   if (tryRemoveWorktreeDir(repoRoot, entry.path)) {
-    await mutateGlobalSidequests(undefined, (s) => {
+    await mutateGlobalSidequests(homeDir, (s) => {
       delete s.sidequests[entry.name];
     });
     return "removed";
@@ -586,7 +587,7 @@ async function pruneSidequest(
 
   // The directory is pinned. Keep the entry as a terminal orphan to reclaim later;
   // do NOT roll back or throw — the merge already happened.
-  await mutateGlobalSidequests(undefined, (s) => {
+  await mutateGlobalSidequests(homeDir, (s) => {
     const e = s.sidequests[entry.name];
     if (e) {
       e.state = "orphaned";

@@ -45,7 +45,6 @@ function tagGlob(pattern: string, name: string): boolean {
 
 /** Verbs the in-memory subset deliberately does not emulate. */
 const OUT_OF_SUBSET = new Set([
-  "worktree",
   "gc",
   "stash",
   "cherry-pick",
@@ -171,6 +170,9 @@ export class MemGitBackend {
     }
     if (sub === "rebase") {
       return this.rebase(this.repoFor(opts.cwd), args, opts);
+    }
+    if (sub === "worktree") {
+      return this.worktree(args, opts);
     }
     // Remote verbs operate in-process on the bare remote's loose object DB --
     // no git subprocess. The remote is a real on-disk bare repo the test made.
@@ -517,6 +519,57 @@ export class MemGitBackend {
     repo.writeObject("commit", body);
     void opts;
     return ok(oid + "\n");
+  }
+
+  private worktree(args: string[], opts: BackendOpts): BackendResult {
+    const verb = args[1];
+    if (verb === "add") {
+      const rest = args.slice(2).filter((a) => a !== "--detach");
+      const dir = rest[0];
+      const ref = rest[1] ?? "HEAD";
+      const main = this.repoFor(opts.cwd);
+      const oid = main.tryResolveOid(ref);
+      if (!oid) {
+        return fail(`fatal: invalid reference: ${ref}`, 128);
+      }
+      const linked = main.linkedWorktree();
+      linked.setHead(oid);
+      this.repos.set(dir, linked);
+      this.configs.set(dir, this.configFor(opts.cwd));
+      this.materializeWorktree(linked, oid, dir);
+      fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(opts.cwd, ".git", "worktrees", path.basename(dir))}\n`);
+      return ok();
+    }
+    if (verb === "remove") {
+      const dir = args[args.length - 1];
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (err) {
+        return fail((err as Error).message, 1);
+      }
+      this.repos.delete(dir);
+      this.configs.delete(dir);
+      return ok();
+    }
+    if (verb === "move") {
+      const from = args[2];
+      const to = args[3];
+      const repo = this.repos.get(from);
+      if (repo) {
+        this.repos.delete(from);
+        this.repos.set(to, repo);
+      }
+      const cfg = this.configs.get(from);
+      if (cfg) {
+        this.configs.delete(from);
+        this.configs.set(to, cfg);
+      }
+      return ok();
+    }
+    if (verb === "prune") {
+      return ok();
+    }
+    return fail(`memgit: unsupported worktree subcommand '${verb ?? ""}'`, 128);
   }
 
   private materializeWorktree(repo: MemGitRepo, ref: string, cwd: string): void {

@@ -51,13 +51,22 @@ function parseIdent(tail: string): CommitIdent {
 }
 
 export class MemGitRepo {
-  private readonly objects = new Map<string, StoredObject>();
+  private readonly objects: Map<string, StoredObject>;
   /** Loose/packed refs: full refname -> oid. */
-  private readonly refs = new Map<string, string>();
+  private readonly refs: Map<string, string>;
   /** HEAD is either a symref ("ref: refs/heads/x") or a detached oid. */
   private head = "ref: refs/heads/main";
   /** The flat staging index, path -> entry. */
   private index = new Map<string, IndexEntry>();
+
+  constructor(shared?: { objects: Map<string, StoredObject>; refs: Map<string, string> }) {
+    this.objects = shared?.objects ?? new Map<string, StoredObject>();
+    this.refs = shared?.refs ?? new Map<string, string>();
+  }
+
+  linkedWorktree(): MemGitRepo {
+    return new MemGitRepo({ objects: this.objects, refs: this.refs });
+  }
 
   // --- object store -------------------------------------------------------
 

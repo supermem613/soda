@@ -13,12 +13,12 @@ import type { SidequestEntry } from "../domain/types.js";
  * well-known root `~/.sd/sidequests`. The global default keeps every sidequest in
  * one place, addressable from any repo, with a name unique by construction.
  */
-export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, rootOpt?: string): string {
+export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, rootOpt?: string, homeDir?: string): string {
   if (rootOpt) {
     return path.resolve(rootOpt);
   }
   const configured = new ConfigResolver({ repoRoot, workspaceDir }).resolve("sidequest.root");
-  return configured ? path.resolve(configured.value) : profileSidequestsRoot();
+  return configured ? path.resolve(configured.value) : profileSidequestsRoot(homeDir);
 }
 
 /**
@@ -51,11 +51,11 @@ export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
  * git admin record of the repo that actually owns it. Registry-scoped only: it
  * never scans the filesystem, and a still-pinned husk must NEVER fail the caller.
  */
-export async function sweepOrphanedSidequests(repoRoot: string): Promise<void> {
+export async function sweepOrphanedSidequests(repoRoot: string, homeDir?: string): Promise<void> {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
   let targets: Array<{ name: string; path: string }>;
   try {
-    targets = Object.values(readGlobalSidequests().sidequests)
+    targets = Object.values(readGlobalSidequests(homeDir).sidequests)
       .filter((e) => e.state === "orphaned" && path.resolve(e.repoRoot) === path.resolve(mainRepoRoot))
       .map((e) => ({ name: e.name, path: e.path }));
   } catch {
@@ -64,7 +64,7 @@ export async function sweepOrphanedSidequests(repoRoot: string): Promise<void> {
   for (const e of targets) {
     try {
       if (tryRemoveWorktreeDir(repoRoot, e.path)) {
-        await mutateGlobalSidequests(undefined, (s) => {
+        await mutateGlobalSidequests(homeDir, (s) => {
           delete s.sidequests[e.name];
         });
       }

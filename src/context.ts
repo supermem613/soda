@@ -104,6 +104,7 @@ export interface GlobalCtx {
   repoRoot: string | null;
   mainRepoRoot: string | null;
   wtName: string | null;
+  homeDir: string;
 }
 
 export function buildGlobalContext(opts: BuildContextOpts): GlobalCtx {
@@ -119,5 +120,5 @@ export function buildGlobalContext(opts: BuildContextOpts): GlobalCtx {
     // Outside any repo: the global verbs run purely off the global registry.
     repoRoot = null;
   }
-  return { cwd, globals: opts.globals, repoRoot, mainRepoRoot, wtName };
+  return { cwd, globals: opts.globals, repoRoot, mainRepoRoot, wtName, homeDir: (opts.globals.host ?? productionHost).homeDir() };
 }
