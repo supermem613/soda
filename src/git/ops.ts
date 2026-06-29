@@ -157,6 +157,10 @@ export function lsTreePath(commit: string, repoRel: string, cwd: string): GitRes
   return git(["ls-tree", commit, "--", repoRel], { cwd });
 }
 
+export function mkTree(cwd: string): GitResult {
+  return git(["mktree"], { cwd, stdin: "" });
+}
+
 export function show(args: string[], cwd: string): GitResult {
   return git(["show", ...args], { cwd });
 }

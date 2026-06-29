@@ -1,5 +1,5 @@
 import { DEFAULT_STREAM } from "../domain/types.js";
-import { git } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 
 export interface StreamPreviewTarget {
   base: string | null;
@@ -60,7 +60,7 @@ function mergeBase(repoRoot: string, a: string | null, b: string | null): string
   if (!a || !b) {
     return null;
   }
-  const r = git(["merge-base", a, b], { cwd: repoRoot });
+  const r = pal.history.mergeBase(a, b, repoRoot);
   if (r.status !== 0) {
     return null;
   }

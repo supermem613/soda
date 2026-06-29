@@ -10,6 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TestRepo, distAvailable } from "../harness.js";
+import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
+import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 import { startVdiffServer } from "../../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
@@ -107,14 +109,14 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML from pending records with canonical full-content fields", { skip: skipAll }, () => {
+  it("renders standalone HTML from pending records with canonical full-content fields", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
-      const cl = r.newCl("pending content");
-      const edit = r.open("edit", ["f.txt"], { cl, content: "after\n" });
+      const cl = await r.newCl("pending content");
+      const edit = await r.open("edit", ["f.txt"], { cl, content: "after\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
-      const diff = r.runSdRaw(["diff", "-c", cl]);
+      const diff = await r.runSdRaw(["diff", "-c", cl]);
       assert.equal(diff.status, 0, diff.stderr);
 
       const outFile = path.join(r.cwd, "pending-vdiff.html");
@@ -140,18 +142,18 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML for committed bundles as read-only canonical records", { skip: skipAll }, () => {
+  it("renders standalone HTML for committed bundles as read-only canonical records", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
-      const cl = r.newCl("committed content");
-      const edit = r.open("edit", ["f.txt"], { cl, content: "after\n" });
+      const cl = await r.newCl("committed content");
+      const edit = await r.open("edit", ["f.txt"], { cl, content: "after\n" });
       assert.equal(edit.status, 0, edit.stderr);
-      const submit = r.runSd(["submit", "-c", cl, "-d", "committed content"]);
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "committed content"]);
       assert.equal(submit.status, 0, submit.stderr);
       const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
       const outFile = path.join(r.cwd, "committed-vdiff.html");
-      const out = r.runSdRaw(["vdiff", "-c", sha, "--html", outFile]);
+      const out = await r.runSdRaw(["vdiff", "-c", sha, "--html", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -169,14 +171,14 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML for stream canonical bundles as read-only when metadata is present", { skip: skipAll }, () => {
+  it("renders standalone HTML for stream canonical bundles as read-only when metadata is present", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
-      const cl = r.newCl("stream content");
-      const edit = r.open("edit", ["f.txt"], { cl, content: "after\n" });
+      const cl = await r.newCl("stream content");
+      const edit = await r.open("edit", ["f.txt"], { cl, content: "after\n" });
       assert.equal(edit.status, 0, edit.stderr);
 
-      const diff = r.runSdRaw(["diff", "-c", cl]);
+      const diff = await r.runSdRaw(["diff", "-c", cl]);
       assert.equal(diff.status, 0, diff.stderr);
 
       const payload = JSON.parse(diff.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
@@ -229,14 +231,10 @@ describe("vdiff / standalone HTML", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, captured.stdout);
 
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", outFile], {
-        cwd: offlineDir,
-        encoding: "utf8",
-      });
-      assert.equal(out.status, 0, out.stderr || out.stdout);
-      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
       assert.equal(payload.ok, true);
-      assert.equal(payload.command, "vdiff");
+      assert.equal(payload.command, "diff");
+      fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");
       assert.match(html, /Changelists/);

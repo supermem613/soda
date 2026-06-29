@@ -1,5 +1,5 @@
 import { SodaError } from "../errors.js";
-import { git, gitBuf } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
 import { type PackAction, type PackType } from "../pack/manifest.js";
 
 export interface HistoryDiffItem {
@@ -18,7 +18,7 @@ export async function enumerateCommittedHistoryItems(
   baseTree: string,
   tipTree: string,
 ): Promise<HistoryDiffItem[]> {
-  const diff = git(["diff", "-z", "--name-status", "--no-renames", `${baseTree}..${tipTree}`], { cwd: repoRoot });
+  const diff = pal.diff.nameStatusZ(`${baseTree}..${tipTree}`, repoRoot);
   if (diff.status !== 0) {
     throw new SodaError({ sdMessage: `soda: diff ${baseTree}..${tipTree} failed: ${diff.stderr.trim()}` });
   }
@@ -93,7 +93,7 @@ function parseDiffNameStatusZ(stdout: string): DiffItem[] {
 }
 
 async function readBlobBuf(repoRoot: string, treeish: string, repoRel: string): Promise<Buffer | null> {
-  const r = gitBuf(["show", `${treeish}:${repoRel}`], { cwd: repoRoot });
+  const r = pal.objects.showBlob(`${treeish}:${repoRel}`, repoRoot);
   if (r.status !== 0) {
     return null;
   }

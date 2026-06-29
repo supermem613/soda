@@ -21,8 +21,8 @@ interface DiffRecord {
   head?: string;
 }
 
-function diffData(r: TestRepo, args: string[]): DiffRecord[] {
-  const out = r.runSdRaw(["diff", ...args]);
+async function diffData(r: TestRepo, args: string[]): Promise<DiffRecord[]> {
+  const out = await r.runSdRaw(["diff", ...args]);
   assert.equal(out.status, 0, out.stderr);
   const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
@@ -49,7 +49,7 @@ function commitFile(r: TestRepo, rel: string, content: string, message: string):
 }
 
 describe("diff / stream preview", () => {
-  it("emits read-only canonical records for an aggregate base-to-tip stream preview", { skip: skipAll }, () => {
+  it("emits read-only canonical records for an aggregate base-to-tip stream preview", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       r.runGit(["checkout", "-b", "feature"]);
@@ -58,7 +58,7 @@ describe("diff / stream preview", () => {
       r.runGit(["checkout", "main"]);
       commitFile(r, "f.txt", "default\n", "default change");
 
-      const data = diffData(r, ["--stream", "feature"]);
+      const data = await diffData(r, ["--stream", "feature"]);
       const meta = metaRecord(data);
       const file = fileRecord(data, "f.txt");
       const featureTip = r.runGit(["rev-parse", "feature"]).stdout.trim();
@@ -84,7 +84,7 @@ describe("diff / stream preview", () => {
     }
   });
 
-  it("writes standalone HTML for a stream preview with read-only canonical records", { skip: skipAll }, () => {
+  it("writes standalone HTML for a stream preview with read-only canonical records", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       r.runGit(["checkout", "-b", "feature"]);
@@ -94,7 +94,7 @@ describe("diff / stream preview", () => {
       commitFile(r, "f.txt", "default\n", "default change");
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = r.runSdRaw(["vdiff", "--stream", "feature", "--html", outFile]);
+      const out = await r.runSdRaw(["vdiff", "--stream", "feature", "--html", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");

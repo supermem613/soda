@@ -121,7 +121,7 @@ describe("diff bundle / DPK round trip", () => {
     const source = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
     const target = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
     try {
-      source.open("edit", ["a.txt"], { content: "after\n" });
+      await source.open("edit", ["a.txt"], { content: "after\n" });
 
       const sourceDpk = path.join(source.cwd, "source.dpk");
       await createPendingDpk(source, sourceDpk);
@@ -133,7 +133,7 @@ describe("diff bundle / DPK round trip", () => {
       const repackedDpk = path.join(source.cwd, "repacked.dpk");
       await packBundleToDpk(bundlePath, source.cwd, repackedDpk);
 
-      const apply = target.runSd(["apply", repackedDpk]);
+      const apply = await target.runSd(["apply", repackedDpk]);
       assert.equal(apply.status, 0, apply.stderr || apply.stdout);
       assert.equal(target.readFile("a.txt"), "after\n");
     } finally {
@@ -146,7 +146,7 @@ describe("diff bundle / DPK round trip", () => {
     const source = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
     const target = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
     try {
-      source.open("edit", ["a.txt"], { content: "after\n" });
+      await source.open("edit", ["a.txt"], { content: "after\n" });
 
       const bundlePath = path.join(source.cwd, "review-bundle.json");
       const bundle = await bundleFromWorkspaceDiff(source);
@@ -156,7 +156,7 @@ describe("diff bundle / DPK round trip", () => {
       const outPath = path.join(source.cwd, "review.dpk");
       await packBundleToDpk(bundlePath, source.cwd, outPath);
 
-      const apply = target.runSd(["apply", outPath]);
+      const apply = await target.runSd(["apply", outPath]);
       assert.equal(apply.status, 0, apply.stderr || apply.stdout);
       assert.equal(target.readFile("a.txt"), "after\n");
 

@@ -265,6 +265,8 @@ export class MemGitBackend {
         return this.readTree(repo, argv, opts);
       case "update-index":
         return this.updateIndex(repo, argv, opts);
+      case "mktree":
+        return this.mkTree(repo);
       case "write-tree":
         return this.writeTree(repo, opts);
       case "update-ref":
@@ -570,6 +572,11 @@ export class MemGitBackend {
     const idx = this.indexFor(repo, opts);
     const entries = idx.scratch ? [...idx.entries.values()] : repo.indexEntries();
     const oid = repo.writeTreeFromEntries(entries);
+    return ok(oid + "\n");
+  }
+
+  private mkTree(repo: MemGitRepo): BackendResult {
+    const oid = repo.writeTreeFromEntries([]);
     return ok(oid + "\n");
   }
 

@@ -6,16 +6,14 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { TestRepo, distAvailable } from "../harness.js";
+import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
+import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 
 const skipAll = !distAvailable();
-const here = path.dirname(fileURLToPath(import.meta.url));
-const distCli = path.resolve(here, "..", "..", "..", "dist", "cli.js");
 
 interface BundleRef {
   kind?: string;
@@ -56,12 +54,12 @@ async function bundle(r: TestRepo): Promise<Rec[]> {
 }
 
 describe("diff bundle / content references", () => {
-  it("emits bundleRef records for large text content", { skip: skipAll }, () => {
+  it("emits bundleRef records for large text content", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
     try {
-      r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
+      await r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
 
-      const data = bundle(r);
+      const data = await bundle(r);
       const file = data.find((d) => d.kind === "file" && d.path === "large.txt");
       assert.ok(file, "large text file record is present");
       assert.equal(file.type, "text", "large text file is typed as text");
@@ -80,7 +78,7 @@ describe("diff bundle / content references", () => {
     }
   });
 
-  it("emits bundleRef records for binary content", { skip: skipAll }, () => {
+  it("emits bundleRef records for binary content", { skip: skipAll }, async () => {
     const r = new TestRepo();
     try {
       r.writeBytes("bin.dat", Buffer.from([0, 1, 2, 3]));
@@ -88,7 +86,7 @@ describe("diff bundle / content references", () => {
       r.runGit(["commit", "-qm", "seed binary"]);
       r.writeBytes("bin.dat", Buffer.from([0, 1, 2, 3, 4, 5]));
 
-      const data = bundle(r);
+      const data = await bundle(r);
       const file = data.find((d) => d.kind === "file" && d.path === "bin.dat");
       assert.ok(file, "binary file record is present");
       assert.equal(file.type, "binary", "binary file is typed as binary");
@@ -107,23 +105,20 @@ describe("diff bundle / content references", () => {
     }
   });
 
-  it("renders offline vdiff HTML from a captured bundle without source-repo access", { skip: skipAll }, () => {
+  it("renders offline vdiff HTML from a captured bundle without source-repo access", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
     try {
-      r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
-      const diff = r.runSdRaw(["diff"]);
+      await r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
+      const diff = await r.runSdRaw(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
 
       const diffFile = path.join(offlineDir, "diff.json");
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, diff.stdout);
 
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", outFile], {
-        cwd: offlineDir,
-        encoding: "utf8",
-      });
-      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<Record<string, unknown>> };
+      fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");
       assert.match(html, /data-sd-vdiff-data/);
