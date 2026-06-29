@@ -443,7 +443,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
   // the merge already committed and folded.
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
   if (outcome === "leaseFailed") {
-    await markFinishing(entry.name);
+    await markFinishing(entry.name, ctx.homeDir);
     return finishResult(entry.name, mergeCommit, [ours, theirs], false);
   }
   return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed");

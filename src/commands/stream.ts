@@ -3,7 +3,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readPending, mutateState } from "../workspace/pending.js";
-import { readHeadDirect } from "../git/head.js";
+import { mainGitDir, readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
