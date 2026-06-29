@@ -25,15 +25,22 @@ const PAL_MANIFEST = "test/pal-manifest.json";
 
 /**
 * Output grammar:
-*   PASS <file>   tests=<n>   durationMs=<ms>
+*   PASS tests=<n> files=<n> pass=<n> fail=<n> skip=<n> durationMs=<ms>
 *   FAIL <file>   failed=<n>   total=<n>   durationMs=<ms>
 *   ::error file=<file>,line=<line>,col=<col>,title=<title>::<message>
 *
-* Passing files emit a single stable PASS line. Failing files emit a FAIL header,
+* Passing runs emit a single stable PASS summary. Failing files emit a FAIL header,
 * replay the captured TAP detail, and then any extracted GitHub annotations.
 * Slowest files, slowest tests, threshold tests, and skipped tests are only
 * shown when --verbose is passed.
 */
+
+const style = {
+  green: (value) => `\x1b[32m${value}\x1b[0m`,
+  red: (value) => `\x1b[31m${value}\x1b[0m`,
+  yellow: (value) => `\x1b[33m${value}\x1b[0m`,
+  dim: (value) => `\x1b[2m${value}\x1b[0m`,
+};
 
 /**
 * PAL routing is mode-driven:
@@ -382,10 +389,15 @@ function printSection(title, rows) {
   if (rows.length === 0) {
     return;
   }
-  console.log(`# ${title}`);
+  console.log(style.dim(`# ${title}`));
   for (const row of rows) {
     console.log(row);
   }
+}
+
+function summaryLine(label, elapsedMs) {
+  const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} skip=${totalSkip} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
+  return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -449,10 +461,8 @@ try {
         runFile(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
           results.push(r);
           const relPath = normalizeOutputPath(r.file);
-          if (r.code === 0) {
-            console.log(`PASS ${relPath}   tests=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
-          } else {
-            console.log(`FAIL ${relPath}   failed=${r.fail}   total=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
+          if (r.code !== 0) {
+            console.log(`${style.red("FAIL")} ${relPath}   failed=${r.fail}   total=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
             process.stdout.write(r.stdout);
             for (const annotation of extractGitHubAnnotations(r.stdout, relPath)) {
               console.log(annotation);
@@ -505,33 +515,34 @@ try {
     .sort((a, b) => b.durationMs - a.durationMs);
   const skippedTests = allTests.filter((t) => t.status === "skip").slice(0, 20);
 
-  console.log("");
-  console.log("# Test Summary");
-  console.log(`#   files ${results.length}/${allFiles.length} | tests ${totalTests} | pass ${totalPass} | fail ${totalFail} | skip ${totalSkip}`);
-  console.log(`#   wall ${(elapsedMs / 1000).toFixed(1)}s | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`);
+  if (failedFiles.length) {
+    console.log("");
+  }
+  console.log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs));
+  console.log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
   if (opts.namePattern) {
-    console.log(`#   name pattern ${opts.namePattern}`);
+    console.log(style.dim(`# name pattern ${opts.namePattern}`));
   }
 
-  printSection("Failures", failedFiles.map((f) => `#   ${f}`));
+  printSection("Failures", failedFiles.map((f) => style.red(`#   ${f}`)));
   printSection(
     "Budget violations",
-    budgetViolations.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
+    budgetViolations.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
   );
   if (opts.verbose) {
     printSection(
       "Slowest files",
-      slowFiles.map((r) => `#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`),
+      slowFiles.map((r) => style.yellow(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`)),
     );
     printSection(
       "Slowest tests",
-      slowTests.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
+      slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
     );
     printSection(
       `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
-      thresholdTests.map((t) => `#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`),
+      thresholdTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
     );
-    printSection("Skipped tests", skippedTests.map((t) => `#   ${t.file}  ${t.name}`));
+    printSection("Skipped tests", skippedTests.map((t) => style.dim(`#   ${t.file}  ${t.name}`)));
   }
 
   writeReport(opts.reportPath, {
