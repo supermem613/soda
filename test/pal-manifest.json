@@ -17,6 +17,7 @@
     "test/e2e/scenarios/conflicts-cmd.test.ts",
     "test/e2e/scenarios/core.test.ts",
     "test/e2e/scenarios/default-format.test.ts",
+    "test/e2e/scenarios/describe.test.ts",
     "test/e2e/scenarios/diff-bundle.test.ts",
     "test/e2e/scenarios/diff-cl.test.ts",
     "test/e2e/scenarios/diff-contract.test.ts",
