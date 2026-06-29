@@ -65,5 +65,13 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerBlackbox(globals) as CommandAction;
     }));
 
+  program
+    .command("orphan [op]")
+    .description("Inspect orphaned sd recovery artifacts")
+    .action(lazyAction(async () => {
+      const { registerOrphan } = await import("../commands/orphan.js");
+      return registerOrphan(globals) as CommandAction;
+    }));
+
   await parseRouteProgram(program, remaining, globals);
 }

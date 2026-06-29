@@ -426,6 +426,14 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
+    .command("orphan [op]")
+    .description("Inspect orphaned sd recovery artifacts")
+    .action(lazyAction(async () => {
+      const { registerOrphan } = await import("./commands/orphan.js");
+      return registerOrphan(globals) as CommandAction;
+    }));
+
+  program
     .command("sidequest [op] [name]")
     .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
