@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { successEnvelope, formatRawError } from "../formatters/index.js";
-import { runGitRaw, selfUpdate, selfBuild } from "../platform/proc.js";
+import { runGitRaw, runNpm } from "../platform/proc.js";
 
 type CommandResult = {
   stdout: string;
@@ -33,14 +33,14 @@ function repoRootFromModule(): string {
   return dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 }
 
-// Self-update goes through the platform's NAMED ops (no open-ended spawn): git
-// rev-parse via runGitRaw, the fast-forward pull via selfUpdate, deps+build via
-// selfBuild. Tests inject execCommand to model the git revision without any
-// subprocess.
 async function defaultExecCommand(command: string, args: string[], cwd: string): Promise<CommandResult> {
   if (command === "git") {
     const r = runGitRaw(args, { cwd });
     return { stdout: r.stdout.toString("utf8"), stderr: r.stderr };
+  }
+  if (command === "npm") {
+    const r = runNpm(args, cwd);
+    return { stdout: r.stdout, stderr: r.stderr };
   }
   throw new Error(`Unsupported command: ${command}`);
 }
@@ -64,10 +64,7 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
   }
 
   const beforeRevision = await currentRevision(execCommand, repoRoot);
-  const updateResult = selfUpdate(repoRoot);
-  if (updateResult.status !== 0) {
-    throw new Error(updateResult.stderr || updateResult.stdout || "Self-update failed.");
-  }
+  await execCommand("git", ["pull", "--ff-only"], repoRoot);
   const afterRevision = await currentRevision(execCommand, repoRoot);
   const alreadyUpToDate = beforeRevision === afterRevision;
 
@@ -83,10 +80,8 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
     };
   }
 
-  const buildResult = selfBuild(repoRoot);
-  if (buildResult.status !== 0) {
-    throw new Error(buildResult.stderr || buildResult.stdout || "Self-build failed.");
-  }
+  await execCommand("npm", ["install", "--no-audit", "--no-fund"], repoRoot);
+  await execCommand("npm", ["run", "build"], repoRoot);
   return {
     repoRoot,
     beforeRevision,

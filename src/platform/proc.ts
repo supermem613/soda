@@ -121,3 +121,13 @@ export function launchBrowserWindow(command: string, args: string[]): WindowLaun
   child.unref();
   return { ok: true, pid: child.pid };
 }
+
+/** Named: run npm with args. Backend serves it, else real npm. */
+export function runNpm(args: string[], cwd: string): CommandResult {
+  if (activeBackend?.selfBuild) {
+    return activeBackend.selfBuild(cwd);
+  }
+  return commandResult(
+    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }),
+  );
+}

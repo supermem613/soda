@@ -15,10 +15,6 @@ import {
   originUrl,
 } from './plumbing.js';
 
-import { mergeCommits, tripleHash } from '../merge/mergeCommits.js';
-import { threeWayMergeBlob, markerSizeForBlobs } from '../merge/threeWayMerge.js';
-import { mergeTips } from '../merge/mergeTips.js';
-import { renderClDiffTargets } from '../output/clDiff.js';
 import { fetchUpstream, pushFf, pushForceWithLease } from './divergence.js';
 
 import { updateRefCas, fastForwardCheckout } from './refs.js';
@@ -145,17 +141,11 @@ export const pal = {
     mergeBase,
   },
   merge: {
-    mergeCommits,
-    threeWayMergeBlob,
-    markerSizeForBlobs,
-    mergeTips,
-    tripleHash,
     mergeFfOnly,
     rebaseOnto,
     rebaseAbort,
   },
   diff: {
-    renderClDiffTargets,
     nameStatusZ: diffNameStatusZ,
     noIndex: diffNoIndex,
     unmergedNames: diffUnmergedNames,
