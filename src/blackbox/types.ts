@@ -16,6 +16,8 @@ export type UndoRecordMeta = {
   reason?: string;
   snapshot?: string;
   stateHash?: string;
+  eventId?: string;
+  command?: string;
 };
 
 type UndoPayload = {

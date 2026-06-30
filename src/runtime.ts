@@ -36,6 +36,7 @@ export interface BlackboxCapture {
   homeDir: string;
   recovery?: BeginRecord["recovery"];
   undo?: UndoCaptureHandle;
+  undoWarningIssued?: boolean;
 }
 
 /**
@@ -51,6 +52,7 @@ export async function runCommand(
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
   globals.blackboxEventId = capture?.eventId;
+  maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   let ctx: SdContext;
   try {
     ctx = await buildContext({ cwd: process.cwd(), globals });
@@ -58,17 +60,6 @@ export async function runCommand(
     return handleError(name, err, capture, io);
   }
 
-  if (capture) {
-    capture.undo = capture.repoRoot && capture.workspaceDir && capture.worktree && capture.homeDir
-      ? beginUndoCapture(
-        { repoRoot: capture.repoRoot, workspaceDir: capture.workspaceDir, wtName: capture.worktree, homeDir: capture.homeDir },
-        name,
-        capture.argv,
-        capture.eventId,
-      )
-      : { eligible: false, reason: "no worktree context" };
-  }
-  
   if (ctx.reconcileReport.message) {
     io.err(`${ctx.reconcileReport.message}\n`);
   }
@@ -79,7 +70,7 @@ export async function runCommand(
     io.out(out);
     // Capture the output only AFTER it is already on stdout, so recording never
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
-    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
+    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
     return handleError(name, err, capture, io);
   }
@@ -117,12 +108,13 @@ export async function runGlobalCommand(
   const io = globals.host ?? productionHost;
   const capture = beginBlackboxCapture(name, globals);
   globals.blackboxEventId = capture?.eventId;
+  maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);
     const out = formatResultOrStructured(rs);
     io.out(out);
-    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out });
+    writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
     return handleError(name, err, capture, io);
   }
@@ -151,8 +143,13 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
       const recovery = readRecoveryMeta(repoRoot, workspaceDir, worktree);
       const eventId = newEventId();
       const homeDir = (globals.host ?? productionHost).homeDir();
-      const undo: UndoCaptureHandle = worktree
-        ? { eligible: false, reason: "captured after context build" }
+      const undo: UndoCaptureHandle = repoRoot && workspaceDir && worktree && homeDir
+        ? beginUndoCapture(
+          { repoRoot, workspaceDir, wtName: worktree, homeDir },
+          name,
+          process.argv.slice(2),
+          eventId,
+        )
         : { eligible: false, reason: "no worktree context" };
       // This write must happen before context build. A hang there needs a durable
       // begin without a matching end, and any capture failure must stay invisible.
@@ -167,9 +164,7 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
         worktree,
         pid: process.pid,
         recovery,
-        undo: undo.eligible
-          ? { eligible: true, snapshot: undo.before?.rel, stateHash: undo.before?.stateHash }
-          : { eligible: false, reason: undo.reason },
+        undo: toUndoRecordMeta(undo, name, eventId),
       };
       appendRecord(dir, begin);
       return {
@@ -222,12 +217,14 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
 export function writeBlackboxEnd(
   capture: BlackboxCapture | null,
   end: Pick<EndRecord, "status" | "exitCode" | "errorMessage" | "outputPreview">,
+  io?: PlatformHost,
 ): void {
   if (capture === null) {
     return;
   }
   try {
-    const undo = finishUndo(capture, end.status);
+    const outcome = finishUndo(capture, end.status);
+    maybeWarnUndoCaptureGap(capture, io, capture.command, outcome ?? capture.undo);
     appendRecord(capture.dir, {
       v: BLACKBOX_SCHEMA_VERSION,
       type: "end",
@@ -239,11 +236,7 @@ export function writeBlackboxEnd(
       errorMessage: end.errorMessage,
       outputPreview: end.outputPreview,
       recovery: capture.recovery,
-      undo: undo
-        ? { eligible: true, snapshot: undo.rel, stateHash: undo.stateHash }
-        : capture.undo
-          ? { eligible: false, reason: capture.undo.reason ?? "snapshot unavailable" }
-          : undefined,
+      undo: toUndoRecordMeta(outcome ?? capture.undo, capture.command, capture.eventId),
     });
   } catch {
     // Capture is local forensic data only. Command behavior wins over recording.
@@ -263,6 +256,72 @@ export function writeBlackboxEnd(
       capture.undo,
     );
   }
+}
+
+function toUndoRecordMeta(
+  undo: { eligible: boolean; reason?: string; before?: { rel?: string; stateHash?: string }; snapshot?: { rel?: string; stateHash?: string } } | undefined,
+  command: string,
+  eventId: string,
+): BeginRecord["undo"] | undefined {
+  if (!undo) {
+    return undefined;
+  }
+  const snapshot = undo.snapshot ?? undo.before;
+  if (undo.eligible) {
+    return {
+      eligible: true,
+      snapshot: snapshot?.rel,
+      stateHash: snapshot?.stateHash,
+      command,
+      eventId,
+    };
+  }
+  return {
+    eligible: false,
+    reason: undo.reason ?? "snapshot unavailable",
+    command,
+    eventId,
+  };
+}
+
+function maybeWarnUndoCaptureGap(
+  capture: BlackboxCapture | null,
+  io: PlatformHost | undefined,
+  command: string,
+  undo: { eligible: boolean; reason?: string } | undefined,
+): void {
+  if (!capture || capture.undoWarningIssued || !io || !undo || undo.eligible) {
+    return;
+  }
+  if (!shouldWarnForUndoCaptureGap(command, undo.reason)) {
+    return;
+  }
+  capture.undoWarningIssued = true;
+  const reason = undo.reason?.trim() || "undo snapshot capture failed";
+  io.err(`soda: warning: undo forensic evidence for command=${command} eventId=${capture.eventId} reason=${reason}\n`);
+}
+
+function shouldWarnForUndoCaptureGap(command: string, reason?: string): boolean {
+  if (!reason) {
+    return false;
+  }
+  const normalizedReason = reason.toLowerCase();
+  if (command === "undo" || command === "redo") {
+    return false;
+  }
+  if (
+    normalizedReason.includes("no worktree context")
+    || normalizedReason.includes("captured after context build")
+    || normalizedReason.includes("no-op")
+    || normalizedReason.includes("no change")
+    || normalizedReason.includes("no changes")
+    || normalizedReason.includes("did not change")
+    || normalizedReason.includes("non-undoable")
+    || normalizedReason.includes("stream inspection")
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function readRecoveryMeta(repoRoot: string, workspaceDir: string, worktree: string | null): BeginRecord["recovery"] {
@@ -296,7 +355,7 @@ function handleError(name: string, err: unknown, capture: BlackboxCapture | null
       status: "error",
       exitCode: err.exitCode,
       errorMessage: err.message,
-    });
+    }, io);
     io.exit(err.exitCode);
     return;
   }
@@ -306,7 +365,7 @@ function handleError(name: string, err: unknown, capture: BlackboxCapture | null
     status: "error",
     exitCode: 2,
     errorMessage: msg,
-  });
+  }, io);
   io.exit(2);
 }
 

@@ -33,6 +33,12 @@ export interface UndoCaptureHandle {
   stateInfo?: string;
 }
 
+export interface UndoCaptureOutcome {
+  eligible: boolean;
+  reason?: string;
+  snapshot?: UndoSnapshotRef;
+}
+
 export interface UndoSnapshotRef {
   file: string;
   rel: string;
@@ -103,15 +109,21 @@ export function finishUndoCapture(
   worktree: string | null,
   status: "ok" | "error",
   handle: UndoCaptureHandle | undefined,
-): UndoSnapshotRef | undefined {
+): UndoCaptureOutcome {
   void argv;
-  if (isNonUndoableCommand(command) || !handle?.eligible || !handle.before) {
-    return undefined;
+  if (isNonUndoableCommand(command)) {
+    return { eligible: false, reason: `${command} manages the undo stack directly` };
+  }
+  if (!handle?.eligible || !handle.before) {
+    return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };
   }
   try {
     const after = writeUndoSnapshot(ctx, eventId, "after");
-    if (isNoopStreamInspection(command, handle.stateInfo, ctx) || after.stateHash === handle.before?.stateHash) {
-      return undefined;
+    if (isNoopStreamInspection(command, handle.stateInfo, ctx)) {
+      return { eligible: false, reason: "read-only no-op stream inspection" };
+    }
+    if (after.stateHash === handle.before?.stateHash) {
+      return { eligible: false, reason: "no undo record because state did not change" };
     }
     mutateUndoHistory(ctx.workspaceDir, (history) => {
       history.undo.push({
@@ -126,9 +138,9 @@ export function finishUndoCapture(
       });
       history.redo = [];
     });
-    return after;
-  } catch {
-    return undefined;
+    return { eligible: true, snapshot: after };
+  } catch (err) {
+    return { eligible: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -193,12 +205,13 @@ export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: 
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(entry.sourcePath, dest);
   }
+  const stateInfo = snapshotStateInfo(ctx);
   const stateHash = hashEntries(
     entries.map((entry) => ({
       name: entry.name,
       sourcePath: path.join(file, ...entry.name.split("/")),
     })),
-    snapshotStateInfo(ctx),
+    stateInfo,
   );
   const manifest: SnapshotManifest = {
     kind: "soda-undo-snapshot",
@@ -254,13 +267,30 @@ function hashEntries(entries: SnapshotEntry[], stateInfo?: string): string {
 
 function snapshotStateInfo(ctx: SnapshotContext): string {
   const head = readHeadDirect(ctx.repoRoot);
-  const streams = safeReadStreams(ctx.workspaceDir);
+  const streams = normalizeStateValue(safeReadStreams(ctx.workspaceDir));
   return stableStringify({
     worktree: ctx.wtName,
     head: head.sha ?? null,
     ref: head.ref ?? null,
     streams,
   });
+}
+
+function normalizeStateValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((entry) => normalizeStateValue(entry));
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (key === "createdAt" || key === "updatedAt") {
+      continue;
+    }
+    out[key] = normalizeStateValue(entry);
+  }
+  return out;
 }
 
 function stableStringify(value: unknown): string {
@@ -442,7 +472,12 @@ function workspaceFiles(workspaceDir: string): string[] {
       if (entry.isDirectory()) {
         walk(abs, rel);
       } else if (entry.isFile()) {
-        if (entry.name === "meta.json" || rel.split("/").includes("carry-guard")) {
+        if (
+          entry.name === "meta.json"
+          || entry.name === ".lock"
+          || entry.name === "state.json"
+          || rel.split("/").includes("carry-guard")
+        ) {
           continue;
         }
         out.push(rel);
