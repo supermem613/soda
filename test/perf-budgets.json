@@ -3,7 +3,7 @@
   "slowThresholdMs": 10000,
   "tests": [
     {
-      "file": "test/integration/sync-reconcile.test.ts",
+      "file": "test/interop/sd-git-sync-contention.test.ts",
       "nameIncludes": "concurrent cross-clone contention",
       "maxMs": 180000
     }
