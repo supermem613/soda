@@ -432,7 +432,7 @@ function changeHeader(cl: string, changelist: PendingChangelist): string {
   return `==== Change ${cl}${suffix} ====\n\n`;
 }
 
-function orderedChangelists(changelists: Record<string, PendingChangelist>): Array<[string, PendingChangelist]> {
+export function orderedChangelists(changelists: Record<string, PendingChangelist>): Array<[string, PendingChangelist]> {
   return Object.entries(changelists)
     .filter(([, changelist]) => changelist.files.length > 0)
     .sort(([left], [right]) => {

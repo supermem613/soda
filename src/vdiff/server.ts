@@ -21,6 +21,14 @@ export interface VdiffServerOptions {
   // the diff from /data, instead of computing and inlining the whole bundle on
   // the initial document. Live server mode only; static --html keeps inlining.
   shellFirst?: boolean;
+  // Lazy per-file content. When set, "/" + /data carry only the cheap file
+  // manifest and the client fetches each file's full diff/content from /file on
+  // demand. Absent means /data already carries every file's content.
+  getFile?: (path: string, cl: string) => VdiffRecord[] | Promise<VdiffRecord[]>;
+  // Arm the idle watchdog from the start instead of waiting for the first page
+  // activity. The detached worker has no terminal Ctrl+C, so it must self-close
+  // when no page ever connects rather than linger as an orphan.
+  armImmediately?: boolean;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -38,7 +46,7 @@ export async function startVdiffServer(
   // because a shared persistent profile can hand the URL to an existing browser
   // and let our child exit immediately. `armed` flips true on the first real
   // page activity so a never-opened server-only window does not self-close.
-  let armed = false;
+  let armed = options?.armImmediately ?? false;
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
   const markActivity = (): void => {
@@ -56,6 +64,7 @@ export async function startVdiffServer(
       if (
         requestUrl.pathname !== "/" &&
         requestUrl.pathname !== "/data" &&
+        requestUrl.pathname !== "/file" &&
         requestUrl.pathname !== "/action" &&
         requestUrl.pathname !== "/keepalive"
       ) {
@@ -86,6 +95,16 @@ export async function startVdiffServer(
       }
       if (requestUrl.pathname === "/data") {
         writeJson(res, 200, { ok: true, data: await getRecords() });
+        return;
+      }
+      if (requestUrl.pathname === "/file") {
+        if (!options?.getFile) {
+          writeJson(res, 400, { ok: false, error: "vdiff per-file content is unavailable for this input" });
+          return;
+        }
+        const path = requestUrl.searchParams.get("path") ?? "";
+        const cl = requestUrl.searchParams.get("cl") ?? "default";
+        writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
         return;
       }
       if (options?.shellFirst) {

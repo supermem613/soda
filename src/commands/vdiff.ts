@@ -11,12 +11,16 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
 import { buildMergeRecords } from "../vdiff/mergeRecords.js";
+import { enrichVdiffMeta, manifestFileRecords } from "../vdiff/bundle.js";
+import { expandVdiffRecords } from "../vdiff/expandDiff.js";
+import { spawnDetachedVdiffWorker } from "../vdiff/detach.js";
+import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
@@ -39,18 +43,53 @@ export function registerVdiff(globals: SdGlobalOpts) {
       return;
     }
 
+    // Live window from the repo. Default: detach the server into a background
+    // worker so the command returns the terminal immediately while the window
+    // lives on. --html writes a file (no server) and never detaches; the worker
+    // re-enters here with globals.vdiffDetachWorker set and serves in-process.
+    if (!cmdOpts.html && !globals.vdiffDetachWorker) {
+      return spawnDetachedVdiffWorker(globals);
+    }
+
     return runCommand("vdiff", globals, async (ctx) => {
-      // The bundle carries both the diff records and, when a merge is in progress,
-      // the 3-way merge records, so the same window surfaces conflicts and the
-      // /action loop returns refreshed merge state after each resolve.
-      const getBundle = async () => [
+      // The full bundle inlines every file's content. Static --html and the
+      // read-only committed/stream previews use it; the live pending window pages
+      // file bodies in from /file instead so it boots on the cheap manifest.
+      const getBundle = async () => enrichVdiffMeta([
         ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true)),
         ...buildMergeRecords(ctx),
-      ];
+      ], ctx);
       if (cmdOpts.html) {
         return writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot);
       }
-      return serveResult(getBundle, (action) => handleVdiffAction(ctx, action, getBundle));
+
+      // Committed/stream previews are read-only and not the common path; their
+      // file set is not the pending set, so they keep the inline full bundle and
+      // no /file provider. The everyday pending window gets the cheap manifest
+      // plus lazy per-file loading.
+      const previewMode = Boolean(cmdOpts.c || cmdOpts.stream);
+      const getManifest = async (): Promise<VdiffRecord[]> => {
+        if (previewMode) {
+          return getBundle();
+        }
+        const pending = readPending(ctx.workspaceDir, ctx.wtName);
+        const head = readHeadDirect(ctx.repoRoot).sha ?? "";
+        return enrichVdiffMeta([
+          { kind: "meta", head },
+          ...manifestFileRecords(pending),
+          ...buildMergeRecords(ctx),
+        ], ctx);
+      };
+      const getFile = previewMode
+        ? undefined
+        : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
+          // Reuse the cl-scoped diff so the per-file body carries the same
+          // chunk-scoping and cl tag the full bundle would. Filter to the one
+          // requested file and expand it to full file context.
+          const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true));
+          return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path) === filePath);
+        };
+      return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true);
     });
   };
 }
@@ -84,15 +123,19 @@ const USE_PROGRESSIVE_LAUNCHER = true;
 async function serveResult(
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
+  armImmediately = false,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction)
-    : serveLegacy(getBundle, handleAction);
+    ? serveProgressive(getBundle, handleAction, getFile, armImmediately)
+    : serveLegacy(getBundle, handleAction, getFile, armImmediately);
 }
 
 async function serveProgressive(
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
+  armImmediately = false,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -116,6 +159,8 @@ async function serveProgressive(
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
     shellFirst: true,
+    getFile,
+    armImmediately,
   });
   installShutdown(server);
 
@@ -123,12 +168,14 @@ async function serveProgressive(
   // computes in parallel for the client's /data fetch.
   const windowLaunch = await launchVdiffWindow(server.url);
   const seed = await computeFirst();
-  return windowResult(server.url, windowLaunch, seed.length);
+  return windowResult(server.url, windowLaunch, seed.length, armImmediately);
 }
 
 async function serveLegacy(
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
+  armImmediately = false,
 ): Promise<ResultSet> {
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
@@ -143,10 +190,12 @@ async function serveLegacy(
   };
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
+    getFile,
+    armImmediately,
   });
   installShutdown(server);
   const windowLaunch = await launchVdiffWindow(server.url);
-  return windowResult(server.url, windowLaunch, seed.length);
+  return windowResult(server.url, windowLaunch, seed.length, armImmediately);
 }
 
 // Lifetime is gated on the page heartbeat (server self-close) and Ctrl+C, never
@@ -158,7 +207,7 @@ function installShutdown(server: { close: () => Promise<void> }): void {
   });
 }
 
-function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount: number): ResultSet {
+function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount: number, detached = false): ResultSet {
   const rs = new ResultSet("vdiff");
   rs.addRecord(
     [
@@ -169,16 +218,22 @@ function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount:
       ...(windowLaunch.pid ? [{ tag: "pid", value: windowLaunch.pid }] : []),
       { tag: "recordCount", value: recordCount },
     ],
-    windowMessage(url, windowLaunch),
+    windowMessage(url, windowLaunch, detached),
   );
   return rs;
 }
 
-function windowMessage(url: string, windowLaunch: VdiffWindowLaunch): string {
+function windowMessage(url: string, windowLaunch: VdiffWindowLaunch, detached: boolean): string {
   if (windowLaunch.ok) {
     return `sd vdiff opened an app window with ${windowLaunch.launcher}.`;
   }
-  return `sd vdiff serving ${url}\nCould not open an app window: ${windowLaunch.error ?? "unknown error"}\nOpen that URL manually. Press Ctrl+C to stop.`;
+  const reason = `Could not open an app window: ${windowLaunch.error ?? "unknown error"}`;
+  if (detached) {
+    // The worker is detached, so there is no terminal Ctrl+C and the server
+    // self-closes once it sees no browser. Do not promise a Ctrl+C we cannot honor.
+    return `sd vdiff is serving ${url} in the background.\n${reason}\nOpen that URL in a browser; the background server stops automatically if nothing connects.`;
+  }
+  return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;
 }
 
 export async function handleVdiffAction(

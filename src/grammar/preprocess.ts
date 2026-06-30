@@ -49,6 +49,15 @@ export function preprocessArgv(argv: string[]): ParseResult {
       continue;
     }
 
+    // Internal: marks this process as the detached `sd vdiff` serving worker.
+    // Stripped here so commander never sees it and the registry/CLI parity stays
+    // clean; the parent sets it on the re-spawn so the worker does not re-detach.
+    if (a === "--__vdiff-detach-worker") {
+      globals.vdiffDetachWorker = true;
+      i += 1;
+      continue;
+    }
+
     if (VALUE_FLAGS.has(a) && i + 1 < argv.length) {
       const v = argv[i + 1];
       switch (a) {

@@ -97,6 +97,10 @@ describe("vdiff / standalone HTML", () => {
       assert.doesNotMatch(html, /Move chunk/);
       assert.doesNotMatch(html, /Revert chunk/);
       assert.match(html, /"kind":"meta"/);
+      assert.match(html, /"root":/);
+      assert.match(html, /"branch":/);
+      assert.match(html, /"stream":/);
+      assert.doesNotMatch(html, /Working set overlay/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"kind":"chunk"/);
       assert.match(html, /"action":"add"/);
@@ -204,6 +208,27 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /data-edit-lock-toggle/);
       assert.match(html, /before/);
       assert.match(html, /after/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("renders the complete file head and tail in the standalone HTML", { skip: skipAll }, async () => {
+    const original = Array.from({ length: 12 }, (_unused, i) => `line${i + 1}`).join("\n") + "\n";
+    const edited = original.replace("line6", "LINE6_CHANGED");
+    const r = new TestRepo({ seed: [["src/big.ts", original, "seed"]] });
+    try {
+      await r.open("edit", ["src/big.ts"], { content: edited });
+      const outFile = path.join(r.cwd, "big-vdiff.html");
+      const out = await r.runSdRaw(["vdiff", "--html", outFile]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      // git's default three-line window would clip to a mid-file hunk; the
+      // full-context expansion spans the whole file so the head and tail are
+      // reachable in the viewer.
+      assert.match(html, /@@ -1,12 \+1,12 @@/, "the embedded diff spans the entire file");
+      assert.match(html, /LINE6_CHANGED/);
     } finally {
       r.destroy();
     }

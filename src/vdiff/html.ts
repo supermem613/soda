@@ -1,4 +1,5 @@
 import { resolveContentReferences } from "../diff/bundleStore.js";
+import { expandVdiffRecords } from "./expandDiff.js";
 
 export type VdiffRecord = Record<string, unknown>;
 
@@ -16,7 +17,7 @@ const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVI
 
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
-  const resolvedBundle = resolveContentReferences(bundle);
+  const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   return `<!doctype html>
 <html lang="en">
@@ -38,8 +39,10 @@ html,body{margin:0;height:100%;overflow:hidden}
 body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);display:grid;grid-template-columns:260px minmax(0,1fr);grid-template-rows:100vh}
 #sidebar{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 #ws-head{padding:14px 12px 10px;border-bottom:1px solid var(--border);flex-shrink:0}
-.ws-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
-#summary{font-size:11px;color:var(--muted);margin-top:3px}
+.ws-path{font-size:12px;font-weight:600;color:var(--fg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.ws-ref{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-ref .ws-stream{color:var(--accent)}
+.ws-ref .ws-counts{color:var(--muted)}
 #cl-list{flex:1;overflow-y:auto;padding:6px 0}
 .cl-section-head{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:10px 12px 4px;user-select:none}
 .cl-name{font-size:11px;font-weight:600;color:var(--muted);padding:6px 12px 2px;user-select:none}
@@ -128,8 +131,8 @@ button.active{border-color:var(--accent);color:var(--accent)}
 <script type="application/json" id="sd-vdiff-data" data-sd-vdiff-data>${json}</script>
 <nav id="sidebar">
   <div id="ws-head">
-    <div class="ws-label">Working set overlay</div>
-    <div id="summary"></div>
+    <div id="ws-path" class="ws-path" data-ws-path></div>
+    <div id="ws-ref" class="ws-ref" data-ws-ref></div>
   </div>
   <div id="cl-list">
     <div class="cl-section-head">Changelists</div>
@@ -184,12 +187,19 @@ var ACTION_META={
 };
 var liveDataUrl=location.protocol.indexOf('http')===0?'/data'+location.search:'';
 var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.search:'';
+var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
+var loadedFiles={};
+var displayedFileKey='';
+var displayedFileSig='';
 
 function setData(nextData,opts){
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
+  // Each setData means the bundle changed, so drop cached file bodies; the active
+  // file re-fetches fresh content and stale entries never linger.
+  loadedFiles={};
   files=data.filter(function(r){return r.kind==='file';});
   merges=data.filter(function(r){return r.kind==='merge';});
   mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
@@ -228,6 +238,26 @@ function setData(nextData,opts){
   }
 }
 
+function renderHeader(fc,cc){
+  var pathEl=document.getElementById('ws-path');
+  var refEl=document.getElementById('ws-ref');
+  var root=String(meta.root||'');
+  if(pathEl){pathEl.textContent=root;pathEl.title=root;}
+  if(!refEl)return;
+  refEl.innerHTML='';
+  var branch=String(meta.branch||'');
+  var stream=String(meta.stream||'');
+  if(branch)refEl.appendChild(document.createTextNode(branch));
+  if(stream&&stream!=='default'){
+    if(branch)refEl.appendChild(document.createTextNode('  \u00b7  '));
+    var s=document.createElement('span');s.className='ws-stream';s.textContent='stream '+stream;
+    refEl.appendChild(s);
+  }
+  var counts=fc+' file'+(fc!==1?'s':'')+' \u00b7 '+cc+' CL'+(cc!==1?'s':'')+(merges.length?' \u00b7 '+merges.length+' conflict'+(merges.length!==1?'s':''):'');
+  var c=document.createElement('span');c.className='ws-counts';c.textContent=(branch||stream&&stream!=='default'?'  \u00b7  ':'')+counts;
+  refEl.appendChild(c);
+}
+
 function renderSidebar(){
   var clMap={},clOrder=[],validKeys={};
   for(var i=0;i<files.length;i++){
@@ -241,10 +271,7 @@ function renderSidebar(){
     if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];
   }
   var fc=files.length,cc=clOrder.length;
-  document.getElementById('summary').textContent=
-    fc+' file'+(fc!==1?'s':'')+' \u00b7 '+cc+' CL'+(cc!==1?'s':'')+
-    (merges.length?' \u00b7 '+merges.length+' conflict'+(merges.length!==1?'s':''):'')+
-    (meta.head?' \u00b7 '+meta.head:'');
+  renderHeader(fc,cc);
   clFilesEl.innerHTML='';
   clOrder.forEach(function(cl){
     var g=document.createElement('div');
@@ -364,6 +391,70 @@ function showFile(f,link){
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
+  var full=resolveFileRecord(f);
+  if(full){renderFileBody(full);return;}
+  if(liveFileUrl){loadFileBody(f);return;}
+  // No body and no server to page from: render whatever the record carries.
+  renderFileBody(f);
+}
+
+// A record is renderable when it carries its own body (static export, committed
+// or stream preview, already-fetched live file). A manifest row carries only
+// path/cl/action, so it resolves to a cached fetched record or nothing.
+function recordHasBody(f){
+  return !!(f&&((typeof f.diff==='string'&&f.diff!=='')||typeof f.oldContent==='string'||typeof f.newContent==='string'));
+}
+
+function resolveFileRecord(f){
+  if(recordHasBody(f))return f;
+  var cached=loadedFiles[fileKey(f)];
+  return cached&&recordHasBody(cached)?cached:null;
+}
+
+// The rendered body depends only on these fields, so identical values mean the
+// pane is already correct and must not be torn down. Used to keep a refresh from
+// resetting scroll when the active file's content has not changed.
+function recordBodySig(f){
+  return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
+}
+
+function loadFileBody(f){
+  var key=fileKey(f);
+  var content=document.getElementById('pane-content');
+  // Only flash a loading state when switching files; a same-file refresh keeps
+  // the current body until the fresh one arrives.
+  if(displayedFileKey!==key)content.innerHTML='<div id="empty">Loading '+esc(String(f.path||''))+'\u2026</div>';
+  var url=liveFileUrl+'&path='+encodeURIComponent(String(f.path||''))+'&cl='+encodeURIComponent(String(f.cl||'default'));
+  fetch(url,{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
+    .then(function(payload){
+      var recs=payload&&Array.isArray(payload.data)?payload.data:[];
+      var rec=null;
+      for(var i=0;i<recs.length;i++){if(recs[i].kind==='file'&&String(recs[i].path)===String(f.path)){rec=recs[i];break;}}
+      if(!rec)for(var j=0;j<recs.length;j++){if(recs[j].kind==='file'){rec=recs[j];break;}}
+      if(!rec)rec=f;
+      loadedFiles[key]=rec;
+      // Render only if this file is still the active selection, and only when the
+      // body actually changed: re-rendering identical content would reset the
+      // user's scroll on every window focus.
+      if(activeFile&&!activeMergePath&&fileKey(activeFile)===key){
+        activeFile=rec;
+        if(displayedFileKey!==key||displayedFileSig!==recordBodySig(rec)){
+          renderFileBody(rec);
+        }
+      }
+    })
+    .catch(function(){
+      if(activeFile&&!activeMergePath&&fileKey(activeFile)===key){
+        displayedFileKey='';
+        document.getElementById('pane-content').innerHTML='<div id="empty">Could not load '+esc(String(f.path||''))+'</div>';
+      }
+    });
+}
+
+function renderFileBody(f){
+  displayedFileKey=fileKey(f);
+  displayedFileSig=recordBodySig(f);
   var content=document.getElementById('pane-content');
   content.innerHTML='';
   var lang=detectLang(String(f.path||''));
@@ -833,8 +924,14 @@ function refreshData(silent){
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
         toast('Updated');
-      }else if(!silent){
-        toast('No changes');
+      }else{
+        // The file list is unchanged, but a file's content may have changed on
+        // disk. In lazy mode re-pull the active file's body so it never goes stale.
+        if(liveFileUrl&&activeFile&&!activeMergePath){
+          loadedFiles={};
+          loadFileBody(activeFile);
+        }
+        if(!silent)toast('No changes');
       }
     })
     .catch(function(){if(!silent)toast('Refresh failed');})

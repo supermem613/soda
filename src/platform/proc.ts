@@ -4,7 +4,7 @@
 // (zero behavior change, zero added latency). MemoryPal binds an in-memory
 // backend here so the same calls are served without spawning git.
 
-import { spawnSync, spawn } from "node:child_process";
+import { spawnSync, spawn, type ChildProcess } from "node:child_process";
 
 export interface ProcResult {
   status: number;
@@ -130,4 +130,19 @@ export function runNpm(args: string[], cwd: string): CommandResult {
   return commandResult(
     spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }),
   );
+}
+
+/**
+ * Named: re-spawn a detached background process and return the child so the
+ * caller can read its startup handshake. The single subprocess seam (this file)
+ * owns every spawn; `sd vdiff` uses this to run its serving worker in the
+ * background and hand the terminal back. stdout/stderr are piped for the
+ * handshake; stdin is ignored.
+ */
+export function spawnDetached(command: string, args: string[]): ChildProcess {
+  return spawn(command, args, {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
 }
