@@ -41,6 +41,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["labels", "history"],
   ["log", "history"],
   ["print", "history"],
+  ["redo", "history"],
   ["undo", "history"],
   ["blackbox", "meta"],
   ["config", "meta"],

@@ -42,7 +42,7 @@ export function appendRecord(dir: string, record: BlackboxRecord, limits?: Parti
 function capForPersist(record: BlackboxRecord, limits: Limits): BlackboxRecord {
   // The log is local-only and stores raw bytes. The single persist-time transform
   // is bounding outputPreview so the ring stays space-efficient; no redaction.
-  if (record.type === "begin" || record.outputPreview === undefined) {
+  if (record.type !== "end" || record.outputPreview === undefined) {
     return record;
   }
   return {

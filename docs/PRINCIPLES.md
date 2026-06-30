@@ -32,13 +32,19 @@ change:
 
 6. **Registry is the source of truth.** `src/registry.ts` drives `sd schema`, docs, help examples, and generated skill prompts. They stay in parity — never  edit one in isolation and let the others drift.
 
-7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
+7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Undo/redo coverage is a separate explicit classification: the authoritative manifest is `test/fixtures/undoRedoCoverage.ts`, and the guard is `test/unit/undo-redo-coverage.test.ts`. Commands are classified as `cycle-covered`, `read-preserves-redo`, `explicit-exception`, or `exempt`, and every explicit exception names the workflow it skips (network reconciliation/publish, bootstrap repo creation/connection, sidequest orchestration, merge-conflict state transitions, recovery tooling, configuration edits, or artifact pack/apply workflows) instead of using a blanket "outside coverage" reason. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
 
 8. **Recovery is blackbox evidence plus explicit state.** Blackbox records the
    forensic timeline and compact recovery pointers. It is not the sole backup.
    Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
-   validated and restored. Do not parse `outputPreview` to rebuild state.
+   validated and restored. Undo and redo are current local snapshot recovery for
+   captured local sd operations. That layer is recovery data for the current
+   workspace, not remote backup. It cannot recover missing git objects, cannot
+   undo external non-sd edits made after an operation, does not use
+   `outputPreview` as state, and does not make stack-management or read-only
+   commands themselves undoable operations. Do not parse `outputPreview` to
+   rebuild state.
 
 ## Engineering discipline
 
@@ -55,8 +61,8 @@ change:
 These are principles we are committing to but have **not** finished building.
 They are listed here so new work moves toward them rather than away.
 
-- **Undo/redo are reserved for future operation history.** The current surface
-  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds.
-  A future workspace-local operation history may add `sd undo`/`sd redo`, but
-  current docs should not present them as a current workflow. New local
-  mutations should be designed with that end state in mind.
+- **Undo and redo are current local snapshot recovery.** The current surface
+  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds,
+  and it also supports local snapshot recovery for captured local sd operations.
+  Blackbox stays forensic evidence; recoverable state needs an explicit artifact.
+  New local mutations should be designed with that end state in mind.
