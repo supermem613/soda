@@ -1,14 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
+import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { formatResult } from "../formatters/index.js";
-import type { SdGlobalOpts } from "../domain/types.js";
 import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
-import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
-import { scanOrphans } from "./orphan.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
+import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
+import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
+import { scanOrphans } from "./orphan.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -198,6 +202,186 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
   } catch (err) {
     return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(err as Error).message}` };
   }
+}
+
+function normalizeBranchRef(ref: string | null | undefined): string | null {
+  if (!ref) {
+    return null;
+  }
+  const trimmed = ref.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith("refs/heads/")) {
+    return trimmed.slice("refs/heads/".length);
+  }
+  if (trimmed.startsWith("refs/remotes/")) {
+    const rest = trimmed.slice("refs/remotes/".length);
+    const slashIndex = rest.indexOf("/");
+    return slashIndex >= 0 ? rest.slice(slashIndex + 1) : rest;
+  }
+  return trimmed;
+}
+
+function createStreamEntry(name: string): Record<string, unknown> {
+  return {
+    name,
+    createdAt: new Date(0).toISOString(),
+    remote: undefined,
+    remoteBranch: undefined,
+    lastPushedTip: undefined,
+  };
+}
+
+function writeStreamsFile(filePath: string, state: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
+async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, resolution: ReturnType<typeof resolveStreamIdentity>): Promise<boolean> {
+  const currentStreamName = resolution.currentStreamName;
+  const initialState = readStreams(workspaceDir, { ensureDefaultStream: true, wtName });
+  const beforeCurrentPointer = initialState.current[wtName];
+  const beforeDefaultStreamEntry = initialState.streams[DEFAULT_STREAM];
+  const beforeCurrentStreamEntry = initialState.streams[currentStreamName];
+  const state = repairStreamsState(initialState, {
+    wtName,
+    ensureDefaultStream: true,
+    repairCurrent: true,
+  });
+
+  let changed = false;
+  if (state.current[wtName] !== beforeCurrentPointer) {
+    changed = true;
+  }
+  if (state.streams[DEFAULT_STREAM] !== beforeDefaultStreamEntry) {
+    changed = true;
+  }
+  if (state.streams[currentStreamName] !== beforeCurrentStreamEntry) {
+    changed = true;
+  }
+
+  if (!state.streams[DEFAULT_STREAM]) {
+    state.streams[DEFAULT_STREAM] = createStreamEntry(DEFAULT_STREAM) as never;
+    changed = true;
+  }
+  if (!state.streams[currentStreamName]) {
+    state.streams[currentStreamName] = createStreamEntry(currentStreamName) as never;
+    changed = true;
+  }
+
+  const attachedBranch = normalizeBranchRef(resolution.attachedBranchRef);
+  if (currentStreamName === DEFAULT_STREAM) {
+    const currentDefaultBranch = normalizeBranchRef(state.defaultBranch);
+    if (attachedBranch) {
+      if (!currentDefaultBranch || currentDefaultBranch !== attachedBranch) {
+        state.defaultBranch = attachedBranch;
+        changed = true;
+      }
+    } else if (currentDefaultBranch) {
+      state.defaultBranch = undefined;
+      changed = true;
+    }
+  }
+
+  const streamEntry = state.streams[currentStreamName] as { remoteBranch?: string | null } | undefined;
+  if (streamEntry) {
+    const currentRemoteBranch = normalizeBranchRef(streamEntry.remoteBranch);
+    if (attachedBranch) {
+      if (!currentRemoteBranch || currentRemoteBranch !== attachedBranch) {
+        streamEntry.remoteBranch = attachedBranch;
+        changed = true;
+      }
+    } else if (currentRemoteBranch) {
+      streamEntry.remoteBranch = undefined;
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return false;
+  }
+
+  writeStreamsFile(path.join(workspaceDir, "streams.json"), state);
+  return true;
+}
+
+async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return [{ name: "streams", ok: true, detail: "not in a repo; skipped" }];
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  const wtName = worktreeName(repoRoot);
+  let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: false });
+  let schemaInfo = inspectStreamsFile(workspaceDir);
+
+  if (fix) {
+    await repairStreamIdentityDrift(workspaceDir, wtName, resolution);
+    resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: true });
+    schemaInfo = inspectStreamsFile(workspaceDir);
+  }
+
+  const records: CheckResult[] = [];
+  records.push({
+    name: "streams-schema",
+    ok: schemaInfo.legacySchemaVersion === null,
+    detail: schemaInfo.legacySchemaVersion === null
+      ? "workspace streams.json schema is current"
+      : `workspace streams.json uses legacy schema version ${schemaInfo.legacySchemaVersion}`,
+    hint: schemaInfo.legacySchemaVersion === null ? undefined : "run `sd doctor streams --fix` to migrate the stream store",
+  });
+
+  const checkKinds = [
+    { kind: "missing-current-pointer", name: "streams-current-pointer" },
+    { kind: "missing-stream-entry", name: "streams-stream-entry" },
+    { kind: "missing-default-binding", name: "streams-default-binding" },
+    { kind: "branch-upstream-mismatch", name: "streams-branch-mismatch" },
+    { kind: "remote-upstream-mismatch", name: "streams-remote-upstream" },
+    { kind: "detached-head", name: "streams-detached-head" },
+  ] as const;
+
+  for (const checkKind of checkKinds) {
+    const diagnostic = resolution.diagnostics.find((entry) => entry.kind === checkKind.kind);
+    records.push({
+      name: checkKind.name,
+      ok: !diagnostic,
+      detail: diagnostic ? diagnostic.message : `no ${checkKind.kind.replace(/-/g, " ")} issue detected`,
+      hint: diagnostic ? (fix ? undefined : "run `sd doctor streams --fix` to repair the stream binding") : undefined,
+    });
+  }
+
+  return records;
+}
+
+export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
+  const io = globals.host ?? productionHost;
+  const fix = opts.fix === true;
+  const capture = fix ? beginBlackboxCapture("doctor streams", globals) : null;
+  const results = await runStreamDiagnostics(globals, fix);
+  const allOk = results.every((result) => result.ok);
+  const rs = new ResultSet("doctor streams");
+  for (const result of results) {
+    const fields = [
+      { tag: "name", value: result.name },
+      { tag: "ok", value: result.ok },
+      { tag: "detail", value: result.detail },
+    ];
+    if (result.hint) {
+      fields.push({ tag: "hint", value: result.hint });
+    }
+    rs.addRecord(fields);
+  }
+  const out = formatResult(rs);
+  io.out(out);
+  const exitCode = allOk ? 0 : 1;
+  writeBlackboxEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
+  io.setExitCode(exitCode);
 }
 
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {

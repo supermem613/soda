@@ -32,12 +32,9 @@ function createPromptExtensionRecord(): PromptExtensionRecord {
 }
 
 function formatPromptText(view: PromptView): string {
-  const branchGlyph = String.fromCodePoint(0x2387);
   const aheadGlyph = String.fromCodePoint(0x2191);
   const behindGlyph = String.fromCodePoint(0x2193);
-  const name = view.stream && view.stream !== "default"
-    ? view.stream
-    : `${branchGlyph} ${view.branch}`;
+  const name = view.stream ? view.stream : view.branch;
   const parts = [name];
 
   if (view.added > 0) {
@@ -119,7 +116,7 @@ describe("oh-my-posh status extension", () => {
       behind: 4,
     });
 
-    assert.equal(rec.text, "⎇ main +2 ~1 ↑6 ↓4");
+    assert.equal(rec.text, "default +2 ~1 ↑6 ↓4");
     assert.equal(rec.hasLocalChanges, "1");
     assert.equal(rec.colorStatus, "changes");
     assert.equal(rec.syncStatus, "diverged");
@@ -140,7 +137,7 @@ describe("oh-my-posh status extension", () => {
       behind: 0,
     });
 
-    assert.equal(rec.text, "⎇ main ↑3");
+    assert.equal(rec.text, "default ↑3");
     assert.equal(rec.colorStatus, "ahead");
     assert.equal(rec.syncStatus, "ahead");
   });
@@ -180,7 +177,7 @@ describe("oh-my-posh status extension", () => {
 
     assert.equal(dirty.colorStatus, "changes");
     assert.equal(dirty.syncStatus, "ahead");
-    assert.equal(clean.text, "⎇ main");
+    assert.equal(clean.text, "default");
     assert.equal(clean.hasLocalChanges, "");
     assert.equal(clean.colorStatus, "");
     assert.equal(clean.syncStatus, "");

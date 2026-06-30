@@ -32,6 +32,13 @@ function createStream(name = DEFAULT_STREAM): Stream {
 export interface ReadStreamsOptions {
   ensureDefaultStream?: boolean;
   wtName?: string;
+  migrate?: boolean;
+}
+
+export interface StreamsFileInspection {
+  filePath: string;
+  parsed: LegacyStreamsState | null;
+  legacySchemaVersion: number | null;
 }
 
 export interface RepairStreamsStateOptions {
@@ -49,6 +56,40 @@ function emptyStreams(wtName?: string, ensureDefaultStream = true): StreamsState
     streams: ensureDefaultStream ? { [DEFAULT_STREAM]: createStream(DEFAULT_STREAM) } : {},
     current: { [(wtName ?? "main")]: DEFAULT_STREAM },
   };
+}
+
+function hasLegacyStreamsShape(state: LegacyStreamsState): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(state, "bindings") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBinding") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultStreamBinding") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBranch") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBranchRef") ||
+    (typeof state.streams === "object" && state.streams !== null && !Array.isArray(state.streams)) ||
+    (typeof state.current === "object" && state.current !== null && !Array.isArray(state.current))
+  );
+}
+
+function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | null {
+  if (!state || typeof state !== "object" || Array.isArray(state)) {
+    return null;
+  }
+  if (typeof state.schemaVersion === "number") {
+    return state.schemaVersion === STREAMS_SCHEMA_VERSION ? null : state.schemaVersion;
+  }
+  if (typeof state.version === "number") {
+    return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
+  }
+  return hasLegacyStreamsShape(state) ? 2 : null;
+}
+
+export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection {
+  const filePath = streamsPath(workspaceDir);
+  if (!fs.existsSync(filePath)) {
+    return { filePath, parsed: null, legacySchemaVersion: null };
+  }
+  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
+  return { filePath, parsed, legacySchemaVersion: detectLegacyStreamsSchema(parsed) };
 }
 
 function writeJsonAtomic(p: string, value: unknown): void {
@@ -233,6 +274,7 @@ export function repairStreamsState(state: StreamsState, options: RepairStreamsSt
  */
 export function readStreams(workspaceDir: string, options: ReadStreamsOptions = {}): StreamsState {
   const ensureDefaultStream = options.ensureDefaultStream ?? true;
+  const migrate = options.migrate ?? true;
   const p = streamsPath(workspaceDir);
   if (!fs.existsSync(p)) {
     return repairStreamsState(emptyStreams(options.wtName, ensureDefaultStream), {
@@ -250,8 +292,8 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
-  const loadedSchemaVersion = parsed.schemaVersion ?? parsed.version;
-  if (loadedSchemaVersion === STREAMS_SCHEMA_VERSION) {
+  const loadedSchemaVersion = detectLegacyStreamsSchema(parsed);
+  if (loadedSchemaVersion === null) {
     const state = repairStreamsState(parsed as StreamsState, {
       wtName: options.wtName,
       ensureDefaultStream,
@@ -270,7 +312,9 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
       ensureDefaultStream,
       repairCurrent: true,
     });
-    writeJsonAtomic(p, next);
+    if (migrate) {
+      writeJsonAtomic(p, next);
+    }
     return next;
   }
   throw new Error(

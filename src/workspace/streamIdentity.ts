@@ -3,6 +3,11 @@ import type { StreamIdentityBinding, StreamIdentityDiagnostic, StreamIdentityRes
 import { readHeadDirect } from "../git/head.js";
 import { readStreams } from "./streams.js";
 
+export interface ResolveStreamIdentityOptions {
+  migrate?: boolean;
+  ensureDefaultStream?: boolean;
+}
+
 function normalizeBranchRef(ref: string | null | undefined): string | null {
   if (!ref) {
     return null;
@@ -10,13 +15,18 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
 }
 
-function makeDiagnostic(kind: StreamIdentityDiagnostic["kind"], message: string): StreamIdentityDiagnostic {
-  return { kind, message };
+type StreamIdentityDiagnosticKind = StreamIdentityDiagnostic["kind"] | "remote-upstream-mismatch";
+
+function makeDiagnostic(kind: StreamIdentityDiagnosticKind, message: string): StreamIdentityDiagnostic {
+  return { kind: kind as StreamIdentityDiagnostic["kind"], message };
 }
 
-export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wtName?: string): StreamIdentityResolution {
+export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wtName?: string, options: ResolveStreamIdentityOptions = {}): StreamIdentityResolution {
   const worktreeName = wtName ?? "main";
-  const state = readStreams(workspaceDir, { ensureDefaultStream: false });
+  const state = readStreams(workspaceDir, {
+    ensureDefaultStream: options.ensureDefaultStream ?? false,
+    migrate: options.migrate ?? true,
+  });
   const head = readHeadDirect(repoRoot);
   const hasCurrentPointer = Object.prototype.hasOwnProperty.call(state.current, worktreeName);
   const currentStreamName = hasCurrentPointer ? (state.current[worktreeName] ?? DEFAULT_STREAM) : DEFAULT_STREAM;
@@ -42,6 +52,15 @@ export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wt
     const attachedBranch = normalizeBranchRef(attachedBranchRef);
     if (storedBranch && attachedBranch && storedBranch !== attachedBranch) {
       diagnostics.push(makeDiagnostic("branch-upstream-mismatch", `default stream binding ${storedBranch} diverges from attached branch ${attachedBranch}`));
+    }
+  }
+
+  const currentStreamEntry = state.streams[currentStreamName];
+  if (currentStreamEntry && attachedBranchRef) {
+    const remoteBranch = normalizeBranchRef(currentStreamEntry.remoteBranch);
+    const attachedBranch = normalizeBranchRef(attachedBranchRef);
+    if (remoteBranch && attachedBranch && remoteBranch !== attachedBranch) {
+      diagnostics.push(makeDiagnostic("remote-upstream-mismatch", `stream ${currentStreamName} remote branch ${remoteBranch} diverges from attached branch ${attachedBranch}`));
     }
   }
 
