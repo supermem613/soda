@@ -46,7 +46,7 @@ const ANSI = {
 };
 
 function shouldStyleHelp(): boolean {
-  return process.stdout.isTTY === true;
+  return process.stderr.isTTY === true;
 }
 
 function style(text: string, open: string): string {
@@ -62,7 +62,7 @@ function styleCommand(text: string): string {
 }
 
 function helpLayout(): HelpLayout {
-  const columns = process.stdout.columns;
+  const columns = process.stderr.columns;
   if (typeof columns === "number" && Number.isFinite(columns)) {
     const width = Math.max(MIN_HELP_WIDTH, Math.floor(columns));
     return {
