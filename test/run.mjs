@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir, cpus } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
 import { spawn } from "node:child_process";
 
@@ -22,6 +23,7 @@ const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
+const SUBPROCESS_GUARD = pathToFileURL(join(process.cwd(), "test", "no-subprocess-guard.mjs")).href;
 
 /**
 * Output grammar:
@@ -343,7 +345,7 @@ function budgetFor(test, budgets) {
 function runFile(file, opts, env) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
-    const args = ["--import", "tsx", "--test-reporter=tap", nodeTestConcurrencyFlag(file)];
+    const args = ["--import", "tsx", "--import", SUBPROCESS_GUARD, "--test-reporter=tap", nodeTestConcurrencyFlag(file)];
     if (opts.namePattern) {
       args.push("--test-name-pattern", opts.namePattern);
     }
