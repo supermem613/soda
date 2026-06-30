@@ -3,9 +3,11 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
-import { runCli } from "../../src/cli/runCli.js";
-import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
+
+import { getGitBackend } from "../../src/platform/proc.js";
+import { palMode, TestRepo } from "../e2e/harness.js";
+
+const skipMemory = palMode() === "memory" ? "MemoryPal does not implement the full git remote stack used by this sync-reconcile test" : false;
 
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
@@ -31,138 +33,72 @@ interface RunResultEnvelope {
   stderr: string;
 }
 
-function cloneEnv(home: string): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: path.join(home, "AppData", "Local"),
-    GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig-empty"),
-    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-  };
+function git(args: string[], cwd: string): RunResultEnvelope {
+  const backend = getGitBackend();
+  assert.ok(backend, "MemoryPal git backend should be active");
+  const r = backend.run(args, { cwd });
+  return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
 }
 
-function git(args: string[], cwd: string, home?: string): RunResultEnvelope {
-  const r = spawnSync("git", args, {
-    cwd,
-    env: home ? cloneEnv(home) : process.env,
-    encoding: "utf8",
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-}
-
-function makeHost(home: string): { host: PlatformHost; stdout: () => string; stderr: () => string } {
-  let stdout = "";
-  let stderr = "";
-  let exitCode = 0;
-
-  return {
-    host: {
-      out: (s) => {
-        stdout += s;
-      },
-      err: (s) => {
-        stderr += s;
-      },
-      setExitCode: (code) => {
-        exitCode = code;
-      },
-      exit: (code) => {
-        throw new ExitSignal(code);
-      },
-      homeDir: () => home,
-      exitCode: () => exitCode,
-    },
-    stdout: () => stdout,
-    stderr: () => stderr,
-  };
-}
-
-async function sd(args: string[], cwd: string, home: string): Promise<RunResultEnvelope> {
-  const capture = makeHost(home);
-  let status = 0;
-  try {
-    status = await runCli(args, capture.host, { workingDir: cwd });
-  } catch (err) {
-    if (err instanceof ExitSignal) {
-      status = err.code;
-    } else {
-      throw err;
-    }
-  }
-  return { status, stdout: capture.stdout(), stderr: capture.stderr() };
+async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResultEnvelope> {
+  const result = await repo.runSdIn(cwd, args);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 interface World {
   root: string;
   remote: string;
+  scratch: TestRepo;
 }
 
-const seededRemoteCache = new Map<string, string>();
-
-function prepareSeededRemote(baseContent: string): string {
-  const cachedRemote = seededRemoteCache.get(baseContent);
-  if (cachedRemote) {
-    return cachedRemote;
-  }
-
-  const templateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-template-")));
-  const remote = path.join(templateRoot, "remote.git");
-  git(["init", "--bare", "-b", "main", remote], templateRoot);
-
-  const seed = makeClone(templateRoot, remote, "seed");
-  fs.writeFileSync(path.join(seed.dir, "log.jsonl"), baseContent);
-  git(["add", "log.jsonl"], seed.dir, seed.home);
-  git(["commit", "-qm", "base"], seed.dir, seed.home);
-  const push = git(["push", "-q", "origin", "main"], seed.dir, seed.home);
-  assert.equal(push.status, 0, `seed push failed: ${push.stderr}`);
-
-  seededRemoteCache.set(baseContent, remote);
-  return remote;
-}
-
-/** Build a bare remote seeded with `baseContent` at `log.jsonl` on main. */
-function newWorld(baseContent: string): World {
+async function newWorld(baseContent: string): Promise<World> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
   const remote = path.join(root, "remote.git");
-  const cachedRemote = prepareSeededRemote(baseContent);
-  fs.cpSync(cachedRemote, remote, { recursive: true, force: true });
-  return { root, remote };
+  const scratch = new TestRepo();
+  assert.equal(git(["init", "--bare", "-b", "main", remote], root).status, 0);
+
+  const seedRepo = new TestRepo();
+  const seedDir = path.join(root, "seed");
+  fs.mkdirSync(seedDir, { recursive: true });
+  const initRes = await sd(["init"], seedDir, seedRepo);
+  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr}`);
+  const connectRes = await sd(["connect", remote], seedDir, seedRepo);
+  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr}`);
+
+  writeRepoConfig(seedDir, "seed");
+  fs.writeFileSync(path.join(seedDir, "log.jsonl"), baseContent);
+  assert.equal(git(["add", "log.jsonl"], seedDir).status, 0);
+  assert.equal(git(["commit", "-qm", "base"], seedDir).status, 0);
+  assert.equal(git(["push", "-q", "origin", "main"], seedDir).status, 0);
+  seedRepo.destroy();
+
+  return { root, remote, scratch };
 }
 
 interface Clone {
   dir: string;
-  home: string;
+  repo: TestRepo;
 }
 
 function writeRepoConfig(dir: string, name: string): void {
-  const configPath = path.join(dir, ".git", "config");
-  const config = `
-[user]
-    email = ${name}@t
-    name = ${name}
-[commit]
-    gpgsign = false
-[core]
-    autocrlf = false
-`;
-  fs.appendFileSync(configPath, config);
+  assert.equal(git(["config", "user.email", `${name}@t`], dir).status, 0);
+  assert.equal(git(["config", "user.name", name], dir).status, 0);
 }
 
-function makeClone(root: string, remote: string, name: string): Clone {
-  const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
+async function makeClone(root: string, remote: string, name: string): Promise<Clone> {
+  const repo = new TestRepo();
   const dir = path.join(root, `clone-${name}`);
-  const c = git(["clone", "-q", remote, dir], root, home);
+  const c = await sd(["clone", remote, dir], root, repo);
   assert.equal(c.status, 0, `clone failed: ${c.stderr}`);
   writeRepoConfig(dir, name);
-  return { dir, home };
+  return { dir, repo };
 }
 
 /** Append a line to log.jsonl and commit it locally (no push). */
 function appendCommit(c: Clone, line: string): void {
   fs.appendFileSync(path.join(c.dir, "log.jsonl"), line);
-  git(["add", "log.jsonl"], c.dir, c.home);
-  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir, c.home);
+  git(["add", "log.jsonl"], c.dir);
+  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir);
   assert.equal(r.status, 0, `commit failed: ${r.stderr}`);
 }
 
@@ -171,13 +107,17 @@ function remoteLog(remote: string): string {
   return git(["--git-dir", remote, "show", "main:log.jsonl"], remote).stdout;
 }
 
-function cleanup(w: World): void {
+function cleanup(w: World, clones: Clone[] = []): void {
+  for (const clone of clones) {
+    clone.repo.destroy();
+  }
   try {
     fs.rmSync(w.root, { recursive: true, force: true });
   } catch {
     // Match TestRepo.destroy cleanup semantics. Windows can keep Git files
     // transiently locked after the behavioral assertions have completed.
   }
+  w.scratch.destroy();
 }
 
 /**
@@ -197,25 +137,27 @@ exit 1
   fs.chmodSync(hook, 0o755);
 }
 
-function freshRepo(root: string, remote: string, name: string): Clone {
-  const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
+async function freshRepo(root: string, remote: string, name: string): Promise<Clone> {
+  const repo = new TestRepo();
   const dir = path.join(root, `fresh-${name}`);
   fs.mkdirSync(dir, { recursive: true });
-  assert.equal(git(["init", "-q", "-b", "main", dir], root, home).status, 0);
-  git(["remote", "add", "origin", remote], dir, home);
+  const initRes = await sd(["init"], dir, repo);
+  assert.equal(initRes.status, 0, `fresh init failed: ${initRes.stderr}`);
+  const connectRes = await sd(["connect", remote], dir, repo);
+  assert.equal(connectRes.status, 0, `fresh connect failed: ${connectRes.stderr}`);
   writeRepoConfig(dir, name);
-  return { dir, home };
+  return { dir, repo };
 }
 
 describe("interop sd sync reconcile", () => {
-  it("surfaces a permanent push reject loudly instead of exhausting retries", async () => {
-    const w = newWorld("l0\n");
+  it("surfaces a permanent push reject loudly instead of exhausting retries", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
       appendCommit(a, "lA\n");
       installRejectHook(w.remote, "pre-receive hook declined: protected branch");
 
-      const ra = await sd(["sync"], a.dir, a.home);
+      const ra = await sd(["sync"], a.dir, a.repo);
 
       assert.notEqual(ra.status, 0, "sync must fail on a permanent push reject");
       const raErr = JSON.parse(ra.stdout).error;
@@ -229,17 +171,17 @@ describe("interop sd sync reconcile", () => {
 
       assert.equal(remoteLog(w.remote), "l0\n");
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 
-  it("sd pull on an ahead branch does not block on opened files", async () => {
-    const w = newWorld("l0\n");
+  it("sd pull on an ahead branch does not block on opened files", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
       appendCommit(a, "lA\n");
       fs.appendFileSync(path.join(a.dir, "log.jsonl"), "uncommitted\n");
-      const open = await sd(["opened"], a.dir, a.home);
+      const open = await sd(["opened"], a.dir, a.repo);
       assert.equal(open.status, 0, `opened failed: ${open.stderr}`);
       const openFiles = (JSON.parse(open.stdout).data.changelists ?? []).flatMap(
         (c: { files?: Array<{ path?: string }> }) => c.files ?? [],
@@ -249,49 +191,49 @@ describe("interop sd sync reconcile", () => {
         `log.jsonl should be opened: ${open.stdout}`,
       );
 
-      const pull = await sd(["pull"], a.dir, a.home);
+      const pull = await sd(["pull"], a.dir, a.repo);
       assert.equal(pull.status, 0, `pull must not block on opened files when ahead: ${pull.stderr}`);
       assert.match(JSON.parse(pull.stdout).data[0].status, /ahead/i);
       assert.equal(remoteLog(w.remote), "l0\n");
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 
-  it("sd pull -n against an invalid remote surfaces the fetch error", async () => {
-    const w = newWorld("l0\n");
+  it("sd pull -n against an invalid remote surfaces the fetch error", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
-      const out = await sd(["pull", "-n", "-r", "definitelymissing"], a.dir, a.home);
+      const out = await sd(["pull", "-n", "-r", "definitelymissing"], a.dir, a.repo);
       assert.notEqual(out.status, 0, "invalid-remote preview must error, not report up-to-date");
       assert.match(out.stderr + out.stdout, /fetch|remote|definitelymissing/i);
       assert.doesNotMatch(out.stdout, /up.to.date/i, "a failed fetch must not masquerade as up-to-date");
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 
-  it("sd push -n against an invalid remote surfaces the fetch error", async () => {
-    const w = newWorld("l0\n");
+  it("sd push -n against an invalid remote surfaces the fetch error", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
-      const out = await sd(["push", "-n", "-r", "definitelymissing"], a.dir, a.home);
+      const out = await sd(["push", "-n", "-r", "definitelymissing"], a.dir, a.repo);
       assert.notEqual(out.status, 0, "invalid-remote preview must error, not report would-publish");
       assert.match(out.stderr + out.stdout, /fetch|remote|definitelymissing/i);
       assert.doesNotMatch(out.stdout, /would publish/i, "a failed fetch must not masquerade as would-publish");
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 
-  it("sd sync -n against a missing upstream branch reports a pending publish, not up-to-date", async () => {
-    const w = newWorld("l0\n");
+  it("sd sync -n against a missing upstream branch reports a pending publish, not up-to-date", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
-      assert.equal(git(["checkout", "-q", "-b", "feature"], a.dir, a.home).status, 0);
+      assert.equal(git(["checkout", "-q", "-b", "feature"], a.dir).status, 0);
       appendCommit(a, "lA\n");
 
-      const preview = await sd(["sync", "-n"], a.dir, a.home);
+      const preview = await sd(["sync", "-n"], a.dir, a.repo);
       assert.equal(preview.status, 0, `sync -n failed: ${preview.stderr}`);
       const previewRec = JSON.parse(preview.stdout).data[0];
       assert.equal(previewRec.status, "preview");
@@ -303,7 +245,7 @@ describe("interop sd sync reconcile", () => {
         "preview must not create the upstream branch",
       );
 
-      const sync = await sd(["sync"], a.dir, a.home);
+      const sync = await sd(["sync"], a.dir, a.repo);
       assert.equal(sync.status, 0, `sync failed: ${sync.stderr}`);
       assert.equal(
         git(["--git-dir", w.remote, "rev-parse", "--verify", "-q", "feature"], w.remote).status,
@@ -311,47 +253,46 @@ describe("interop sd sync reconcile", () => {
         "sync must publish the previously missing branch",
       );
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 
   it("preview on an unborn branch mirrors the real no-commits failure", async () => {
-    const w = newWorld("l0\n");
+    const w = await newWorld("l0\n");
+    const f = await freshRepo(w.root, w.remote, "f");
     try {
-      const f = freshRepo(w.root, w.remote, "f");
-
-      const real = await sd(["pull"], f.dir, f.home);
+      const real = await sd(["pull"], f.dir, f.repo);
       assert.notEqual(real.status, 0, "real pull on an unborn branch must error");
       assert.match(JSON.parse(real.stdout).error, /no commits/i);
 
       for (const verb of [["pull", "-n"], ["sync", "-n"]]) {
-        const out = await sd(verb, f.dir, f.home);
+        const out = await sd(verb, f.dir, f.repo);
         assert.notEqual(out.status, 0, `${verb.join(" ")} on an unborn branch must error`);
         const err = JSON.parse(out.stdout);
         assert.match(err.error, /no commits/i);
         assert.equal(err.ok, false, "unborn preview is an error envelope, not a progress report");
       }
     } finally {
-      cleanup(w);
+      cleanup(w, [f]);
     }
   });
 
   it("sd pull omits the pushed field in machine output; sd sync keeps it", async () => {
-    const w = newWorld("l0\n");
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
     try {
-      const a = makeClone(w.root, w.remote, "a");
       appendCommit(a, "lA\n");
 
-      const pull = JSON.parse((await sd(["pull"], a.dir, a.home)).stdout);
+      const pull = JSON.parse((await sd(["pull"], a.dir, a.repo)).stdout);
       assert.equal(pull.ok, true);
       assert.ok(!Object.prototype.hasOwnProperty.call(pull.data[0], "pushed"), "sd pull must omit pushed");
 
-      const sync = JSON.parse((await sd(["sync"], a.dir, a.home)).stdout);
+      const sync = JSON.parse((await sd(["sync"], a.dir, a.repo)).stdout);
       assert.equal(sync.ok, true);
       assert.ok(Object.prototype.hasOwnProperty.call(sync.data[0], "pushed"), "sd sync must keep pushed");
       assert.equal(sync.data[0].pushed, true, "sync published the ahead commit");
     } finally {
-      cleanup(w);
+      cleanup(w, [a]);
     }
   });
 });
