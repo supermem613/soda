@@ -11,15 +11,18 @@ export type RecoveryMeta = {
   ref?: string | null;
 };
 
-type UndoPayloadPlaceholder = {
-  /**
-   * Reserved for the future undo record payload. Storage preserves the field,
-   * but this foundation layer must not interpret or create undo data.
-   */
-  undo?: unknown;
+export type UndoRecordMeta = {
+  eligible: boolean;
+  reason?: string;
+  snapshot?: string;
+  stateHash?: string;
 };
 
-export type BeginRecord = UndoPayloadPlaceholder & {
+type UndoPayload = {
+  undo?: UndoRecordMeta;
+};
+
+export type BeginRecord = UndoPayload & {
   v: typeof BLACKBOX_SCHEMA_VERSION;
   type: "begin";
   eventId: string;
@@ -33,7 +36,7 @@ export type BeginRecord = UndoPayloadPlaceholder & {
   recovery?: RecoveryMeta;
 };
 
-export type EndRecord = UndoPayloadPlaceholder & {
+export type EndRecord = UndoPayload & {
   v: typeof BLACKBOX_SCHEMA_VERSION;
   type: "end";
   eventId: string;

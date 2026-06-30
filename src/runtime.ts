@@ -20,6 +20,7 @@ import { readHeadDirect, worktreeName } from "./git/head.js";
 import { buildGlobalContext, type GlobalCtx } from "./context.js";
 import { currentStream, readStreams } from "./workspace/streams.js";
 import { DEFAULT_STREAM } from "./domain/types.js";
+import { beginUndoCapture, finishUndoCapture, type UndoCaptureHandle } from "./blackbox/undo.js";
 
 export { depotToRepoRel };
 
@@ -27,7 +28,14 @@ export interface BlackboxCapture {
   dir: string;
   eventId: string;
   startedAtMs: number;
+  command: string;
+  argv: string[];
+  worktree: string | null;
+  repoRoot?: string;
+  workspaceDir?: string;
+  homeDir: string;
   recovery?: BeginRecord["recovery"];
+  undo?: UndoCaptureHandle;
 }
 
 /**
@@ -49,7 +57,18 @@ export async function runCommand(
   } catch (err) {
     return handleError(name, err, capture, io);
   }
- 
+
+  if (capture) {
+    capture.undo = capture.repoRoot && capture.workspaceDir && capture.worktree && capture.homeDir
+      ? beginUndoCapture(
+        { repoRoot: capture.repoRoot, workspaceDir: capture.workspaceDir, wtName: capture.worktree, homeDir: capture.homeDir },
+        name,
+        capture.argv,
+        capture.eventId,
+      )
+      : { eligible: false, reason: "no worktree context" };
+  }
+  
   if (ctx.reconcileReport.message) {
     io.err(`${ctx.reconcileReport.message}\n`);
   }
@@ -131,6 +150,10 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
       }
       const recovery = readRecoveryMeta(repoRoot, workspaceDir, worktree);
       const eventId = newEventId();
+      const homeDir = (globals.host ?? productionHost).homeDir();
+      const undo: UndoCaptureHandle = worktree
+        ? { eligible: false, reason: "captured after context build" }
+        : { eligible: false, reason: "no worktree context" };
       // This write must happen before context build. A hang there needs a durable
       // begin without a matching end, and any capture failure must stay invisible.
       const begin: BeginRecord = {
@@ -144,9 +167,24 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
         worktree,
         pid: process.pid,
         recovery,
+        undo: undo.eligible
+          ? { eligible: true, snapshot: undo.before?.rel, stateHash: undo.before?.stateHash }
+          : { eligible: false, reason: undo.reason },
       };
       appendRecord(dir, begin);
-      return { dir, eventId, startedAtMs, recovery };
+      return {
+        dir,
+        eventId,
+        startedAtMs,
+        command: name,
+        argv: process.argv.slice(2),
+        worktree,
+        repoRoot,
+        workspaceDir,
+        homeDir,
+        recovery,
+        undo,
+      };
     } else {
       // No repo to anchor to (a global sidequest verb run from outside any repo):
       // record into the profile blackbox so principle 7 still holds.
@@ -167,7 +205,15 @@ export function beginBlackboxCapture(name: string, globals: SdGlobalOpts): Black
       pid: process.pid,
     };
     appendRecord(dir, begin);
-    return { dir, eventId, startedAtMs };
+    return {
+      dir,
+      eventId,
+      startedAtMs,
+      command: name,
+      argv: process.argv.slice(2),
+      worktree,
+      homeDir: (globals.host ?? productionHost).homeDir(),
+    };
   } catch {
     return null;
   }
@@ -181,6 +227,7 @@ export function writeBlackboxEnd(
     return;
   }
   try {
+    const undo = finishUndo(capture, end.status);
     appendRecord(capture.dir, {
       v: BLACKBOX_SCHEMA_VERSION,
       type: "end",
@@ -192,9 +239,29 @@ export function writeBlackboxEnd(
       errorMessage: end.errorMessage,
       outputPreview: end.outputPreview,
       recovery: capture.recovery,
+      undo: undo
+        ? { eligible: true, snapshot: undo.rel, stateHash: undo.stateHash }
+        : capture.undo
+          ? { eligible: false, reason: capture.undo.reason ?? "snapshot unavailable" }
+          : undefined,
     });
   } catch {
     // Capture is local forensic data only. Command behavior wins over recording.
+  }
+
+  function finishUndo(capture: BlackboxCapture, status: "ok" | "error") {
+    if (!capture.repoRoot || !capture.workspaceDir || !capture.worktree) {
+      return undefined;
+    }
+    return finishUndoCapture(
+      { repoRoot: capture.repoRoot, workspaceDir: capture.workspaceDir, wtName: capture.worktree, homeDir: capture.homeDir },
+      capture.eventId,
+      capture.command,
+      capture.argv,
+      capture.worktree,
+      status,
+      capture.undo,
+    );
   }
 }
 
@@ -231,6 +298,7 @@ function handleError(name: string, err: unknown, capture: BlackboxCapture | null
       errorMessage: err.message,
     });
     io.exit(err.exitCode);
+    return;
   }
   const msg = err instanceof Error ? err.message : String(err);
   io.err(`soda: internal error: ${msg}\n`);

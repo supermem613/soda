@@ -1,0 +1,107 @@
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+
+import { TestRepo } from "../harness.js";
+
+interface Envelope<T> {
+  ok: boolean;
+  command: string;
+  data: T;
+}
+
+function parseEnvelope<T>(stdout: string): Envelope<T> {
+  return JSON.parse(stdout) as Envelope<T>;
+}
+
+describe("undo/redo operation history", () => {
+  it("undoes and redoes a submitted changelist by restoring HEAD and pending state", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      const submitted = await repo.runSd(["submit", "-d", "edit a"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+
+      const undo = await repo.runSd(["undo"]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string }>(undo.stdout);
+      assert.equal(undoEnvelope.command, "undo");
+      assert.equal(undoEnvelope.data.command, "submit");
+      assert.equal(repo.readFile("a.txt"), "pending\n");
+      const openedAfterUndo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(openedAfterUndo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")));
+
+      const redo = await repo.runSd(["redo"]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+      assert.equal(redoEnvelope.command, "redo");
+      assert.equal(redoEnvelope.data.command, "submit");
+      assert.equal(repo.readFile("a.txt"), "pending\n");
+      const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);
+      assert.equal(statusAfterRedo.data.summary.clean, true);
+      assert.equal(statusAfterRedo.data.summary.opened, 0);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("undoes and redoes changelist metadata operations", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      const moved = await repo.runSd(["reopen", "-c", "feature", "a.txt"]);
+      assert.equal(moved.status, 0, moved.stderr || moved.stdout);
+
+      const undo = await repo.runSd(["undo"]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      let opened = parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(opened.data.changelists.some((cl) => cl.cl === "default" && cl.files.some((file) => file.path === "a.txt")));
+
+      const redo = await repo.runSd(["redo"]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      opened = parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(opened.data.changelists.some((cl) => cl.cl === "feature" && cl.files.some((file) => file.path === "a.txt")));
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("undoes and redoes stream switches", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      const switched = await repo.runSd(["stream", "feature"]);
+      assert.equal(switched.status, 0, switched.stderr || switched.stdout);
+
+      const undo = await repo.runSd(["undo"]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      let streams = parseEnvelope<{ name: string; current: boolean }[]>((await repo.runSd(["stream"])).stdout);
+      assert.ok(streams.data.some((stream) => stream.name === "default" && stream.current));
+
+      const redo = await repo.runSd(["redo"]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      streams = parseEnvelope<{ name: string; current: boolean }[]>((await repo.runSd(["stream"])).stdout);
+      assert.ok(streams.data.some((stream) => stream.name === "feature" && stream.current));
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("refuses undo when newer workspace state is present", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"], ["b.txt", "base\n", "base b"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      const submitted = await repo.runSd(["submit", "-d", "edit a"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+
+      repo.writeFile("b.txt", "newer\n");
+      const undo = await repo.runSd(["undo"]);
+      assert.equal(undo.status, 1);
+      const envelope = parseEnvelope<unknown>(undo.stdout);
+      assert.equal(envelope.ok, false);
+      assert.match(undo.stdout, /workspace changed after submit/);
+      assert.equal(repo.readFile("a.txt"), "pending\n");
+      assert.equal(repo.readFile("b.txt"), "newer\n");
+    } finally {
+      repo.destroy();
+    }
+  });
+});
