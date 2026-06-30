@@ -157,6 +157,10 @@ export function diffNameStatusZ(range: string, cwd: string): GitResult {
   return git(["diff", "-z", "--name-status", "--no-renames", range], { cwd });
 }
 
+export function diffNameStatusZBetween(left: string, right: string, cwd: string): GitResult {
+  return git(["diff", "-z", "--name-status", "--no-renames", left, right], { cwd });
+}
+
 export function diffNoIndex(left: string, right: string, cwd: string): GitResult {
   return git(["diff", "--no-index", "--no-color", "--", left, right], { cwd });
 }

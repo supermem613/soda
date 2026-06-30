@@ -28,7 +28,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("diff [files...]")
     .description("Diff opened files against have-revision")
     .option("-c <cl>", "filter by pending changelist or committed change")
-    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview")
+    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .action(lazyAction(async () => {
       const { registerDiff } = await import("../commands/diff.js");
       return registerDiff(globals) as CommandAction;

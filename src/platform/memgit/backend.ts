@@ -15,6 +15,8 @@ import { diffNoIndex, diffHunks } from "./diff.js";
 import { rebaseOnto } from "./rebase.js";
 import { push as remotePush, fetch as remoteFetch, lsRemote } from "./remotes.js";
 
+const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 export interface BackendResult {
   status: number;
   stdout: Buffer;
@@ -33,6 +35,11 @@ function ok(stdout: Buffer | string = Buffer.alloc(0)): BackendResult {
 
 function fail(stderr: string, status = 1): BackendResult {
   return { status, stdout: Buffer.alloc(0), stderr };
+}
+
+function diffTreeishPair(args: string[]): [string, string] | null {
+  const revs = args.slice(1).filter((arg) => !arg.startsWith("-"));
+  return revs.length === 2 ? [revs[0], revs[1]] : null;
 }
 
 /** git tag --list pattern matching: fnmatch-style glob (* and ?). */
@@ -1625,6 +1632,23 @@ export class MemGitBackend {
       const newC = b ? repo.tryResolveOid(b) : null;
       if (!newC) {
         return fail(`fatal: bad revision '${range}'\n`, 128);
+      }
+      const entries = this.treeNameStatus(repo, oldC, newC);
+      if (args.includes("-z")) {
+        return ok(entries.map((e) => `${e.status}\0${e.path}\0`).join(""));
+      }
+      return ok(entries.map((e) => `${e.status}\t${e.path}\n`).join(""));
+    }
+    const treeishPair = diffTreeishPair(args);
+    if (treeishPair && args.includes("--name-status")) {
+      const [a, b] = treeishPair;
+      const oldC = a === EMPTY_TREE_OID ? null : repo.tryResolveOid(a);
+      const newC = repo.tryResolveOid(b);
+      if (a !== EMPTY_TREE_OID && !oldC) {
+        return fail(`fatal: bad revision '${a}'\n`, 128);
+      }
+      if (!newC) {
+        return fail(`fatal: bad revision '${b}'\n`, 128);
       }
       const entries = this.treeNameStatus(repo, oldC, newC);
       if (args.includes("-z")) {

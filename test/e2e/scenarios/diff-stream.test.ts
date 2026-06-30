@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { TestRepo, distAvailable } from "../harness.js";
 
@@ -19,6 +20,8 @@ interface DiffRecord {
   diff?: string;
   readOnly?: boolean;
   head?: string;
+  previewKind?: string;
+  previewStream?: string;
 }
 
 async function diffData(r: TestRepo, args: string[]): Promise<DiffRecord[]> {
@@ -49,6 +52,20 @@ function commitFile(r: TestRepo, rel: string, content: string, message: string):
 }
 
 describe("diff / stream preview", () => {
+  it("supports current-stream shorthand when the preview base is the empty tree", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const data = await diffData(r, ["--stream", "."]);
+      const file = fileRecord(data, "f.txt");
+
+      assert.equal(file.action, "add", "current stream preview can diff from an empty-tree base");
+      assert.equal(file.cl, "default", "current-stream shorthand resolves default stream labels");
+      assert.match(file.diff ?? "", /\+base/, "current stream preview renders committed content");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("emits read-only canonical records for an aggregate base-to-tip stream preview", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
@@ -86,31 +103,71 @@ describe("diff / stream preview", () => {
     }
   });
 
+  it("overlays current pending files onto the aggregate stream preview", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-diff-")));
+    try {
+      const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const sqPath = started.data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
+      fs.writeFileSync(path.join(sqPath, "f.txt"), "pending\n");
+      assert.equal((await r.runSdIn(sqPath, ["opened"])).status, 0);
+
+      const out = await r.runSdIn(sqPath, ["diff", "--stream", "."]);
+      assert.equal(out.status, 0, out.stderr);
+      const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
+      const edited = fileRecord(data, "f.txt");
+      const featureTip = r.runGit(["rev-parse", "refs/sd/streams/feature"]).stdout.trim();
+
+      assert.equal(metaRecord(data).head, featureTip, "meta head still points at the committed stream tip");
+      assert.equal(metaRecord(data).previewKind, "stream", "stream previews carry mode metadata");
+      assert.equal(metaRecord(data).previewStream, "feature", "stream previews carry the resolved target stream");
+      assert.equal(edited.readOnly, true, "pending overlay remains a read-only preview");
+      assert.equal(edited.cl, "feature", "current-stream shorthand resolves to the active stream name");
+      assert.equal(edited.action, "edit", "pending edit is merged into the stream file record");
+      assert.match(edited.diff ?? "", /-base/, "pending edit remains anchored to the stream creation base");
+      assert.match(edited.diff ?? "", /\+pending/, "pending edit replaces the committed stream tip in the aggregate preview");
+      assert.doesNotMatch(edited.diff ?? "", /\+feature/, "aggregate preview does not stop at the committed tip");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("writes standalone HTML for a stream preview with read-only canonical records", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-vdiff-")));
     try {
-      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
-      r.runGit(["checkout", "feature"]);
-      commitFile(r, "f.txt", "feature\n", "feature change");
-
-      r.runGit(["checkout", "main"]);
-      commitFile(r, "f.txt", "default\n", "default change");
+      const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const sqPath = started.data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
+      fs.writeFileSync(path.join(sqPath, "f.txt"), "pending\n");
+      assert.equal((await r.runSdIn(sqPath, ["opened"])).status, 0);
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "--stream", "feature", "--html", outFile]);
+      const out = await r.runSdIn(sqPath, ["vdiff", "--stream", ".", "--html", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
       assert.match(html, /data-sd-vdiff-data/);
       assert.match(html, /"kind":"meta"/);
+      assert.match(html, /"previewKind":"stream"/);
+      assert.match(html, /Whole-stream preview/);
+      assert.match(html, /Whole stream/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
       assert.match(html, /"path":"f.txt"/);
-      assert.match(html, /feature/);
+      assert.match(html, /pending/);
       assert.match(html, /base/);
     } finally {
       r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
