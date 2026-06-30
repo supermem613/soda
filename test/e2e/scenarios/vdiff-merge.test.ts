@@ -47,7 +47,9 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<void> {
     assert.equal(up.runGit(["remote", "add", "origin", remote]).status, 0);
     assert.equal(up.runGit(["fetch", "-q", "origin", "main"]).status, 0);
     assert.equal(up.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
-    assert.equal(up.runGit(["checkout", "-q", "-b", "shared"]).status, 0);
+    const tip = up.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(up.runGit(["update-ref", "refs/heads/shared", tip]).status, 0);
+    assert.equal(up.runGit(["checkout", "-q", "shared"]).status, 0);
     fs.writeFileSync(path.join(up.cwd, "conf.txt"), "REMOTE\n");
     assert.equal(up.runGit(["add", "conf.txt"]).status, 0);
     assert.equal(up.runGit(["commit", "-qm", "remote edit"]).status, 0);

@@ -156,7 +156,7 @@ describe("test runner", () => {
       assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
       assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
 
-      const timedRun = runRunner(["--mode", "default", timedRel]);
+      const timedRun = await runRunner(["--mode", "default", timedRel]);
       const timedPlain = stripAnsi(timedRun.stdout);
       assert.equal(timedRun.status, 0, timedRun.stderr || timedRun.stdout);
       assert.match(timedPlain, /^# Slowest tests$/m);

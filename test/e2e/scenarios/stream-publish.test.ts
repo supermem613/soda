@@ -39,7 +39,9 @@ function advanceRemoteBranch(remote: string, branch: string): void {
     assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
     assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
     assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
-    assert.equal(other.runGit(["checkout", "-q", "-b", branch]).status, 0);
+    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
     assert.equal(other.runGit(["commit", "-q", "--allow-empty", "-m", "remote tag"]).status, 0);
     assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
   } finally {

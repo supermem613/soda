@@ -29,7 +29,9 @@ function advanceRemoteBranch(remote: string, branch: string, rel: string, conten
     assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
     assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0, "remote fetch failed");
     assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0, "remote checkout failed");
-    assert.equal(other.runGit(["checkout", "-q", "-b", branch]).status, 0, "remote branch checkout failed");
+    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0, "remote branch create failed");
+    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0, "remote branch checkout failed");
     other.writeFile(rel, content);
     assert.equal(other.runGit(["add", rel]).status, 0, "remote add failed");
     assert.equal(other.runGit(["commit", "-qm", message]).status, 0, "remote commit failed");

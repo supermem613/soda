@@ -39,7 +39,9 @@ function pushRemote(repo: TestRepo, remoteName: string, refspec: string): void {
 
 function checkoutRemoteBranch(repo: TestRepo, branchName: string, startPoint: string): void {
   runMemGit(repo, ["checkout", "-q", startPoint], `checkout ${startPoint}`);
-  runMemGit(repo, ["checkout", "-q", "-b", branchName], `create local branch ${branchName}`);
+  const tip = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  runMemGit(repo, ["update-ref", `refs/heads/${branchName}`, tip], `create local branch ${branchName}`);
+  runMemGit(repo, ["checkout", "-q", branchName], `checkout local branch ${branchName}`);
 }
 
 interface ChunkRecord {

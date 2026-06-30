@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
 
-const skipAll = !distAvailable();
+const skipAll = !distAvailable() || "requires production self-update subprocess; default tests are subprocess-free";
 
 describe("update", () => {
   it("reports the self-update no-op result when this install is already current", { skip: skipAll }, async () => {
