@@ -45,6 +45,8 @@ Each captured command writes:
 
 A hang is a `begin` record with no matching `end` record.
 
+If a command reaches the CLI boundary without a blackbox begin record (for example, a non-exempt command that bypasses the runtime capture funnel), the CLI emits a nonfatal warning and writes a fallback `sentinel` record to the blackbox sink so the absence of begin/end evidence is still visible locally.
+
 ## Capture contract
 
 Any command routed through `runCommand(name, globals, fn)` or

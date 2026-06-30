@@ -51,7 +51,13 @@ function firstCommand(args: readonly string[]): string | undefined {
  * node:test TAP reporter (which writes to stdout) is never captured. Safe
  * because e2e files run their tests serially.
  */
-async function inProcessRun(cwd: string, args: string[], home: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+async function inProcessRun(
+  cwd: string,
+  args: string[],
+  home: string,
+  env: NodeJS.ProcessEnv,
+  cliOverrides: Record<string, unknown> = {},
+): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
   let exitCode = 0;
@@ -94,7 +100,7 @@ async function inProcessRun(cwd: string, args: string[], home: string, env: Node
   }
   let status: number;
   try {
-    status = await runCli(args, host, { workingDir: cwd });
+    status = await runCli(args, host, { workingDir: cwd, ...cliOverrides } as Parameters<typeof runCli>[2]);
   } catch (err) {
     const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     stderrChunks.push(`soda: internal error: ${msg}\n`);
@@ -138,6 +144,12 @@ export interface DisabledChildProcess {
 export interface RunOptions {
   input?: string;
   extraEnv?: Record<string, string>;
+}
+
+export interface CliHarnessOptions extends RunOptions {
+  cwd?: string;
+  skipBlackboxContract?: boolean;
+  cliOverrides?: Record<string, unknown>;
 }
 
 export interface TestRepoOptions {
@@ -198,6 +210,16 @@ export class TestRepo {
   /** Run the built sd binary in the test repo IN-PROCESS (JSON-only). */
   async runSd(args: string[], opts: RunOptions = {}): Promise<RunResult> {
     return this.runInProcIn(this.cwd, args, opts);
+  }
+
+  /** Run the CLI in-process with optional test-only overrides and blackbox-contract bypass. */
+  async runCliHarness(args: string[], opts: CliHarnessOptions = {}): Promise<RunResult> {
+    const cwd = opts.cwd ?? this.cwd;
+    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv), opts.cliOverrides ?? {});
+    if (!opts.skipBlackboxContract) {
+      this.assertBlackboxContract(args, result, cwd);
+    }
+    return result;
   }
 
   /**
@@ -435,6 +457,16 @@ export class TestRepo {
         `blackbox contract violation: command '${command}' ran successfully but produced no blackbox record and is not in BLACKBOX_CAPTURE_EXEMPT (src/blackbox/captureContract.ts). Route it through runCommand/runMutatingCommand, or add an explicit exemption with a reason.`,
       );
     }
+  }
+
+  blackboxSinkDir(): string {
+    const candidateDirs = [path.join(this.home, ".sd", "blackbox")];
+    try {
+      candidateDirs.push(blackboxDir(repoWorkspaceDir(findRepoRoot(this.cwd))));
+    } catch {
+      // cwd is not inside a repo; the home profile dir above already covers it.
+    }
+    return candidateDirs.find((dir) => fs.existsSync(dir)) ?? candidateDirs[0];
   }
 
   destroy(): void {

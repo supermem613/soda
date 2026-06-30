@@ -13,7 +13,7 @@ import { guardedMutation } from "./workspace/carryJournal.js";
 import { appendRecord } from "./blackbox/log.js";
 import { blackboxDir } from "./blackbox/paths.js";
 import { newEventId } from "./blackbox/eventId.js";
-import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord } from "./blackbox/types.js";
+import { BLACKBOX_SCHEMA_VERSION, type BeginRecord, type EndRecord, type SentinelRecord } from "./blackbox/types.js";
 import { ensureSdExcluded, findRepoRoot, repoWorkspaceDir } from "./workspace/paths.js";
 import { profileBlackboxDir } from "./config/paths.js";
 import { readHeadDirect, worktreeName } from "./git/head.js";
@@ -38,6 +38,8 @@ export interface BlackboxCapture {
   undo?: UndoCaptureHandle;
   undoWarningIssued?: boolean;
 }
+
+const BLACKBOX_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "blackbox"]);
 
 /**
  * Standardized command runner. Builds context, runs the command, formats
@@ -117,6 +119,44 @@ export async function runGlobalCommand(
     writeBlackboxEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
     return handleError(name, err, capture, io);
+  }
+}
+
+export function maybeWriteBlackboxSentinel(command: string | null | undefined, globals: SdGlobalOpts, io?: PlatformHost): void {
+  if (!command || globals.blackboxEventId || isBlackboxCaptureExempt(command)) {
+    return;
+  }
+
+  const sentinelEventId = newEventId();
+  const record: SentinelRecord = {
+    v: BLACKBOX_SCHEMA_VERSION,
+    type: "sentinel",
+    ts: new Date().toISOString(),
+    command,
+    argv: process.argv.slice(2),
+    cwd: globals.workingDir ?? process.cwd(),
+    pid: process.pid,
+    eventId: sentinelEventId,
+    reason: "missing blackbox begin",
+  };
+
+  appendRecord(resolveBlackboxSinkDir(globals), record);
+  io?.err(`soda: warning: missing blackbox begin/sentinel forensics for command=${command} event evidence=${sentinelEventId}\n`);
+}
+
+function isBlackboxCaptureExempt(command: string): boolean {
+  return BLACKBOX_CAPTURE_EXEMPT.has(command);
+}
+
+function resolveBlackboxSinkDir(globals: SdGlobalOpts): string {
+  const homeDir = (globals.host ?? productionHost).homeDir();
+  try {
+    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    const workspaceDir = repoWorkspaceDir(repoRoot);
+    ensureSdExcluded(repoRoot);
+    return blackboxDir(workspaceDir);
+  } catch {
+    return profileBlackboxDir(homeDir);
   }
 }
 

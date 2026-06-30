@@ -1,6 +1,18 @@
 export const BLACKBOX_SCHEMA_VERSION = 1 as const;
 
-export type BlackboxRecord = BeginRecord | EndRecord;
+export type BlackboxRecord = BeginRecord | EndRecord | SentinelRecord;
+
+export type SentinelRecord = {
+  v: typeof BLACKBOX_SCHEMA_VERSION;
+  type: "sentinel";
+  ts: string;
+  command: string;
+  argv: string[];
+  cwd: string;
+  pid: number;
+  eventId: string;
+  reason: string;
+};
 
 export type RecoveryMeta = {
   repoRoot?: string;

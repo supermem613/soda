@@ -150,10 +150,10 @@ export async function runBlackbox(globals: SdGlobalOpts, op: string | undefined,
     if (opts.worktree && !event.some((record) => record.type === "begin" && record.worktree === opts.worktree)) {
       return false;
     }
-    if (opts.stream && !event.some((record) => record.recovery?.stream === opts.stream)) {
+    if (opts.stream && !event.some((record) => record.type !== "sentinel" && record.recovery?.stream === opts.stream)) {
       return false;
     }
-    if (opts.sidequest && !event.some((record) => record.recovery?.sidequest === opts.sidequest)) {
+    if (opts.sidequest && !event.some((record) => record.type !== "sentinel" && record.recovery?.sidequest === opts.sidequest)) {
       return false;
     }
     if (opts.status && !event.some((record) => record.type === "end" && record.status === opts.status)) {
