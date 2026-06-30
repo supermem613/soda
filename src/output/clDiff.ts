@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { git } from "../git/plumbing.js";
 import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
-import { buildContentReference, createBundleStore, toTextContent, type DiffBundleStore } from "../diff/bundleStore.js";
+import { buildContentReference, createBundleStore, toTextContent, toFullText, type DiffBundleStore } from "../diff/bundleStore.js";
 
 export interface ClDiffTarget {
   depotPath: string;
@@ -45,7 +45,15 @@ export interface RenderedClDiff {
   bundleStore?: DiffBundleStore;
 }
 
-export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): RenderedClDiff[] {
+export interface RenderClDiffOptions {
+  // Inline each side's full text regardless of size, instead of dropping content
+  // above the bundle inline cap. The vdiff visual surface needs whole files so it
+  // can render complete context; sd diff keeps the bounded default.
+  fullText?: boolean;
+}
+
+export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, options?: RenderClDiffOptions): RenderedClDiff[] {
+  const inlineText = options?.fullText ? toFullText : toTextContent;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-diff-"));
   try {
     const emptyPath = path.join(tmpDir, "empty");
@@ -78,8 +86,8 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string): 
         mappedSpec: target.workspacePath,
         orig: buildContentReference(baseBytes, target.depotPath, target.action === "delete" ? target.workspacePath : target.depotPath, bundleStore),
         changed: buildContentReference(targetBytes, target.depotPath, target.workspacePath, bundleStore),
-        oldContent: toTextContent(baseBytes),
-        newContent: toTextContent(targetBytes),
+        oldContent: inlineText(baseBytes),
+        newContent: inlineText(targetBytes),
         source: {
           kind: "sd-diff",
           formatVersion: 1,

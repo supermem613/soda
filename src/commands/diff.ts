@@ -40,6 +40,7 @@ export async function buildDiffResultSet(
   files: string[],
   cmdOpts: { c?: string; stream?: string },
   bundle: boolean,
+  opts: { fullText?: boolean } = {},
 ): Promise<ResultSet> {
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
@@ -55,7 +56,7 @@ export async function buildDiffResultSet(
         `head ${head}`,
       );
     }
-    for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot)) {
+    for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
       rendered.readOnly = true;
       const recordFields = [
         ...(bundle ? [{ tag: "kind", value: "file" }] : []),
@@ -104,7 +105,7 @@ export async function buildDiffResultSet(
           `head ${head.sha ?? ""}`,
         );
       }
-      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot)) {
+      for (const rendered of renderClDiffTargets(diffTargets, ctx.repoRoot, opts)) {
         rendered.readOnly = true;
         const recordFields = [
           ...(bundle ? [{ tag: "kind", value: "file" }] : []),
@@ -206,7 +207,7 @@ export async function buildDiffResultSet(
     return dt;
   });
 
-  const renderedTargets = renderClDiffTargets(diffTargets, ctx.repoRoot);
+  const renderedTargets = renderClDiffTargets(diffTargets, ctx.repoRoot, opts);
   const renderedDiffTargets = diffTargets.map((target) => {
     const rendered = renderedTargets.find(
       (item) => item.depotPath === target.depotPath && item.action === target.action,
@@ -432,7 +433,7 @@ function changeHeader(cl: string, changelist: PendingChangelist): string {
   return `==== Change ${cl}${suffix} ====\n\n`;
 }
 
-function orderedChangelists(changelists: Record<string, PendingChangelist>): Array<[string, PendingChangelist]> {
+export function orderedChangelists(changelists: Record<string, PendingChangelist>): Array<[string, PendingChangelist]> {
   return Object.entries(changelists)
     .filter(([, changelist]) => changelist.files.length > 0)
     .sort(([left], [right]) => {

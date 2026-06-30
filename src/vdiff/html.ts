@@ -1,4 +1,5 @@
 import { resolveContentReferences } from "../diff/bundleStore.js";
+import { expandVdiffRecords } from "./expandDiff.js";
 
 export type VdiffRecord = Record<string, unknown>;
 
@@ -16,7 +17,7 @@ const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVI
 
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
-  const resolvedBundle = resolveContentReferences(bundle);
+  const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   return `<!doctype html>
 <html lang="en">
@@ -38,8 +39,18 @@ html,body{margin:0;height:100%;overflow:hidden}
 body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);display:grid;grid-template-columns:260px minmax(0,1fr);grid-template-rows:100vh}
 #sidebar{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 #ws-head{padding:14px 12px 10px;border-bottom:1px solid var(--border);flex-shrink:0}
-.ws-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
-#summary{font-size:11px;color:var(--muted);margin-top:3px}
+.ws-path{font-size:12px;font-weight:600;color:var(--fg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;cursor:pointer}
+.ws-path:hover{color:var(--accent)}
+.ws-ref{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-ref .ws-stream{color:var(--accent);cursor:pointer}
+.ws-ref .ws-stream:hover{text-decoration:underline}
+.ws-stats{display:inline-flex;gap:7px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.ws-stat{font-weight:700}
+.ws-stat-add{color:#3fb950}
+.ws-stat-edit{color:#d29922}
+.ws-stat-del{color:#f85149}
+.ws-stat-other{color:var(--muted)}
+.ws-stat-conf{color:#f85149}
 #cl-list{flex:1;overflow-y:auto;padding:6px 0}
 .cl-section-head{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:10px 12px 4px;user-select:none}
 .cl-name{font-size:11px;font-weight:600;color:var(--muted);padding:6px 12px 2px;user-select:none}
@@ -54,7 +65,17 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 #pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
 #pane-title{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
 #pane-info{font-size:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pane-actions{display:flex;gap:5px;flex-shrink:0}
+.pane-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.seg-btn{border:none;border-radius:0;background:transparent;color:var(--muted);padding:4px 13px;font-size:11px;font-weight:600;transition:background .12s,color .12s}
+.seg-btn+.seg-btn{border-left:1px solid var(--border)}
+.seg-btn:hover{background:var(--sel);color:var(--fg)}
+.seg-btn.active{background:var(--accent);color:#0d1117}
+.icon-btn{width:27px;height:27px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:0 0 auto}
+.icon-btn:hover{color:var(--fg)}
+.icon-btn svg{display:block}
+.icon-btn.spinning svg{animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 #pane-content{flex:1;overflow-y:auto}
 #empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:13px}
 button{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;transition:background .1s}
@@ -80,9 +101,19 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .elide-row:hover{background:rgba(88,166,255,.12);color:var(--accent)}
 .elide-row.hidden{display:none}
 .elide-row .tx{font-size:11px}
-.split-grid{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--border)}
-.split-grid>.side{overflow-x:auto;border-right:1px solid var(--border)}
-.split-grid>.side:last-child{border-right:none}
+.split-grid{border-top:1px solid var(--border);overflow-x:auto}
+.dtbl.split{table-layout:fixed}
+.dtbl.split col.c-ln{width:44px}
+.dtbl.split col.c-mk{width:16px}
+.dtbl.split col.c-gut{width:1px}
+.dtbl.split td.gut{padding:0;background:var(--border);border:none}
+.dtbl.split td.tx{width:auto;overflow:hidden;text-overflow:ellipsis}
+.dtbl.split td.half-empty{background:repeating-linear-gradient(45deg,transparent,transparent 6px,rgba(110,118,129,.05) 6px,rgba(110,118,129,.05) 12px)}
+.dtbl.split td.del{background:var(--del)}
+.dtbl.split td.add{background:var(--add)}
+.dtbl.split td.del.mk{color:#f85149}
+.dtbl.split td.add.mk{color:#3fb950}
+.dtbl.split td.tx[contenteditable]{outline:none;white-space:pre-wrap}
 .tok-keyword{color:#ff7b72}
 .tok-string{color:#a5d6ff}
 .tok-num{color:#79c0ff}
@@ -128,8 +159,8 @@ button.active{border-color:var(--accent);color:var(--accent)}
 <script type="application/json" id="sd-vdiff-data" data-sd-vdiff-data>${json}</script>
 <nav id="sidebar">
   <div id="ws-head">
-    <div class="ws-label">Working set overlay</div>
-    <div id="summary"></div>
+    <div id="ws-path" class="ws-path" data-ws-path></div>
+    <div id="ws-ref" class="ws-ref" data-ws-ref></div>
   </div>
   <div id="cl-list">
     <div class="cl-section-head">Changelists</div>
@@ -145,10 +176,17 @@ button.active{border-color:var(--accent);color:var(--accent)}
       <div id="pane-info"></div>
     </div>
     <div class="pane-actions">
-      <button id="refresh-data" data-refresh-data title="Refresh live diff data">Refresh</button>
-      <button id="ctx-toggle">Show unchanged context</button>
-      <button data-view-mode="unified" class="view-btn active">Unified</button>
-      <button data-view-mode="split" class="view-btn">Split</button>
+      <div class="seg" role="group" aria-label="Context">
+        <button data-ctx-mode="changes" class="seg-btn ctx-btn active" title="Show only changed lines">Changes</button>
+        <button data-ctx-mode="all" class="seg-btn ctx-btn" title="Show every line of the file">All</button>
+      </div>
+      <div class="seg" role="group" aria-label="Diff layout">
+        <button data-view-mode="unified" class="seg-btn view-btn active">Unified</button>
+        <button data-view-mode="split" class="seg-btn view-btn">Split</button>
+      </div>
+      <button id="refresh-data" class="icon-btn" data-refresh-data title="Refresh diff" aria-label="Refresh diff">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834Zm6.295-5.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.505Z"/></svg>
+      </button>
     </div>
   </div>
   <div id="pane-content">
@@ -184,17 +222,30 @@ var ACTION_META={
 };
 var liveDataUrl=location.protocol.indexOf('http')===0?'/data'+location.search:'';
 var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.search:'';
+var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
+var loadedFiles={};
+var inflightCls={};
+var prefetchGen=0;
+var displayedFileKey='';
+var displayedFileSig='';
 
 function setData(nextData,opts){
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
+  // Each setData means the bundle changed, so drop cached file bodies and any
+  // in-flight loads; a newer generation supersedes background prefetches so they
+  // never write stale content. The active file re-fetches fresh.
+  loadedFiles={};
+  inflightCls={};
+  prefetchGen++;
   files=data.filter(function(r){return r.kind==='file';});
   merges=data.filter(function(r){return r.kind==='merge';});
   mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
   meta=data.find(function(r){return r.kind==='meta';})||{};
   renderSidebar();
+  prefetchFiles();
   // A merge in progress is the priority surface. Re-show the active conflict
   // across a refresh; if it cleared (fully resolved), fall through to the files.
   if(opts&&opts.preserveActive&&activeMergePath){
@@ -228,6 +279,52 @@ function setData(nextData,opts){
   }
 }
 
+function renderHeader(){
+  var pathEl=document.getElementById('ws-path');
+  var refEl=document.getElementById('ws-ref');
+  var root=String(meta.root||'');
+  if(pathEl){
+    pathEl.textContent=root;
+    pathEl.title=root?'Click to copy path':'';
+    pathEl.onclick=root?function(){copyGenerated(root);}:null;
+  }
+  if(!refEl)return;
+  refEl.innerHTML='';
+  // The git branch in a soda worktree is a detached implementation detail, so we
+  // never surface it. The stream is what the user works on; a click copies it.
+  var stream=String(meta.stream||'default');
+  var s=document.createElement('span');
+  s.className='ws-stream';
+  s.textContent='stream '+stream;
+  s.title='Click to copy stream name';
+  s.onclick=function(){copyGenerated(stream);};
+  refEl.appendChild(s);
+  // Replace the raw file count with colored add/edit/delete tallies.
+  var adds=0,edits=0,dels=0,other=0;
+  for(var i=0;i<files.length;i++){
+    var a=String(files[i].action||'').toLowerCase();
+    if(a==='add')adds++;else if(a==='delete')dels++;else if(a==='edit')edits++;else other++;
+  }
+  var stats=document.createElement('span');stats.className='ws-stats';
+  if(adds)stats.appendChild(statSpan('add','+'+adds,adds+' added'));
+  if(edits)stats.appendChild(statSpan('edit','~'+edits,edits+' modified'));
+  if(dels)stats.appendChild(statSpan('del','-'+dels,dels+' deleted'));
+  if(other)stats.appendChild(statSpan('other','\u00b1'+other,other+' changed'));
+  if(merges.length)stats.appendChild(statSpan('conf','!'+merges.length,merges.length+' conflict'+(merges.length!==1?'s':'')));
+  if(stats.childNodes.length){
+    refEl.appendChild(document.createTextNode('  \u00b7  '));
+    refEl.appendChild(stats);
+  }
+}
+
+function statSpan(kind,text,title){
+  var el=document.createElement('span');
+  el.className='ws-stat ws-stat-'+kind;
+  el.textContent=text;
+  if(title)el.title=title;
+  return el;
+}
+
 function renderSidebar(){
   var clMap={},clOrder=[],validKeys={};
   for(var i=0;i<files.length;i++){
@@ -240,11 +337,7 @@ function renderSidebar(){
   for(var selectedKey in selectedFileKeys){
     if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];
   }
-  var fc=files.length,cc=clOrder.length;
-  document.getElementById('summary').textContent=
-    fc+' file'+(fc!==1?'s':'')+' \u00b7 '+cc+' CL'+(cc!==1?'s':'')+
-    (merges.length?' \u00b7 '+merges.length+' conflict'+(merges.length!==1?'s':''):'')+
-    (meta.head?' \u00b7 '+meta.head:'');
+  renderHeader();
   clFilesEl.innerHTML='';
   clOrder.forEach(function(cl){
     var g=document.createElement('div');
@@ -364,6 +457,119 @@ function showFile(f,link){
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
+  var full=resolveFileRecord(f);
+  if(full){renderFileBody(full);return;}
+  if(liveFileUrl){loadFileBody(f);return;}
+  // No body and no server to page from: render whatever the record carries.
+  renderFileBody(f);
+}
+
+// A record is renderable when it carries its own body (static export, committed
+// or stream preview, already-fetched live file). A manifest row carries only
+// path/cl/action, so it resolves to a cached fetched record or nothing.
+function recordHasBody(f){
+  return !!(f&&((typeof f.diff==='string'&&f.diff!=='')||typeof f.oldContent==='string'||typeof f.newContent==='string'));
+}
+
+function resolveFileRecord(f){
+  if(recordHasBody(f))return f;
+  var cached=loadedFiles[fileKey(f)];
+  return cached&&recordHasBody(cached)?cached:null;
+}
+
+// The rendered body depends only on these fields, so identical values mean the
+// pane is already correct and must not be torn down. Used to keep a refresh from
+// resetting scroll when the active file's content has not changed.
+function recordBodySig(f){
+  return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
+}
+
+// Load an entire changelist's file bodies in one request and cache them all.
+// Deduped per cl so the active-file load and the background prefetch never fetch
+// the same cl twice. Stores are guarded by the prefetch generation so a stale
+// response from a superseded bundle is dropped.
+function ensureClLoaded(cl){
+  if(!liveFileUrl)return Promise.resolve();
+  if(inflightCls[cl])return inflightCls[cl];
+  var sample=files.find(function(f){return String(f.cl||'default')===cl;});
+  if(!sample)return Promise.resolve();
+  if(loadedFiles[fileKey(sample)])return Promise.resolve();
+  var gen=prefetchGen;
+  var url=liveFileUrl+'&path='+encodeURIComponent(String(sample.path||''))+'&cl='+encodeURIComponent(cl);
+  var p=fetch(url,{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
+    .then(function(payload){
+      var recs=payload&&Array.isArray(payload.data)?payload.data:[];
+      if(gen===prefetchGen){
+        for(var i=0;i<recs.length;i++){
+          if(recs[i].kind==='file')loadedFiles[fileKey(recs[i])]=recs[i];
+        }
+      }
+    });
+  p['catch'](function(){}).then(function(){if(inflightCls[cl]===p)delete inflightCls[cl];});
+  inflightCls[cl]=p;
+  return p;
+}
+
+// Warm the cache for every changelist in the background so a click on any file
+// is instant. One fetch per cl (not per file), low concurrency, generation
+// guarded so a refresh that changes the bundle abandons the old prefetch.
+function prefetchFiles(){
+  if(!liveFileUrl)return;
+  var seen={},cls=[];
+  for(var i=0;i<files.length;i++){
+    var cl=String(files[i].cl||'default');
+    if(seen[cl])continue;
+    if(recordHasBody(files[i])||loadedFiles[fileKey(files[i])])continue;
+    seen[cl]=true;cls.push(cl);
+  }
+  var gen=prefetchGen,idx=0,conc=2;
+  function next(){
+    if(gen!==prefetchGen||idx>=cls.length)return;
+    ensureClLoaded(cls[idx++])['catch'](function(){}).then(function(){if(gen===prefetchGen)next();});
+  }
+  for(var c=0;c<conc;c++)next();
+}
+
+// Forget one changelist's cached bodies so its files refetch fresh, while leaving
+// other prefetched changelists warm.
+function dropClCache(cl){
+  for(var i=0;i<files.length;i++){
+    if(String(files[i].cl||'default')===cl)delete loadedFiles[fileKey(files[i])];
+  }
+  delete inflightCls[cl];
+}
+
+function loadFileBody(f){
+  var key=fileKey(f);
+  var content=document.getElementById('pane-content');
+  // Only flash a loading state when switching files; a same-file refresh keeps
+  // the current body until the fresh one arrives.
+  if(displayedFileKey!==key)content.innerHTML='<div id="empty">Loading '+esc(String(f.path||''))+'\u2026</div>';
+  ensureClLoaded(String(f.cl||'default'))
+    .then(function(){
+      var rec=loadedFiles[key]||f;
+      // Render only if this file is still the active selection, and only when the
+      // body actually changed: re-rendering identical content would reset the
+      // user's scroll on every window focus.
+      if(activeFile&&!activeMergePath&&fileKey(activeFile)===key){
+        activeFile=rec;
+        if(displayedFileKey!==key||displayedFileSig!==recordBodySig(rec)){
+          renderFileBody(rec);
+        }
+      }
+    })
+    .then(null,function(){
+      if(activeFile&&!activeMergePath&&fileKey(activeFile)===key){
+        displayedFileKey='';
+        document.getElementById('pane-content').innerHTML='<div id="empty">Could not load '+esc(String(f.path||''))+'</div>';
+      }
+    });
+}
+
+function renderFileBody(f){
+  displayedFileKey=fileKey(f);
+  displayedFileSig=recordBodySig(f);
   var content=document.getElementById('pane-content');
   content.innerHTML='';
   var lang=detectLang(String(f.path||''));
@@ -580,7 +786,7 @@ function buildCanonicalDiff(oldText,newText,fullContext){
   var out=[header];
   for(var i=0;i<oldMiddle.length;i++)out.push('-'+oldMiddle[i]);
   for(var j=0;j<newMiddle.length;j++)out.push('+'+newMiddle[j]);
-  return out.join('\n');
+  return out.join('\\n');
 }
 
 function buildFullContextDiff(oldLines,newLines){
@@ -611,17 +817,17 @@ function buildFullContextDiff(oldLines,newLines){
     var op=ops[k];
     out.push((op.kind==='add'?'+':op.kind==='del'?'-':' ')+op.text);
   }
-  return out.join('\n');
+  return out.join('\\n');
 }
 
 function splitContentLines(text){
-  var lines=String(text==null?'':text).split(/\r?\n/);
+  var lines=String(text==null?'':text).split(/\\r?\\n/);
   if(lines.length&&lines[lines.length-1]==='')lines.pop();
   return lines;
 }
 
 function splitLines(diff){
-  var lines=String(diff||'').split(/\r?\n/);
+  var lines=String(diff||'').split(/\\r?\\n/);
   if(lines.length&&lines[lines.length-1]==='')lines.pop();
   return lines;
 }
@@ -716,29 +922,103 @@ function renderSplit(f,lang){
   var wrap=document.createElement('div');
   wrap.className='split-grid';
   wrap.setAttribute('data-language',lang);
-  var leftLines=[],rightLines=[];
   var rows=parseDiffRows(getRecordDiff(f));
-  for(var j=0;j<rows.length;j++){
-    var row=rows[j];
-    if(row.kind==='del')leftLines.push(row);
-    else if(row.kind==='add')rightLines.push(row);
-    else{
-      leftLines.push({kind:row.kind,text:row.text,line:row.oldLine,workLine:row.workLine,oldLine:row.oldLine,newLine:row.newLine});
-      rightLines.push({kind:row.kind,text:row.text,line:row.newLine,workLine:row.workLine,oldLine:row.oldLine,newLine:row.newLine});
+  // Pair rows so left and right stay aligned in a single table: context lines sit
+  // on both sides; a change block pairs each removed line with an added line and
+  // pads the shorter side with a blank cell.
+  var pairs=[];
+  var i=0;
+  while(i<rows.length){
+    if(rows[i].kind==='ctx'){
+      pairs.push({kind:'ctx',left:rows[i],right:rows[i]});
+      i++;
+    }else{
+      var dels=[],adds=[];
+      while(i<rows.length&&rows[i].kind!=='ctx'){
+        if(rows[i].kind==='del')dels.push(rows[i]);
+        else adds.push(rows[i]);
+        i++;
+      }
+      var n=Math.max(dels.length,adds.length);
+      for(var k=0;k<n;k++){pairs.push({kind:'chg',left:dels[k]||null,right:adds[k]||null});}
     }
   }
-  function makeSide(sideLines){
-    var tbl=document.createElement('table');
-    tbl.className='dtbl';
-    appendRows(tbl,sideLines,f,lang);
-    return tbl;
-  }
-  var ld=document.createElement('div');ld.className='side';
-  var rd=document.createElement('div');rd.className='side';
-  ld.appendChild(makeSide(leftLines));
-  rd.appendChild(makeSide(rightLines));
-  wrap.appendChild(ld);wrap.appendChild(rd);
+  var tbl=document.createElement('table');
+  tbl.className='dtbl split';
+  var cg=document.createElement('colgroup');
+  ['c-ln','c-mk','c-tx','c-gut','c-ln','c-mk','c-tx'].forEach(function(c){
+    var col=document.createElement('col');col.className=c;cg.appendChild(col);
+  });
+  tbl.appendChild(cg);
+  appendSplitRows(tbl,pairs,f,lang);
+  wrap.appendChild(tbl);
   return wrap;
+}
+
+function appendSplitRows(tbl,pairs,f,lang){
+  for(var i=0,group=0;i<pairs.length;i++){
+    if(pairs[i].kind!=='ctx'){
+      tbl.appendChild(buildSplitRow(pairs[i],f,lang,''));
+      continue;
+    }
+    var ctxPairs=[];
+    while(i<pairs.length&&pairs[i].kind==='ctx'){ctxPairs.push(pairs[i]);i++;}
+    i--;
+    var id='s'+(++group);
+    tbl.appendChild(buildSplitElideRow(id,ctxPairs));
+    for(var j=0;j<ctxPairs.length;j++){tbl.appendChild(buildSplitRow(ctxPairs[j],f,lang,id));}
+  }
+}
+
+function buildSplitElideRow(group,ctxPairs){
+  var tr=document.createElement('tr');
+  tr.className='elide-row';
+  tr.setAttribute('data-elision-marker',group);
+  var first=ctxPairs[0]&&ctxPairs[0].right&&ctxPairs[0].right.line?String(ctxPairs[0].right.line):'';
+  var lastPair=ctxPairs[ctxPairs.length-1];
+  var last=lastPair&&lastPair.right&&lastPair.right.line?String(lastPair.right.line):first;
+  var td=document.createElement('td');
+  td.className='tx';
+  td.colSpan=7;
+  td.textContent='\u22ef  Show '+ctxPairs.length+' unchanged line'+(ctxPairs.length!==1?'s':'')+(first?'  ('+(first===last?first:first+'\u2013'+last)+')':'');
+  tr.appendChild(td);
+  tr.addEventListener('click',function(){expandedContextGroups[group]=true;applyCtxVisibility();});
+  return tr;
+}
+
+function buildSplitRow(pair,f,lang,group){
+  var tr=document.createElement('tr');
+  tr.className=pair.kind==='chg'?'chg':'ctx';
+  if(pair.kind==='ctx'){tr.setAttribute('data-elided-context',group);}
+  var changeRow=pair.right||pair.left;
+  if(pair.kind==='chg'&&changeRow){
+    tr.setAttribute('data-context-menu','chg');
+    tr.setAttribute('data-file',String(f.path));
+    tr.setAttribute('data-cl',String(f.cl||'default'));
+    tr.setAttribute('data-work-line',String(changeRow.workLine||changeRow.line||1));
+  }
+  appendSplitHalf(tr,pair.left,pair.kind==='chg'?'del':'ctx',f,lang);
+  var gut=document.createElement('td');gut.className='gut';tr.appendChild(gut);
+  appendSplitHalf(tr,pair.right,pair.kind==='chg'?'add':'ctx',f,lang);
+  return tr;
+}
+
+function appendSplitHalf(tr,row,kind,f,lang){
+  var ln=document.createElement('td');ln.className='ln';
+  var mk=document.createElement('td');mk.className='mk';
+  var tx=document.createElement('td');tx.className='tx';
+  if(!row){
+    ln.classList.add('half-empty');mk.classList.add('half-empty');tx.classList.add('half-empty');
+    tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
+    return;
+  }
+  if(kind==='del'){mk.classList.add('del');tx.classList.add('del');ln.classList.add('del');}
+  else if(kind==='add'){mk.classList.add('add');tx.classList.add('add');ln.classList.add('add');}
+  ln.textContent=String(row.line||'');
+  mk.textContent=kind==='del'?'-':kind==='add'?'+':' ';
+  if(kind!=='ctx'&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
+  appendHighlighted(tx,row.text,lang);
+  tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
 }
 
 var LANG_MAP={'.ts':'typescript','.tsx':'typescript','.js':'javascript','.jsx':'javascript','.py':'python','.go':'go','.rs':'rust','.rb':'ruby','.css':'css','.html':'html'};
@@ -778,14 +1058,23 @@ function applyCtxVisibility(){
     if(ctxVisible||expandedContextGroups[markerGroup])markers[j].classList.add('hidden');
     else markers[j].classList.remove('hidden');
   }
-  var btn=document.getElementById('ctx-toggle');
-  if(btn)btn.textContent=ctxVisible?'Hide unchanged context':'Show unchanged context';
+  var ctxBtns=document.querySelectorAll('.ctx-btn');
+  for(var c=0;c<ctxBtns.length;c++){
+    var isAll=ctxBtns[c].getAttribute('data-ctx-mode')==='all';
+    if(isAll===ctxVisible)ctxBtns[c].classList.add('active');
+    else ctxBtns[c].classList.remove('active');
+  }
 }
 
-document.getElementById('ctx-toggle').addEventListener('click',function(){
-  ctxVisible=!ctxVisible;
-  applyCtxVisibility();
-});
+var ctxModeBtns=document.querySelectorAll('.ctx-btn');
+for(var cm=0;cm<ctxModeBtns.length;cm++){
+  (function(btn){
+    btn.addEventListener('click',function(){
+      ctxVisible=btn.getAttribute('data-ctx-mode')==='all';
+      applyCtxVisibility();
+    });
+  })(ctxModeBtns[cm]);
+}
 
 document.getElementById('refresh-data').addEventListener('click',function(){
   refreshData(false);
@@ -822,6 +1111,8 @@ function refreshData(silent){
     return;
   }
   refreshInFlight=true;
+  var refreshBtn=document.getElementById('refresh-data');
+  if(refreshBtn)refreshBtn.classList.add('spinning');
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){
       if(!res.ok)throw new Error('refresh failed');
@@ -833,12 +1124,19 @@ function refreshData(silent){
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
         toast('Updated');
-      }else if(!silent){
-        toast('No changes');
+      }else{
+        // The file list is unchanged, but the active file's content may have
+        // changed on disk. Drop just its changelist so it re-pulls fresh while
+        // the other prefetched changelists stay warm.
+        if(liveFileUrl&&activeFile&&!activeMergePath){
+          dropClCache(String(activeFile.cl||'default'));
+          loadFileBody(activeFile);
+        }
+        if(!silent)toast('No changes');
       }
     })
     .catch(function(){if(!silent)toast('Refresh failed');})
-    .finally(function(){refreshInFlight=false;});
+    .finally(function(){refreshInFlight=false;var b=document.getElementById('refresh-data');if(b)b.classList.remove('spinning');});
 }
 
 document.getElementById('edit-lock').addEventListener('click',function(){

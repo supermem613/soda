@@ -83,4 +83,38 @@ describe("vdiff server lifecycle", () => {
       await server.close();
     }
   });
+
+  it("serves a full per-file record from /file when a file provider is given", async () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "f.txt", cl: "default", action: "edit" },
+    ];
+    const full: VdiffRecord[] = [
+      { kind: "file", path: "f.txt", cl: "default", action: "edit", oldContent: "a\nb\n", newContent: "a\nB\n", diff: "@@ -1,2 +1,2 @@\n a\n-b\n+B" },
+    ];
+    const server = await startVdiffServer(() => manifest, undefined, {
+      shellFirst: true,
+      getFile: (path, cl) => (path === "f.txt" && cl === "default" ? full : []),
+    });
+    try {
+      const dataUrl = new URL(server.url);
+      dataUrl.pathname = "/data";
+      const data = await (await fetch(dataUrl)).json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the cheap manifest");
+      assert.ok(!data.data.some((r) => typeof r.oldContent === "string"), "the manifest carries no file content");
+
+      const fileUrl = new URL(server.url);
+      fileUrl.pathname = "/file";
+      fileUrl.searchParams.set("path", "f.txt");
+      fileUrl.searchParams.set("cl", "default");
+      const fileRes = await fetch(fileUrl);
+      assert.equal(fileRes.status, 200);
+      const filePayload = await fileRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(filePayload.ok, true);
+      const rec = filePayload.data.find((r) => r.path === "f.txt");
+      assert.ok(rec && rec.oldContent === "a\nb\n", "/file carries the full file content");
+    } finally {
+      await server.close();
+    }
+  });
 });

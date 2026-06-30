@@ -4,7 +4,7 @@
 // (zero behavior change, zero added latency). MemoryPal binds an in-memory
 // backend here so the same calls are served without spawning git.
 
-import { spawnSync, spawn } from "node:child_process";
+import { spawnSync, spawn, type ChildProcess } from "node:child_process";
 
 export interface ProcResult {
   status: number;
@@ -72,6 +72,10 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
     env: opts.env ?? process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
+    // Detached/headless parents (e.g. the background sd vdiff worker) have no
+    // console, so each git child would otherwise flash its own console window on
+    // Windows. Hide it.
+    windowsHide: true,
   });
   if (r.error) {
     throw r.error;
@@ -88,7 +92,7 @@ export function selfUpdate(repoRoot: string): CommandResult {
   if (activeBackend?.selfUpdate) {
     return activeBackend.selfUpdate(repoRoot);
   }
-  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER });
+  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER, windowsHide: true });
   return commandResult(r);
 }
 
@@ -97,11 +101,11 @@ export function selfBuild(repoRoot: string): CommandResult {
   if (activeBackend?.selfBuild) {
     return activeBackend.selfBuild(repoRoot);
   }
-  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER });
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true });
   if ((install.status ?? -1) !== 0) {
     return commandResult(install);
   }
-  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
+  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true }));
 }
 
 function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
@@ -128,6 +132,21 @@ export function runNpm(args: string[], cwd: string): CommandResult {
     return activeBackend.selfBuild(cwd);
   }
   return commandResult(
-    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }),
+    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true }),
   );
+}
+
+/**
+ * Named: re-spawn a detached background process and return the child so the
+ * caller can read its startup handshake. The single subprocess seam (this file)
+ * owns every spawn; `sd vdiff` uses this to run its serving worker in the
+ * background and hand the terminal back. stdout/stderr are piped for the
+ * handshake; stdin is ignored.
+ */
+export function spawnDetached(command: string, args: string[]): ChildProcess {
+  return spawn(command, args, {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
 }
