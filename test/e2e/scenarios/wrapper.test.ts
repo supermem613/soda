@@ -1,7 +1,5 @@
 // E2E scenarios for the Phase 5 git-wrapper daily-loop verbs:
 //   sd status  — unified working-tree + changelist view
-//   sd branch  — list / create / delete branches
-//   sd switch  — switch (and optionally create) branches
 //
 // These let soda be a full git wrapper for the daily loop so you never drop to
 // raw `git` for routine navigation. soda is JSON-only, so output assertions
@@ -12,16 +10,6 @@ import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
-
-interface JsonEnvelope {
-  ok: boolean;
-  command: string;
-  data: Array<Record<string, string | number | boolean | string[]>>;
-}
-
-function parseJson(stdout: string): JsonEnvelope {
-  return JSON.parse(stdout) as JsonEnvelope;
-}
 
 interface StatusData {
   branch: Record<string, string | number | boolean | string[]>;
@@ -167,75 +155,3 @@ describe("status / unified working-tree + CL view", () => {
   });
 });
 
-describe("branch / list, create, delete", () => {
-  it("lists the current branch with a marker", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const js = parseJson((await r.runSdRaw(["branch"])).stdout);
-      const main = js.data.find((d) => d.name === "main");
-      assert.ok(main, "expected a record for main");
-      assert.equal(main.current, true);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("creates a new branch", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["branch", "feature"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(parseJson(out.stdout).ok, true);
-      assert.match(r.runGit(["branch", "--list", "feature"]).stdout, /feature/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("deletes a branch with -d", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      assert.equal((await r.runSd(["branch", "feature"])).status, 0);
-      const del = await r.runSd(["branch", "-d", "feature"]);
-      assert.equal(del.status, 0, del.stderr);
-      assert.doesNotMatch(r.runGit(["branch", "--list", "feature"]).stdout, /feature/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("switch / change branches", () => {
-  it("creates and switches with -c", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["switch", "-c", "topic"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.runGit(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), "topic");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("switches to an existing branch", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      assert.equal((await r.runSd(["branch", "feature"])).status, 0);
-      const out = await r.runSd(["switch", "feature"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(r.runGit(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), "feature");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("fails clearly when the target branch does not exist", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["switch", "ghost"]);
-      assert.notEqual(out.status, 0, "switching to a missing branch must fail");
-    } finally {
-      r.destroy();
-    }
-  });
-});

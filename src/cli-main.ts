@@ -221,23 +221,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerBlackbox } = await import("./commands/blackbox.js");
       return registerBlackbox(globals) as CommandAction;
     }));
-  program
-    .command("branch [name]")
-    .description("List, create, or delete branches")
-    .option("-d <name>", "delete the named branch")
-    .action(lazyAction(async () => {
-      const { registerBranch } = await import("./commands/branch.js");
-      return registerBranch(globals) as CommandAction;
-    }));
-  program
-    .command("switch <name>")
-    .description("Switch to another branch (use -c to create it first)")
-    .option("-c", "create the branch at HEAD before switching")
-    .action(lazyAction(async () => {
-      const { registerSwitch } = await import("./commands/switch.js");
-      return registerSwitch(globals) as CommandAction;
-    }));
-
   // Workspace / metadata surface.
   program
     .command("sync")
@@ -250,15 +233,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSync } = await import("./commands/sync.js");
       return ((cmdOpts: unknown, command: unknown) =>
         registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
-    }));
-  program
-    .command("goto <rev>")
-    .description("Move the whole workspace to a revision (detaches HEAD)")
-    .option("-n", "preview without moving")
-    .option("-f", "move even with opened files")
-    .action(lazyAction(async () => {
-      const { registerGoto } = await import("./commands/goto.js");
-      return registerGoto(globals) as CommandAction;
     }));
   program
     .command("restore <path@rev>")
@@ -371,15 +345,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
-    .command("undo <change>")
-    .description("Undo a previously submitted changelist into a new pending CL")
-    .option("-f", "overwrite later submitted changes to the affected files with parent content")
-    .action(lazyAction(async () => {
-      const { registerUndo } = await import("./commands/undo.js");
-      return registerUndo(globals) as CommandAction;
-    }));
-
-  program
     .command("pack <change>")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
@@ -416,6 +381,11 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
+
+  if (remaining[0] === "help" && remaining[1] && ["undo", "redo"].includes(remaining[1])) {
+    host.out(formatRawError("sd", `soda: unknown topic: ${remaining[1]}`, "Run 'sd help' for usage."));
+    host.exit(1);
+  }
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented

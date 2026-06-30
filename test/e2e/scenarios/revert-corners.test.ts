@@ -19,6 +19,13 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
+function values(v: JsonScalar | JsonScalar[] | undefined): string[] {
+  if (Array.isArray(v)) {
+    return v.map(String);
+  }
+  return v === undefined ? [] : [String(v)];
+}
+
 async function seedAndSubmit(r: TestRepo, edits: Array<{ rel: string; content: string | null }>, desc: string): Promise<string> {
   for (const e of edits) {
     if (e.content === null) {
@@ -110,6 +117,91 @@ describe("revert / submitted changes", () => {
       assert.equal(opened.length, 1, `expected one opened file, got ${JSON.stringify(opened)}`);
       assert.equal(opened[0].path, "a.txt");
       assert.equal(opened[0].action, "edit");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverting an edit restores parent content and opens for edit in a new CL", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
+      const rev = await r.runSd(["revert", change]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(values(json(rev).data[0].paths).length, 1);
+      assert.deepEqual(values(json(rev).data[0].paths), ["a.txt"]);
+      assert.equal(r.readFile("a.txt"), "v1\n", "working tree must hold parent content");
+      const opened = await r.runSd(["opened", "-a"]);
+      assert.equal(openedFiles(opened).find((f) => f.path === "a.txt")?.action, "edit");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverting an add removes the file and opens it for delete in a new CL", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const change = await seedAndSubmit(r, [{ rel: "new.txt", content: "hello\n" }], "add new");
+      assert.ok(r.exists("new.txt"), "precondition: file present after add submit");
+      const rev = await r.runSd(["revert", change]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.deepEqual(values(json(rev).data[0].paths), ["new.txt"]);
+      assert.ok(!r.exists("new.txt"), "file must be removed from working tree");
+      const opened = await r.runSd(["opened", "-a"]);
+      assert.equal(openedFiles(opened).find((f) => f.path === "new.txt")?.action, "delete");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverting a delete restores the file from parent and opens for add", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "orig\n", "init"]] });
+    try {
+      const change = await seedAndSubmit(r, [{ rel: "a.txt", content: null }], "rm a");
+      assert.ok(!r.exists("a.txt"), "precondition: deleted after submit");
+      const rev = await r.runSd(["revert", change]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.deepEqual(values(json(rev).data[0].paths), ["a.txt"]);
+      assert.ok(r.exists("a.txt"));
+      assert.equal(r.readFile("a.txt"), "orig\n");
+      const opened = await r.runSd(["opened", "-a"]);
+      assert.equal(openedFiles(opened).find((f) => f.path === "a.txt")?.action, "add");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverting mixed submitted changes opens the inverse action for each path", { skip: skipAll }, async () => {
+    const r = new TestRepo({
+      seed: [
+        ["keep.txt", "k\n", "c1"],
+        ["modme.txt", "m1\n", "c2"],
+        ["killme.txt", "to-die\n", "c3"],
+      ],
+    });
+    try {
+      const change = await seedAndSubmit(
+        r,
+        [
+          { rel: "modme.txt", content: "m2\n" },
+          { rel: "killme.txt", content: null },
+          { rel: "newfile.txt", content: "fresh\n" },
+        ],
+        "mixed",
+      );
+      const rev = await r.runSd(["revert", change]);
+      assert.equal(rev.status, 0, rev.stderr);
+      const paths = values(json(rev).data[0].paths);
+      assert.ok(paths.includes("modme.txt"));
+      assert.ok(paths.includes("killme.txt"));
+      assert.ok(paths.includes("newfile.txt"));
+      const files = openedFiles(await r.runSd(["opened", "-a"]));
+      assert.equal(files.find((f) => f.path === "modme.txt")?.action, "edit");
+      assert.equal(files.find((f) => f.path === "killme.txt")?.action, "add");
+      assert.equal(files.find((f) => f.path === "newfile.txt")?.action, "delete");
+      assert.equal(r.readFile("modme.txt"), "m1\n");
+      assert.equal(r.readFile("killme.txt"), "to-die\n");
+      assert.ok(!r.exists("newfile.txt"));
     } finally {
       r.destroy();
     }

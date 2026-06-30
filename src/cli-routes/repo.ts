@@ -41,16 +41,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("goto <rev>")
-    .description("Move the whole workspace to a revision (detaches HEAD)")
-    .option("-n", "preview without moving")
-    .option("-f", "move even with opened files")
-    .action(lazyAction(async () => {
-      const { registerGoto } = await import("../commands/goto.js");
-      return registerGoto(globals) as CommandAction;
-    }));
-
-  program
     .command("restore <path@rev>")
     .description("Rewind a single file to a past revision (HEAD unmoved)")
     .option("-n", "preview without restoring")
@@ -78,24 +68,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       return registerStream(globals) as CommandAction;
-    }));
-
-  program
-    .command("branch [name]")
-    .description("List, create, or delete branches")
-    .option("-d <name>", "delete the named branch")
-    .action(lazyAction(async () => {
-      const { registerBranch } = await import("../commands/branch.js");
-      return registerBranch(globals) as CommandAction;
-    }));
-
-  program
-    .command("switch <name>")
-    .description("Switch to another branch (use -c to create it first)")
-    .option("-c", "create the branch at HEAD before switching")
-    .action(lazyAction(async () => {
-      const { registerSwitch } = await import("../commands/switch.js");
-      return registerSwitch(globals) as CommandAction;
     }));
 
   await parseRouteProgram(program, remaining, globals);

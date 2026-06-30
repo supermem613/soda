@@ -225,14 +225,6 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "branch-list",
-    description: "sd branch lists branches",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      return { repo, result: await repo.runSd(["branch"]) };
-    },
-  },
-  {
     name: "label-create",
     description: "sd label creates a lightweight label (git tag)",
     run: async () => {
@@ -407,14 +399,14 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "undo-submitted",
-    description: "sd undo opens the inverse of a submitted change in a new CL",
+    name: "revert-submitted",
+    description: "sd revert opens the inverse of a submitted change in a new CL",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "v2\n" });
       const sub = await repo.runSd(["submit", "-d", "second"]);
       const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
-      return { repo, result: await repo.runSd(["undo", sha]) };
+      return { repo, result: await repo.runSd(["revert", sha]) };
     },
   },
   {
@@ -437,19 +429,6 @@ export const scenarios: GoldenScenario[] = [
       await repo.runSd(["revert", "a.txt"]);
       repo.runGit(["checkout", "--", "a.txt"]);
       return { repo, result: await repo.runSd(["apply", dpk]) };
-    },
-  },
-  {
-    name: "goto-preview",
-    description: "sd goto -n previews a workspace move without touching HEAD",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
-      await repo.open("edit", ["a.txt"], { content: "target\n" });
-      const sub = await repo.runSd(["submit", "-d", "target"]);
-      const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
-      await repo.open("edit", ["a.txt"], { content: "tip\n" });
-      await repo.runSd(["submit", "-d", "tip"]);
-      return { repo, result: await repo.runSd(["goto", "-n", sha]) };
     },
   },
   {

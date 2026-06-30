@@ -267,14 +267,12 @@ describe("durable carry journal recovery (case 1)", () => {
       simulateUnrecordedCarry(r, "conf.txt");
 
       const cmds: string[][] = [
-        ["switch", "other"],
+        ["stream", "other"],
         ["stream", "default"],
         ["unshelve", "-s", "x"],
-        ["goto", "HEAD"],
-        ["revert", "conf.txt"],
         ["restore", "conf.txt@HEAD"],
+        ["revert", "conf.txt"],
         ["apply", "x.dpk"],
-        ["undo", "HEAD"],
       ];
       for (const args of cmds) {
         const res = await r.runSdRaw(args);

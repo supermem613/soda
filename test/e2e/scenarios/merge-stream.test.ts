@@ -171,11 +171,6 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       const toOther = await r.runSdRaw(["stream", "feature-a"]);
       assert.notEqual(toOther.status, 0, "cannot switch to another stream mid-merge");
 
-      // `sd switch <branch>` is fenced too, so it cannot bypass the merge anchor.
-      const switchBranch = await r.runSdRaw(["switch", "-c", "sidebar"]);
-      assert.notEqual(switchBranch.status, 0, "cannot switch branches mid-merge");
-      assert.match(JSON.parse(switchBranch.stdout).error, /merge|finalize|progress/i, "switch explains the merge gate");
-
       // After resolving and finalizing, switching works again.
       assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"])).status, 0);
       assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
