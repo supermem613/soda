@@ -1,6 +1,7 @@
 export { BLACKBOX_CAPTURE_EXEMPT as CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
 
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["abort", ["abort"]],
   ["apply", ["apply", "nonexistent.dpk"]],
   ["change", ["change", "tmp-cl"]],
   ["changes", ["changes"]],
@@ -8,6 +9,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["chunks", ["chunks"]],
   ["config", ["config", "list"]],
   ["conflicts", ["conflicts"]],
+  ["continue", ["continue"]],
   ["clone", ["clone", "missing-remote", "README.md"]],
   ["connect", ["connect", "missing-remote"]],
   ["describe", ["describe", "999"]],

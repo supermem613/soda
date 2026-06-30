@@ -27,11 +27,17 @@ Commands:
     Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens
 
   == Changelists ==
+  - abort [options]
+    Abort the active conflict transaction
+
   - change [options] [cl]
     Create or delete a named pending changelist
 
   - chunk [options] <spec>
     Assign changed lines of a file to a changelist (file:start-end)
+
+  - continue [options]
+    Continue the active conflict transaction after resolution
 
   - reopen [options] <files...>
     Move opened files between pending changelists

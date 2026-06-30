@@ -118,7 +118,7 @@ export type ChunkOwnership = Record<string, ChunkAssignment[]>;
  * Who produced a carried conflict. Names the merge path so a surface can explain
  * the conflict and so finalize knows whether a merge transaction must be built.
  */
-export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge" | "sidequest-finish";
+export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge" | "sidequest-finish" | "sidequest-refresh";
 
 /**
  * Identity of one side of a merge: a ref name (`origin/main`, a stream name, or a
@@ -294,6 +294,8 @@ export interface MergeTransaction {
    *  is offline and merges over `incomingCommit`; `sd push` validates the live
    *  remote at publish time. */
   remote?: { name: string; branch: string; observedTip: string };
+  /** Stable sidequest identity for sidequest refresh/finish lifecycle cleanup. */
+  sidequest?: { name: string; stream: string };
   createdAt: string;
 }
 

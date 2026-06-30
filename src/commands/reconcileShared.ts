@@ -350,6 +350,7 @@ export interface RecordMergeParams {
   otherRef: SideRef;
   targetRef: string;
   remote?: { name: string; branch: string; observedTip: string };
+  sidequest?: { name: string; stream: string };
   /** Command label for the opened-files guard message ("pull", "merge"). */
   label: string;
   force: boolean;
@@ -486,6 +487,7 @@ export async function recordMerge(
       conflictPaths: unresolved.map((u) => u.c.path),
       targetRef: p.targetRef,
       remote: p.remote,
+      sidequest: p.sidequest,
       createdAt: now,
     };
     writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, txn);

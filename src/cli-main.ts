@@ -118,9 +118,26 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
     .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
+    .option("--current", "accept the current side of the conflict")
+    .option("--incoming", "accept the incoming side of the conflict")
+    .option("--base", "accept the base side of the conflict")
     .action(lazyAction(async () => {
       const { registerResolve } = await import("./commands/resolve.js");
       return registerResolve(globals) as CommandAction;
+    }));
+  program
+    .command("continue")
+    .description("Continue the active conflict transaction after resolution")
+    .action(lazyAction(async () => {
+      const { registerContinue } = await import("./commands/continue.js");
+      return registerContinue(globals) as CommandAction;
+    }));
+  program
+    .command("abort")
+    .description("Abort the active conflict transaction")
+    .action(lazyAction(async () => {
+      const { registerAbort } = await import("./commands/abort.js");
+      return registerAbort(globals) as CommandAction;
     }));
   program
     .command("merge [stream]")
@@ -408,6 +425,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
+    .option("--dry-run", "finish: report the finish plan without mutating")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("./commands/sidequest.js");
