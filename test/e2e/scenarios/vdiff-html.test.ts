@@ -4,12 +4,14 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { TestRepo, distAvailable } from "../harness.js";
+import { runCli } from "../../../src/cli/runCli.js";
+import { ExitSignal, type PlatformHost } from "../../../src/platform/host.js";
 import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 import { startVdiffServer } from "../../../src/vdiff/server.js";
@@ -17,7 +19,91 @@ import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
 const skipAll = !distAvailable();
 const here = path.dirname(fileURLToPath(import.meta.url));
-const distCli = path.resolve(here, "..", "..", "..", "dist", "cli.js");
+
+async function runCliInProcess(cwd: string, args: string[], home: string, input?: string): Promise<{ status: number; stdout: string; stderr: string }> {
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  let exitCode = 0;
+  const host: PlatformHost = {
+    out: (s) => stdoutChunks.push(s),
+    err: (s) => stderrChunks.push(s),
+    setExitCode: (c) => {
+      exitCode = c;
+    },
+    exit: (c) => {
+      throw new ExitSignal(c);
+    },
+    homeDir: () => home,
+    exitCode: () => exitCode,
+  };
+
+  const origOut = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
+      stdoutChunks.push(text);
+    }
+    const done = typeof enc === "function" ? enc : cb;
+    if (typeof done === "function") {
+      (done as () => void)();
+    }
+    return origOut(chunk as never, enc as never, cb as never);
+  }) as typeof process.stdout.write;
+
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    stderrChunks.push(text);
+    const done = typeof enc === "function" ? enc : cb;
+    if (typeof done === "function") {
+      (done as () => void)();
+    }
+    return origErr(chunk as never, enc as never, cb as never);
+  }) as typeof process.stderr.write;
+
+  const origExit = process.exit.bind(process);
+  process.exit = ((code?: number) => {
+    exitCode = code ?? 0;
+    throw new ExitSignal(exitCode);
+  }) as typeof process.exit;
+
+  const origStdin = process.stdin;
+  const stdin = input === undefined ? origStdin : Readable.from([input]);
+  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+
+  const previousValues = new Map<string, string | undefined>();
+  const envKeys = ["HOME", "USERPROFILE", "LOCALAPPDATA", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"];
+  for (const key of envKeys) {
+    previousValues.set(key, process.env[key]);
+  }
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.LOCALAPPDATA = path.join(home, "AppData", "Local");
+  process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig-empty");
+  process.env.GIT_CONFIG_SYSTEM = process.platform === "win32" ? "NUL" : "/dev/null";
+
+  try {
+    const status = await runCli(args, host, { workingDir: cwd });
+    return { status, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
+  } catch (err) {
+    if (err instanceof ExitSignal) {
+      return { status: err.code, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
+    }
+    throw err;
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+    process.exit = origExit;
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+    for (const [key, value] of previousValues) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
 
 describe("vdiff / standalone HTML", () => {
   it("writes a self-contained visual diff surface with embedded bundle data", { skip: skipAll }, async () => {
@@ -120,11 +206,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(diff.status, 0, diff.stderr);
 
       const outFile = path.join(r.cwd, "pending-vdiff.html");
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--stdin", "--html", outFile], {
-        cwd: r.cwd,
-        encoding: "utf8",
-        input: diff.stdout,
-      });
+      const out = await runCliInProcess(r.cwd, ["vdiff", "--stdin", "--html", outFile], r.home, diff.stdout);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -189,11 +271,7 @@ describe("vdiff / standalone HTML", () => {
       }
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--stdin", "--html", outFile], {
-        cwd: r.cwd,
-        encoding: "utf8",
-        input: JSON.stringify(payload),
-      });
+      const out = await runCliInProcess(r.cwd, ["vdiff", "--stdin", "--html", outFile], r.home, JSON.stringify(payload));
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -209,11 +287,8 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("documents the app-window launcher without serve-only switches", { skip: skipAll }, () => {
-    const out = spawnSync(process.execPath, [distCli, "schema"], {
-      cwd: here,
-      encoding: "utf8",
-    });
+  it("documents the app-window launcher without serve-only switches", { skip: skipAll }, async () => {
+    const out = await runCliInProcess(here, ["schema"], os.homedir());
     assert.equal(out.status, 0, out.stderr || out.stdout);
     assert.doesNotMatch(out.stdout, /--no-window/);
     assert.doesNotMatch(out.stdout, /--no-open/);
@@ -255,11 +330,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(captured.status, 0, captured.stderr);
 
       const outFile = path.join(offlineDir, "stdin.html");
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--stdin", "--html", outFile], {
-        cwd: offlineDir,
-        encoding: "utf8",
-        input: captured.stdout,
-      });
+      const out = await runCliInProcess(offlineDir, ["vdiff", "--stdin", "--html", outFile], os.homedir(), captured.stdout);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -271,16 +342,13 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("preserves the sd diff hint when captured JSON has the wrong envelope", { skip: skipAll }, () => {
+  it("preserves the sd diff hint when captured JSON has the wrong envelope", { skip: skipAll }, async () => {
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-bad-diff-")));
     try {
       const diffFile = path.join(offlineDir, "not-diff.json");
       fs.writeFileSync(diffFile, JSON.stringify({ ok: true, command: "status", data: [] }));
 
-      const out = spawnSync(process.execPath, [distCli, "vdiff", "--from-diff", diffFile, "--html", "out.html"], {
-        cwd: offlineDir,
-        encoding: "utf8",
-      });
+      const out = await runCliInProcess(offlineDir, ["vdiff", "--from-diff", diffFile, "--html", "out.html"], os.homedir());
       assert.equal(out.status, 1);
       const payload = JSON.parse(out.stdout) as { ok: boolean; error: string; hint?: string };
       assert.equal(payload.ok, false);

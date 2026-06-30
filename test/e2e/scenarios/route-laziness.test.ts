@@ -9,10 +9,9 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -21,43 +20,43 @@ const DIST_ROUTES = path.join(REPO_ROOT, "dist", "cli-routes");
 const ROUTES = ["artifacts", "change", "history", "meta", "repo", "sidequest", "worktree"];
 const distBuilt = fs.existsSync(path.join(DIST_ROUTES, "worktree.js"));
 
-/** Spawn a child that only imports `routeFile`, return its `dist/` module set. */
-function distModulesLoadedByImporting(routeFile: string): Set<string> {
-  const covDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-route-cov-")));
-  const importer = path.join(covDir, "import-route.mjs");
-  fs.writeFileSync(importer, "await import(process.argv[2]);\n");
-  try {
-    const res = spawnSync(process.execPath, [importer, pathToFileURL(routeFile).href], {
-      encoding: "utf8",
-      env: { ...process.env, NODE_V8_COVERAGE: covDir },
-    });
-    assert.equal(res.status, 0, res.stderr);
-
-    const loaded = new Set<string>();
-    for (const file of fs.readdirSync(covDir)) {
-      if (!file.endsWith(".json")) {
-        continue;
-      }
-      const cov = JSON.parse(fs.readFileSync(path.join(covDir, file), "utf8")) as {
-        result?: Array<{ url?: string }>;
-      };
-      for (const entry of cov.result ?? []) {
-        const url = entry.url ?? "";
-        if (url.includes("/dist/")) {
-          loaded.add(url.replace(/^file:\/\/\/?/, "").replace(/.*\/dist\//, "dist/"));
-        }
-      }
-    }
-    return loaded;
-  } finally {
-    fs.rmSync(covDir, { recursive: true, force: true });
+function normalizeDistModule(url: string): string | undefined {
+  if (!url.startsWith("file://")) {
+    return undefined;
   }
+  const abs = fileURLToPath(url);
+  const rel = path.relative(REPO_ROOT, abs).split(path.sep).join("/");
+  return rel.startsWith("dist/") ? rel : undefined;
+}
+
+/** Import `routeFile` in-process and return the `dist/` module set it loaded. */
+async function distModulesLoadedByImporting(routeFile: string): Promise<Set<string>> {
+  const loaded = new Set<string>();
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      if (typeof resolved.url === "string") {
+        loaded.add(resolved.url);
+      }
+      return resolved;
+    },
+    load(url, context, nextLoad) {
+      loaded.add(url);
+      return nextLoad(url, context);
+    },
+  });
+
+  const routeUrl = new URL(pathToFileURL(routeFile).href);
+  routeUrl.searchParams.set("route-laziness", "1");
+  await import(routeUrl.href);
+
+  return new Set([...loaded].map(normalizeDistModule).filter((mod): mod is string => mod !== undefined));
 }
 
 describe("cli route modules load their commands lazily", () => {
   for (const route of ROUTES) {
-    it(`importing the ${route} route pulls in no command module`, { skip: !distBuilt }, () => {
-      const loaded = distModulesLoadedByImporting(path.join(DIST_ROUTES, `${route}.js`));
+    it(`importing the ${route} route pulls in no command module`, { skip: !distBuilt }, async () => {
+      const loaded = await distModulesLoadedByImporting(path.join(DIST_ROUTES, `${route}.js`));
       // The route module itself loaded: otherwise the emptiness check below
       // would pass for the wrong reason.
       assert.ok(
