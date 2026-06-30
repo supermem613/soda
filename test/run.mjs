@@ -31,8 +31,8 @@ const PAL_MANIFEST = "test/pal-manifest.json";
 *
 * Passing runs emit a single stable PASS summary. Failing files emit a FAIL header,
 * replay the captured TAP detail, and then any extracted GitHub annotations.
-* Slowest files, slowest tests, threshold tests, and skipped tests are only
-* shown when --verbose is passed.
+* Slowest tests are always shown for after-the-fact tuning. Slowest files,
+* threshold tests, and skipped tests are only shown when --verbose is passed.
 */
 
 const style = {
@@ -101,8 +101,8 @@ Options:
  --concurrency <n>           Override file-level concurrency
  --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
  --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
- --verbose                   Show slowest files, slowest tests, threshold tests,
-                             and skipped tests sections
+ --verbose                   Show slowest files, threshold tests, and skipped
+                             tests sections
  --help                      Show this help
 `);
 }
@@ -529,14 +529,14 @@ try {
     "Budget violations",
     budgetViolations.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
   );
+  printSection(
+    "Slowest tests",
+    slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+  );
   if (opts.verbose) {
     printSection(
       "Slowest files",
       slowFiles.map((r) => style.yellow(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`)),
-    );
-    printSection(
-      "Slowest tests",
-      slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
     );
     printSection(
       `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
