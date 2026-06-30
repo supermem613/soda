@@ -32,7 +32,7 @@ change:
 
 6. **Registry is the source of truth.** `src/registry.ts` drives `sd schema`, docs, help examples, and generated skill prompts. They stay in parity — never  edit one in isolation and let the others drift.
 
-7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
+7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Undo/redo coverage is a separate explicit classification: the authoritative manifest is `test/fixtures/undoRedoCoverage.ts`, and the guard is `test/unit/undo-redo-coverage.test.ts`. Commands are classified as `cycle-covered`, `read-preserves-redo`, `explicit-exception`, or `exempt`, and every explicit exception names the workflow it skips (network reconciliation/publish, bootstrap repo creation/connection, sidequest orchestration, merge-conflict state transitions, recovery tooling, configuration edits, or artifact pack/apply workflows) instead of using a blanket "outside coverage" reason. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
 
 8. **Recovery is blackbox evidence plus explicit state.** Blackbox records the
    forensic timeline and compact recovery pointers. It is not the sole backup.

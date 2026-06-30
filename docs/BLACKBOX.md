@@ -69,6 +69,18 @@ exemptions:
 - `help`: usage text handled by commander.
 - `blackbox`: reads the recorder and intentionally avoids self-noise.
 
+## Undo/redo coverage classification
+
+Undo/redo coverage is a separate classification from blackbox capture. Commands are
+classified in `test/fixtures/undoRedoCoverage.ts` as `cycle-covered`,
+`read-preserves-redo`, `explicit-exception`, or `exempt`, and the guard in
+`test/unit/undo-redo-coverage.test.ts` enforces that manifest. Explicit
+exceptions must name the workflow they skip (network reconciliation/publish,
+bootstrap repository creation/connection, sidequest orchestration,
+merge-conflict state transitions, recovery tooling, configuration edits, or
+artifact pack/apply workflows) instead of relying on a blanket "outside
+coverage" clause.
+
 ## Rule for adding or changing commands
 
 Route every new or changed command through `runCommand` or

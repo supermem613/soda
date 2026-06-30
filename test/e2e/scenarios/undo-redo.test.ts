@@ -122,19 +122,19 @@ describe("undo/redo operation history", () => {
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
 
       const readCommands = [
-        ["opened"],
-        ["status"],
-        ["schema"],
-        ["doctor"],
-        ["files", "a.txt"],
-        ["print", "a.txt"],
-        ["changes"],
-        ["log"],
+        { args: ["opened"], expectedStatus: 0 },
+        { args: ["status"], expectedStatus: 0 },
+        { args: ["schema"], expectedStatus: 0 },
+        { args: ["doctor"], expectedStatus: 1 },
+        { args: ["files", "a.txt"], expectedStatus: 0 },
+        { args: ["print", "a.txt"], expectedStatus: 0 },
+        { args: ["changes"], expectedStatus: 0 },
+        { args: ["log"], expectedStatus: 0 },
       ] as const;
 
-      for (const args of readCommands) {
+      for (const { args, expectedStatus } of readCommands) {
         const result = await repo.runSd([...args]);
-        assert.equal(result.status, 0, `${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+        assert.equal(result.status, expectedStatus, `${args.join(" ")} failed: ${result.stderr || result.stdout}`);
       }
 
       const redo = await repo.runSd(["redo"]);

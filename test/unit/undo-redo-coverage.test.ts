@@ -105,4 +105,25 @@ describe("undo/redo coverage manifest", () => {
 
     assert.deepEqual(missingCoverage, [], `Coverage manifest references missing or non-exercising tests:\n${missingCoverage.join("\n")}`);
   });
+
+  it("gives explicit exceptions workflow-specific reasons", () => {
+    const explicitExceptionEntries = flattenManifest().filter((entry) => entry.category === "explicit-exception");
+    const missingSpecificity: string[] = [];
+    const specificityKeywords = ["maintenance", "bookkeeping", "merge-conflict", "network", "bootstrap", "configuration", "changelist", "tag", "revision", "artifact", "recovery", "sidequest", "inspection", "shelved", "stream", "state"];
+
+    for (const entry of explicitExceptionEntries) {
+      const manifestEntry = Object.values(UNDO_REDO_COVERAGE)
+        .flatMap((group) => group.commands)
+        .find((candidate) => candidate.command === entry.command);
+      assert.ok(manifestEntry, `No manifest entry found for '${entry.command}'`);
+      assert.ok(manifestEntry.reason, `Explicit exception '${entry.command}' is missing a reason`);
+
+      const normalizedReason = manifestEntry.reason.toLowerCase();
+      if (!specificityKeywords.some((keyword) => normalizedReason.includes(keyword))) {
+        missingSpecificity.push(entry.command);
+      }
+    }
+
+    assert.deepEqual(missingSpecificity, [], `Explicit exceptions need workflow-specific wording: ${missingSpecificity.join(", ")}`);
+  });
 });

@@ -168,6 +168,19 @@ backup. They cannot recover missing git objects, cannot undo external non-sd
 edits made after an operation, do not use `outputPreview` as state, and do not
 turn stack-management or read-only commands into undoable operations.
 
+## Undo/redo coverage classification
+
+`sd` commands also have an undo/redo coverage classification in
+`test/fixtures/undoRedoCoverage.ts`: `cycle-covered`,
+`read-preserves-redo`, `explicit-exception`, or `exempt`. The guard in
+`test/unit/undo-redo-coverage.test.ts` enforces that manifest. Commands that
+cannot or should not participate in an undo/redo cycle are named explicitly in
+that manifest (for example network `pull`/`push`/`sync`, bootstrap
+`init`/`connect`/`clone`, sidequest orchestration, merge-conflict
+`resolve`/`continue`/`abort`, recovery tooling, configuration edits, and
+artifact `pack`/`apply`) rather than being hidden behind a generic coverage-gap
+label.
+
 ## Tags
 
 | You know (git) | sd | Coverage |
