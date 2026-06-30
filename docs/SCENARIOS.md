@@ -123,7 +123,7 @@ first-class (jj's bookmarks / Sapling's stacks). Day-to-day you see streams and
 changelists, never branches. `sd log` is a **smartlog**: your streams, your
 unpushed stack, and where you are — with the thousands of upstream commits and
 all branch ceremony elided. Branches are *publish-time metadata*, materialized
-only at `sd push` or on an explicit `sd switch <branch>`.
+only at `sd push` or on an explicit raw-git branch checkout.
 
 **Walkthrough.**
 ```bash
@@ -232,8 +232,8 @@ sd stream default         # ✅ hop back to your real branch; feature-x waits
 sd stream                 # ✅ list your lines of work
 ```
 
-You never typed `git branch`, `git checkout -b`, or `git switch`. See
-[`STREAMS.md`](./STREAMS.md).
+You never typed branch nouns in the daily loop; branch creation or checkout stays
+an explicit raw-git interop concern. See [`STREAMS.md`](./STREAMS.md).
 
 ### Scenario 4 — Stream → PR → iterate 🎯
 

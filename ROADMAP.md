@@ -96,8 +96,8 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   Richer multi-stream graph art and PR status are later polish.
 - `sd status` stream-awareness ✅ (shows the current stream, not a raw detached
   HEAD) and `sd stream -d <name>` (delete) ✅ — shipped.
-- Branch nouns leave the daily loop; `sd branch` / `sd switch` remain as the
-  explicit opt-in for real branches.
+- Branch nouns leave the daily loop; explicit branches stay an interop concern
+  while the daily loop stays on streams, `sd restore`, and `sd revert`.
 - **Foundational change, done:** stream tips are soda-owned refs
   (`refs/sd/streams/*`) under `.git`, a deliberate, scoped relaxation of the
   "no new git refs" rule — they never appear as branches, which is the
@@ -169,7 +169,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The `@<rev>` workspace navigation re-homed onto **`sd goto <rev>`** and the `<path>@<rev>` file restore onto **`sd restore <path>@<rev>`**. |
+| `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The old workspace-navigation surface moved onto **`sd restore <pathspec>[@<rev>]`** for file and tree materialization; no current `sd goto` command is part of the workflow. |
 | Streaming pack writer (50MB+) | ✅ | Done. `writeArchive` streams file-backed entries from disk via yazl `addFile`; the pack engine emits the worktree-content facets (whole-file adds, binary/whole-file edits) as file-backed so a large CL never materializes the new content as a full Buffer. Synthesized facets (chunk-split text edits) and the HEAD-side `orig` facet of an edit stay buffered; streaming `orig` from `git show` is a smaller follow-up. |
 
 ---
@@ -195,8 +195,8 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd status` | ✅ | Branch, upstream ahead/behind, opened files by CL. (Smartlog reframe is Phase A.) |
-| `sd branch [<name>] [-d <name>]` | ✅ | List / create / delete branches. (To be hidden behind streams in normal use.) |
-| `sd switch <name> [-c]` | ✅ | Switch branches; `-c` creates first. |
+| `sd restore <pathspec>[@<rev>]` | ✅ | Restore one or more paths from HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
+| raw git branch / switch | ✅ | Branch creation and checkout remain raw-git interop when you explicitly need a branch. |
 | `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
@@ -205,7 +205,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs from `git log` (linear list). |
 | `sd log` | ✅ | Smartlog: your streams and each stream's unpushed stack. Repurposed from the old `sd changes` alias. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd filelog [-m <n>] <path>` | ✅ | Per-path history. |
-| `sd undo [-f] <cl>` | ✅ | `git revert` into a new pending CL. |
+| `sd revert <pathspec|change>` | ✅ | Revert an open file or a submitted change; pathspecs target files while a change id reverses a prior change. |
 | `sd label [-o] [-t <msg>] <name>` / `sd labels [<pattern>]` | ✅ | git tags. |
 | `sd help [<command>]` | ✅ | |
 
@@ -216,8 +216,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). |
 | `sd push [-r <remote>] [-n]` | ✅ | Fast-forward publish; fails loudly when upstream advanced. (Phase C turns this into stream→PR.) |
 | `sd sync [-r <remote>] [-f] [-n]` | ✅ | Pull + push with CAS. Reconcile-and-publish only; takes no path/rev args. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
-| `sd goto <rev> [-n] [-f]` | ✅ | Move the whole workspace to a revision, detaching HEAD. History navigation (pairs with `sd log`). |
-| `sd restore <path>@<rev> [-n] [-f]` | ✅ | Rewind a single file to a past revision; HEAD unmoved. |
+| `sd restore <pathspec>[@<rev>] [-n] [-f]` | ✅ | Restore one or more paths to HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
 
 ### Merge & conflict resolution
 

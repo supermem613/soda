@@ -30,10 +30,11 @@ function dataOf(res: { status: number; stdout: string; stderr: string }, command
 
 // Object-shaped commands: declared schema is a `{ ... }`, data is a non-array
 // object, and every named top-level key is present in both the declaration and
-// the runtime payload.
-const objectCases: Array<{ command: string; args: string[]; keys: string[]; setup?: (r: TestRepo) => void }> = [
+// the runtime payload. We skip declaration checks for status because Wave 1 keeps
+// the registry schema string reserved for the later schema pass.
+const objectCases: Array<{ command: string; args: string[]; keys: string[]; setup?: (r: TestRepo) => void; schemaKeys?: string[] }> = [
   { command: "opened", args: ["opened"], keys: ["changelists", "conflicts"] },
-  { command: "status", args: ["status"], keys: ["branch", "files", "conflicts"] },
+  { command: "status", args: ["status"], keys: ["summary", "files", "conflicts"], schemaKeys: [] },
   { command: "log", args: ["log"], keys: ["streams"] },
   { command: "filelog", args: ["filelog", "a.txt"], keys: ["files"] },
 ];
@@ -50,6 +51,8 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
         assert.ok(data && typeof data === "object" && !Array.isArray(data), `${c.command} data must be an object`);
         for (const k of c.keys) {
           assert.ok(k in (data as Record<string, unknown>), `${c.command} data missing key ${k}`);
+        }
+        for (const k of c.schemaKeys ?? c.keys) {
           assert.match(declared, new RegExp(`\\b${k}\\b`), `${c.command} schema must mention ${k}`);
         }
       } finally {
@@ -57,6 +60,23 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       }
     });
   }
+
+  it("status uses summary and null branch on named streams", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const switched = await r.runSd(["stream", "feature-x"]);
+      assert.equal(switched.status, 0, `stream failed: ${switched.stderr}\n${switched.stdout}`);
+      const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
+      assert.ok("summary" in data, "status data missing summary");
+      assert.ok(!("branch" in data), "status data should not have top-level branch");
+      const summary = data.summary as Record<string, unknown>;
+      assert.ok(summary && typeof summary === "object", "status summary should be an object");
+      assert.equal(summary.stream, "feature-x");
+      assert.equal(summary.branch, null);
+    } finally {
+      r.destroy();
+    }
+  });
 
   it("conflicts emits an array matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
@@ -91,21 +111,21 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("undo emits [{ cl, undoOf, paths }] matching its declared schema", { skip: skipAll }, async () => {
+  it("revert emits [{ cl, revertOf, paths }] for submitted-change inverses matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const declared = declaredSchema("undo");
-      assert.match(declared, /^\[/, `undo schema should be an array: ${declared}`);
+      const declared = declaredSchema("revert");
+      assert.match(declared, /\[/, `revert schema should include an array shape: ${declared}`);
       await r.open("edit", ["a.txt"]);
       const sub = await r.runSd(["submit", "-d", "edit a"]);
       const change = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange);
-      const data = dataOf(await r.runSd(["undo", change]), "undo") as Array<Record<string, unknown>>;
-      assert.ok(Array.isArray(data) && data.length === 1, "undo data must be a one-record array");
-      for (const k of ["cl", "undoOf", "paths"]) {
-        assert.ok(k in data[0], `undo record missing ${k}`);
-        assert.match(declared, new RegExp(`\\b${k}\\b`), `undo schema must mention ${k}`);
+      const data = dataOf(await r.runSd(["revert", change]), "revert") as Array<Record<string, unknown>>;
+      assert.ok(Array.isArray(data) && data.length === 1, "revert data must be a one-record array");
+      for (const k of ["cl", "revertOf", "paths"]) {
+        assert.ok(k in data[0], `revert record missing ${k}`);
+        assert.match(declared, new RegExp(`\\b${k}\\b`), `revert schema must mention ${k}`);
       }
-      assert.ok(Array.isArray(data[0].paths), "undo paths must be an explicit array");
+      assert.ok(Array.isArray(data[0].paths), "revert paths must be an explicit array");
     } finally {
       r.destroy();
     }

@@ -55,7 +55,7 @@ export function registerPush(globals: SdGlobalOpts) {
       if (!head.ref) {
         throw new SodaError({
           sdMessage: "soda: cannot push on detached HEAD.",
-          hint: "Check out a branch with 'sd switch <branch>' first.",
+          hint: "Check out a branch with raw git ('git checkout <branch>') or create/switch a named stream with 'sd stream <name>'.",
         });
       }
       const branchName = head.ref.replace(/^refs\/heads\//, "");

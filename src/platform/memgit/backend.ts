@@ -201,17 +201,11 @@ export class MemGitBackend {
     if (sub === "config") {
       return this.config(this.repoFor(opts.cwd), argv, opts);
     }
-    if (sub === "branch") {
-      return this.branch(this.repoFor(opts.cwd), argv);
-    }
     if (sub === "tag") {
       return this.tag(this.repoFor(opts.cwd), argv);
     }
     if (sub === "checkout") {
       return this.checkout(this.repoFor(opts.cwd), argv, opts);
-    }
-    if (sub === "switch") {
-      return this.checkout(this.repoFor(opts.cwd), ["checkout", ...argv.slice(1)], opts);
     }
     if (sub === "restore") {
       return this.restore(this.repoFor(opts.cwd), argv, opts);
@@ -751,38 +745,6 @@ export class MemGitBackend {
     }
   }
 
-  private branch(repo: MemGitRepo, args: string[]): BackendResult {
-    if (args.length === 1 || args.includes("--format=%(refname:short)%09%(HEAD)%09%(objectname:short)")) {
-      const current = repo.headRaw().startsWith("ref: ") ? repo.headRaw().slice(5).trim() : "";
-      const lines = repo.listRefs("refs/heads/").map((ref) => {
-        const name = ref.name.replace(/^refs\/heads\//, "");
-        const marker = ref.name === current ? "*" : "";
-        return `${name}\t${marker}\t${ref.oid.slice(0, 7)}`;
-      });
-      return ok(lines.length > 0 ? `${lines.join("\n")}\n` : "");
-    }
-    if (args[1] === "--list") {
-      const pattern = args[2];
-      const names = repo.listRefs("refs/heads/").map((ref) => ref.name.replace(/^refs\/heads\//, ""));
-      const filtered = pattern ? names.filter((name) => name === pattern) : names;
-      return ok(filtered.length > 0 ? `${filtered.join("\n")}\n` : "");
-    }
-    if (args[1] === "-d") {
-      repo.deleteRef(`refs/heads/${args[2]}`);
-      return ok();
-    }
-    const upstream = args[1]?.startsWith("--set-upstream-to=") ? args[1].slice("--set-upstream-to=".length) : null;
-    if (upstream) {
-      const branch = args[2] ?? "";
-      const cfg = this.configForRepo(repo);
-      cfg.set(`branch.${branch}.remote`, ".");
-      cfg.set(`branch.${branch}.merge`, `refs/heads/${upstream}`);
-      return ok(`branch '${branch}' set up to track '${upstream}'.\n`);
-    }
-    repo.setRef(`refs/heads/${args[1]}`, repo.resolveHead() ?? "");
-    return ok();
-  }
-
   private tag(repo: MemGitRepo, args: string[]): BackendResult {
     const rest = args.slice(1);
     if (rest[0] === "-d") {
@@ -888,14 +850,8 @@ export class MemGitBackend {
 
   private checkout(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const rest = args.slice(1);
-    // `checkout -b/-B <name>`: create the branch at HEAD and switch to it. The
-    // worktree tree is unchanged, so no materialize is needed.
-    const bIdx = rest.findIndex((a) => a === "-b" || a === "-B" || a === "-c");
-    if (bIdx !== -1) {
-      const name = rest[bIdx + 1] ?? "";
-      repo.setRef(`refs/heads/${name}`, repo.resolveHead() ?? "");
-      repo.setHead(`ref: refs/heads/${name}`);
-      return ok();
+    if (rest.some((a) => a === "-b" || a === "-B" || a === "-c")) {
+      return fail("fatal: memgit no longer supports checkout -b/-B/-c branch creation\n", 128);
     }
     const dash = rest.indexOf("--");
     if (dash !== -1) {
@@ -1277,15 +1233,18 @@ export class MemGitBackend {
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
     const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
+    for (const rel of conflictPaths) {
+      records.push({ xy: "UU", rel });
+      seen.add(rel);
+    }
     for (const rel of this.walkWorktree(opts.cwd)) {
       if (ignored(rel)) {
         continue;
       }
-      seen.add(rel);
       if (conflictPaths.has(rel)) {
-        records.push({ xy: "UU", rel });
         continue;
       }
+      seen.add(rel);
       const abs = path.join(opts.cwd, rel);
       const exists = fs.existsSync(abs);
       const headOid = headMap.get(rel);

@@ -9,18 +9,18 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 describe("output format / JSON is the only format", () => {
-  it("status emits a JSON envelope with a branch summary", { skip: skipAll }, async () => {
+  it("status emits a JSON envelope with a stream-neutral summary", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         ok: boolean;
         command: string;
-        data: { branch: Record<string, string | number | boolean> };
+        data: { summary: Record<string, string | number | boolean> };
       };
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.branch, "main");
     } finally {
       r.destroy();

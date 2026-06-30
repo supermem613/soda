@@ -2,7 +2,6 @@ export { BLACKBOX_CAPTURE_EXEMPT as CAPTURE_EXEMPT } from "../../src/blackbox/ca
 
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["apply", ["apply", "nonexistent.dpk"]],
-  ["branch", ["branch"]],
   ["change", ["change", "tmp-cl"]],
   ["changes", ["changes"]],
   ["chunk", ["chunk", "README.md:1-1"]],
@@ -13,7 +12,6 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["diff", ["diff"]],
   ["filelog", ["filelog", "README.md"]],
   ["files", ["files", "*"]],
-  ["goto", ["goto", "HEAD"]],
   ["label", ["label", "tmp-label"]],
   ["labels", ["labels"]],
   ["log", ["log"]],
@@ -33,9 +31,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["sidequest", ["sidequest"]],
   ["stream", ["stream"]],
   ["submit", ["submit"]],
-  ["switch", ["switch", "main"]],
   ["sync", ["sync", "-n"]],
-  ["undo", ["undo", "999"]],
   ["unshelve", ["unshelve"]],
   ["vdiff", ["vdiff", "--html", "vdiff-coverage.html"]],
 ]);

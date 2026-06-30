@@ -11,7 +11,8 @@ soda is **agent-first** and **JSON-only**: every command here emits a JSON
 envelope. The visualizer never parses human text and never reads
 `pending.json` directly. Everything it needs is projected onto **worktree line
 numbers** by these commands, so the visualizer never reimplements soda's
-alignment engine.
+alignment engine. The current locked model uses `sd restore` and `sd revert` for
+rewinds and reversions; it does not expose a current `sd goto`, `sd branch`, `sd switch`, or `sd undo` surface.
 
 This document is the contract for core scenario 1 (multi-changelist editing) in
 [`SCENARIOS.md`](./SCENARIOS.md), soda's north-star scenario set.

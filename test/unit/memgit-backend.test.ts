@@ -237,8 +237,9 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
       configIdentity(dir, be);
       commitMirror(dir, be, "a.txt", "base\n", "base");
 
+      const featureHead = be.run(["rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
       assert.equal(realGit(dir, ["branch", "feature"]).status, 0);
-      assert.equal(be.run(["branch", "feature"], { cwd: dir }).status, 0);
+      assert.equal(be.run(["update-ref", "refs/heads/feature", featureHead], { cwd: dir }).status, 0);
       assert.equal(realGit(dir, ["checkout", "feature"]).status, 0);
       assert.equal(be.run(["checkout", "feature"], { cwd: dir }).status, 0);
       commitMirror(dir, be, "a.txt", "feature\n", "feature");
@@ -253,28 +254,6 @@ describe("MemGitBackend matches real git for the plumbing subset", () => {
       assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), expectedContent);
       assert.equal(be.run(["symbolic-ref", "HEAD"], { cwd: dir }).stdout.toString().trim(), "refs/heads/main");
       assert.equal(realGit(dir, ["symbolic-ref", "HEAD"]).stdout.trim(), "refs/heads/main");
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("branch create-and-delete mirrors real git ref updates", () => {
-    const dir = mkRepo();
-    try {
-      const be = new MemGitBackend();
-      assert.equal(be.run(["init"], { cwd: dir }).status, 0);
-      configIdentity(dir, be);
-      commitMirror(dir, be, "a.txt", "one\n", "one");
-
-      assert.equal(realGit(dir, ["branch", "feature"]).status, 0);
-      assert.equal(be.run(["branch", "feature"], { cwd: dir }).status, 0);
-      assert.equal(realGit(dir, ["rev-parse", "--verify", "--quiet", "refs/heads/feature"]).status, 0);
-      assert.equal(be.run(["rev-parse", "--verify", "--quiet", "refs/heads/feature"], { cwd: dir }).status, 0);
-
-      assert.equal(realGit(dir, ["branch", "-d", "feature"]).status, 0);
-      assert.equal(be.run(["branch", "-d", "feature"], { cwd: dir }).status, 0);
-      assert.notEqual(realGit(dir, ["rev-parse", "--verify", "--quiet", "refs/heads/feature"]).status, 0);
-      assert.notEqual(be.run(["rev-parse", "--verify", "--quiet", "refs/heads/feature"], { cwd: dir }).status, 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

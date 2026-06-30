@@ -105,18 +105,6 @@ export function worktreeListPorcelain(cwd: string): GitResult {
   return git(["worktree", "list", "--porcelain"], { cwd });
 }
 
-export function branchCreate(name: string, cwd: string): GitResult {
-  return git(["branch", name], { cwd });
-}
-
-export function branchDelete(name: string, cwd: string): GitResult {
-  return git(["branch", "-d", name], { cwd });
-}
-
-export function branchListFormatted(cwd: string): GitResult {
-  return git(["branch", "--format=%(refname:short)%09%(HEAD)%09%(objectname:short)"], { cwd });
-}
-
 export function tagCreate(name: string, cwd: string): GitResult {
   return git(["tag", name], { cwd });
 }
@@ -127,14 +115,6 @@ export function tagAnnotated(name: string, message: string, cwd: string): GitRes
 
 export function tagList(pattern: string | undefined, cwd: string): GitResult {
   return git(pattern ? ["tag", "--list", pattern] : ["tag", "--list"], { cwd });
-}
-
-export function switchTo(name: string, cwd: string): GitResult {
-  return git(["switch", name], { cwd });
-}
-
-export function switchCreate(name: string, cwd: string): GitResult {
-  return git(["switch", "-c", name], { cwd });
 }
 
 export function tagDelete(name: string, cwd: string): GitResult {

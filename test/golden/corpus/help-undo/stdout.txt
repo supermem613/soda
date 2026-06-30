@@ -1,8 +1,1 @@
-Usage: sd undo [options] <change>
-
-Undo a previously submitted changelist into a new pending CL
-
-Options:
-  -f          overwrite later submitted changes to the affected files with
-              parent content
-  -h, --help  display help for command
+{"ok":false,"command":"sd","schemaVersion":2,"timingMs":<MS>,"error":"soda: unknown topic: undo","hint":"Run 'sd help' for usage."}
