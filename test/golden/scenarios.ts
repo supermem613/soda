@@ -8,9 +8,9 @@
 // its expected output by running:
 //   node scripts/update-goldens.mjs <scenario-name>
 
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { TestRepo, type RunResult } from "../e2e/harness.js";
 
 export interface ScenarioResult {
@@ -63,10 +63,8 @@ async function divergentStreams(r: TestRepo): Promise<void> {
  */
 function withOrigin(r: TestRepo): void {
   const remote = r.abs("remote.git");
-  const init = spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
-  if (init.status !== 0) {
-    throw new Error(`bare init failed: ${init.stderr}`);
-  }
+  const init = r.runGit(["init", "--bare", "-b", "main", remote]);
+  assert.equal(init.status, 0, `bare init failed: ${init.stderr}`);
   r.runGit(["remote", "add", "origin", remote]);
   r.runGit(["push", "-q", "origin", "main"]);
 }
@@ -513,6 +511,7 @@ export const scenarios: GoldenScenario[] = [
   {
     name: "doctor",
     description: "sd doctor verifies the environment",
+    skip: "doctor requires real environment access and is not available in the no-subprocess harness",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       return { repo, result: await repo.runSd(["doctor"]) };

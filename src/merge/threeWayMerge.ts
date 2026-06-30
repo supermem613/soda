@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gitBuf } from "../git/plumbing.js";
+import { mergeFile } from "../platform/memgit/mergefile.js";
 
 /** The characters a git conflict marker is built from: the ours/base/theirs
  *  fences (`<`, `|`, `>`) and the separator (`=`). */
@@ -49,9 +49,9 @@ export function markerSizeForBlobs(sides: readonly Buffer[]): number {
 }
 
 /**
- * 3-way merge of `ours` and `theirs` over `base`, via `git merge-file`. This is
- * the shared blob spine the whole merge engine is built on: every conflict
- * shape ultimately reduces to a three-side blob merge here.
+ * 3-way merge of `ours` and `theirs` over `base`, via the in-process merge-file
+ * PAL. This is the shared blob spine the whole merge engine is built on: every
+ * conflict shape ultimately reduces to a three-side blob merge here.
  *
  * The result bytes carry standard `<<<<<<<` / `=======` / `>>>>>>>` markers when
  * the merge is not clean, so the caller can either persist them as the
@@ -64,7 +64,7 @@ export function markerSizeForBlobs(sides: readonly Buffer[]): number {
  * unambiguously parseable.
  */
 export function threeWayMergeBlob(
-  repoRoot: string,
+  _repoRoot: string,
   ours: Buffer,
   base: Buffer,
   theirs: Buffer,
@@ -93,8 +93,8 @@ export function threeWayMergeBlob(
       args.push(`--marker-size=${markerSize}`);
     }
     args.push(ourPath, basePath, theirPath);
-    // git merge-file exit code: 0 clean, >0 number of conflicts, <0 error.
-    const r = gitBuf(args, { cwd: repoRoot });
+    // merge-file exit code: 0 clean, >0 number of conflicts, <0 error.
+    const r = mergeFile(args);
     return { clean: r.status === 0, bytes: r.stdout, markerSize };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

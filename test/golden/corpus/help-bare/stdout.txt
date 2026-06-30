@@ -52,6 +52,15 @@ Commands:
     Restore shelved changes into a pending changelist
 
   == Branches and sync ==
+  - clone [options] <remote> <path>
+    Clone a local or bare remote into a new working repository
+
+  - connect [options] <remote> [path]
+    Connect an existing repository to a local or bare remote
+
+  - init [options] [path]
+    Initialize a git repository in the target directory
+
   - merge [options] [stream]
     Merge a local stream into the current stream, or --abort / --continue an in-flight merge
 

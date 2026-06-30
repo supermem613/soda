@@ -14,6 +14,8 @@ import { mergeFile } from "./mergefile.js";
 import { diffNoIndex, diffHunks } from "./diff.js";
 import { rebaseOnto } from "./rebase.js";
 import { push as remotePush, fetch as remoteFetch, lsRemote } from "./remotes.js";
+import { readRef } from "./objectdb.js";
+import type { CommandResult } from "../proc.js";
 
 export interface BackendResult {
   status: number;
@@ -157,6 +159,128 @@ export class MemGitBackend {
     this.conflictStates.clear();
   }
 
+  private ensureGitLayout(repoRoot: string, bare: boolean): void {
+    const root = path.resolve(repoRoot);
+    fs.mkdirSync(root, { recursive: true });
+    if (bare) {
+      fs.mkdirSync(path.join(root, "objects"), { recursive: true });
+      fs.mkdirSync(path.join(root, "refs", "heads"), { recursive: true });
+      fs.mkdirSync(path.join(root, "refs", "tags"), { recursive: true });
+      if (!fs.existsSync(path.join(root, "HEAD"))) {
+        fs.writeFileSync(path.join(root, "HEAD"), "ref: refs/heads/main\n");
+      }
+      if (!fs.existsSync(path.join(root, "config"))) {
+        fs.writeFileSync(path.join(root, "config"), "[core]\n\tbare = true\n");
+      }
+      return;
+    }
+    const gitDir = path.join(root, ".git");
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "objects"), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "refs", "heads"), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "refs", "tags"), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "hooks"), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, "logs"), { recursive: true });
+    fs.mkdirSync(path.join(root, ".sd"), { recursive: true });
+    if (!fs.existsSync(path.join(gitDir, "HEAD"))) {
+      fs.writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    }
+    if (!fs.existsSync(path.join(gitDir, "config"))) {
+      fs.writeFileSync(path.join(gitDir, "config"), "[core]\n\tbare = false\n");
+    }
+  }
+
+  private resolveInitTarget(argv: string[], cwd: string): string {
+    const parts = argv.slice(1);
+    for (let i = 0; i < parts.length; i += 1) {
+      const arg = parts[i];
+      if (arg === "--bare" || arg === "--initial-branch" || arg === "-b") {
+        if (arg === "--initial-branch" || arg === "-b") {
+          i += 1;
+        }
+        continue;
+      }
+      if (arg.startsWith("--initial-branch=")) {
+        continue;
+      }
+      if (!arg.startsWith("-")) {
+        return path.resolve(cwd, arg);
+      }
+    }
+    return path.resolve(cwd);
+  }
+
+  init(repoRoot: string, opts: BackendOpts): CommandResult {
+    return this.initializeRepo(path.resolve(repoRoot), false, opts);
+  }
+
+  clone(repoUrl: string, targetPath: string, opts: BackendOpts): CommandResult {
+    const remoteRoot = path.resolve(repoUrl);
+    const targetRoot = path.resolve(targetPath);
+    if (fs.existsSync(targetRoot)) {
+      const entries = fs.readdirSync(targetRoot);
+      if (entries.length > 0) {
+        return { status: 128, stdout: "", stderr: `fatal: destination path '${targetRoot}' already exists and is not an empty directory\n` };
+      }
+    } else {
+      fs.mkdirSync(path.dirname(targetRoot), { recursive: true });
+    }
+    if (!fs.existsSync(remoteRoot)) {
+      this.initializeRepo(remoteRoot, true, opts);
+    }
+    this.ensureGitLayout(targetRoot, false);
+    const repo = this.repoFor(targetRoot);
+    const cfg = this.configForRepo(repo);
+    cfg.set("remote.origin.url", remoteRoot);
+    cfg.set("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    const fetchResult = remoteFetch(repo, "origin", remoteRoot);
+    if (fetchResult.status !== 0) {
+      return { status: fetchResult.status, stdout: "", stderr: fetchResult.stderr };
+    }
+    const headTarget = readRef(remoteRoot, "HEAD");
+    if (headTarget && !repo.getRef("refs/heads/main")) {
+      repo.setRef("refs/heads/main", headTarget);
+    }
+    if (headTarget) {
+      repo.setHead("ref: refs/heads/main");
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  }
+
+  connect(repoUrl: string, repoRoot: string, opts: BackendOpts): CommandResult {
+    const targetRoot = path.resolve(repoRoot);
+    const remoteRoot = path.resolve(repoUrl);
+    this.ensureGitLayout(targetRoot, false);
+    const repo = this.repoFor(targetRoot);
+    const cfg = this.configForRepo(repo);
+    cfg.set("remote.origin.url", remoteRoot);
+    cfg.set("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    if (!fs.existsSync(remoteRoot)) {
+      this.initializeRepo(remoteRoot, true, opts);
+    }
+    const fetchResult = remoteFetch(repo, "origin", remoteRoot);
+    if (fetchResult.status !== 0) {
+      return { status: fetchResult.status, stdout: "", stderr: fetchResult.stderr };
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  }
+
+  private initializeRepo(repoRoot: string, bare: boolean, opts: BackendOpts): CommandResult {
+    void opts;
+    const root = path.resolve(repoRoot);
+    if (!fs.existsSync(root)) {
+      fs.mkdirSync(root, { recursive: true });
+    }
+    this.ensureGitLayout(root, bare);
+    this.repoFor(root);
+    return { status: 0, stdout: "", stderr: "" };
+  }
+
+  private backendResult(result: CommandResult): BackendResult {
+    return { status: result.status, stdout: Buffer.from(result.stdout, "utf8"), stderr: result.stderr };
+  }
+
   run(args: string[], opts: BackendOpts): BackendResult {
     // Identity overrides arrive as leading `-c user.x=..` pairs (soda's
     // gitConfigArgs before commit-tree). Skip them to find the real verb.
@@ -179,8 +303,7 @@ export class MemGitBackend {
     // Porcelain the harness/tests use for setup and assertions.
     switch (sub) {
       case "init":
-        this.repoFor(opts.cwd);
-        return ok();
+        return this.backendResult(this.initializeRepo(this.resolveInitTarget(argv, opts.cwd), argv.includes("--bare"), opts));
       case "add":
         return this.add(this.repoFor(opts.cwd), argv, opts);
       case "rm":

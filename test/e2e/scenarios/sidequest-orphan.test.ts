@@ -6,7 +6,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,37 +34,24 @@ function markOrphaned(r: TestRepo, name: string): void {
   fs.writeFileSync(p, JSON.stringify(reg, null, 2) + "\n");
 }
 
-/** Spawn a long-lived process whose cwd pins `dir`, and resolve once it is up. */
-function pinCwd(dir: string): Promise<ChildProcess> {
-  const child = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n');setInterval(()=>{},1000)"], {
-    cwd: dir,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  return new Promise((resolve, reject) => {
-    child.stdout!.on("data", (b: Buffer) => {
-      if (b.toString().includes("ready")) {
-        resolve(child);
-      }
-    });
-    child.on("error", reject);
-  });
+/** Pin `dir` as the current process cwd so removal is blocked on Windows. */
+function pinCwd(dir: string): () => void {
+  const previous = process.cwd();
+  process.chdir(dir);
+  return () => {
+    process.chdir(previous);
+  };
 }
 
-function stopPinnedCwd(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null || child.killed) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    child.once("close", () => resolve());
-    child.kill();
-  });
+function stopPinnedCwd(unpin: (() => void) | undefined): void {
+  unpin?.();
 }
 
 describe("sd sidequest — orphaning when the worktree dir cannot be removed", () => {
   it("folds the work and marks the sidequest orphaned (no rollback) when its dir is pinned, and refuses a double-merge", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
-    let pin: ChildProcess | undefined;
+    let unpin: (() => void) | undefined;
     try {
       const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
@@ -78,7 +64,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
 
       // Pin the sidequest dir so `git worktree remove` cannot rmdir it.
-      pin = await pinCwd(sqPath);
+      unpin = pinCwd(sqPath);
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish must succeed even when the dir is pinned: ${finish.stderr || finish.stdout}`);
@@ -114,7 +100,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       assert.notEqual(retry.status, 0, "a retried finish on an orphaned sidequest is refused");
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), mainAfter, "the retried finish did not advance main again");
     } finally {
-      await stopPinnedCwd(pin);
+      stopPinnedCwd(unpin);
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -149,13 +135,13 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
   it("never fails start when an orphaned husk is still pinned and cannot be reclaimed", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
-    let pin: ChildProcess | undefined;
+    let unpin: (() => void) | undefined;
     try {
       const start = await r.runSd(["sidequest", "start", "ghost", "--root", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const ghostPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       markOrphaned(r, "ghost");
-      pin = await pinCwd(ghostPath);
+      unpin = pinCwd(ghostPath);
 
       const fresh = await r.runSd(["sidequest", "start", "fresh", "--root", root]);
       assert.equal(fresh.status, 0, "start succeeds even though the orphaned husk is still pinned");
@@ -164,7 +150,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       assert.equal(reg.sidequests.ghost?.state, "orphaned", "the unreclaimed orphan is retained");
       assert.ok(reg.sidequests.fresh, "the new sidequest is registered");
     } finally {
-      await stopPinnedCwd(pin);
+      stopPinnedCwd(unpin);
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -172,6 +172,27 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerSubmit(globals) as CommandAction;
     }));
   program
+    .command("init [path]")
+    .description("Initialize a git repository in the target directory")
+    .action(lazyAction(async () => {
+      const { registerInit } = await import("./commands/init.js");
+      return registerInit(globals) as CommandAction;
+    }));
+  program
+    .command("connect <remote> [path]")
+    .description("Connect an existing repository to a local or bare remote")
+    .action(lazyAction(async () => {
+      const { registerConnect } = await import("./commands/connect.js");
+      return registerConnect(globals) as CommandAction;
+    }));
+  program
+    .command("clone <remote> <path>")
+    .description("Clone a local or bare remote into a new working repository")
+    .action(lazyAction(async () => {
+      const { registerClone } = await import("./commands/clone.js");
+      return registerClone(globals) as CommandAction;
+    }));
+  program
     .command("pull [branch]")
     .description("Reconcile inbound: the current branch, or adopt/integrate a remote branch into the current stream")
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")

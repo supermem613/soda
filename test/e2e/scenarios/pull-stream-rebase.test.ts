@@ -6,7 +6,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -14,17 +13,25 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
-      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    },
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function assertGitOk(result: { status: number; stdout: string; stderr: string }, context: string): void {
+  assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
+}
+
+function initBareRemote(repo: TestRepo, remotePath: string): void {
+  assertGitOk(repo.runGit(["init", "--bare", "-b", "main", remotePath]), `init bare remote ${remotePath}`);
+}
+
+function addRemote(repo: TestRepo, remoteName: string, remotePath: string): void {
+  assertGitOk(repo.runGit(["remote", "add", remoteName, remotePath]), `add remote ${remoteName} ${remotePath}`);
+}
+
+function pushBranch(repo: TestRepo, remoteName: string, branch: string): void {
+  assertGitOk(repo.runGit(["push", "-q", remoteName, branch]), `push ${branch} to ${remoteName}`);
+}
+
+function fetchAndReset(repo: TestRepo, remoteName: string, branch: string): void {
+  assertGitOk(repo.runGit(["fetch", "-q", remoteName]), `fetch ${remoteName}`);
+  assertGitOk(repo.runGit(["reset", "--hard", `${remoteName}/${branch}`]), `reset ${branch} to ${remoteName}/${branch}`);
 }
 
 describe("pull / stream rebase (B-1)", () => {
@@ -91,11 +98,12 @@ describe("pull / stream rebase over a remote (B-2)", () => {
   it("fetches, advances the local default, then rebases the stream onto it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2-")));
+    const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      initBareRemote(r, remote);
+      addRemote(r, "origin", remote);
+      pushBranch(r, "origin", "main");
       const x = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       // Fork a stream at X.
@@ -103,16 +111,16 @@ describe("pull / stream rebase over a remote (B-2)", () => {
       await r.open("add", ["a.txt"], { content: "from stream\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
-      // A second clone advances origin/main to X2 (unrelated file).
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      fs.writeFileSync(path.join(up, "b.txt"), "on origin\n");
-      gitIn(up, ["add", "b.txt"]);
-      gitIn(up, ["commit", "-qm", "origin work"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
-      const x2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      // A second repo advances origin/main to X2 (unrelated file).
+      up.setGitConfig("user.email", "u@t");
+      up.setGitConfig("user.name", "u");
+      addRemote(up, "origin", remote);
+      fetchAndReset(up, "origin", "main");
+      up.writeFile("b.txt", "on origin\n");
+      up.runGit(["add", "b.txt"]);
+      up.runGit(["commit", "-qm", "origin work"]);
+      pushBranch(up, "origin", "main");
+      const x2 = up.runGit(["rev-parse", "HEAD"]).stdout.trim();
       assert.notEqual(x2, x);
 
       // On the stream, pull fetches, fast-forwards local main to X2, rebases.
@@ -131,6 +139,7 @@ describe("pull / stream rebase over a remote (B-2)", () => {
       );
     } finally {
       r.destroy();
+      up.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -205,26 +214,27 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
   it("honors a non-origin remote (-r) when fetching the default for a stream rebase", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2r-")));
+    const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const remote = path.join(tmp, "up.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      initBareRemote(r, remote);
       // No 'origin' — only a non-default remote name.
-      assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "upstream", "main"]).status, 0);
+      addRemote(r, "upstream", remote);
+      pushBranch(r, "upstream", "main");
 
       await r.runSd(["stream", "feature-x"]);
       await r.open("add", ["a.txt"], { content: "from stream\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      fs.writeFileSync(path.join(up, "b.txt"), "on upstream\n");
-      gitIn(up, ["add", "b.txt"]);
-      gitIn(up, ["commit", "-qm", "upstream work"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
-      const x2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      up.setGitConfig("user.email", "u@t");
+      up.setGitConfig("user.name", "u");
+      addRemote(up, "upstream", remote);
+      fetchAndReset(up, "upstream", "main");
+      up.writeFile("b.txt", "on upstream\n");
+      up.runGit(["add", "b.txt"]);
+      up.runGit(["commit", "-qm", "upstream work"]);
+      pushBranch(up, "upstream", "main");
+      const x2 = up.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const pull = await r.runSd(["pull", "-r", "upstream"]);
       assert.equal(pull.status, 0, pull.stderr);
@@ -240,6 +250,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       );
     } finally {
       r.destroy();
+      up.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -247,11 +258,12 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
   it("preview reflects the advanced remote default without moving any refs", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2n-")));
+    const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      initBareRemote(r, remote);
+      addRemote(r, "origin", remote);
+      pushBranch(r, "origin", "main");
 
       await r.runSd(["stream", "feature-x"]);
       await r.open("add", ["a.txt"], { content: "from stream\n" });
@@ -259,14 +271,14 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       const mainBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      fs.writeFileSync(path.join(up, "b.txt"), "on origin\n");
-      gitIn(up, ["add", "b.txt"]);
-      gitIn(up, ["commit", "-qm", "origin work"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+      up.setGitConfig("user.email", "u@t");
+      up.setGitConfig("user.name", "u");
+      addRemote(up, "origin", remote);
+      fetchAndReset(up, "origin", "main");
+      up.writeFile("b.txt", "on origin\n");
+      up.runGit(["add", "b.txt"]);
+      up.runGit(["commit", "-qm", "origin work"]);
+      pushBranch(up, "origin", "main");
 
       const preview = await r.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, preview.stderr);
@@ -281,6 +293,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       );
     } finally {
       r.destroy();
+      up.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -288,26 +301,27 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
   it("carries a pending opened file across a pull that fast-forwards from a remote", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2g-")));
+    const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      initBareRemote(r, remote);
+      addRemote(r, "origin", remote);
+      pushBranch(r, "origin", "main");
 
       await r.runSd(["stream", "feature-x"]);
       await r.open("add", ["a.txt"], { content: "from stream\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream work"])).status, 0);
 
       // Advance origin/main with a disjoint file.
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      fs.writeFileSync(path.join(up, "b.txt"), "on origin\n");
-      gitIn(up, ["add", "b.txt"]);
-      gitIn(up, ["commit", "-qm", "origin work"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
-      const x2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      up.setGitConfig("user.email", "u@t");
+      up.setGitConfig("user.name", "u");
+      addRemote(up, "origin", remote);
+      fetchAndReset(up, "origin", "main");
+      up.writeFile("b.txt", "on origin\n");
+      up.runGit(["add", "b.txt"]);
+      up.runGit(["commit", "-qm", "origin work"]);
+      pushBranch(up, "origin", "main");
+      const x2 = up.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       // Open a disjoint pending file on the stream, then pull. It carries the
       // pending edit across the rebase instead of refusing.
@@ -340,6 +354,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       );
     } finally {
       r.destroy();
+      up.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

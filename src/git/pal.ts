@@ -66,7 +66,7 @@ import {
   showBlobBuf,
 } from './ops.js';
 
-import { selfUpdate, selfBuild, launchBrowserWindow } from '../platform/proc.js';
+import { selfUpdate, selfBuild, launchBrowserWindow, initRepository, cloneRepository, connectRepository } from '../platform/proc.js';
 
 export const pal = {
   objects: {
@@ -149,6 +149,16 @@ export const pal = {
     fetchUpstream,
     pushFf,
     pushForceWithLease,
+  },
+  bootstrap: {
+    init: initRepository,
+    clone: cloneRepository,
+    connect: connectRepository,
+  },
+  repo: {
+    init: initRepository,
+    clone: cloneRepository,
+    connect: connectRepository,
   },
   system: {
     selfUpdate,

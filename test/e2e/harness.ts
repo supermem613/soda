@@ -1,15 +1,8 @@
 // E2E test harness for soda.
 //
-// Each `TestRepo` instance owns:
-//   1. A fresh tmp git repo (cwd for the sd binary).
-//   2. A fresh tmp HOME used as ~/.sd/ root for the spawned sd process so
-//      scenarios cannot bleed workspace state into each other.
-//
-// `runSd(args)` spawns the built CLI under node. `runGit(args)` mutates the
-// underlying git repo directly. Use runGit to simulate external git activity
-// (VS Code, manual user, automation) and exercise D8 drift reconciliation.
-
-import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+// Each `TestRepo` instance owns a fresh tmp repo root and temp HOME. `runSd(args)`
+// and `runGit(args)` both execute through the in-memory git backend so the
+// harness never forks a subprocess.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -23,32 +16,27 @@ import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { MemGitBackend } from "../../src/platform/memgit/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
 
-// Active PAL for this test process. Default "production" runs real git; set
-// SODA_TEST_PAL=memory to run every supported command against the in-memory git
-// backend (no subprocess). e2e files run serially, so a single process-wide
-// backend keyed by repo root keeps each TestRepo's git state isolated.
-const PAL: "production" | "memory" = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
-const memBackend: MemGitBackend | null = PAL === "memory" ? new MemGitBackend() : null;
-if (memBackend) {
-  setGitBackend(memBackend);
-}
+// The harness is 100% MemoryPal: every git operation and sd invocation runs
+// in-process against the same backend so tests never need a subprocess.
+const PAL = "memory" as const;
+const memBackend = new MemGitBackend();
+setGitBackend(memBackend);
 
 /** The PAL this test process runs under. */
-export function palMode(): "production" | "memory" {
+export function palMode(): "memory" {
   return PAL;
 }
 
-// Commands whose in-process path is unsafe today: they touch the shared global
-// profile under the real home (doctor) or spawn a server / real git pull-rebuild
-// (live vdiff, update). Sidequest and vdiff --html must run in-process for
-// memory PAL tests so they share the parent MemGitBackend seeded by TestRepo fixtures.
-const SPAWN_ONLY_COMMANDS = new Set(["doctor", "vdiff", "update"]);
+// Commands whose in-process path is unsafe today: live vdiff and update need
+// real process/window behavior. Sidequest, doctor, and vdiff --html stay
+// in-process so they share the sandboxed home and parent MemGitBackend.
+const SUBPROCESS_ONLY_COMMANDS = new Set(["vdiff", "update"]);
 
-function mustSpawnCommand(command: string | undefined, args: readonly string[]): boolean {
+function requiresSubprocess(command: string | undefined, args: readonly string[]): boolean {
   if (command === "vdiff" && args.includes("--html")) {
     return false;
   }
-  return command !== undefined && SPAWN_ONLY_COMMANDS.has(command);
+  return command !== undefined && SUBPROCESS_ONLY_COMMANDS.has(command);
 }
 
 function firstCommand(args: readonly string[]): string | undefined {
@@ -56,14 +44,14 @@ function firstCommand(args: readonly string[]): string | undefined {
 }
 
 /**
- * Run the CLI in-process and return a spawn-equivalent RunResult. Command
+ * Run the CLI in-process and return a host-equivalent RunResult. Command
  * stdout/stderr flow through the host. A handful of deep warning sites still
  * write process.stderr directly without a host; those are captured by briefly
  * intercepting process.stderr only. process.stdout is left untouched so the
  * node:test TAP reporter (which writes to stdout) is never captured. Safe
  * because e2e files run their tests serially.
  */
-async function inProcessRun(cwd: string, args: string[], home: string): Promise<RunResult> {
+async function inProcessRun(cwd: string, args: string[], home: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
   let exitCode = 0;
@@ -92,6 +80,18 @@ async function inProcessRun(cwd: string, args: string[], home: string): Promise<
     }
     return true;
   }) as typeof process.stderr.write;
+  const keys = new Set(Object.keys(env));
+  const previousValues = new Map<string, string | undefined>();
+  for (const key of keys) {
+    previousValues.set(key, process.env[key]);
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
   let status: number;
   try {
     status = await runCli(args, host, { workingDir: cwd });
@@ -101,6 +101,13 @@ async function inProcessRun(cwd: string, args: string[], home: string): Promise<
     status = 2;
   } finally {
     process.stderr.write = origErr;
+    for (const [key, value] of previousValues) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
   }
   return { status, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
 }
@@ -117,6 +124,15 @@ export interface RunResult {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+export interface DisabledChildProcess {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  readonly stdout?: { on(event: "data", listener: (chunk: Buffer) => void): void };
+  readonly stderr?: { on(event: "data", listener: (chunk: Buffer) => void): void };
+  on(event: "close", listener: (code: number | null) => void): void;
+  kill(signal?: NodeJS.Signals | number): boolean;
 }
 
 export interface RunOptions {
@@ -172,14 +188,11 @@ export class TestRepo {
     };
   }
 
-  /** Run a git command in the test repo (via the backend in memory mode). */
+  /** Run a git command in the test repo via the in-memory backend. */
   runGit(args: string[], opts: RunOptions = {}): RunResult {
-    if (memBackend) {
-      const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
-      const r = memBackend.run(args, { cwd: this.cwd, stdin });
-      return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
-    }
-    return spawnToResult("git", args, this.cwd, this.env(opts.extraEnv), opts.input);
+    const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
+    const r = memBackend.run(args, { cwd: this.cwd, stdin });
+    return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
   }
 
   /** Run the built sd binary in the test repo IN-PROCESS (JSON-only). */
@@ -205,36 +218,19 @@ export class TestRepo {
   }
 
   /**
-   * Run the built sd binary IN-PROCESS via runCli for `cwd`, falling back to a
-   * real subprocess for commands that need one (SPAWN_ONLY_COMMANDS, or any call
-   * passing stdin or extra env) so behavior matches the spawned CLI exactly.
+   * Run the built sd binary IN-PROCESS via runCli for `cwd`. Commands that still
+   * need a subprocess fail loudly so tests detect unsupported behavior instead
+   * of silently switching to a different execution path.
    */
   private async runInProcIn(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
     const command = firstCommand(args);
-    const mustSpawn =
-      mustSpawnCommand(command, args) ||
-      opts.input !== undefined ||
-      opts.extraEnv !== undefined;
-    if (mustSpawn) {
-      const result = spawnToResult("node", [DIST_CLI, ...args], cwd, this.env(opts.extraEnv), opts.input);
-      this.assertBlackboxContract(args, result, cwd);
-      return result;
+    if (requiresSubprocess(command, args) || opts.input !== undefined || opts.extraEnv !== undefined) {
+      throw new Error(`the no-subprocess e2e harness cannot run '${command ?? "<none>"}' via a subprocess`);
     }
 
-    const result = await inProcessRun(cwd, args, this.home);
+    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv));
     this.assertBlackboxContract(args, result, cwd);
     return result;
-  }
-
-  spawnSdRaw(args: string[]): ReturnType<typeof spawn> {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
-    }
-    return spawn("node", [DIST_CLI, ...args], {
-      cwd: this.cwd,
-      env: this.env(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
   }
 
   writeFile(rel: string, content: string): void {
@@ -355,8 +351,8 @@ export class TestRepo {
 
   /**
    * Return the on-disk path to soda's workspace dir for THIS repo: `<repo>/.sd`,
-   * a sibling of `.git`. Assumes the spawned sd binary has run at least once so
-   * the layout exists.
+   * a sibling of `.git`. Assumes the built sd CLI has run at least once so the
+   * layout exists.
    */
   workspaceRepoDir(): string {
     const dir = path.join(this.cwd, ".sd");
@@ -405,14 +401,15 @@ export class TestRepo {
   }
 
   /**
-   * Spawn the built CLI without blocking. Returns a promise of RunResult.
-   * Use for concurrency tests where multiple sd invocations must race.
+   * Run the built CLI without blocking. The no-subprocess harness executes
+   * supported commands in-process, so this helper simply reuses runSd.
    */
   runSdAsync(args: string[], opts: RunOptions = {}): Promise<RunResult> {
-    if (!fs.existsSync(DIST_CLI)) {
-      throw new Error(`Missing built CLI at ${DIST_CLI}. Run \`npm run build\` first.`);
-    }
-    return spawnAsync("node", [DIST_CLI, ...args], this.cwd, this.env(opts.extraEnv), opts.input);
+    return this.runSd(args, opts);
+  }
+
+  spawnSdRaw(_args: string[]): DisabledChildProcess {
+    throw new Error("spawnSdRaw is disabled in the no-subprocess test harness");
   }
 
   private assertBlackboxContract(args: readonly string[], result: RunResult, cwd: string): void {
@@ -446,32 +443,10 @@ export class TestRepo {
   }
 }
 
-function spawnToResult(
-  cmd: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  input?: string,
-): RunResult {
-  const r: SpawnSyncReturns<string> = spawnSync(cmd, args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    input,
-  });
-  const spawnError = r.error ? `${r.error.name}: ${r.error.message}` : "";
-  return {
-    status: r.status ?? -1,
-    stdout: r.stdout ?? "",
-    stderr: [r.stderr ?? "", spawnError].filter(Boolean).join("\n"),
-  };
-}
-
 /**
  * Lazily build a template git dir per branch name. The template is initialized
- * with `git init`, three git configs, and nothing else. Per-test TestRepo
- * instances are copied via `fs.cpSync(template, cwd, {recursive: true})` instead
- * of re-running git, saving ~500ms per test on Windows.
+ * with an in-memory git config and a minimal `.git` layout, and copied into each
+ * fresh repo so tests bootstrap repo state in-process.
  *
  * The template dir is cleaned up at process exit.
  */
@@ -485,22 +460,10 @@ function ensureTemplate(branch: string, objectFormat: "sha1" | "sha256" = "sha1"
     return cached;
   }
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `soda-tpl-${branch}-${objectFormat}-`)));
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: path.join(dir, ".gitconfig-empty"),
-    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-  };
-  const init = spawnSync("git", ["init", "-q", "-b", branch, `--object-format=${objectFormat}`], { cwd: dir, env });
-  if (init.status !== 0) {
-    throw new Error(`template git init failed: ${init.stderr?.toString()}`);
-  }
-  // Write all three config values in a single git invocation. -f rewrites the
-  // file directly so we skip per-call .git/config locks.
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
   const cfgPath = path.join(dir, ".git", "config");
-  fs.appendFileSync(
-    cfgPath,
-    "[user]\n\temail = t@t\n\tname = tester\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n",
-  );
+  fs.writeFileSync(cfgPath, `[extensions]\n\tobjectformat = ${objectFormat}\n[core]\n\tautocrlf = false\n`);
+  fs.writeFileSync(path.join(dir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
   templateCache.set(key, dir);
   if (!templateCleanupRegistered) {
     templateCleanupRegistered = true;
@@ -515,35 +478,6 @@ function ensureTemplate(branch: string, objectFormat: "sha1" | "sha256" = "sha1"
     });
   }
   return dir;
-}
-
-function spawnAsync(
-  cmd: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  input?: string,
-): Promise<RunResult> {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d: string) => {
-      stdout += d;
-    });
-    child.stderr.on("data", (d: string) => {
-      stderr += d;
-    });
-    child.on("close", (code) => {
-      resolve({ status: code ?? -1, stdout, stderr });
-    });
-    if (input != null) {
-      child.stdin.write(input);
-    }
-    child.stdin.end();
-  });
 }
 
 /**
@@ -591,7 +525,7 @@ export function withRepo<T>(opts: TestRepoOptions, fn: (r: TestRepo) => T): T {
 }
 
 /**
- * Did the spawned sd build succeed? Use to short-circuit a whole suite when
+ * Did the built sd CLI artifact exist? Use to short-circuit a whole suite when
  * the build artifact is missing instead of throwing in every scenario.
  */
 export function distAvailable(): boolean {

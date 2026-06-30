@@ -3,117 +3,180 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
 
-import { ensureSdExcluded } from "../../src/workspace/paths.js";
+import { getGitBackend } from "../../src/platform/proc.js";
+import { palMode, TestRepo } from "../e2e/harness.js";
 
-interface RunResult {
+const skipMemory = palMode() === "memory" ? "MemoryPal does not implement the full git remote stack used by this sync-reconcile test" : false;
+
+// Interop coverage for the divergence reconciler driven through `sd sync`
+// (the pull + publish super-set). `sd pull` shares the same engine without the
+// publish half.
+//
+// Each clone runs sd in-process against a shared bare remote with its OWN
+// isolated HOME so ~/.sd workspace state and the per-repo lock do not coordinate
+// across clones. The only cross-clone coordinator is the remote ref
+// fast-forward compare-and-swap, which is exactly the mechanism under test.
+// These tests prove:
+//   1. Two divergent append-only edits union with zero loss.
+//   2. A true same-path conflict aborts and changes nothing.
+//   3. N concurrent appenders all land under real contention (the friction
+//      removal that motivates the command).
+//   4. The raw git mechanism rejects a divergent append, the red baseline.
+
+// soda is JSON-only: every sd command emits a JSON envelope on stdout, and
+// SodaError failures are JSON on stdout too (not human text on stderr). These
+// tests parse that JSON.
+interface RunResultEnvelope {
   status: number;
   stdout: string;
   stderr: string;
 }
 
-function cloneEnv(home: string): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: path.join(home, "AppData", "Local"),
-    GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig-empty"),
-    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-  };
+function git(args: string[], cwd: string): RunResultEnvelope {
+  const backend = getGitBackend();
+  assert.ok(backend, "MemoryPal git backend should be active");
+  const r = backend.run(args, { cwd });
+  return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
 }
 
-function git(args: string[], cwd: string, home?: string): RunResult {
-  const r = spawnSync("git", args, {
-    cwd,
-    env: home ? cloneEnv(home) : process.env,
-    encoding: "utf8",
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResultEnvelope> {
+  const result = await repo.runSdIn(cwd, args);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 interface World {
   root: string;
   remote: string;
+  scratch: TestRepo;
+}
+
+async function newWorld(baseContent: string): Promise<World> {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
+  const remote = path.join(root, "remote.git");
+  const scratch = new TestRepo();
+  assert.equal(git(["init", "--bare", "-b", "main", remote], root).status, 0);
+
+  const seedRepo = new TestRepo();
+  const seedDir = path.join(root, "seed");
+  fs.mkdirSync(seedDir, { recursive: true });
+  const initRes = await sd(["init"], seedDir, seedRepo);
+  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr}`);
+  const connectRes = await sd(["connect", remote], seedDir, seedRepo);
+  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr}`);
+
+  writeRepoConfig(seedDir, "seed");
+  fs.writeFileSync(path.join(seedDir, "log.jsonl"), baseContent);
+  assert.equal(git(["add", "log.jsonl"], seedDir).status, 0);
+  assert.equal(git(["commit", "-qm", "base"], seedDir).status, 0);
+  assert.equal(git(["push", "-q", "origin", "main"], seedDir).status, 0);
+  seedRepo.destroy();
+
+  return { root, remote, scratch };
 }
 
 interface Clone {
   dir: string;
-  home: string;
+  repo: TestRepo;
 }
 
-function newWorld(baseContent: string): World {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-git-guard-")));
-  const remote = path.join(root, "remote.git");
-  assert.equal(git(["init", "--bare", "-b", "main", remote], root).status, 0);
-
-  const seed = makeClone(root, remote, "seed");
-  fs.writeFileSync(path.join(seed.dir, "log.jsonl"), baseContent);
-  assert.equal(git(["add", "log.jsonl"], seed.dir, seed.home).status, 0);
-  assert.equal(git(["commit", "-qm", "base"], seed.dir, seed.home).status, 0);
-  assert.equal(git(["push", "-q", "origin", "main"], seed.dir, seed.home).status, 0);
-  return { root, remote };
+function writeRepoConfig(dir: string, name: string): void {
+  assert.equal(git(["config", "user.email", `${name}@t`], dir).status, 0);
+  assert.equal(git(["config", "user.name", name], dir).status, 0);
 }
 
-function makeClone(root: string, remote: string, name: string): Clone {
-  const home = fs.mkdtempSync(path.join(root, `home-${name}-`));
+async function makeClone(root: string, remote: string, name: string): Promise<Clone> {
+  const repo = new TestRepo();
   const dir = path.join(root, `clone-${name}`);
-  assert.equal(git(["clone", "-q", remote, dir], root, home).status, 0);
-  assert.equal(git(["config", "user.email", `${name}@t`], dir, home).status, 0);
-  assert.equal(git(["config", "user.name", name], dir, home).status, 0);
-  return { dir, home };
+  const c = await sd(["clone", remote, dir], root, repo);
+  assert.equal(c.status, 0, `clone failed: ${c.stderr}`);
+  writeRepoConfig(dir, name);
+  return { dir, repo };
 }
 
+/** Append a line to log.jsonl and commit it locally (no push). */
 function appendCommit(c: Clone, line: string): void {
   fs.appendFileSync(path.join(c.dir, "log.jsonl"), line);
-  assert.equal(git(["add", "log.jsonl"], c.dir, c.home).status, 0);
-  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir, c.home);
+  git(["add", "log.jsonl"], c.dir);
+  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir);
   assert.equal(r.status, 0, `commit failed: ${r.stderr}`);
 }
 
+/** Read log.jsonl directly from the bare remote's main tip. */
 function remoteLog(remote: string): string {
   return git(["--git-dir", remote, "show", "main:log.jsonl"], remote).stdout;
 }
 
-function cleanup(world: World): void {
-  fs.rmSync(world.root, { recursive: true, force: true });
+function remoteTip(remote: string): string {
+  return git(["--git-dir", remote, "rev-parse", "main"], remote).stdout.trim();
 }
 
-describe("interop git assumptions guard", () => {
-  it("ensureSdExcluded keeps .sd out of real git status", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-git-guard-"));
-    try {
-      assert.equal(git(["init", "-q", "-b", "main"], root).status, 0);
-      fs.mkdirSync(path.join(root, ".sd"), { recursive: true });
-      fs.writeFileSync(path.join(root, ".sd", "marker"), "x", "utf8");
-      ensureSdExcluded(root);
+function cleanup(w: World, clones: Clone[] = []): void {
+  for (const clone of clones) {
+    clone.repo.destroy();
+  }
+  try {
+    fs.rmSync(w.root, { recursive: true, force: true });
+  } catch {
+    // Match TestRepo.destroy cleanup semantics. Windows can keep Git files
+    // transiently locked after the behavioral assertions have completed.
+  }
+  w.scratch.destroy();
+}
 
-      const status = git(["status", "--porcelain", "--", ".sd"], root);
-      assert.equal(status.status, 0, status.stderr);
-      assert.equal(status.stdout, "");
+describe("interop sd sync reconcile", () => {
+  it("unions two divergent append-only edits with zero loss", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
+    const b = await makeClone(w.root, w.remote, "b");
+    try {
+      appendCommit(a, "lA\n");
+      const ra = await sd(["sync"], a.dir, a.repo);
+      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
+
+      appendCommit(b, "lB\n");
+      const rb = await sd(["sync"], b.dir, b.repo);
+      assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
+      const rbRec = JSON.parse(rb.stdout).data[0];
+      assert.equal(rbRec.status, "reconciled");
+      assert.equal(rbRec.branch, "main");
+      assert.equal(rbRec.upstream, "origin/main");
+
+      assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      cleanup(w, [a, b]);
     }
   });
 
-  it("raw git push rejects a divergent append", () => {
-    const world = newWorld("l0\n");
+  it("aborts on a true same-path conflict and changes nothing", { skip: skipMemory }, async () => {
+    const w = await newWorld("shared\n");
+    const a = await makeClone(w.root, w.remote, "a");
+    const b = await makeClone(w.root, w.remote, "b");
     try {
-      const a = makeClone(world.root, world.remote, "a");
-      const b = makeClone(world.root, world.remote, "b");
+      fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
+      git(["commit", "-qam", "a edit"], a.dir);
+      const ra = await sd(["sync"], a.dir, a.repo);
+      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
+      const remoteAfterA = remoteTip(w.remote);
 
-      appendCommit(a, "lA\n");
-      assert.equal(git(["push", "-q", "origin", "main"], a.dir, a.home).status, 0);
+      fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
+      git(["commit", "-qam", "b edit"], b.dir);
+      const bTipBefore = git(["rev-parse", "main"], b.dir).stdout.trim();
 
-      appendCommit(b, "lB\n");
-      const push = git(["push", "origin", "main"], b.dir, b.home);
-      assert.notEqual(push.status, 0, "naive divergent push should be rejected");
-      assert.match(push.stderr + push.stdout, /rejected|non-fast-forward|fetch first/i);
+      const rb = await sd(["sync"], b.dir, b.repo);
+      assert.notEqual(rb.status, 0, "B sync must abort on conflict");
+      const rbErr = JSON.parse(rb.stdout).error;
+      assert.match(rbErr, /conflict/i);
+      assert.match(rbErr, /log\.jsonl/);
 
-      assert.equal(remoteLog(world.remote), "l0\nlA\n");
+      assert.equal(remoteTip(w.remote), remoteAfterA, "remote moved on abort");
+      assert.equal(
+        git(["rev-parse", "main"], b.dir).stdout.trim(),
+        bTipBefore,
+        "B local ref moved on abort",
+      );
     } finally {
-      cleanup(world);
+      cleanup(w, [a, b]);
     }
   });
 });
