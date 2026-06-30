@@ -1,1 +1,6 @@
-{"ok":false,"command":"sd","schemaVersion":2,"timingMs":<MS>,"error":"soda: unknown topic: undo","hint":"Run 'sd help' for usage."}
+Usage: sd undo [options]
+
+Undo the last undoable sd operation in this workspace
+
+Options:
+  -h, --help  display help for command

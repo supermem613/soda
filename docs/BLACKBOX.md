@@ -16,13 +16,21 @@ pointers changed?" It must not be the only place where recoverable state lives.
 
 Recovery has two layers:
 
-1. **Blackbox evidence** — command begin/end records with recovery metadata:
+1. **Blackbox evidence**: command begin/end records with recovery metadata:
    repo/workspace, worktree, stream, sidequest, head/ref, and compact state
    pointers. Use `sd blackbox query` to find the likely cause of a failure.
-2. **State archives** — `sd recovery export` / `sd recovery import` carry the
+2. **State archives**: `sd recovery export` / `sd recovery import` carry the
    authoritative soda metadata and pending worktree bytes needed to restore
    work elsewhere. A state archive still requires the matching git objects/refs;
    blackbox cannot re-create missing git commits.
+
+Undo and redo are part of the local recovery layer. In phase 2, `sd undo` and
+`sd redo` restore snapshot-backed sd operation state for captured local sd
+operations. The blackbox remains the forensic timeline. Undo snapshots are local
+workspace recovery data, not remote backup. They cannot recover missing git
+objects, cannot undo external non-sd edits made after an operation, do not use
+`outputPreview` as state, and do not make stack-management or read-only commands
+into undoable operations.
 
 Do not rebuild state from `outputPreview`. It is capped, formatted stdout and
 can change between soda versions.

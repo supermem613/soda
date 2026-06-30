@@ -38,7 +38,13 @@ change:
    forensic timeline and compact recovery pointers. It is not the sole backup.
    Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
-   validated and restored. Do not parse `outputPreview` to rebuild state.
+   validated and restored. Phase 2 undo and redo use a local snapshot layer for
+   captured local sd operations. That layer is recovery data for the current
+   workspace, not remote backup. It cannot recover missing git objects, cannot
+   undo external non-sd edits made after an operation, does not use
+   `outputPreview` as state, and does not make stack-management or read-only
+   commands themselves undoable operations. Do not parse `outputPreview` to
+   rebuild state.
 
 ## Engineering discipline
 

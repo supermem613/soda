@@ -85,6 +85,32 @@ describe("undo/redo operation history", () => {
     }
   });
 
+  it("undoes and redoes shelve operations", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+
+      const shelved = await repo.runSd(["shelve"]);
+      assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
+
+      const undo = await repo.runSd(["undo"]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string }>(undo.stdout);
+      assert.equal(undoEnvelope.command, "undo");
+      assert.equal(undoEnvelope.data.command, "shelve");
+      const openedAfterUndo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(openedAfterUndo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")));
+
+      const redo = await repo.runSd(["redo"]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+      assert.equal(redoEnvelope.command, "redo");
+      assert.equal(redoEnvelope.data.command, "shelve");
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("refuses undo when newer workspace state is present", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"], ["b.txt", "base\n", "base b"]] });
     try {

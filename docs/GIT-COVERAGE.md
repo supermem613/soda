@@ -161,7 +161,12 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
-No `sd undo` / `sd redo` surface exists today; undo/redo are reserved for a future operation-history layer.
+Phase 2 contract: `sd undo` and `sd redo` restore snapshot-backed sd operation
+state for captured local sd operations. The blackbox remains the forensic
+timeline, and the undo snapshots are local workspace recovery data, not remote
+backup. They cannot recover missing git objects, cannot undo external non-sd
+edits made after an operation, do not use `outputPreview` as state, and do not
+turn stack-management or read-only commands into undoable operations.
 
 ## Tags
 
