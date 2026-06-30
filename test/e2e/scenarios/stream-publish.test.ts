@@ -26,10 +26,19 @@ function withOrigin(r: TestRepo): string {
 }
 
 function readStreams(r: TestRepo): {
-  version: number;
+  schemaVersion?: number;
   streams: Record<string, { name: string; remote?: string; remoteBranch?: string; lastPushedTip?: string }>;
 } {
   return JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8"));
+}
+
+function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteBranch: string): void {
+  const p = path.join(r.workspaceRepoDir(), "streams.json");
+  const data = JSON.parse(fs.readFileSync(p, "utf8"));
+  data.streams[stream] ??= { name: stream, createdAt: new Date().toISOString() };
+  data.streams[stream].remote = remote;
+  data.streams[stream].remoteBranch = remoteBranch;
+  fs.writeFileSync(p, JSON.stringify(data));
 }
 
 /** Clone the bare remote into a throwaway dir and push an empty commit onto <branch>. */
@@ -414,6 +423,27 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
+  it("sd push on the default stream uses the bound remote branch", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      withOrigin(r);
+      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      writeStreamBinding(r, "default", "origin", "shared");
+
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream step"])).status, 0);
+      const tip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const res = await r.runSdRaw(["push"]);
+      assert.equal(res.status, 0, `push failed: ${res.stdout}${res.stderr}`);
+      assert.match(r.runGit(["ls-remote", "origin", "shared"]).stdout, new RegExp(`^${tip}\\b`), "bind branch published at the stream tip");
+      assert.equal(readStreams(r).streams["default"]?.remoteBranch, "shared", "default stream binding is preserved");
+      assert.equal(readStreams(r).streams["default"]?.lastPushedTip, tip, "default stream binding records the pushed tip");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("sd push <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
@@ -431,14 +461,14 @@ describe("stream publishing (Phase C)", () => {
     try {
       withOrigin(r);
       await r.runSd(["stream", "feature-x"]);
-      assert.equal(readStreams(r).version, 2, "streams.json written at v2");
+      assert.equal(readStreams(r).schemaVersion, 3, "streams.json written at schema version 3");
 
-      // Hand-write a legacy v1 file; the next WRITE migrates it to v2 losslessly
-      // (a read-only command migrates in memory; persistence happens on write).
+      // Hand-write a legacy v1 file; the next WRITE migrates it to schema version 3
+      // losslessly (a read-only command migrates in memory; persistence happens on write).
       const p = path.join(r.workspaceRepoDir(), "streams.json");
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
       assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);
-      assert.equal(readStreams(r).version, 2, "v1 migrated to v2 on the next write");
+      assert.equal(readStreams(r).schemaVersion, 3, "v1 migrated to schema version 3 on the next write");
 
       // An unknown future version must fail loud on read, not silently reset.
       fs.writeFileSync(p, JSON.stringify({ version: 99, streams: {}, current: {} }));

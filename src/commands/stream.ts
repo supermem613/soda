@@ -18,7 +18,8 @@ import { activeSidequestFor } from "../sidequest/active.js";
  * on. `sd stream <name>` switches this worktree onto a stream (creating it if
  * needed). A named stream lives as `refs/sd/streams/<name>` and is checked out
  * with a detached HEAD, so it never appears as a git branch. The `default`
- * stream is the repo's real git branch; switching to it re-attaches HEAD.
+ * stream is the repo's base stream; switching to it re-attaches HEAD to the
+ * recorded base branch.
  */
 export function registerStream(globals: SdGlobalOpts) {
   return async (name: string | undefined, cmdOpts: { d?: boolean }) => {
@@ -44,7 +45,14 @@ export function registerStream(globals: SdGlobalOpts) {
         );
       }
 
-      const state = readStreams(ctx.workspaceDir);
+      let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+      if (state.current[ctx.wtName] === undefined) {
+        state = await mutateStreams(ctx.workspaceDir, (s) => {
+          if (s.current[ctx.wtName] === undefined) {
+            s.current[ctx.wtName] = DEFAULT_STREAM;
+          }
+        });
+      }
       const current = currentStream(state, ctx.wtName);
       const rs = new ResultSet("stream");
       const names = Object.keys(state.streams).sort((a, b) =>
@@ -76,7 +84,14 @@ async function deleteStream(
   if (name === DEFAULT_STREAM) {
     throw new SodaError({ sdMessage: "soda: the default stream cannot be deleted." });
   }
-  const state = readStreams(ctx.workspaceDir);
+  let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (state.current[ctx.wtName] === undefined) {
+    state = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
   if (name === currentStream(state, ctx.wtName)) {
     throw new SodaError({
       sdMessage: `soda: cannot delete the current stream ${name}.`,
@@ -128,9 +143,16 @@ async function switchStream(
   }
 
   const head = readHeadDirect(ctx.repoRoot);
-  const state = readStreams(ctx.workspaceDir);
-  // Capture the real branch the default stream maps to, the first time this
-  // worktree leaves it while still attached.
+  let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (state.current[ctx.wtName] === undefined) {
+    state = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
+  // Capture the real branch the default stream re-attaches to, the first time
+  // this worktree leaves it while still attached.
   const baseBranch = state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : undefined);
 
   // The commit the worktree would move to. A new named stream forks at the

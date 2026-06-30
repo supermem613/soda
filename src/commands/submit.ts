@@ -79,9 +79,18 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   }
 
   // On a named stream, HEAD is intentionally detached at the stream tip,
-  // and submit advances refs/sd/streams/<stream> rather than a branch. A
-  // truly detached HEAD (default stream but no branch) is still refused.
-  const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+  // and submit advances refs/sd/streams/<stream> rather than the base branch.
+  // A detached HEAD while the current stream is the base stream and no
+  // attached branch is recorded is still refused.
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
+  const stream = currentStream(streams, ctx.wtName);
   const onStream = stream !== DEFAULT_STREAM;
 
   if (!head.ref && !onStream) {

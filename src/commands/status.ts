@@ -54,6 +54,20 @@ interface StatusGitState {
   token: string;
 }
 
+interface StreamBindingState {
+  attachedRef?: string;
+  branch?: string;
+  remote?: string;
+  remoteBranch?: string;
+}
+
+interface StatusStreamIdentity {
+  stream: string;
+  identity: string;
+  attachedRef: string | null;
+  branch: string | null;
+}
+
 interface StatusFile {
   cl: string;
   action: string;
@@ -70,9 +84,8 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const head = readHeadDirect(repoRoot);
   const streamsState = readStreams(workspaceDir);
   const stream = currentStream(streamsState, wtName);
-  const onStream = stream !== DEFAULT_STREAM;
-  const branch = onStream ? null : head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
-  const binding = onStream ? streamsState.streams[stream] : undefined;
+  const identity = resolveStatusStreamIdentity(streamsState, stream, head);
+  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = readPending(workspaceDir, wtName);
   const gitState = readStatusGitState(repoRoot, pending);
   const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
@@ -101,8 +114,11 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const summaryView = {
     repoRoot,
     worktree: wtName,
-    branch,
+    branch: identity.branch,
     stream,
+    identity: identity.identity,
+    streamIdentity: identity.identity,
+    attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
     upstream,
@@ -135,6 +151,22 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
   });
+}
+
+function resolveStatusStreamIdentity(
+  streamsState: ReturnType<typeof readStreams>,
+  stream: string,
+  head: ReturnType<typeof readHeadDirect>,
+): StatusStreamIdentity {
+  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
+  const normalizedRef = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
+  return {
+    stream,
+    identity: stream,
+    attachedRef: normalizedRef,
+    branch: normalizedRef,
+  };
 }
 
 function currentStatusFiles(

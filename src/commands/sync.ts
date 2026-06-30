@@ -65,11 +65,14 @@ export function registerSync(globals: SdGlobalOpts) {
         const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
         if (stream !== DEFAULT_STREAM) {
           throw new SodaError({
-            sdMessage: `soda: sd sync cannot publish stream ${stream} yet (stream publishing is Phase C).`,
-            hint: "Use 'sd pull' to rebase the stream onto the latest base, or 'sd stream default' to publish the default stream directly.",
+            sdMessage: `soda: sd sync cannot publish stream ${stream} on detached HEAD.`,
+            hint: "Use 'sd pull' to rebase the stream onto the latest base, or check out a branch before running 'sd sync'.",
           });
         }
-        throw new SodaError({ sdMessage: "soda: sync requires a branch checkout (detached HEAD)." });
+        throw new SodaError({
+          sdMessage: "soda: sync requires a branch checkout (detached HEAD).",
+          hint: "Check out a branch with raw git, or switch back to the default stream with 'sd stream default'.",
+        });
       }
 
       // Bare `sd sync`: reconcile inbound and publish (pull + push). This is the
@@ -79,7 +82,8 @@ export function registerSync(globals: SdGlobalOpts) {
         publish: true,
         force: !!cmdOpts.f,
         preview: !!cmdOpts.n,
-        remote: cmdOpts.r ?? "origin",
+        remote: cmdOpts.r,
+        remoteExplicit: !!cmdOpts.r,
         label: "sync",
       });
     });

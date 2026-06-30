@@ -63,6 +63,15 @@ describe("sd status startup module graph", () => {
       const res = await repo.runSd(["status"], { extraEnv: { NODE_V8_COVERAGE: covDir } });
       assert.equal(res.status, 0, res.stderr || res.stdout);
 
+      const payload = JSON.parse(res.stdout) as {
+        command?: string;
+        data?: { summary?: { stream?: string; streamIdentity?: string; attachedRef?: string | null } };
+      };
+      assert.equal(payload.command, "status");
+      assert.equal(payload.data?.summary?.stream, "default");
+      assert.equal(payload.data?.summary?.streamIdentity, "default");
+      assert.equal(payload.data?.summary?.attachedRef, "main");
+ 
       const loaded = loadedDistModules(covDir);
       // Status actually executed: without this a broken run that loads nothing
       // would pass the absence checks below for the wrong reason.
