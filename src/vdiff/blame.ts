@@ -1,5 +1,6 @@
 import type { GitResult } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
+import type { VdiffRecord } from "./html.js";
 
 export interface BlameRecord {
   line: number;
@@ -102,6 +103,20 @@ export function parsePorcelainBlame(output: string): BlameRecord[] {
 
 function defaultRunner(call: BlamePorcelainCall): GitResult {
   return pal.blame.porcelain(call);
+}
+
+export function selectBlameContent(record: VdiffRecord, side: string): string | undefined {
+  const normalizedSide = side.trim().toLowerCase();
+  if (normalizedSide === "target") {
+    return typeof record.newContent === "string" ? record.newContent : undefined;
+  }
+  if (normalizedSide === "old" || normalizedSide === "base") {
+    return typeof record.oldContent === "string" ? record.oldContent : undefined;
+  }
+  if (normalizedSide === "new" || normalizedSide === "current" || normalizedSide === "worktree") {
+    return typeof record.newContent === "string" ? record.newContent : undefined;
+  }
+  return undefined;
 }
 
 export function blameRenderedContent(content: string, opts: BlameRenderedContentOpts): BlameRecord[] {
