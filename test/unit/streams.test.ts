@@ -1,0 +1,108 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DEFAULT_STREAM } from "../../src/domain/types.js";
+import { readStreams, repairStreamsState } from "../../src/workspace/streams.js";
+
+function makeWorkspaceFixture(): { workspaceDir: string; streamsPath: string; root: string } {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-streams-")));
+  const workspaceDir = path.join(root, ".sd");
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  return { workspaceDir, streamsPath: path.join(workspaceDir, "streams.json"), root };
+}
+
+function writeStreamsState(workspaceDir: string, state: unknown): void {
+  fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+}
+
+function cleanup(root: string): void {
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+describe("workspace stream migrations", () => {
+  it("migrates a v1 store to schemaVersion 3 and adds current bindings for the caller", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        version: 1,
+        streams: {
+          [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
+          feature: { name: "feature", createdAt: "2024-01-01T00:00:00.000Z" },
+        },
+        bindings: { main: "default" },
+      });
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "main" });
+      assert.equal(state.schemaVersion, 3);
+      assert.ok(state.streams[DEFAULT_STREAM]);
+      assert.equal(state.streams.feature?.name, "feature");
+      assert.deepEqual(state.current, { main: DEFAULT_STREAM });
+      assert.equal(fs.existsSync(fixture.streamsPath), true);
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+
+  it("preserves explicit current pointers when migrating a v2 store", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        schemaVersion: 2,
+        streams: {
+          [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
+          feature: { name: "feature", createdAt: "2024-01-01T00:00:00.000Z" },
+        },
+        current: { main: DEFAULT_STREAM, feature: "feature" },
+      });
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "other" });
+      assert.equal(state.schemaVersion, 3);
+      assert.equal(state.current.main, DEFAULT_STREAM);
+      assert.equal(state.current.feature, "feature");
+      assert.equal(state.current.other, DEFAULT_STREAM);
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+
+  it("repairs missing default stream metadata from explicit branch inputs", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        schemaVersion: 2,
+        streams: {
+          feature: { name: "feature", createdAt: "2024-01-01T00:00:00.000Z" },
+        },
+        current: { main: "feature" },
+      });
+
+      const migrated = readStreams(fixture.workspaceDir, { wtName: "main" });
+      assert.ok(migrated.streams[DEFAULT_STREAM], "the default stream is created");
+      assert.equal(migrated.current.main, "feature", "an existing current binding is preserved");
+
+      const repaired = repairStreamsState(migrated, { wtName: "main", headRef: "refs/heads/main" });
+      assert.equal(repaired.defaultBranch, "main", "the default branch is backfilled");
+      assert.equal(repaired.current.main, "feature", "the existing current binding stays intact");
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+
+  it("rejects unknown future schema versions", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        schemaVersion: 99,
+        streams: {
+          [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
+        },
+      });
+
+      assert.throws(() => readStreams(fixture.workspaceDir), /version 99/);
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+});

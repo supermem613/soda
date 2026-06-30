@@ -348,6 +348,38 @@ export interface StreamsState {
   defaultBranch?: string;
 }
 
+export type StreamIdentityBindingKind = "default" | "named-stream";
+
+export interface StreamIdentityBinding {
+  kind: StreamIdentityBindingKind;
+  streamName: string;
+  branchRef: string | null;
+}
+
+export type StreamIdentityDiagnosticKind =
+  | "missing-current-pointer"
+  | "missing-stream-entry"
+  | "missing-default-binding"
+  | "detached-head"
+  | "branch-upstream-mismatch";
+
+export interface StreamIdentityDiagnostic {
+  kind: StreamIdentityDiagnosticKind;
+  message: string;
+}
+
+export interface StreamIdentityResolution {
+  currentStreamName: string;
+  currentStream: string;
+  streamName: string;
+  canonicalLabel: string;
+  storageKey: string;
+  binding: StreamIdentityBinding;
+  attachedBranchRef: string | null;
+  attachedRef: string | null;
+  diagnostics: StreamIdentityDiagnostic[];
+}
+
 /**
  * One sidequest: a named, disposable git linked worktree bound 1:1 to a stream.
  * `path`/`wtName` are git's worktree dir and soda's per-worktree state key (both
