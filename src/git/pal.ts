@@ -69,6 +69,7 @@ import {
   statusPorcelainV1Z,
   statusBranchV2Z,
   showBlobBuf,
+  blamePorcelain,
 } from './ops.js';
 
 import { selfUpdate, selfBuild, launchBrowserWindow } from '../platform/proc.js';
@@ -153,6 +154,9 @@ export const pal = {
     unmergedNames: diffUnmergedNames,
     cachedQuiet: diffCachedQuiet,
     configShowOrigin,
+  },
+  blame: {
+    porcelain: blamePorcelain,
   },
   remote: {
     originUrl,
