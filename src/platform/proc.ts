@@ -4,7 +4,7 @@
 // (zero behavior change, zero added latency). MemoryPal binds an in-memory
 // backend here so the same calls are served without spawning git.
 
-import { spawnSync, spawn, type ChildProcess } from "node:child_process";
+import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -61,6 +61,22 @@ const MAX_GIT_BUFFER = 256 * 1024 * 1024;
 
 let activeBackend: GitBackend | null = null;
 
+// Windows process launches can flash console windows unless hidden explicitly.
+// Keep every subprocess behind this guarded seam.
+export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncoding): SpawnSyncOptionsWithBufferEncoding {
+  return {
+    ...options,
+    windowsHide: true,
+  };
+}
+
+export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
+  return {
+    stdio: "ignore",
+    windowsHide: true,
+  };
+}
+
 /** Bind (or clear) the active git backend. Null restores real-subprocess git. */
 export function setGitBackend(backend: GitBackend | null): void {
   activeBackend = backend;
@@ -75,12 +91,12 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", args, {
+  const r = spawnSync("git", args, hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
-  });
+  }));
   if (r.error) {
     throw r.error;
   }
@@ -105,20 +121,20 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
     const parent = path.dirname(root);
     fs.mkdirSync(parent, { recursive: true });
     fs.mkdirSync(gitDir, { recursive: true });
-    const result = spawnSync("git", ["init", "--separate-git-dir", gitDir, root], {
+    const result = spawnSync("git", ["init", "--separate-git-dir", gitDir, root], hiddenSpawnSyncOptions({
       cwd: root,
       env: opts.env ?? process.env,
       input: opts.stdin,
       maxBuffer: MAX_GIT_BUFFER,
-    });
+    }));
     return commandResult(result);
   }
-  return commandResult(spawnSync("git", ["init", "--initial-branch=main"], {
+  return commandResult(spawnSync("git", ["init", "--initial-branch=main"], hiddenSpawnSyncOptions({
     cwd: root,
     env: opts.env ?? process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
-  }));
+  })));
 }
 
 /** Named: clone repoUrl into targetPath. Backend serves it, else real git. */
@@ -126,12 +142,12 @@ export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcR
   if (activeBackend?.clone) {
     return activeBackend.clone(repoUrl, targetPath, opts);
   }
-  return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], {
+  return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
-  }));
+  })));
 }
 
 /** Named: connect repoRoot to repoUrl as origin. Backend serves it, else real git. */
@@ -141,37 +157,37 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }
 
   const env = opts.env ?? process.env;
-  const check = spawnSync("git", ["remote", "get-url", "origin"], {
-    cwd: repoRoot,
-    env,
-    input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
-  });
-  let result: ReturnType<typeof spawnSync>;
-  if ((check.status ?? -1) === 0) {
-    result = spawnSync("git", ["remote", "set-url", "origin", repoUrl], {
-      cwd: repoRoot,
-      env,
-      input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
-    });
-  } else {
-    result = spawnSync("git", ["remote", "add", "origin", repoUrl], {
-      cwd: repoRoot,
-      env,
-      input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
-    });
-  }
-  if ((result.status ?? -1) !== 0) {
-    return commandResult(result);
-  }
-  return commandResult(spawnSync("git", ["fetch", "origin"], {
+  const check = spawnSync("git", ["remote", "get-url", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
   }));
+  let result: ReturnType<typeof spawnSync>;
+  if ((check.status ?? -1) === 0) {
+    result = spawnSync("git", ["remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    }));
+  } else {
+    result = spawnSync("git", ["remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    }));
+  }
+  if ((result.status ?? -1) !== 0) {
+    return commandResult(result);
+  }
+  return commandResult(spawnSync("git", ["fetch", "origin"], hiddenSpawnSyncOptions({
+    cwd: repoRoot,
+    env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  })));
 }
 
 /** Named: pull the install dir fast-forward. Backend serves it, else real git. */
@@ -179,7 +195,7 @@ export function selfUpdate(repoRoot: string): CommandResult {
   if (activeBackend?.selfUpdate) {
     return activeBackend.selfUpdate(repoRoot);
   }
-  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER });
+  const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER }));
   return commandResult(r);
 }
 
@@ -188,11 +204,11 @@ export function selfBuild(repoRoot: string): CommandResult {
   if (activeBackend?.selfBuild) {
     return activeBackend.selfBuild(repoRoot);
   }
-  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER });
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
   if ((install.status ?? -1) !== 0) {
     return commandResult(install);
   }
-  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
+  return commandResult(spawnSync("npm", ["run", "build"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })));
 }
 
 function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
@@ -208,7 +224,7 @@ export function launchBrowserWindow(command: string, args: string[]): WindowLaun
   if (activeBackend?.launchWindow) {
     return activeBackend.launchWindow(args[args.length - 1] ?? "");
   }
-  const child = spawn(command, args, { stdio: "ignore" });
+  const child = spawn(command, args, hiddenBrowserWindowSpawnOptions());
   child.unref();
   return { ok: true, pid: child.pid };
 }
@@ -219,21 +235,6 @@ export function runNpm(args: string[], cwd: string): CommandResult {
     return activeBackend.selfBuild(cwd);
   }
   return commandResult(
-    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }),
+    spawnSync("npm", args, hiddenSpawnSyncOptions({ cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })),
   );
-}
-
-/**
- * Named: re-spawn a detached background process and return the child so the
- * caller can read its startup handshake. The single subprocess seam (this file)
- * owns every spawn; `sd vdiff` uses this to run its serving worker in the
- * background and hand the terminal back. stdout/stderr are piped for the
- * handshake; stdin is ignored.
- */
-export function spawnDetached(command: string, args: string[]): ChildProcess {
-  return spawn(command, args, {
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
 }

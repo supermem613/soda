@@ -422,10 +422,6 @@ export interface SdGlobalOpts {
   iniFile?: string;
   maxResults?: number;
   verbose?: boolean;
-  // Internal: set when this process is the detached `sd vdiff` serving worker.
-  // Carried via the --__vdiff-detach-worker argv flag (stripped in preprocessArgv),
-  // never a user-facing option, so the parent re-spawn does not loop.
-  vdiffDetachWorker?: boolean;
 }
 
 export const DEFAULT_CL = "default";

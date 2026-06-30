@@ -29,10 +29,6 @@ export interface VdiffServerOptions {
   // consulted when /blame is requested so the server can stay cheap during /data
   // startup or the initial page render.
   getBlame?: (path: string, cl: string, side: string) => unknown | Promise<unknown>;
-  // Arm the idle watchdog from the start instead of waiting for the first page
-  // activity. The detached worker has no terminal Ctrl+C, so it must self-close
-  // when no page ever connects rather than linger as an orphan.
-  armImmediately?: boolean;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -50,7 +46,7 @@ export async function startVdiffServer(
   // because a shared persistent profile can hand the URL to an existing browser
   // and let our child exit immediately. `armed` flips true on the first real
   // page activity so a never-opened server-only window does not self-close.
-  let armed = options?.armImmediately ?? false;
+  let armed = false;
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
   const markActivity = (): void => {
