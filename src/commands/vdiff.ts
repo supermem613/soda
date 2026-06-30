@@ -94,20 +94,20 @@ export function registerVdiff(globals: SdGlobalOpts) {
       const getBlame = previewMode
         ? undefined
         : async (filePath: string, cl: string, side: string): Promise<unknown> => {
-            const files = await getFile?.(filePath, cl);
-            const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
-            if (!record || record.kind !== "file") {
-              throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
-            }
-            const content = selectBlameContent(record, side);
-            if (typeof content !== "string") {
-              throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
-            }
-            const repoRelPath = path.isAbsolute(filePath)
-              ? repoRelative(filePath, ctx)
-              : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
-            return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
-          };
+          const files = await getFile?.(filePath, cl);
+          const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
+          if (!record || record.kind !== "file") {
+            throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
+          }
+          const content = selectBlameContent(record, side);
+          if (typeof content !== "string") {
+            throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
+          }
+          const repoRelPath = path.isAbsolute(filePath)
+            ? repoRelative(filePath, ctx)
+            : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
+          return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
+        };
       return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true, getBlame);
     });
   };
