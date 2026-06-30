@@ -100,6 +100,16 @@ describe("test runner", () => {
       "});",
       "",
     ]);
+    const timedFile = writeTestFile(tempDir, "timed-pass.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      ...Array.from({ length: 12 }, (_, index) => [
+        `test("timed pass ${String(index + 1).padStart(2, "0")}", () => {`,
+        "  assert.equal(1 + 1, 2);",
+        "});",
+      ]).flat(),
+      "",
+    ]);
     const failingFile = writeTestFile(tempDir, "verbose-fail.test.ts", [
       'import { test } from "node:test";',
       'import { strict as assert } from "node:assert";',
@@ -111,12 +121,24 @@ describe("test runner", () => {
 
     try {
       const passRel = path.relative(REPO_ROOT, passingFile).split(path.sep).join("/");
+      const timedRel = path.relative(REPO_ROOT, timedFile).split(path.sep).join("/");
       const failRel = path.relative(REPO_ROOT, failingFile).split(path.sep).join("/");
       const quietRun = runRunner(["--mode", "default", passRel]);
       const quietPlain = stripAnsi(quietRun.stdout);
       assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
       assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
-      assert.doesNotMatch(quietPlain, /^# Slowest tests$/m);
+
+      const timedRun = runRunner(["--mode", "default", timedRel]);
+      const timedPlain = stripAnsi(timedRun.stdout);
+      assert.equal(timedRun.status, 0, timedRun.stderr || timedRun.stdout);
+      assert.match(timedPlain, /^# Slowest tests$/m);
+      const slowRows = timedPlain
+        .split(/\r?\n/)
+        .slice(timedPlain.split(/\r?\n/).findIndex((line) => line === "# Slowest tests") + 1)
+        .filter((line) => /^#\s+\d+\.\d+s\s+/.test(line));
+      assert.equal(slowRows.length, 10);
+      const durations = slowRows.map((line) => Number(line.match(/^#\s+(\d+\.\d+)s\s+/)?.[1]));
+      assert.deepEqual(durations, [...durations].sort((a, b) => b - a));
 
       const verboseRun = runRunner(["--mode", "default", "--verbose", passRel]);
       const verbosePlain = stripAnsi(verboseRun.stdout);
