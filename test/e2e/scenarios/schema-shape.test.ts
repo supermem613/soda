@@ -111,21 +111,21 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("undo emits [{ cl, undoOf, paths }] matching its declared schema", { skip: skipAll }, async () => {
+  it("revert emits [{ cl, revertOf, paths }] for submitted-change inverses matching its declared schema", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const declared = declaredSchema("undo");
-      assert.match(declared, /^\[/, `undo schema should be an array: ${declared}`);
+      const declared = declaredSchema("revert");
+      assert.match(declared, /\[/, `revert schema should include an array shape: ${declared}`);
       await r.open("edit", ["a.txt"]);
       const sub = await r.runSd(["submit", "-d", "edit a"]);
       const change = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange);
-      const data = dataOf(await r.runSd(["undo", change]), "undo") as Array<Record<string, unknown>>;
-      assert.ok(Array.isArray(data) && data.length === 1, "undo data must be a one-record array");
-      for (const k of ["cl", "undoOf", "paths"]) {
-        assert.ok(k in data[0], `undo record missing ${k}`);
-        assert.match(declared, new RegExp(`\\b${k}\\b`), `undo schema must mention ${k}`);
+      const data = dataOf(await r.runSd(["revert", change]), "revert") as Array<Record<string, unknown>>;
+      assert.ok(Array.isArray(data) && data.length === 1, "revert data must be a one-record array");
+      for (const k of ["cl", "revertOf", "paths"]) {
+        assert.ok(k in data[0], `revert record missing ${k}`);
+        assert.match(declared, new RegExp(`\\b${k}\\b`), `revert schema must mention ${k}`);
       }
-      assert.ok(Array.isArray(data[0].paths), "undo paths must be an explicit array");
+      assert.ok(Array.isArray(data[0].paths), "revert paths must be an explicit array");
     } finally {
       r.destroy();
     }

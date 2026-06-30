@@ -435,11 +435,12 @@ describe("auto-discovery / edge cases", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       // Create a merge conflict on a.txt.
-      r.runGit(["checkout", "-b", "branchA"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/branchA", baseSha]);
+      r.runGit(["checkout", "branchA"]);
       r.writeFile("a.txt", "from-A\n");
       r.runGit(["commit", "-am", "A"]);
       r.runGit(["checkout", "main"]);
-      r.runGit(["checkout", "-b", "branchB"]);
       r.writeFile("a.txt", "from-B\n");
       r.runGit(["commit", "-am", "B"]);
       const merge = r.runGit(["merge", "branchA"]);

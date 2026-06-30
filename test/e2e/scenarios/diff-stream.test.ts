@@ -52,7 +52,9 @@ describe("diff / stream preview", () => {
   it("emits read-only canonical records for an aggregate base-to-tip stream preview", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
-      r.runGit(["checkout", "-b", "feature"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
+      r.runGit(["checkout", "feature"]);
       commitFile(r, "f.txt", "feature\n", "feature change");
 
       r.runGit(["checkout", "main"]);
@@ -87,7 +89,9 @@ describe("diff / stream preview", () => {
   it("writes standalone HTML for a stream preview with read-only canonical records", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
-      r.runGit(["checkout", "-b", "feature"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
+      r.runGit(["checkout", "feature"]);
       commitFile(r, "f.txt", "feature\n", "feature change");
 
       r.runGit(["checkout", "main"]);

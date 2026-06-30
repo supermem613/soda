@@ -656,7 +656,7 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   // Auto-minted changelist ids are "<4-hex-of-first-commit>.<seq>" (see
   // workspace/counter.ts + clonePrefixFor). The 4-hex prefix is too short for
   // the generic SHA scrubs below, so pin any quoted CL-id value (e.g. the new
-  // CL that `sd undo` / `sd apply` create) to a stable token.
+  // CL that `sd revert <change>` / `sd apply` create) to a stable token.
   out = out.replace(/"[0-9a-f]{4}\.\d+"/g, '"<CL>"');
   // Generic SHA placeholders.
   out = out.replace(/\b[0-9a-f]{40}\b/g, "<SHA40>");

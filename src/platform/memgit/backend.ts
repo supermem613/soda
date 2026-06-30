@@ -1233,15 +1233,18 @@ export class MemGitBackend {
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
     const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
+    for (const rel of conflictPaths) {
+      records.push({ xy: "UU", rel });
+      seen.add(rel);
+    }
     for (const rel of this.walkWorktree(opts.cwd)) {
       if (ignored(rel)) {
         continue;
       }
-      seen.add(rel);
       if (conflictPaths.has(rel)) {
-        records.push({ xy: "UU", rel });
         continue;
       }
+      seen.add(rel);
       const abs = path.join(opts.cwd, rel);
       const exists = fs.existsSync(abs);
       const headOid = headMap.get(rel);

@@ -52,12 +52,6 @@ Commands:
     Restore shelved changes into a pending changelist
 
   == Branches and sync ==
-  - branch [options] [name]
-    List, create, or delete branches
-
-  - goto [options] <rev>
-    Move the whole workspace to a revision (detaches HEAD)
-
   - merge [options] [stream]
     Merge a local stream into the current stream, or --abort / --continue an in-flight merge
 
@@ -73,9 +67,6 @@ Commands:
 
   - stream [options] [name]
     List streams, or create/switch to a named stream (hidden line of work)
-
-  - switch [options] <name>
-    Switch to another branch (use -c to create it first)
 
   - sync [options]
     Reconcile inbound and publish the current branch (pull + push)
@@ -104,9 +95,6 @@ Commands:
 
   - print [options] <files...>
     Print contents of file(s) at a given revision (#have by default)
-
-  - undo [options] <change>
-    Undo a previously submitted changelist into a new pending CL
 
   == Artifacts ==
   - apply [options] <file>

@@ -78,7 +78,7 @@ describe("stream binding display (Phase C)", () => {
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
-      const branch = (JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { branch: { remoteBranch?: string; upstream?: string } } }).data.branch;
+      const branch = (JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remoteBranch?: string; upstream?: string } } }).data.summary;
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
       assert.equal(branch?.upstream, "origin/feature-x", "status shows the binding as upstream");
     } finally {

@@ -12,7 +12,7 @@ import { TestRepo, distAvailable } from "../harness.js";
 const skipAll = !distAvailable();
 
 interface StatusData {
-  branch: Record<string, string | number | boolean | string[]>;
+  summary: Record<string, string | number | boolean | string[] | null>;
   files: Array<Record<string, string | number | boolean>>;
   conflicts: Array<{ path: string; cls: string[] }>;
 }
@@ -28,8 +28,8 @@ describe("status / unified working-tree + CL view", () => {
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.branch, "main");
       assert.equal(summary.clean, true);
       assert.equal(summary.opened, 0);
@@ -57,8 +57,8 @@ describe("status / unified working-tree + CL view", () => {
       assert.equal(pendingAfter, pendingBefore, "status must not mutate pending.json");
       assert.equal(js.ok, true);
       assert.equal(js.command, "status");
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.branch, "main");
       assert.equal(summary.clean, false);
       assert.equal(summary.opened, 1);
@@ -84,8 +84,8 @@ describe("status / unified working-tree + CL view", () => {
 
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
       const pendingAfter = r.readFile(".sd/worktrees/main/pending.json");
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.clean, true);
       assert.equal(summary.opened, 0);
       assert.equal(summary.changed, 0);
@@ -103,8 +103,8 @@ describe("status / unified working-tree + CL view", () => {
       assert.equal(removed.status, 0, removed.stderr);
 
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.opened, 1);
       assert.equal(summary.added, 0);
       assert.equal(summary.changed, 1);
@@ -123,8 +123,8 @@ describe("status / unified working-tree + CL view", () => {
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
       await r.open("edit", ["a.txt"], { cl: "feat", content: "a2\n" });
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.changelists, 1);
       assert.equal(summary.opened, 1);
       const file = js.data.files.find((f) => f.path === "a.txt");
@@ -140,12 +140,13 @@ describe("status / unified working-tree + CL view", () => {
     try {
       // Make `main` track a local branch sitting at the first commit, then
       // advance `main` by one commit so it is exactly one ahead.
-      r.runGit(["branch", "up"]);
-      r.runGit(["branch", "--set-upstream-to=up", "main"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/up", baseSha]);
+      r.runGit(["config", "branch.main.merge", "refs/heads/up"]);
       r.externalCommit("b.txt", "b\n", "second");
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
-      const summary = js.data.branch;
-      assert.ok(summary, "expected a branch summary record");
+      const summary = js.data.summary;
+      assert.ok(summary, "expected a status summary record");
       assert.equal(summary.upstream, "up");
       assert.equal(summary.ahead, 1);
       assert.equal(summary.behind, 0);
@@ -154,4 +155,3 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 });
-

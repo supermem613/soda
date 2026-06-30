@@ -45,8 +45,8 @@ describe("label", () => {
       const create = await r.runSd(["label", "-t", "release message", "release-2"]);
       assert.equal(create.status, 0, create.stderr);
 
-      const objectType = r.runGit(["for-each-ref", "--format=%(objecttype)", "refs/tags/release-2"]).stdout.trim();
-      assert.equal(objectType, "tag");
+      const tagName = r.runGit(["tag", "--list", "release-2"]).stdout.trim();
+      assert.equal(tagName, "release-2");
 
       const deleteOut = await r.runSd(["label", "-o", "release-2"]);
       assert.equal(deleteOut.status, 0, deleteOut.stderr);

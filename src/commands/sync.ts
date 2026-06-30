@@ -18,8 +18,8 @@ import { activeSidequestFor } from "../sidequest/active.js";
  * publish half alone.
  *
  * sync takes NO path or revision arguments. History navigation moved off this
- * verb: use `sd goto <rev>` to move the whole workspace to a commit and
- * `sd restore <path>@<rev>` to rewind a single file.
+ * verb: use `sd restore ...@<rev>` to materialize a tree at a commit and
+ * `sd restore <path>@<rev>` to rewind selected paths.
  *
  * Flags:
  *   -r  remote name (default origin).
@@ -46,13 +46,13 @@ export function registerSync(globals: SdGlobalOpts) {
           const isPathRev = !arg.startsWith("@");
           throw new SodaError({
             sdMessage: isPathRev
-              ? `soda: sd sync takes no revision arguments; use 'sd restore ${arg}' to rewind a single file.`
-              : `soda: sd sync takes no revision arguments; use 'sd goto ${arg}' to move the workspace to a revision.`,
+              ? `soda: sd sync takes no revision arguments; use 'sd restore ${arg}' to rewind selected paths.`
+              : `soda: sd sync takes no revision arguments; use 'sd restore ...${arg}' to materialize the tree at that revision.`,
             hint: "sd sync only reconciles and publishes the current branch.",
           });
         }
         throw new SodaError({
-          sdMessage: `soda: sd sync takes no file arguments; use 'sd goto <rev>' or 'sd restore <path>@<rev>'.`,
+          sdMessage: `soda: sd sync takes no file arguments; use 'sd restore ...@<rev>' or 'sd restore <path>@<rev>'.`,
           hint: "sd sync only reconciles and publishes the current branch.",
         });
       }
@@ -66,7 +66,7 @@ export function registerSync(globals: SdGlobalOpts) {
         if (stream !== DEFAULT_STREAM) {
           throw new SodaError({
             sdMessage: `soda: sd sync cannot publish stream ${stream} yet (stream publishing is Phase C).`,
-            hint: "Use 'sd pull' to rebase the stream onto the latest base, or 'sd switch' to the default branch to publish it directly.",
+            hint: "Use 'sd pull' to rebase the stream onto the latest base, or 'sd stream default' to publish the default stream directly.",
           });
         }
         throw new SodaError({ sdMessage: "soda: sync requires a branch checkout (detached HEAD)." });
