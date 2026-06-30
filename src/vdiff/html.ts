@@ -44,6 +44,9 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 .ws-ref{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-ref .ws-stream{color:var(--accent);cursor:pointer}
 .ws-ref .ws-stream:hover{text-decoration:underline}
+.ws-mode{margin-top:9px;padding:6px 8px;border:1px solid rgba(210,153,34,.55);border-radius:7px;background:rgba(210,153,34,.12);color:#d29922;font-size:11px;font-weight:700;letter-spacing:.02em}
+.ws-mode[hidden]{display:none}
+.ws-mode small{display:block;margin-top:1px;color:var(--muted);font-weight:500;letter-spacing:0}
 .ws-stats{display:inline-flex;gap:7px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 .ws-stat{font-weight:700}
 .ws-stat-add{color:#3fb950}
@@ -171,9 +174,10 @@ button.active{border-color:var(--accent);color:var(--accent)}
   <div id="ws-head">
     <div id="ws-path" class="ws-path" data-ws-path></div>
     <div id="ws-ref" class="ws-ref" data-ws-ref></div>
+    <div id="ws-mode" class="ws-mode" data-ws-mode hidden></div>
   </div>
   <div id="cl-list">
-    <div class="cl-section-head">Changelists</div>
+    <div id="cl-section-title" class="cl-section-head">Changelists</div>
     <div id="cl-files"></div>
   </div>
 </nav>
@@ -313,6 +317,7 @@ function setData(nextData,opts){
 function renderHeader(){
   var pathEl=document.getElementById('ws-path');
   var refEl=document.getElementById('ws-ref');
+  var modeEl=document.getElementById('ws-mode');
   var root=String(meta.root||'');
   if(pathEl){
     pathEl.textContent=root;
@@ -346,6 +351,22 @@ function renderHeader(){
     refEl.appendChild(document.createTextNode('  \u00b7  '));
     refEl.appendChild(stats);
   }
+  if(modeEl){
+    if(isStreamPreview()){
+      var target=String(meta.previewStream||stream||'default');
+      modeEl.hidden=false;
+      modeEl.innerHTML='Whole-stream preview<small>Read-only from stream base through '+esc(target)+'</small>';
+      modeEl.title='This window is not showing pending changelists only';
+    }else{
+      modeEl.hidden=true;
+      modeEl.innerHTML='';
+      modeEl.title='';
+    }
+  }
+}
+
+function isStreamPreview(){
+  return String(meta.previewKind||'')==='stream';
 }
 
 function statSpan(kind,text,title){
@@ -369,6 +390,8 @@ function renderSidebar(){
     if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];
   }
   renderHeader();
+  var sectionTitle=document.getElementById('cl-section-title');
+  if(sectionTitle)sectionTitle.textContent=isStreamPreview()?'Whole stream':'Changelists';
   clFilesEl.innerHTML='';
   clOrder.forEach(function(cl){
     var g=document.createElement('div');

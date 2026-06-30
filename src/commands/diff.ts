@@ -13,6 +13,8 @@ import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
+import { currentStream, readStreams } from "../workspace/streams.js";
+import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SdContext } from "../context.js";
 
 /**
@@ -52,7 +54,13 @@ export async function buildDiffResultSet(
     if (bundle) {
       const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
       rs.addRecord(
-        [{ tag: "kind", value: "meta" }, { tag: "head", value: head }],
+        [
+          { tag: "kind", value: "meta" },
+          { tag: "head", value: head },
+          { tag: "previewKind", value: "stream" },
+          { tag: "previewStream", value: streamPreview.streamName },
+          { tag: "readOnly", value: true },
+        ],
         `head ${head}`,
       );
     }
@@ -358,27 +366,32 @@ async function buildCommittedDiffTargets(ctx: SdContext, commitSha: string): Pro
   }));
 }
 
-async function buildStreamPreviewDiffTargets(ctx: SdContext, streamName: string): Promise<{ diffTargets: ClDiffTarget[]; head: string | null }> {
+async function buildStreamPreviewDiffTargets(
+  ctx: SdContext,
+  requestedStreamName: string,
+): Promise<{ diffTargets: ClDiffTarget[]; head: string | null; streamName: string }> {
+  const streamName = resolveRequestedStreamName(ctx, requestedStreamName);
   const defaultHead = readHeadDirect(ctx.repoRoot);
   const defaultTip = defaultHead.sha ?? null;
   const tipSha = await resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip);
+  const baseSha = resolveStreamBaseSha(ctx, streamName);
   const previewTarget = resolveStreamPreviewTarget({
     repoRoot: ctx.repoRoot,
     streamName,
     defaultTip,
     tip: tipSha,
     defaultBaseRef: null,
-    baseSha: null,
+    baseSha,
     remoteBaseRef: null,
   });
 
   const baseTree = previewTarget.base ?? makeEmptyTree(ctx.repoRoot);
   const tipTree = previewTarget.tip ?? defaultTip ?? makeEmptyTree(ctx.repoRoot);
   const items = await enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, tipTree);
+  const diffTargets = new Map<string, ClDiffTarget>();
 
-  return {
-    head: previewTarget.tip,
-    diffTargets: items.map((item): ClDiffTarget => ({
+  for (const item of items) {
+    diffTargets.set(item.repoRel, {
       depotPath: item.repoRel,
       workspacePath: item.repoRel,
       action: item.action,
@@ -386,7 +399,17 @@ async function buildStreamPreviewDiffTargets(ctx: SdContext, streamName: string)
       baseBlob: item.oldBlob ?? undefined,
       targetBlob: item.newBlob ?? undefined,
       change: streamName === DEFAULT_STREAM ? "default" : streamName,
-    })),
+    });
+  }
+
+  if (shouldOverlayPendingForStream(ctx, streamName, tipSha, defaultTip)) {
+    overlayPendingStreamTargets(ctx, streamName, baseTree, diffTargets);
+  }
+
+  return {
+    head: previewTarget.tip,
+    streamName,
+    diffTargets: [...diffTargets.values()].sort((a, b) => depotToRepoRel(a.depotPath).localeCompare(depotToRepoRel(b.depotPath))),
   };
 }
 
@@ -398,11 +421,30 @@ async function resolveStreamTipSha(repoRoot: string, streamName: string, fallbac
   if (direct) {
     return direct;
   }
+  const streamRef = pal.history.revParse(`refs/sd/streams/${streamName}`, repoRoot);
+  if (streamRef) {
+    return streamRef;
+  }
   const refs = pal.history.revParse(`refs/heads/${streamName}`, repoRoot);
   if (refs) {
     return refs;
   }
   return fallback;
+}
+
+function resolveRequestedStreamName(ctx: SdContext, streamName: string): string {
+  if (streamName === ".") {
+    return currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+  }
+  return streamName;
+}
+
+function resolveStreamBaseSha(ctx: SdContext, streamName: string): string | null {
+  const registry = readGlobalSidequests(ctx.homeDir);
+  const entry = Object.values(registry.sidequests).find(
+    (sidequest) => sidequest.stream === streamName && sidequest.state !== "orphaned",
+  );
+  return entry?.baseSha ?? null;
 }
 
 function makeEmptyTree(repoRoot: string): string {
@@ -411,6 +453,55 @@ function makeEmptyTree(repoRoot: string): string {
     throw new SodaError({ sdMessage: `soda: could not construct an empty tree for ${repoRoot}: ${r.stderr.trim()}` });
   }
   return r.stdout.trim();
+}
+
+function shouldOverlayPendingForStream(ctx: SdContext, streamName: string, streamTip: string | null, currentTip: string | null): boolean {
+  const activeStream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+  return streamName === activeStream || (streamTip !== null && currentTip !== null && streamTip === currentTip);
+}
+
+function overlayPendingStreamTargets(
+  ctx: SdContext,
+  streamName: string,
+  baseTree: string,
+  diffTargets: Map<string, ClDiffTarget>,
+): void {
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  const change = streamName === DEFAULT_STREAM ? "default" : streamName;
+  for (const [, ch] of orderedChangelists(pending.changelists)) {
+    for (const f of ch.files) {
+      const repoRel = depotToRepoRel(f.depotPath);
+      const baseBlob = readTreeBlob(ctx.repoRoot, baseTree, repoRel);
+      const targetBlob = f.action === "delete" || !fs.existsSync(f.workspacePath) ? null : fs.readFileSync(f.workspacePath);
+
+      if (baseBlob === null && targetBlob === null) {
+        diffTargets.delete(repoRel);
+        continue;
+      }
+      if (baseBlob !== null && targetBlob !== null && baseBlob.equals(targetBlob)) {
+        diffTargets.delete(repoRel);
+        continue;
+      }
+
+      diffTargets.set(repoRel, {
+        depotPath: f.depotPath,
+        workspacePath: f.workspacePath,
+        action: baseBlob === null ? "add" : targetBlob === null ? "delete" : "edit",
+        type: f.type,
+        baseBlob: baseBlob ?? undefined,
+        targetBlob: targetBlob ?? undefined,
+        change,
+      });
+    }
+  }
+}
+
+function readTreeBlob(repoRoot: string, treeish: string, repoRel: string): Buffer | null {
+  const r = pal.objects.showBlob(`${treeish}:${repoRel}`, repoRoot);
+  if (r.status !== 0) {
+    return null;
+  }
+  return r.stdout;
 }
 
 function asResultValue(value: unknown): string | number | boolean | null {

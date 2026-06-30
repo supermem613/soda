@@ -55,6 +55,7 @@ import {
   logFormat,
   revListParents,
   diffNameStatusZ,
+  diffNameStatusZBetween,
   diffNoIndex,
   diffUnmergedNames,
   diffCachedQuiet,
@@ -140,6 +141,7 @@ export const pal = {
   },
   diff: {
     nameStatusZ: diffNameStatusZ,
+    nameStatusZBetween: diffNameStatusZBetween,
     noIndex: diffNoIndex,
     unmergedNames: diffUnmergedNames,
     cachedQuiet: diffCachedQuiet,

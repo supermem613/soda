@@ -18,9 +18,9 @@ export async function enumerateCommittedHistoryItems(
   baseTree: string,
   tipTree: string,
 ): Promise<HistoryDiffItem[]> {
-  const diff = pal.diff.nameStatusZ(`${baseTree}..${tipTree}`, repoRoot);
+  const diff = pal.diff.nameStatusZBetween(baseTree, tipTree, repoRoot);
   if (diff.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: diff ${baseTree}..${tipTree} failed: ${diff.stderr.trim()}` });
+    throw new SodaError({ sdMessage: `soda: diff ${baseTree} ${tipTree} failed: ${diff.stderr.trim()}` });
   }
 
   const items = parseDiffNameStatusZ(diff.stdout);
