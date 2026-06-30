@@ -194,3 +194,42 @@ describe("change / named CL create (sd change <name>)", () => {
     }
   });
 });
+
+describe("change / create-and-reopen workflow", () => {
+  it("creates a named CL and moves a file off the default CL", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const cl = "feature-x";
+      const created = await r.runSd(["change", cl]);
+      assert.equal(created.status, 0, created.stderr);
+      assert.ok(successData(created.stdout, "change").some((record) => record.cl === cl && record.action === "created"));
+
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+
+      const opened = await r.runSd(["opened"]);
+      assert.equal(opened.status, 0, opened.stderr);
+      const payload = JSON.parse(opened.stdout) as { data: { changelists?: Array<{ cl: string; files?: Array<{ path: string }> }> } };
+      const clFiles = (payload.data.changelists ?? []).find((record) => record.cl === cl)?.files ?? [];
+      const defaultFiles = (payload.data.changelists ?? []).find((record) => record.cl === "default")?.files ?? [];
+      assert.ok(clFiles.some((file) => file.path === "a.txt"));
+      assert.equal(defaultFiles.some((file) => file.path === "a.txt"), false);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("refuses to delete a named CL while it still owns an opened file", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const cl = "feature-x";
+      assert.equal((await r.runSd(["change", cl])).status, 0);
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+
+      const del = await r.runSd(["change", "-d", cl]);
+      assert.notEqual(del.status, 0, "delete with opened files must fail");
+      assert.match(errorMessage(del.stdout, "change"), /has\s+\d+\s+opened\s+file/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});
