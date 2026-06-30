@@ -15,8 +15,6 @@ const REQUIRED_PATHS: string[] = [
   "pull",
   "push",
   "status",
-  "branch",
-  "switch",
   // Workspace / metadata surface.
   "sync",
   "change",
@@ -29,7 +27,6 @@ const REQUIRED_PATHS: string[] = [
   "unshelve",
   "label",
   "labels",
-  "undo",
   "pack",
   "apply",
   "help",
@@ -80,9 +77,22 @@ describe("schema", () => {
     assert.match(opened!.output?.schema ?? "", /conflicts/);
   });
 
+  it("does not advertise the removed goto command", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
+    assert.equal(seen.has("goto"), false);
+  });
+
   it("does not advertise the removed prompt command", () => {
     const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("prompt"), false);
+  });
+
+  it("does not advertise removed branch or switch commands", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
+    assert.equal(seen.has("branch"), false);
+    assert.equal(seen.has("switch"), false);
   });
 });

@@ -60,7 +60,7 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("sync / no longer does revision time-travel", () => {
-  it("rejects a bare @rev arg and points at sd goto", { skip: skipAll }, async () => {
+  it("rejects a bare @rev arg and points at sd restore tree materialization", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "target\n" });
@@ -69,7 +69,7 @@ describe("sync / no longer does revision time-travel", () => {
       assert.equal((await r.runSd(["submit", "-d", "tip"])).status, 0);
 
       const out = await r.runSd(["sync", `@${cl1}`]);
-      assert.match(parseError(out).error, /goto/i);
+      assert.match(parseError(out).error, /restore \.\.\./i);
     } finally {
       r.destroy();
     }

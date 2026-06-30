@@ -9,7 +9,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,17 +16,32 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
-      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    },
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function runMemGit(repo: TestRepo, args: string[], context: string): void {
+  const result = repo.runGit(args);
+  assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
+}
+
+function initBareRemote(repo: TestRepo, remotePath: string): void {
+  runMemGit(repo, ["init", "--bare", remotePath], `init bare remote ${remotePath}`);
+}
+
+function addRemote(repo: TestRepo, remoteName: string, remotePath: string): void {
+  runMemGit(repo, ["remote", "add", remoteName, remotePath], `add remote ${remoteName} ${remotePath}`);
+}
+
+function fetchRemote(repo: TestRepo, remoteName: string, refspec: string): void {
+  runMemGit(repo, ["fetch", "-q", remoteName, refspec], `fetch ${remoteName} ${refspec}`);
+}
+
+function pushRemote(repo: TestRepo, remoteName: string, refspec: string): void {
+  runMemGit(repo, ["push", "-q", remoteName, `HEAD:refs/heads/${refspec}`], `push ${remoteName} ${refspec}`);
+}
+
+function checkoutRemoteBranch(repo: TestRepo, branchName: string, startPoint: string): void {
+  runMemGit(repo, ["checkout", "-q", startPoint], `checkout ${startPoint}`);
+  const tip = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  runMemGit(repo, ["update-ref", `refs/heads/${branchName}`, tip], `create local branch ${branchName}`);
+  runMemGit(repo, ["checkout", "-q", branchName], `checkout local branch ${branchName}`);
 }
 
 interface ChunkRecord {
@@ -46,13 +60,15 @@ describe("#per-chunk rerere across merges", () => {
   it("auto-resolves a recurring chunk in a later merge whose whole-file triple differs", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-chunk-moat-")));
+    let up: TestRepo | undefined;
+    let up2: TestRepo | undefined;
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+      initBareRemote(r, remote);
+      addRemote(r, "origin", remote);
 
       // A clone is used to advance origin branches independently of the stream.
-      const up = path.join(tmp, "up");
+      up = new TestRepo();
 
       // The shared chunk "X": base X0, the stream side X1, the origin side X2. It
       // is the SAME in both merges, separated by stable context lines so it forms
@@ -71,14 +87,15 @@ describe("#per-chunk rerere across merges", () => {
       await r.open("edit", ["conf.txt"], { content: conf("X1", "Y1") });
       assert.equal((await r.runSd(["submit", "-d", "stream a edits X and Y"])).status, 0);
 
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared-a", "origin/shared-a"]).status, 0);
-      fs.writeFileSync(path.join(up, "conf.txt"), conf("X2", "Y2"));
-      gitIn(up, ["add", "conf.txt"]);
-      gitIn(up, ["commit", "-qm", "origin a edits X and Y"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "shared-a"]).status, 0);
+      addRemote(up, "origin", remote);
+      fetchRemote(up, "origin", "shared-a");
+      runMemGit(up, ["config", "user.email", "u@t"], "set clone user.email");
+      runMemGit(up, ["config", "user.name", "u"], "set clone user.name");
+      checkoutRemoteBranch(up, "shared-a", "origin/shared-a");
+      up.writeFile("conf.txt", conf("X2", "Y2"));
+      runMemGit(up, ["add", "conf.txt"], "stage origin-side merge 1 edit");
+      runMemGit(up, ["commit", "-qm", "origin a edits X and Y"], "commit origin-side merge 1 edit");
+      pushRemote(up, "origin", "shared-a");
 
       assert.equal((await r.runSdRaw(["pull"])).status, 0, "merge 1 records the two-chunk conflict");
       let recs = await chunks(r);
@@ -105,15 +122,16 @@ describe("#per-chunk rerere across merges", () => {
       await r.open("edit", ["conf.txt"], { content: conf("X1", "Z1") });
       assert.equal((await r.runSd(["submit", "-d", "stream b edits X and Z"])).status, 0);
 
-      const up2 = path.join(tmp, "up2");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up2]).status, 0);
-      gitIn(up2, ["config", "user.email", "u@t"]);
-      gitIn(up2, ["config", "user.name", "u"]);
-      assert.equal(gitIn(up2, ["checkout", "-q", "-b", "shared-b", "origin/shared-b"]).status, 0);
-      fs.writeFileSync(path.join(up2, "conf.txt"), conf("X2", "Z2"));
-      gitIn(up2, ["add", "conf.txt"]);
-      gitIn(up2, ["commit", "-qm", "origin b edits X and Z"]);
-      assert.equal(gitIn(up2, ["push", "-q", "origin", "shared-b"]).status, 0);
+      up2 = new TestRepo();
+      addRemote(up2, "origin", remote);
+      fetchRemote(up2, "origin", "shared-b");
+      runMemGit(up2, ["config", "user.email", "u@t"], "set clone user.email");
+      runMemGit(up2, ["config", "user.name", "u"], "set clone user.name");
+      checkoutRemoteBranch(up2, "shared-b", "origin/shared-b");
+      up2.writeFile("conf.txt", conf("X2", "Z2"));
+      runMemGit(up2, ["add", "conf.txt"], "stage origin-side merge 2 edit");
+      runMemGit(up2, ["commit", "-qm", "origin b edits X and Z"], "commit origin-side merge 2 edit");
+      pushRemote(up2, "origin", "shared-b");
 
       // Merge 2's pull: chunk X's triple (X0/X1/X2) is byte-identical to merge 1's,
       // so chunk-rerere auto-resolves it toward feature-a (the cached side). Only Z
@@ -134,6 +152,8 @@ describe("#per-chunk rerere across merges", () => {
       assert.equal((wt.match(/<{7}/g) ?? []).length, 1, "only chunk Z is markered (single-level)");
       assert.match(wt, /Z1\n=+\nZ2/, "chunk Z still carries both sides");
     } finally {
+      up?.destroy();
+      up2?.destroy();
       r.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -120,12 +120,12 @@ describe("sd status / sd opened surface carried conflicts", () => {
       assert.equal(out.status, 0, out.stderr);
       const js = JSON.parse(out.stdout) as {
         data: {
-          branch: { conflicts?: number };
+          summary: { conflicts?: number };
           conflicts: Array<{ path: string; cls: string[] }>;
         };
       };
-      const summary = js.data.branch;
-      assert.ok(summary, "branch summary present");
+      const summary = js.data.summary;
+      assert.ok(summary, "status summary present");
       assert.equal(summary!.conflicts, 1, "summary counts the carried conflict");
       const rec = js.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "conf.txt surfaced as a conflict record in sd status");
@@ -164,12 +164,12 @@ describe("sd status / sd opened surface carried conflicts", () => {
 
       const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: {
-          branch: { clean?: boolean; conflicts?: number };
+          summary: { clean?: boolean; conflicts?: number };
           conflicts: Array<{ path: string; cls: string[] }>;
         };
       };
-      const summary = js.data.branch;
-      assert.ok(summary, "branch summary present");
+      const summary = js.data.summary;
+      assert.ok(summary, "status summary present");
       assert.equal(summary!.conflicts, 1, "carried conflict still recorded");
       assert.equal(summary!.clean, false, "an unresolved carried conflict means the tree is not clean");
       assert.ok(

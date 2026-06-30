@@ -47,7 +47,7 @@ export function registerMerge(globals: SdGlobalOpts) {
         });
       }
       if (cmdOpts.abort) {
-        return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => abortMerge(ctx));
+        return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => abortMerge(ctx, "merge"));
       }
       if (cmdOpts.continue) {
         return continueMerge(ctx);
@@ -79,7 +79,7 @@ function restorePathToCommit(repoRoot: string, commit: string, rel: string): voi
   applyFileMode(abs, m[1]);
 }
 
-async function abortMerge(ctx: SdContext): Promise<ResultSet> {
+export async function abortMerge(ctx: SdContext, command = "merge"): Promise<ResultSet> {
   // Take the WORKSPACE lock FIRST and re-read the transaction inside it: a
   // concurrent `sd submit` / `sd merge --continue` (which do not take the carry
   // guard) could finalize and delete the transaction between a pre-lock read and
@@ -126,7 +126,7 @@ async function abortMerge(ctx: SdContext): Promise<ResultSet> {
     }
   });
 
-  const rs = new ResultSet("merge");
+  const rs = new ResultSet(command);
   rs.addRecord(
     [
       { tag: "status", value: "aborted" },

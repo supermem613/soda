@@ -118,9 +118,26 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
     .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
+    .option("--current", "accept the current side of the conflict")
+    .option("--incoming", "accept the incoming side of the conflict")
+    .option("--base", "accept the base side of the conflict")
     .action(lazyAction(async () => {
       const { registerResolve } = await import("./commands/resolve.js");
       return registerResolve(globals) as CommandAction;
+    }));
+  program
+    .command("continue")
+    .description("Continue the active conflict transaction after resolution")
+    .action(lazyAction(async () => {
+      const { registerContinue } = await import("./commands/continue.js");
+      return registerContinue(globals) as CommandAction;
+    }));
+  program
+    .command("abort")
+    .description("Abort the active conflict transaction")
+    .action(lazyAction(async () => {
+      const { registerAbort } = await import("./commands/abort.js");
+      return registerAbort(globals) as CommandAction;
     }));
   program
     .command("merge [stream]")
@@ -170,6 +187,27 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerSubmit } = await import("./commands/submit.js");
       return registerSubmit(globals) as CommandAction;
+    }));
+  program
+    .command("init [path]")
+    .description("Initialize a git repository in the target directory")
+    .action(lazyAction(async () => {
+      const { registerInit } = await import("./commands/init.js");
+      return registerInit(globals) as CommandAction;
+    }));
+  program
+    .command("connect <remote> [path]")
+    .description("Connect an existing repository to a local or bare remote")
+    .action(lazyAction(async () => {
+      const { registerConnect } = await import("./commands/connect.js");
+      return registerConnect(globals) as CommandAction;
+    }));
+  program
+    .command("clone <remote> <path>")
+    .description("Clone a local or bare remote into a new working repository")
+    .action(lazyAction(async () => {
+      const { registerClone } = await import("./commands/clone.js");
+      return registerClone(globals) as CommandAction;
     }));
   program
     .command("pull [branch]")
@@ -230,23 +268,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerBlackbox } = await import("./commands/blackbox.js");
       return registerBlackbox(globals) as CommandAction;
     }));
-  program
-    .command("branch [name]")
-    .description("List, create, or delete branches")
-    .option("-d <name>", "delete the named branch")
-    .action(lazyAction(async () => {
-      const { registerBranch } = await import("./commands/branch.js");
-      return registerBranch(globals) as CommandAction;
-    }));
-  program
-    .command("switch <name>")
-    .description("Switch to another branch (use -c to create it first)")
-    .option("-c", "create the branch at HEAD before switching")
-    .action(lazyAction(async () => {
-      const { registerSwitch } = await import("./commands/switch.js");
-      return registerSwitch(globals) as CommandAction;
-    }));
-
   // Workspace / metadata surface.
   program
     .command("sync")
@@ -259,15 +280,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSync } = await import("./commands/sync.js");
       return ((cmdOpts: unknown, command: unknown) =>
         registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
-    }));
-  program
-    .command("goto <rev>")
-    .description("Move the whole workspace to a revision (detaches HEAD)")
-    .option("-n", "preview without moving")
-    .option("-f", "move even with opened files")
-    .action(lazyAction(async () => {
-      const { registerGoto } = await import("./commands/goto.js");
-      return registerGoto(globals) as CommandAction;
     }));
   program
     .command("restore <path@rev>")
@@ -380,15 +392,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
-    .command("undo <change>")
-    .description("Undo a previously submitted changelist into a new pending CL")
-    .option("-f", "overwrite later submitted changes to the affected files with parent content")
-    .action(lazyAction(async () => {
-      const { registerUndo } = await import("./commands/undo.js");
-      return registerUndo(globals) as CommandAction;
-    }));
-
-  program
     .command("pack <change>")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
@@ -422,6 +425,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
+    .option("--dry-run", "finish: report the finish plan without mutating")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("./commands/sidequest.js");
@@ -436,6 +440,11 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
+
+  if (remaining[0] === "help" && remaining[1] && ["undo", "redo"].includes(remaining[1])) {
+    host.out(formatRawError("sd", `soda: unknown topic: ${remaining[1]}`, "Run 'sd help' for usage."));
+    host.exit(1);
+  }
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented

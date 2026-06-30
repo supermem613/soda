@@ -1,3 +1,4 @@
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand } from "../runtime.js";
 import { pal } from "../git/pal.js";
@@ -5,73 +6,115 @@ import { resolveRev, splitPathRev } from "../git/revspec.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { SodaError } from "../errors.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
+import { globToRegex } from "./files.js";
+import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd restore <path>@<rev> — rewind a single file to a past revision in the
- * worktree without moving HEAD. This is the file time-travel half of the old
- * overloaded `sd sync <path>@<rev>`.
- *
- *   sd restore <path>@<rev>   write <path> at <rev> into the worktree.
- *   sd restore <path>@<date>  the file as of YYYY/MM/DD on the current branch.
- *   sd restore -n <path>@<rev> preview only.
- *   sd restore -f <path>@<rev> overwrite the file even when it is opened.
+ * sd restore <pathspec>[@<rev>] — rewind one or more tracked files to a past
+ * revision in the worktree without moving HEAD. The source revision defaults to
+ * HEAD, and pathspecs are expanded in product code by matching the commit's
+ * tracked filenames via ls-tree + glob-style regexes.
  */
 export function registerRestore(globals: SdGlobalOpts) {
   return async (spec: string, cmdOpts: { n?: boolean; f?: boolean }) => {
     return runCommand("restore", globals, async (ctx) => {
       const { path: rawPath, rev } = splitPathRev(spec);
-      if (!rev) {
-        throw new SodaError({
-          sdMessage: `soda: restore needs a revision: <path>@<rev>.`,
-          hint: "For example: sd restore src/main.ts@1a2b3c4",
-        });
-      }
       if (!rawPath) {
-        throw new SodaError({ sdMessage: `soda: restore needs a path: <path>@<rev>.` });
+        throw new SodaError({ sdMessage: `soda: restore needs a path: <pathspec>[@<rev>].` });
       }
 
-      const sha = resolveRev(rev, ctx.repoRoot);
+      const revToken = rev ?? "HEAD";
+      const sha = resolveRev(revToken, ctx.repoRoot);
       if (!sha) {
-        throw new SodaError({ sdMessage: `soda: cannot resolve revision @${rev}.` });
+        throw new SodaError({ sdMessage: `soda: cannot resolve revision @${revToken}.` });
       }
 
-      const abs = resolveFileArg(rawPath, ctx);
-      const rel = repoRelative(abs, ctx);
+      const matches = expandTrackedPaths(rawPath, sha, ctx);
+      if (matches.length === 0) {
+        throw new SodaError({ sdMessage: `soda: no tracked paths matched ${rawPath}.` });
+      }
 
       const rs = new ResultSet("restore");
       if (cmdOpts.n) {
-        rs.addRecord(
-          [{ tag: "status", value: "preview" }, { tag: "path", value: rel }, { tag: "rev", value: rev }, { tag: "commit", value: sha }],
-          `would restore ${rel} to ${sha} (@${rev}).`,
-        );
+        for (const repoRel of matches) {
+          rs.addRecord(
+            [{ tag: "status", value: "preview" }, { tag: "path", value: repoRel }, { tag: "rev", value: revToken }, { tag: "commit", value: sha }],
+            `would restore ${repoRel} to ${sha} (@${revToken}).`,
+          );
+        }
         return rs;
       }
 
       if (!cmdOpts.f) {
         const pending = readPending(ctx.workspaceDir, ctx.wtName);
-        if (findOpenedFile(pending, abs)) {
-          throw new SodaError({
-            sdMessage: `soda: ${rel} is opened.`,
-            hint: "Revert it first, or pass -f.",
-          });
+        for (const repoRel of matches) {
+          const abs = path.resolve(ctx.repoRoot, repoRel);
+          if (findOpenedFile(pending, abs)) {
+            throw new SodaError({
+              sdMessage: `soda: ${repoRel} is opened.`,
+              hint: "Revert it first, or pass -f.",
+            });
+          }
         }
       }
 
-      // An interrupted pull left carried work not yet recorded. restore
-      // overwrites the worktree path; hold the carry guard across the checkout so
-      // a concurrent pull cannot write the journal between the check and the write.
-      await guardedMutation(ctx.workspaceDir, ctx.wtName, "restoring a file", async () => {
-        const co = pal.worktree.checkoutPath(sha, rel, ctx.repoRoot);
-        if (co.status !== 0) {
-          throw new SodaError({ sdMessage: `soda: failed to restore ${rel}@${rev}: ${co.stderr.trim()}` });
+      await guardedMutation(ctx.workspaceDir, ctx.wtName, "restoring files", async () => {
+        for (const repoRel of matches) {
+          const co = pal.worktree.checkoutPath(sha, repoRel, ctx.repoRoot);
+          if (co.status !== 0) {
+            throw new SodaError({ sdMessage: `soda: failed to restore ${repoRel}@${revToken}: ${co.stderr.trim()}` });
+          }
         }
       });
-      rs.addRecord(
-        [{ tag: "status", value: "restored" }, { tag: "path", value: rel }, { tag: "rev", value: rev }, { tag: "commit", value: sha }],
-        `Restored ${rel} to ${sha} (@${rev}).`,
-      );
+
+      for (const repoRel of matches) {
+        rs.addRecord(
+          [{ tag: "status", value: "restored" }, { tag: "path", value: repoRel }, { tag: "rev", value: revToken }, { tag: "commit", value: sha }],
+          `Restored ${repoRel} to ${sha} (@${revToken}).`,
+        );
+      }
       return rs;
     });
   };
+}
+
+function expandTrackedPaths(rawPath: string, ref: string, ctx: SdContext): string[] {
+  const r = pal.commit.lsTreeNameOnly(ref, ctx.repoRoot);
+  if (r.status !== 0) {
+    return [];
+  }
+  const all = r.stdout.split(/\r?\n/).filter(Boolean);
+  const patterns = buildMatchPatterns(rawPath, ctx, all);
+  const regexes = patterns.map((pattern) => globToRegex(pattern));
+  return all.filter((repoRel) => regexes.some((re) => re.test(repoRel)));
+}
+
+function buildMatchPatterns(rawPath: string, ctx: SdContext, trackedPaths: readonly string[]): string[] {
+  const cleaned = rawPath.replace(/^\/\/depot\//, "");
+  if (cleaned === "." || cleaned === "./") {
+    const repoRel = repoRelative(resolveFileArg(cleaned, ctx), ctx);
+    return [repoRel === "" || repoRel === "." ? "..." : `${repoRel}/...`];
+  }
+  if (hasWildcard(cleaned)) {
+    return [cleaned];
+  }
+
+  const repoRel = repoRelative(resolveFileArg(cleaned, ctx), ctx);
+  if (repoRel === "" || repoRel === ".") {
+    return ["..."];
+  }
+
+  const patterns: string[] = [repoRel];
+  const prefix = `${repoRel}/`;
+  const explicitDir = cleaned.endsWith("/");
+  const hasChildren = trackedPaths.some((candidate) => candidate.startsWith(prefix));
+  if (explicitDir || hasChildren) {
+    patterns.push(`${repoRel}/...`);
+  }
+  return patterns;
+}
+
+function hasWildcard(spec: string): boolean {
+  return spec.includes("*") || spec.includes("?") || spec.includes("...");
 }

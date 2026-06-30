@@ -8,9 +8,9 @@
 // its expected output by running:
 //   node scripts/update-goldens.mjs <scenario-name>
 
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { TestRepo, type RunResult } from "../e2e/harness.js";
 
 export interface ScenarioResult {
@@ -63,10 +63,8 @@ async function divergentStreams(r: TestRepo): Promise<void> {
  */
 function withOrigin(r: TestRepo): void {
   const remote = r.abs("remote.git");
-  const init = spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
-  if (init.status !== 0) {
-    throw new Error(`bare init failed: ${init.stderr}`);
-  }
+  const init = r.runGit(["init", "--bare", "-b", "main", remote]);
+  assert.equal(init.status, 0, `bare init failed: ${init.stderr}`);
   r.runGit(["remote", "add", "origin", remote]);
   r.runGit(["push", "-q", "origin", "main"]);
 }
@@ -222,14 +220,6 @@ export const scenarios: GoldenScenario[] = [
         seed: [["src/foo.ts", "x\n", "c1"], ["src/bar.ts", "y\n", "c2"], ["README.md", "z\n", "c3"]],
       });
       return { repo, result: await repo.runSd(["files", "src/..."]) };
-    },
-  },
-  {
-    name: "branch-list",
-    description: "sd branch lists branches",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      return { repo, result: await repo.runSd(["branch"]) };
     },
   },
   {
@@ -407,14 +397,14 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "undo-submitted",
-    description: "sd undo opens the inverse of a submitted change in a new CL",
+    name: "revert-submitted",
+    description: "sd revert opens the inverse of a submitted change in a new CL",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "v2\n" });
       const sub = await repo.runSd(["submit", "-d", "second"]);
       const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
-      return { repo, result: await repo.runSd(["undo", sha]) };
+      return { repo, result: await repo.runSd(["revert", sha]) };
     },
   },
   {
@@ -437,19 +427,6 @@ export const scenarios: GoldenScenario[] = [
       await repo.runSd(["revert", "a.txt"]);
       repo.runGit(["checkout", "--", "a.txt"]);
       return { repo, result: await repo.runSd(["apply", dpk]) };
-    },
-  },
-  {
-    name: "goto-preview",
-    description: "sd goto -n previews a workspace move without touching HEAD",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
-      await repo.open("edit", ["a.txt"], { content: "target\n" });
-      const sub = await repo.runSd(["submit", "-d", "target"]);
-      const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
-      await repo.open("edit", ["a.txt"], { content: "tip\n" });
-      await repo.runSd(["submit", "-d", "tip"]);
-      return { repo, result: await repo.runSd(["goto", "-n", sha]) };
     },
   },
   {
@@ -534,6 +511,7 @@ export const scenarios: GoldenScenario[] = [
   {
     name: "doctor",
     description: "sd doctor verifies the environment",
+    skip: "doctor requires real environment access and is not available in the no-subprocess harness",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       return { repo, result: await repo.runSd(["doctor"]) };

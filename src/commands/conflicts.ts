@@ -80,6 +80,12 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
       base: sideB64(chunk.base),
       ours: sideB64(chunk.ours),
       theirs: sideB64(chunk.theirs),
+      current: sideB64(chunk.ours),
+      incoming: sideB64(chunk.theirs),
+      advice: [
+        `Inspect current, incoming, and base before resolving ${c.path}.`,
+        `Resolve with: sd resolve ${c.path} --chunk ${chunk.id} --current|--incoming|--base.`,
+      ],
       status: decision ? "resolved" : "unresolved",
       ...(decision ? { accepted: decision.ref } : {}),
     });
@@ -91,6 +97,7 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
 function sideB64(side: ChunkSide): string | null {
   return side.present ? joinLines(side.lines).toString("base64") : null;
 }
+
 
 export function registerConflicts(globals: SdGlobalOpts) {
   return async (cmdOpts: { chunks?: boolean } = {}) => {

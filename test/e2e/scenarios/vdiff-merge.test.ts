@@ -15,7 +15,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,25 +26,13 @@ import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
 const skipAll = !distAvailable();
 
-function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
-      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    },
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-}
-
 /** Drive a TRUE stream<->origin/branch divergence on conf.txt's single line, so
  *  the recorded conflict carries currentRef (the stream) and otherRef
  *  (origin/shared) identities. */
 async function makeDivergence(r: TestRepo, tmp: string): Promise<void> {
   const remote = path.join(tmp, "remote.git");
-  assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+  fs.mkdirSync(remote, { recursive: true });
+  fs.writeFileSync(path.join(remote, "HEAD"), "ref: refs/heads/main\n");
   assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
   assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
@@ -55,15 +42,21 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<void> {
   await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
   assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
-  const up = path.join(tmp, "up");
-  assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-  gitIn(up, ["config", "user.email", "u@t"]);
-  gitIn(up, ["config", "user.name", "u"]);
-  assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "origin/shared"]).status, 0);
-  fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
-  gitIn(up, ["add", "conf.txt"]);
-  gitIn(up, ["commit", "-qm", "remote edit"]);
-  assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+  const up = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+  try {
+    assert.equal(up.runGit(["remote", "add", "origin", remote]).status, 0);
+    assert.equal(up.runGit(["fetch", "-q", "origin", "main"]).status, 0);
+    assert.equal(up.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
+    const tip = up.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(up.runGit(["update-ref", "refs/heads/shared", tip]).status, 0);
+    assert.equal(up.runGit(["checkout", "-q", "shared"]).status, 0);
+    fs.writeFileSync(path.join(up.cwd, "conf.txt"), "REMOTE\n");
+    assert.equal(up.runGit(["add", "conf.txt"]).status, 0);
+    assert.equal(up.runGit(["commit", "-qm", "remote edit"]).status, 0);
+    assert.equal(up.runGit(["push", "-q", "origin", "shared"]).status, 0);
+  } finally {
+    up.destroy();
+  }
 
   assert.equal((await r.runSdRaw(["pull"])).status, 0);
 }

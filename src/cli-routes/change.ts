@@ -40,9 +40,28 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .description("Clear a carried conflict after reconciling the file")
     .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
     .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
+    .option("--current", "accept the current side of the conflict")
+    .option("--incoming", "accept the incoming side of the conflict")
+    .option("--base", "accept the base side of the conflict")
     .action(lazyAction(async () => {
       const { registerResolve } = await import("../commands/resolve.js");
       return registerResolve(globals) as CommandAction;
+    }));
+
+  program
+    .command("continue")
+    .description("Continue the active conflict transaction after resolution")
+    .action(lazyAction(async () => {
+      const { registerContinue } = await import("../commands/continue.js");
+      return registerContinue(globals) as CommandAction;
+    }));
+
+  program
+    .command("abort")
+    .description("Abort the active conflict transaction")
+    .action(lazyAction(async () => {
+      const { registerAbort } = await import("../commands/abort.js");
+      return registerAbort(globals) as CommandAction;
     }));
 
   program

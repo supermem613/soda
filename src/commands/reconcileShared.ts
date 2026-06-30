@@ -143,7 +143,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   if (!head.ref) {
     throw new SodaError({
       sdMessage: `soda: cannot ${label} on detached HEAD.`,
-      hint: "Check out a branch with 'sd switch <branch>' first.",
+      hint: "Use 'sd stream default' to return to the default stream, or raw git to check out a branch.",
     });
   }
   const branch = head.ref.replace(/^refs\/heads\//, "");
@@ -350,6 +350,7 @@ export interface RecordMergeParams {
   otherRef: SideRef;
   targetRef: string;
   remote?: { name: string; branch: string; observedTip: string };
+  sidequest?: { name: string; stream: string };
   /** Command label for the opened-files guard message ("pull", "merge"). */
   label: string;
   force: boolean;
@@ -486,6 +487,7 @@ export async function recordMerge(
       conflictPaths: unresolved.map((u) => u.c.path),
       targetRef: p.targetRef,
       remote: p.remote,
+      sidequest: p.sidequest,
       createdAt: now,
     };
     writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, txn);
@@ -954,7 +956,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
   if (opts.publish) {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label} cannot publish stream ${stream} yet (stream publishing is Phase C).`,
-      hint: `Use 'sd pull' to rebase the stream onto the latest base, or 'sd switch ${defaultBranch}' to publish the default branch directly.`,
+      hint: "Use 'sd pull' to rebase the stream onto the latest base, or 'sd stream default' to publish the default stream directly.",
     });
   }
 

@@ -22,9 +22,9 @@ import type { PendingState, SdGlobalOpts } from "../domain/types.js";
  * vdiff, and agents, so observing it must never mutate pending state, run a
  * network-risk operation, or materialize full diffs.
  *
- * The JSON `data` array is self-describing: each record carries a `kind`
- * discriminator (`branch` for the summary, `file` for an opened file) so an
- * agent can consume the mixed array without positional assumptions.
+ * The JSON `data` object is self-describing: it carries a `summary` record,
+ * per-file records, and conflict records so an agent can consume it without
+ * positional assumptions.
  */
 export function registerStatus(globals: SdGlobalOpts) {
   return async () => {
@@ -68,10 +68,10 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
   const head = readHeadDirect(repoRoot);
-  const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
   const streamsState = readStreams(workspaceDir);
   const stream = currentStream(streamsState, wtName);
   const onStream = stream !== DEFAULT_STREAM;
+  const branch = onStream ? null : head.ref ? head.ref.replace(/^refs\/heads\//, "") : "(detached)";
   const binding = onStream ? streamsState.streams[stream] : undefined;
   const pending = readPending(workspaceDir, wtName);
   const gitState = readStatusGitState(repoRoot, pending);
@@ -98,7 +98,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     sodaState: sodaStateToken,
   });
 
-  const branchView = {
+  const summaryView = {
     repoRoot,
     worktree: wtName,
     branch,
@@ -131,7 +131,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   }));
 
   return new StructuredResult("status", {
-    branch: branchView,
+    summary: summaryView,
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
   });

@@ -81,7 +81,9 @@ describe("drift / ff-only merge of side branch (silent)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["opened"]);
-      r.runGit(["checkout", "-q", "-b", "feature"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
+      r.runGit(["checkout", "-q", "feature"]);
       r.externalCommit("b.txt", "b\n", "feature commit");
       r.runGit(["checkout", "-q", "main"]);
       r.runGit(["merge", "-q", "--ff-only", "feature"]);
@@ -120,7 +122,9 @@ describe("drift / branch switch with divergence (warns)", () => {
     // would land on the wrong line of history if the user submits.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {
-      r.runGit(["checkout", "-q", "-b", "feature"]);
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
+      r.runGit(["checkout", "-q", "feature"]);
       r.externalCommit("f.txt", "f\n", "feature only");
       r.runGit(["checkout", "-q", "main"]);
       r.externalCommit("m.txt", "m\n", "main only");

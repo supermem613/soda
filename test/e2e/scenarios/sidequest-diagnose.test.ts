@@ -86,8 +86,8 @@ describe("sd sidequest diagnose", () => {
       const finish = await repo.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0);
       const err = JSON.parse(finish.stdout);
-      assert.match(err.error, /metadata is stale|baseSha|merge-base/);
-      assert.match(err.hint, /sidequest diagnose feat/);
+      assert.match(err.error, /must be refreshed/);
+      assert.match(err.hint, /sidequest refresh feat/);
     } finally {
       repo.destroy();
       fs.rmSync(root, { recursive: true, force: true });

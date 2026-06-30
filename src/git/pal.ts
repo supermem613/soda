@@ -42,15 +42,10 @@ import {
   worktreeRemoveForce,
   worktreeMove,
   worktreePrune,
-  branchCreate,
-  branchDelete,
-  branchListFormatted,
   tagDelete,
   tagCreate,
   tagAnnotated,
   tagList,
-  switchTo,
-  switchCreate,
   statusPorcelain,
   lsTreeNameOnly,
   lsTreeRecursiveZ,
@@ -72,7 +67,7 @@ import {
   blamePorcelain,
 } from './ops.js';
 
-import { selfUpdate, selfBuild, launchBrowserWindow } from '../platform/proc.js';
+import { selfUpdate, selfBuild, launchBrowserWindow, initRepository, cloneRepository, connectRepository } from '../platform/proc.js';
 
 export const pal = {
   objects: {
@@ -89,9 +84,6 @@ export const pal = {
     updateRef,
     updateRefNoDeref,
     deleteRef,
-    branchCreate,
-    branchDelete,
-    branchListFormatted,
     tagDelete,
     tagCreate,
     tagAnnotated,
@@ -127,8 +119,6 @@ export const pal = {
     removeForce: worktreeRemoveForce,
     move: worktreeMove,
     prune: worktreePrune,
-    switchTo,
-    switchCreate,
   },
   history: {
     revParse,
@@ -163,6 +153,16 @@ export const pal = {
     fetchUpstream,
     pushFf,
     pushForceWithLease,
+  },
+  bootstrap: {
+    init: initRepository,
+    clone: cloneRepository,
+    connect: connectRepository,
+  },
+  repo: {
+    init: initRepository,
+    clone: cloneRepository,
+    connect: connectRepository,
   },
   system: {
     selfUpdate,

@@ -180,8 +180,8 @@ describe("stream / status awareness", () => {
       await r.runSd(["stream", "feature-x"]);
       const raw = await r.runSdRaw(["status"]);
       assert.equal(raw.status, 0, raw.stderr);
-      const summary = (JSON.parse(raw.stdout) as { data: { branch: { stream?: string } } }).data.branch;
-      assert.ok(summary, "status has a branch/summary record");
+      const summary = (JSON.parse(raw.stdout) as { data: { summary: { stream?: string } } }).data.summary;
+      assert.ok(summary, "status has a summary record");
       assert.equal(summary!.stream, "feature-x", "status JSON carries the current stream");
     } finally {
       r.destroy();

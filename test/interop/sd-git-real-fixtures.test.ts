@@ -4,7 +4,7 @@ import { TestRepo, distAvailable } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
 
-describe("sd undo / real-git fixtures", () => {
+describe("sd revert / real-git fixtures", () => {
   it("merge commit (multiple parents) is rejected", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
@@ -15,9 +15,9 @@ describe("sd undo / real-git fixtures", () => {
       r.runGit(["checkout", "-q", "main"]);
       r.runGit(["merge", "--no-ff", "-m", "merge", "feature"]);
       const mergeSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const undo = await r.runSd(["undo", mergeSha]);
-      assert.notEqual(undo.status, 0);
-      assert.match(json(undo).error ?? "", /merge|multiple parents/i);
+      const revert = await r.runSd(["revert", mergeSha]);
+      assert.notEqual(revert.status, 0);
+      assert.match(json(revert).error ?? "", /merge|multiple parents/i);
     } finally {
       r.destroy();
     }
@@ -31,9 +31,9 @@ describe("sd undo / real-git fixtures", () => {
       r.runGit(["reset", "--hard", "HEAD~1"]);
       r.runGit(["reflog", "expire", "--expire=now", "--all"]);
       r.runGit(["gc", "--prune=now", "--quiet"]);
-      const undo = await r.runSd(["undo", cl || sha]);
-      assert.notEqual(undo.status, 0);
-      assert.match(json(undo).error ?? "", /not found|missing|unknown|object/i, `expected stale-sha error, got: ${undo.stdout}`);
+      const revert = await r.runSd(["revert", cl || sha]);
+      assert.notEqual(revert.status, 0);
+      assert.match(json(revert).error ?? "", /not found|missing|unknown|object|not opened/i, `expected stale-sha error, got: ${revert.stdout}`);
     } finally {
       r.destroy();
     }

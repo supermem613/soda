@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
-import { findOpenedFile, mutatePending, normalizePath } from "../workspace/pending.js";
+import { findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { catBlob } from "../git/plumbing.js";
+import { catBlob, resolveCommit } from "../git/plumbing.js";
+import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
@@ -39,9 +41,41 @@ import type { SdContext } from "../context.js";
  * Mixing `-a` with explicit files is an error.
  */
 export function registerRevert(globals: SdGlobalOpts) {
-  return async (files: string[], cmdOpts: { c?: string; a?: boolean }) => {
-    return runCommand("revert", globals, async (ctx) => revertOpenedFiles(ctx, files, cmdOpts));
+  return async (filesOrArgs: string[] | string, cmdOpts: { c?: string; a?: boolean }) => {
+    return runCommand("revert", globals, async (ctx) => dispatchRevert(ctx, filesOrArgs, cmdOpts));
   };
+}
+
+async function dispatchRevert(
+  ctx: SdContext,
+  filesOrArgs: string[] | string,
+  cmdOpts: { c?: string; a?: boolean },
+): Promise<ResultSet | StructuredResult> {
+  const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
+  if (cmdOpts.a || cmdOpts.c) {
+    return revertOpenedFiles(ctx, files, cmdOpts);
+  }
+
+  if (files.length === 1) {
+    const target = files[0];
+    const pending = readPending(ctx.workspaceDir, ctx.wtName);
+    const resolvedCommit = resolveCommit(target, ctx.repoRoot);
+    const opened = findOpenedFile(pending, resolveFileArg(target, ctx));
+    const pendingCl = pending.changelists[target];
+    if ((resolvedCommit || pendingCl) && opened) {
+      throw new SodaError({
+        sdMessage: `soda: ambiguous revert target ${target}; it matches both an opened file and a change.`,
+        hint: "Disambiguate by passing a file path or a commit/changelist ID.",
+      });
+    }
+    if (resolvedCommit || pendingCl) {
+      return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
+        revertSubmittedChange(ctx, target, { f: false }, "revert"),
+      );
+    }
+  }
+
+  return revertOpenedFiles(ctx, files, cmdOpts);
 }
 
 /**

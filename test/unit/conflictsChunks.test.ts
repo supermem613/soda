@@ -79,6 +79,24 @@ describe("sd conflicts --chunks (per-conflict-region view)", () => {
     }
   });
 
+  it("exposes unified current/incoming/base data and advice", () => {
+    const dir = tmpWorkspace();
+    try {
+      ensureRepoLayout(dir, "wt");
+      writeConflictsDirect(dir, "wt", { version: 3, conflicts: [twoConflictRecord()] });
+      const recs = recordsFor(buildConflictsResult(dir, "wt", { repoRoot, chunks: true }));
+      const first = recs[0];
+      assert.equal(typeof first.base, "string", "chunk records expose base data");
+      assert.equal(typeof first.current, "string", "chunk records expose current data");
+      assert.equal(typeof first.incoming, "string", "chunk records expose incoming data");
+      assert.ok(Array.isArray(first.advice), "chunk records expose advice");
+      const adviceText = (first.advice as string[]).join(" ");
+      assert.match(adviceText, /current|incoming|base/i, "advice mentions the unified roles");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports a decided chunk as resolved with its accepted ref", () => {
     const dir = tmpWorkspace();
     try {

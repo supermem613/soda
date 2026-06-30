@@ -55,7 +55,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
 | `git rm <f>` | (just delete the file) | ✅ Auto-discovered as a delete; `sd submit` lands the removal. |
 | `git mv <a> <b>` | (rename on disk) | 🟡 Auto-discovered as a delete of `<a>` plus an add of `<b>`; no dedicated rename verb. |
-| `git restore <f>` / `git checkout -- <f>` | `sd revert <f>` | ✅ Byte-exact restore to the have-revision (HEAD). |
+| `git restore <f>` / `git checkout -- <f>` | `sd restore <pathspec>` | ✅ Byte-exact restore from the have-revision (HEAD) or from a past `@<rev>`; supports files, `./...`, directories, and globs. |
 | `git reset <f>` (unstage, keep edits) | `sd reopen -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
 | `git diff` | `sd diff` | ✅ Opened-file diff, grouped by changelist. Each JSON record carries `path`, `action`, `cl`, `oldPath`, `newPath`, `format`, `additions`, `deletions`, and chunk-only `diff` text, so an agent reads the structured answer instead of parsing text. No `-du` / `-dn` / `-dc` format switches by design; the structured record replaces them. |
 | `git diff --name-only` | `sd diff` (read the `path` fields) | ✅ The `path` of each record is the changed-file list; no separate flag. |
@@ -91,10 +91,10 @@ one-changelist-per-step workflow this enables.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git branch` | `sd branch` | ✅ List, create, or delete branches. |
-| `git switch <b>` / `git checkout <b>` | `sd switch <b>` | ✅ |
-| `git switch -c <b>` | `sd switch -c <b>` | ✅ Creates the branch at HEAD first. |
-| `git branch -d <b>` | `sd branch -d <b>` | ✅ |
+| `git branch` | raw `git branch` | 🔁 raw git. Branches are an explicit interop concern; the everyday loop stays on streams. |
+| `git switch <b>` / `git checkout <b>` | raw `git switch` / `git checkout` | 🔁 raw git. |
+| `git switch -c <b>` | raw `git switch -c <b>` | 🔁 raw git. |
+| `git branch -d <b>` | raw `git branch -d <b>` | 🔁 raw git. |
 | `git merge <b>` | `git merge <b>` | 🔁 raw git for arbitrary branches. Merging a standalone git branch into HEAD stays git's job; soda's reconciler unions inbound divergence on pull/sync. |
 | `git merge <feature>` (a local line of work) | `sd merge <stream>` | ✅ Merge one local stream into the current one with no remote round-trip: records a union merge + `MergeTransaction`, leaves the source untouched, finalize builds a 2-parent commit. |
 | `git rebase` | `git rebase` | 🔁 raw git. |
@@ -121,17 +121,18 @@ survives, and abort loudly and change nothing on a true same-path conflict.
 ## Move the workspace to a past revision
 
 git lets you check out a commit (detaching HEAD) or one path at an older
-revision. `sd goto <rev>` moves the whole workspace; `sd restore <path>@<rev>`
-rewinds a single file. Both accept any git rev and the `YYYY/MM/DD` date form.
+revision. The current model does not expose a `sd goto` verb; use `sd restore`
+pathspecs with an optional `@<rev>` to materialize a whole-tree or partial tree at
+an earlier revision. Both forms accept any git rev and the `YYYY/MM/DD` date form.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git checkout <rev>` (detached) | `sd goto <rev>` | ✅ Moves the whole workspace to the commit, detaching HEAD. `<rev>` is any sha, short sha, branch, tag, or `HEAD~N`. |
-| `git checkout <rev> -- <path>` | `sd restore <path>@<rev>` | ✅ Restores a single path at `<rev>`; HEAD is not moved. |
-| Time-based checkout | `sd goto @<YYYY/MM/DD>` | ✅ Moves to the commit at or before that date on the current branch. |
-| `git switch <branch>` (reattach) | `sd switch <branch>` | ✅ |
+| `git checkout <rev>` (detached) | `sd restore ./...@<rev>` | ✅ Materializes the whole tree at `<rev>` into the current worktree without switching streams. `<rev>` is any sha, short sha, branch, tag, or `HEAD~N`. |
+| `git checkout <rev> -- <path>` | `sd restore <pathspec>[@<rev>]` | ✅ Restores one or more files, `./...`, directories, or globs at `<rev>`; HEAD is not moved. |
+| Time-based checkout | `sd restore ./...@<YYYY/MM/DD>` | ✅ Materializes the tree at or before that date into the current worktree. |
+| `git switch <branch>` (reattach) | raw `git switch` / `git checkout` | 🔁 raw git. |
 
-`sd goto` and `sd restore` are the dedicated history-navigation verbs; `sd sync`
+`sd restore` is the dedicated history-navigation verb for path-level rewinds; `sd sync`
 no longer carries any revspec form. See the design note at the end of this file.
 
 ## History and inspection
@@ -152,13 +153,15 @@ no longer carries any revspec form. See the design note at the end of this file.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git revert <commit>` | `sd undo <cl>` | ✅ Inverse of a submitted changelist, opened as a new pending CL (no merge commit). |
-| `git restore <f>` / `git checkout -- <f>` | `sd revert <f>` | ✅ |
+| `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
+| `git restore <f>` / `git checkout -- <f>` | `sd restore <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
 | `git stash` | `sd shelve` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact. For git-stash semantics (snapshot then clean the workspace) run `sd shelve -c <cl>` then `sd revert -c <cl> -a` (`sd shelve` then `sd revert -a` for the default changelist). |
 | `git stash pop` | `sd unshelve -s <cl>` | 🟡 Restores the shelved files but keeps the shelf, so it matches `git stash apply`, not `pop`. To drop the shelf afterward run `sd shelve -c <cl> -d`. |
 | `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
+
+No `sd undo` / `sd redo` surface exists today; undo/redo are reserved for a future operation-history layer.
 
 ## Tags
 
@@ -211,18 +214,17 @@ inspection tool, it stays in git. Everything in the daily author loop is `sd`.
 ## Design note: `sd sync` is reconcile-only
 
 `sd sync` used to mean two unrelated things — reconcile-and-publish, and
-"move the workspace to a revision" (`sd sync @<rev>`, `sd sync <path>@<rev>`).
+"materialize an old tree" (`sd sync @<rev>`, `sd sync <path>@<rev>`).
 That overload is gone. Each verb now means exactly one thing:
 
 - **`sd sync`** — reconcile inbound and publish the current branch (pull + push).
   It takes no path or revision arguments; passing one errors and points at the
   verb below.
-- **`sd goto <rev>`** — move the whole workspace to a revision, detaching HEAD.
-  The history-navigation verb that pairs with the `sd log` smartlog.
-- **`sd restore <path>@<rev>`** — rewind a single file to a past revision in the
-  worktree; HEAD is not moved.
+- **`sd restore <pathspec>[@<rev>]`** — restore one or more paths to the current
+  worktree from HEAD or an earlier revision. Pathspecs may be files, `./...`,
+  directories, or globs; `@<rev>` defaults to `HEAD`.
 
-Both `goto` and `restore` accept any git rev (sha, short sha, branch, tag,
-`HEAD~N`) and the `YYYY/MM/DD` date form, and support `-n` (preview) and `-f`
-(act with opened files).
+`sd restore` accepts any git rev (sha, short sha, branch, tag, `HEAD~N`) and the
+`YYYY/MM/DD` date form, and supports `-n` (preview) and `-f` (act with opened
+files).
 

@@ -76,14 +76,5 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerLabels(globals) as CommandAction;
     }));
 
-  program
-    .command("undo <change>")
-    .description("Undo a previously submitted changelist into a new pending CL")
-    .option("-f", "overwrite later submitted changes to the affected files with parent content")
-    .action(lazyAction(async () => {
-      const { registerUndo } = await import("../commands/undo.js");
-      return registerUndo(globals) as CommandAction;
-    }));
-
   await parseRouteProgram(program, remaining, globals);
 }

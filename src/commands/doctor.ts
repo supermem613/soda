@@ -8,6 +8,7 @@ import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { scanOrphans } from "./orphan.js";
 import { worktreeName } from "../git/head.js";
+import { productionHost } from "../platform/host.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -200,6 +201,7 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
 }
 
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
+  const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
   // Plain `doctor` is read-only and blackbox-exempt. `doctor --fix` mutates the
   // sidequest root, so it is captured like any other write command.
@@ -224,8 +226,8 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
     rs.addRecord(fields);
   }
   const out = formatResult(rs);
-  process.stdout.write(out);
+  io.out(out);
   const exitCode = allOk ? 0 : 1;
   writeBlackboxEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
-  process.exitCode = exitCode;
+  io.setExitCode(exitCode);
 }

@@ -21,8 +21,10 @@ Dirty case:
 
 Rules:
 
+- The extension reads the `sd status` summary from `data.summary`.
 - Use stream as the primary identity when it is not `default`; otherwise use the
-  branch with a branch icon.
+  branch with a branch icon. For named streams, the summary's `branch` field is
+  `null`, so the stream name is shown instead.
 - Show `+`, `~`, and `-` only when their file counts are non-zero.
 - Show `cl:<n>` when more than one active changelist exists.
 - Show `?<n>` when the default changelist has files and there is at least one
