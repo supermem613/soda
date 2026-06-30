@@ -5,8 +5,8 @@ soda records `sd` command activity in a local-only, on-disk append-only log unde
 command data with no redaction, so treat it like any other local developer file.
 
 The log exists for local forensics: diagnosing hangs, crashes, and failed
-commands. It also provides the command history needed for future undo, redo, and
-recovery work.
+commands. It also provides the command history needed for local recovery audits
+and for undo and redo of captured sd operations.
 
 ## Recovery principle
 
@@ -24,8 +24,7 @@ Recovery has two layers:
    work elsewhere. A state archive still requires the matching git objects/refs;
    blackbox cannot re-create missing git commits.
 
-Undo and redo are part of the local recovery layer. In phase 2, `sd undo` and
-`sd redo` restore snapshot-backed sd operation state for captured local sd
+Undo and redo are current local snapshot recovery for captured local sd
 operations. The blackbox remains the forensic timeline. Undo snapshots are local
 workspace recovery data, not remote backup. They cannot recover missing git
 objects, cannot undo external non-sd edits made after an operation, do not use

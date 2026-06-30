@@ -38,7 +38,7 @@ change:
    forensic timeline and compact recovery pointers. It is not the sole backup.
    Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
-   validated and restored. Phase 2 undo and redo use a local snapshot layer for
+   validated and restored. Undo and redo are current local snapshot recovery for
    captured local sd operations. That layer is recovery data for the current
    workspace, not remote backup. It cannot recover missing git objects, cannot
    undo external non-sd edits made after an operation, does not use
@@ -61,8 +61,8 @@ change:
 These are principles we are committing to but have **not** finished building.
 They are listed here so new work moves toward them rather than away.
 
-- **Undo/redo are reserved for future operation history.** The current surface
-  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds.
-  A future workspace-local operation history may add `sd undo`/`sd redo`, but
-  current docs should not present them as a current workflow. New local
-  mutations should be designed with that end state in mind.
+- **Undo and redo are current local snapshot recovery.** The current surface
+  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds,
+  and it also supports local snapshot recovery for captured local sd operations.
+  Blackbox stays forensic evidence; recoverable state needs an explicit artifact.
+  New local mutations should be designed with that end state in mind.
