@@ -7,6 +7,7 @@ import {
   resolveCommit,
   isAncestor,
 } from "./plumbing.js";
+import type { ProgressEvent } from "../cli/progress.js";
 
 /**
  * Divergence reconciler shared by `sd pull` and `sd sync`. Reconciles a local
@@ -108,6 +109,7 @@ export interface ReconcileOptions {
    * ahead, published, or up-to-date paths that never touch the working tree.
    */
   worktreeGuard?: () => void;
+  onProgress?: (event: ProgressEvent) => void;
   maxAttempts?: number;
   deadlineMs?: number;
 }
@@ -158,7 +160,17 @@ interface ReconcilePlan {
   unionedPaths: string[];
   conflicts: string[];
 }
-
+ 
+function emitProgress(
+  onProgress: ((event: ProgressEvent) => void) | undefined,
+  command: string,
+  phase: ProgressEvent["phase"],
+  message: string,
+  details: Pick<ProgressEvent, "fraction" | "current" | "total" | "attempt"> = {},
+): void {
+  onProgress?.({ command, phase, message, ...details });
+}
+ 
 export async function reconcileBranch(opts: ReconcileOptions): Promise<ReconcileOutcome> {
   const remote = opts.remote ?? "origin";
   const branch = opts.branch;
@@ -176,6 +188,13 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
   let attempts = 0;
   for (;;) {
     attempts += 1;
+    const emit = (
+      phase: ProgressEvent["phase"],
+      message: string,
+      details: Pick<ProgressEvent, "fraction" | "current" | "total" | "attempt"> = {},
+    ): void => {
+      emitProgress(opts.onProgress, label, phase, message, { attempt: attempts, ...details });
+    };
     if (attempts > maxAttempts || Date.now() - startedAt > deadlineMs) {
       throw new ReconcileError(
         "exhausted",
@@ -183,15 +202,18 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
       );
     }
     if (attempts > 1) {
+      emit("retry", "retrying after remote contention");
       await sleep(backoffMs(attempts));
     }
-
+ 
+    emit("fetch", `fetching ${upstreamLabel}`);
     const theirs = learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd, label);
 
     const ours = revParse(localRef, cwd);
     if (!ours) {
       throw new ReconcileError("no-upstream", `sd ${label}: local branch ${branch} has no commits.`);
     }
+    emit("classify", `comparing local branch with ${upstreamLabel}`);
 
     // Upstream branch does not exist yet: publish ours as the first version,
     // or report that we are ahead when only reconciling inbound.
@@ -199,11 +221,13 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
       if (!publish) {
         return outcome("ahead", branch, remote, upstreamLabel, ours, null, false, false, attempts);
       }
+      emit("push", `publishing to ${remote}/${branch}`);
       const pr = pushFf(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
         return outcome("published", branch, remote, upstreamLabel, ours, null, true, false, attempts);
       }
       if (pr.kind === "retry") {
+        emit("retry", "remote advanced, retrying");
         continue;
       }
       throw new ReconcileError("push-failed", pushFailedMessage(label, remote, branch, pr.stderr));
@@ -219,11 +243,13 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
       if (!publish) {
         return outcome("ahead", branch, remote, upstreamLabel, ours, theirs, false, false, attempts);
       }
+      emit("push", `publishing to ${remote}/${branch}`);
       const pr = pushFf(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
         return outcome("already-ahead", branch, remote, upstreamLabel, ours, theirs, true, false, attempts);
       }
       if (pr.kind === "retry") {
+        emit("retry", "remote advanced, retrying");
         continue;
       }
       throw new ReconcileError("push-failed", pushFailedMessage(label, remote, branch, pr.stderr));
@@ -234,10 +260,11 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     // pushed.
     if (isAncestor(ours, theirs, cwd)) {
       opts.worktreeGuard?.();
+      emit("worktree", "updating working tree");
       applyToWorktree(theirs, force, cwd, label);
       return outcome("fast-forward", branch, remote, upstreamLabel, theirs, theirs, false, true, attempts);
     }
-
+ 
     // Genuine divergence: classify and combine.
     const base = mergeBase(ours, theirs, cwd);
     if (!base) {
@@ -260,7 +287,10 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
         plan.conflicts,
       );
     }
-
+ 
+    const mergeTotal = plan.unionedPaths.length + plan.oursOnlyPaths.length + plan.theirsOnlyPaths.length;
+    emit("merge", "merging changed files", { current: 0, total: mergeTotal, fraction: mergeTotal > 0 ? 0 : 1 });
+ 
     // This path advances the working tree, so refuse to clobber opened files
     // before publishing or building anything. ahead / already-ahead / published
     // never reach here, so they are never blocked by opened files.
@@ -281,8 +311,10 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     // theirs. The local working tree and ref advance only after the push wins,
     // so a rejected push or an abort leaves both untouched.
     if (publish) {
+      emit("push", `publishing to ${remote}/${branch}`);
       const pr = pushFf(remote, merged, branch, cwd);
       if (pr.kind === "retry") {
+        emit("retry", "remote advanced, retrying");
         continue;
       }
       if (pr.kind !== "ok") {
@@ -292,6 +324,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
 
     // Advance the working tree and local ref to the merged commit. merged
     // descends from ours, so this is a fast-forward of the workspace.
+    emit("worktree", "updating working tree");
     applyToWorktree(merged, force, cwd, label);
     return outcome(
       "reconciled",
