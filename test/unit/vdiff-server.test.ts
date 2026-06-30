@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
+import { selectBlameContent } from "../../src/vdiff/blame.js";
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
@@ -116,5 +117,78 @@ describe("vdiff server lifecycle", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("serves /blame lazily and token-gates it through an injected provider", async () => {
+    let callCount = 0;
+    const providerCalls: Array<{ path: string; cl: string; side: string }> = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      getBlame: async (path, cl, side) => {
+        callCount += 1;
+        providerCalls.push({ path, cl, side });
+        return [{ line: 1, commit: "abc123" }];
+      },
+    });
+    try {
+      const dataUrl = new URL(server.url);
+      dataUrl.pathname = "/data";
+      const dataRes = await fetch(dataUrl);
+      assert.equal(dataRes.status, 200);
+      assert.equal(callCount, 0, "blame provider is not consulted during /data startup");
+
+      const deniedUrl = new URL(server.url);
+      deniedUrl.pathname = "/blame";
+      deniedUrl.searchParams.set("path", "f.txt");
+      deniedUrl.searchParams.set("cl", "default");
+      deniedUrl.searchParams.set("side", "new");
+      deniedUrl.searchParams.delete("token");
+      const deniedRes = await fetch(deniedUrl);
+      assert.equal(deniedRes.status, 403, "/blame is token-gated");
+
+      const blameUrl = new URL(server.url);
+      blameUrl.pathname = "/blame";
+      blameUrl.searchParams.set("path", "f.txt");
+      blameUrl.searchParams.set("cl", "default");
+      blameUrl.searchParams.set("side", "new");
+      const blameRes = await fetch(blameUrl);
+      assert.equal(blameRes.status, 200);
+      const payload = await blameRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(payload.ok, true);
+      assert.deepEqual(payload.data, [{ line: 1, commit: "abc123" }]);
+      assert.equal(callCount, 1, "blame provider is consulted only after /blame is requested");
+      assert.deepEqual(providerCalls[0], { path: "f.txt", cl: "default", side: "new" });
+
+      const oldBlameUrl = new URL(server.url);
+      oldBlameUrl.pathname = "/blame";
+      oldBlameUrl.searchParams.set("path", "f.txt");
+      oldBlameUrl.searchParams.set("cl", "default");
+      oldBlameUrl.searchParams.set("side", "old");
+      const oldBlameRes = await fetch(oldBlameUrl);
+      assert.equal(oldBlameRes.status, 200);
+      await oldBlameRes.json();
+      assert.deepEqual(providerCalls[1], { path: "f.txt", cl: "default", side: "old" });
+
+      const baseBlameUrl = new URL(server.url);
+      baseBlameUrl.pathname = "/blame";
+      baseBlameUrl.searchParams.set("path", "f.txt");
+      baseBlameUrl.searchParams.set("cl", "default");
+      baseBlameUrl.searchParams.set("side", "base");
+      const baseBlameRes = await fetch(baseBlameUrl);
+      assert.equal(baseBlameRes.status, 200);
+      await baseBlameRes.json();
+      assert.deepEqual(providerCalls[2], { path: "f.txt", cl: "default", side: "base" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("maps target-side blame to the rendered new content by default", () => {
+    const record: VdiffRecord = { kind: "file", path: "f.txt", oldContent: "before", newContent: "after" };
+    assert.equal(selectBlameContent(record, "target"), "after");
+    assert.equal(selectBlameContent(record, "old"), "before");
+    assert.equal(selectBlameContent(record, "base"), "before");
+    assert.equal(selectBlameContent(record, "new"), "after");
+    assert.equal(selectBlameContent(record, "current"), "after");
+    assert.equal(selectBlameContent(record, "worktree"), "after");
   });
 });

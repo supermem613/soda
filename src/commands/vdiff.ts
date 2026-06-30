@@ -6,6 +6,7 @@ import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { buildDiffResultSet } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer } from "../vdiff/server.js";
+import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
@@ -90,7 +91,24 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
           return expandVdiffRecords(records).filter((record) => record.kind === "file");
         };
-      return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true);
+      const getBlame = previewMode
+        ? undefined
+        : async (filePath: string, cl: string, side: string): Promise<unknown> => {
+          const files = await getFile?.(filePath, cl);
+          const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
+          if (!record || record.kind !== "file") {
+            throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
+          }
+          const content = selectBlameContent(record, side);
+          if (typeof content !== "string") {
+            throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
+          }
+          const repoRelPath = path.isAbsolute(filePath)
+            ? repoRelative(filePath, ctx)
+            : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
+          return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
+        };
+      return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true, getBlame);
     });
   };
 }
@@ -126,10 +144,11 @@ async function serveResult(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   armImmediately = false,
+  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, armImmediately)
-    : serveLegacy(getBundle, handleAction, getFile, armImmediately);
+    ? serveProgressive(getBundle, handleAction, getFile, armImmediately, getBlame)
+    : serveLegacy(getBundle, handleAction, getFile, armImmediately, getBlame);
 }
 
 async function serveProgressive(
@@ -137,6 +156,7 @@ async function serveProgressive(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   armImmediately = false,
+  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -161,6 +181,7 @@ async function serveProgressive(
     onIdleClose: () => process.exit(0),
     shellFirst: true,
     getFile,
+    getBlame,
     armImmediately,
   });
   installShutdown(server);
@@ -177,6 +198,7 @@ async function serveLegacy(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   armImmediately = false,
+  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
 ): Promise<ResultSet> {
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
@@ -192,6 +214,7 @@ async function serveLegacy(
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
     getFile,
+    getBlame,
     armImmediately,
   });
   installShutdown(server);
