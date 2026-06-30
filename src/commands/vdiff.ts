@@ -82,12 +82,13 @@ export function registerVdiff(globals: SdGlobalOpts) {
       };
       const getFile = previewMode
         ? undefined
-        : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
-          // Reuse the cl-scoped diff so the per-file body carries the same
-          // chunk-scoping and cl tag the full bundle would. Filter to the one
-          // requested file and expand it to full file context.
+        : async (_filePath: string, cl: string): Promise<VdiffRecord[]> => {
+          // One /file call computes a whole changelist, so return EVERY file in
+          // that cl (expanded to full context) rather than just the requested
+          // path. The client caches them all, so a click on any sibling in the
+          // same cl is instant and a background prefetch is one call per cl.
           const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
-          return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path) === filePath);
+          return expandVdiffRecords(records).filter((record) => record.kind === "file");
         };
       return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true);
     });

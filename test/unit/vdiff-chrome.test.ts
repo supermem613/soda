@@ -36,13 +36,68 @@ describe("vdiff / sidebar header", () => {
     assert.doesNotMatch(html, /Working set overlay/, "the placeholder overlay label is gone");
   });
 
-  it("renders the repo path and branch/stream from the meta record", () => {
+  it("renders the path and stream from meta, never the git branch, with click-to-copy", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="ws-path"/, "a path element heads the sidebar");
-    assert.match(html, /id="ws-ref"/, "a branch/stream element heads the sidebar");
+    assert.match(html, /id="ws-ref"/, "a stream element heads the sidebar");
     assert.match(html, /meta\.root/, "the path is populated from meta.root");
-    assert.match(html, /meta\.branch/, "the branch is populated from meta.branch");
     assert.match(html, /meta\.stream/, "the stream is populated from meta.stream");
+    assert.match(html, /copyGenerated\(root\)/, "clicking the path copies it");
+    assert.match(html, /copyGenerated\(stream\)/, "clicking the stream copies it");
+    assert.doesNotMatch(html, /meta\.branch/, "the detached git branch is never shown");
+  });
+
+  it("summarizes changes as colored add/edit/delete tallies, not a raw file count", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /ws-stat-add/, "added files get a green tally");
+    assert.match(html, /ws-stat-edit/, "edited files get a tally");
+    assert.match(html, /ws-stat-del/, "deleted files get a tally");
+    assert.match(html, /'\+'\+adds/, "adds render with a + marker");
+    assert.match(html, /'~'\+edits/, "edits render with a ~ marker");
+    assert.match(html, /'-'\+dels/, "deletes render with a - marker");
+  });
+});
+
+describe("vdiff / toolbar controls", () => {
+  it("ships a client script that is valid JavaScript", () => {
+    const html = renderVdiffHtml(fileBundle());
+    const scripts = [...html.matchAll(/<script(?![^>]*application\/json)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    assert.ok(scripts.length > 0, "an executable client script is present");
+    for (const script of scripts) {
+      // Compiles the IIFE without running it; a stray real newline inside a JS
+      // string literal (an unescaped \n in the template) throws here.
+      assert.doesNotThrow(() => new Function(script), "the client script must parse");
+    }
+  });
+
+  it("renders the context control as a Changes/All segmented toggle, not a switch", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /data-ctx-mode="changes" class="seg-btn ctx-btn active"[^>]*>Changes/, "Changes is the default segment");
+    assert.match(html, /data-ctx-mode="all" class="seg-btn ctx-btn"[^>]*>All/, "All is the second segment");
+    assert.doesNotMatch(html, /class="switch"/, "the old toggle switch is gone");
+    assert.doesNotMatch(html, /Show unchanged context/, "the old text button is gone");
+  });
+
+  it("renders Unified and Split as a joined horizontal segmented control", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /class="seg"/, "a segmented control wraps the views");
+    assert.match(html, /class="seg-btn view-btn active"[^>]*>Unified/, "Unified is the first segment");
+    assert.match(html, /class="seg-btn view-btn"[^>]*>Split/, "Split is the second segment");
+  });
+
+  it("renders Refresh as an icon button", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /id="refresh-data" class="icon-btn"/, "refresh is an icon button");
+    assert.match(html, /<svg/, "the refresh icon ships an svg");
+    assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
+  });
+
+  it("ships an aligned single-table split renderer with unique elide groups", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /function buildSplitRow/, "split builds paired rows");
+    assert.match(html, /function appendSplitHalf/, "split renders each side half");
+    assert.match(html, /dtbl split/, "split rows live in one aligned table");
+    assert.match(html, /'s'\+\(\+\+group\)/, "split elide groups use a distinct id space from unified");
   });
 });
 

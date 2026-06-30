@@ -68,7 +68,11 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /data-elided-context/);
       assert.match(html, /data-elision-marker/);
       assert.match(html, /parseDiffRows/);
-      assert.match(html, /Show unchanged context/);
+      assert.match(html, /data-ctx-mode="changes"/);
+      assert.match(html, /data-ctx-mode="all"/);
+      assert.match(html, /class="seg"/);
+      assert.match(html, /seg-btn/);
+      assert.match(html, /id="refresh-data" class="icon-btn"/);
       assert.match(html, /Revert file/);
       assert.match(html, /Submit changelist/);
       assert.match(html, /Revert changelist/);
@@ -494,6 +498,12 @@ function fileRecord(file: string, cl: string): VdiffRecord {
 function assertClientScriptsParse(html: string): void {
   const scripts = [...html.matchAll(/<script(?![^>]*type="application\/json")[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
   assert.ok(scripts.length > 0, "expected at least one executable client script");
+  // Compile each client script so a syntax error (e.g. an unescaped \n in the
+  // template literal that becomes a real newline inside a JS string) fails here
+  // instead of silently shipping a browser page whose script never parses.
+  for (const script of scripts) {
+    assert.doesNotThrow(() => new Function(script), "client script must be syntactically valid JavaScript");
+  }
 }
 
 function assertClientBootOrder(html: string): void {
