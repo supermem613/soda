@@ -82,6 +82,19 @@ export function toTextContent(bytes: Buffer | undefined): string | null {
   return bytes.toString("utf8");
 }
 
+/**
+ * Inline the full text of a blob regardless of size, used where the consumer
+ * needs the whole file rather than a size-bounded preview (the vdiff visual diff
+ * renders complete files). Still returns null for binary content so callers fall
+ * back to the opaque path.
+ */
+export function toFullText(bytes: Buffer | undefined): string | null {
+  if (!bytes || bytes.includes(0)) {
+    return null;
+  }
+  return bytes.toString("utf8");
+}
+
 export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleStore): T {
   return resolveContentReferencesImpl(value, bundleStore) as T;
 }

@@ -56,7 +56,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // read-only committed/stream previews use it; the live pending window pages
       // file bodies in from /file instead so it boots on the cheap manifest.
       const getBundle = async () => enrichVdiffMeta([
-        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true)),
+        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true })),
         ...buildMergeRecords(ctx),
       ], ctx);
       if (cmdOpts.html) {
@@ -86,7 +86,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           // Reuse the cl-scoped diff so the per-file body carries the same
           // chunk-scoping and cl tag the full bundle would. Filter to the one
           // requested file and expand it to full file context.
-          const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true));
+          const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
           return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path) === filePath);
         };
       return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, true);

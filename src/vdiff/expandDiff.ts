@@ -52,20 +52,84 @@ export function fullContextUnifiedDiff(oldText: string, newText: string): string
   return out.join("\n");
 }
 
+/**
+ * Re-inflate a clipped git unified diff to FULL file context in O(file length),
+ * by filling the unchanged runs git omitted from the full new content. This
+ * reuses git's already-computed change set instead of recomputing an LCS, so it
+ * has no size cap and stays correct for chunk-scoped diffs (the diff and the new
+ * content come from the same materialized blob). The new content alone is enough
+ * because every line outside a hunk is unchanged. Returns the diff untouched if
+ * it has no hunk header.
+ */
+export function inflateUnifiedDiffToFullContext(diff: string, newText: string): string {
+  const newLines = splitContentLines(newText);
+  const body: string[] = [];
+  let newIdx = 0;
+  let added = 0;
+  let deleted = 0;
+  let inHunk = false;
+  let sawHunk = false;
+  for (const raw of diff.split(/\r?\n/)) {
+    const header = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (header) {
+      inHunk = true;
+      sawHunk = true;
+      const newStart = parseInt(header[1], 10);
+      while (newIdx < newStart - 1 && newIdx < newLines.length) {
+        body.push(" " + newLines[newIdx]);
+        newIdx++;
+      }
+      continue;
+    }
+    if (!inHunk || raw.charAt(0) === "\\") {
+      // Pre-hunk preamble or a "\ No newline at end of file" marker: no line.
+      continue;
+    }
+    const marker = raw.charAt(0);
+    if (marker === "+") {
+      body.push(raw);
+      added++;
+      newIdx++;
+    } else if (marker === "-") {
+      body.push(raw);
+      deleted++;
+    } else if (marker === " ") {
+      body.push(raw);
+      newIdx++;
+    }
+  }
+  if (!sawHunk) {
+    return diff;
+  }
+  while (newIdx < newLines.length) {
+    body.push(" " + newLines[newIdx]);
+    newIdx++;
+  }
+  const newLen = newLines.length;
+  const oldLen = newLen - added + deleted;
+  return `@@ -1,${Math.max(oldLen, 1)} +1,${Math.max(newLen, 1)} @@\n` + body.join("\n");
+}
+
 function expandFileRecord(record: VdiffRecord): VdiffRecord {
-  // Only true edits carry the truncation problem. An add diffs against the empty
-  // file and a delete against the empty file, so git already emits every line.
-  const oldContent = record.oldContent;
   const newContent = record.newContent;
-  if (typeof oldContent !== "string" || typeof newContent !== "string") {
-    return record;
+  const diff = record.diff;
+  // Primary path: re-inflate git's own diff to full context using the full new
+  // content. O(file length), so it works at any size. Only an edit reaches here
+  // with both a diff and new content; an add or delete already emits every line.
+  if (typeof diff === "string" && diff !== "" && typeof newContent === "string") {
+    return { ...record, diff: inflateUnifiedDiffToFullContext(diff, newContent) };
   }
-  const oldCount = splitContentLines(oldContent).length;
-  const newCount = splitContentLines(newContent).length;
-  if (oldCount * newCount > FULL_CONTEXT_CELL_CAP) {
-    return record;
+  // Fallback: no usable git diff but both sides are present (captured input).
+  // LCS full context, capped because it is O(old * new).
+  const oldContent = record.oldContent;
+  if (typeof oldContent === "string" && typeof newContent === "string") {
+    const oldCount = splitContentLines(oldContent).length;
+    const newCount = splitContentLines(newContent).length;
+    if (oldCount * newCount <= FULL_CONTEXT_CELL_CAP) {
+      return { ...record, diff: fullContextUnifiedDiff(oldContent, newContent) };
+    }
   }
-  return { ...record, diff: fullContextUnifiedDiff(oldContent, newContent) };
+  return record;
 }
 
 /**

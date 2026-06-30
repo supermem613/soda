@@ -6,7 +6,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
-import { fullContextUnifiedDiff } from "../../src/vdiff/expandDiff.js";
+import { fullContextUnifiedDiff, inflateUnifiedDiffToFullContext } from "../../src/vdiff/expandDiff.js";
 import { manifestFileRecords } from "../../src/vdiff/bundle.js";
 import type { PendingState } from "../../src/domain/types.js";
 
@@ -67,8 +67,20 @@ describe("vdiff / full file context", () => {
     assert.match(diff, /^\+CHANGED$/m, "the added line is present");
   });
 
-  it("replaces a truncated record diff with the full-context diff in the embedded bundle", () => {
+  it("expands a clipped git diff to full file context in the embedded bundle", () => {
     const { oldText, newText } = bigFile();
+    // A realistic git hunk: three lines of context around the line-10 change.
+    const clipped = [
+      "@@ -7,7 +7,7 @@",
+      " line7",
+      " line8",
+      " line9",
+      "-line10",
+      "+CHANGED",
+      " line11",
+      " line12",
+      " line13",
+    ].join("\n");
     const bundle: VdiffRecord[] = [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       {
@@ -81,14 +93,41 @@ describe("vdiff / full file context", () => {
         format: "unified",
         additions: 1,
         deletions: 1,
-        diff: "@@ TRUNCATED_SENTINEL @@",
+        diff: clipped,
         oldContent: oldText,
         newContent: newText,
       },
     ];
     const html = renderVdiffHtml(bundle);
-    assert.doesNotMatch(html, /TRUNCATED_SENTINEL/, "the truncated git-context diff is replaced");
     assert.match(html, /@@ -1,20 \+1,20 @@/, "the embedded diff spans the whole file");
+    assert.doesNotMatch(html, /@@ -7,7 \+7,7 @@/, "the clipped hunk header is replaced");
+  });
+
+  it("inflates a clipped git diff to full file context using only the new content", () => {
+    // A real git hunk keeps three lines of context around the change; the file
+    // head and tail are absent. Inflation must re-add them from the new content.
+    const clipped = [
+      "@@ -3,7 +3,7 @@",
+      " line3",
+      " line4",
+      " line5",
+      "-line6",
+      "+CHANGED6",
+      " line7",
+      " line8",
+      " line9",
+    ].join("\n");
+    const newLines: string[] = [];
+    for (let i = 1; i <= 12; i++) {
+      newLines.push(i === 6 ? "CHANGED6" : "line" + i);
+    }
+    const full = inflateUnifiedDiffToFullContext(clipped, newLines.join("\n") + "\n");
+    assert.match(full, /@@ -1,12 \+1,12 @@/, "the inflated hunk header spans the whole file");
+    assert.match(full, /^ line1$/m, "the file head is reachable");
+    assert.match(full, /^ line12$/m, "the file tail is reachable");
+    assert.match(full, /^-line6$/m, "the removed line is preserved");
+    assert.match(full, /^\+CHANGED6$/m, "the added line is preserved");
+    assert.match(full, /^ line10$/m, "lines after the change are reachable");
   });
 });
 

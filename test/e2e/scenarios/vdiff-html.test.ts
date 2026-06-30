@@ -234,6 +234,37 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+  it("shows the complete file head and tail even when the file exceeds the inline cap", { skip: skipAll }, async () => {
+    // Build a file well over the 16 KB inline-content cap so soda would otherwise
+    // drop oldContent/newContent and leave only the clipped git hunk. The change
+    // sits deep in the file (line 250), the exact shape the user reported.
+    const line = (n: number) => `line ${String(n).padStart(4, "0")} ${"x".repeat(40)}`;
+    const origLines = Array.from({ length: 500 }, (_unused, i) => line(i + 1));
+    const original = origLines.join("\n") + "\n";
+    assert.ok(Buffer.byteLength(original, "utf8") > 16 * 1024, "fixture must exceed the inline cap to reproduce the bug");
+    const editedLines = origLines.slice();
+    editedLines[249] = "CHANGED_LINE_250 " + "y".repeat(40);
+    const edited = editedLines.join("\n") + "\n";
+
+    const r = new TestRepo({ seed: [["src/big.ts", original, "seed"]] });
+    try {
+      await r.open("edit", ["src/big.ts"], { content: edited });
+      const outFile = path.join(r.cwd, "big-cap.html");
+      const out = await r.runSdRaw(["vdiff", "--html", outFile]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /CHANGED_LINE_250/, "the change is present");
+      // Before the fix the diff was clipped to a hunk near line 250 and the full
+      // content was dropped; the head/tail lines never appeared at all.
+      assert.match(html, /@@ -1,500 \+1,500 @@/, "the embedded diff spans the whole file");
+      assert.match(html, /line 0001 x/, "the file head is reachable");
+      assert.match(html, /line 0500 x/, "the file tail is reachable");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("documents the app-window launcher without serve-only switches", { skip: skipAll }, () => {
     const out = spawnSync(process.execPath, [distCli, "schema"], {
       cwd: here,
