@@ -6,7 +6,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,17 +13,32 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
-      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    },
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function initBareRemote(repo: TestRepo, parentDir: string, branch = "main"): string {
+  const remote = path.join(parentDir, "remote.git");
+  fs.mkdirSync(remote, { recursive: true });
+  fs.writeFileSync(path.join(remote, "HEAD"), `ref: refs/heads/${branch}\n`);
+  assert.equal(repo.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
+  const push = repo.runGit(["push", "-q", "origin", branch]);
+  assert.equal(push.status, 0, `seed push failed: ${push.stderr}`);
+  return remote;
+}
+
+function advanceRemoteBranch(remote: string, branch: string, rel: string, content: string, message: string): string {
+  const other = new TestRepo();
+  try {
+    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
+    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0, "remote fetch failed");
+    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0, "remote checkout failed");
+    assert.equal(other.runGit(["checkout", "-q", "-b", branch]).status, 0, "remote branch checkout failed");
+    other.writeFile(rel, content);
+    assert.equal(other.runGit(["add", rel]).status, 0, "remote add failed");
+    assert.equal(other.runGit(["commit", "-qm", message]).status, 0, "remote commit failed");
+    const push = other.runGit(["push", "-q", "origin", branch]);
+    assert.equal(push.status, 0, `remote push failed: ${push.stderr}`);
+    return other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  } finally {
+    other.destroy();
+  }
 }
 
 describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
@@ -185,10 +199,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-nest-")));
     try {
-      const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      const remote = initBareRemote(r, tmp, "main");
 
       // Fork a stream with a disjoint commit.
       await r.runSd(["stream", "feature-x"]);
@@ -196,15 +207,8 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // A clone advances origin/main by changing conf.txt's only line.
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
       const advanceMain = (line: string) => {
-        fs.writeFileSync(path.join(up, "conf.txt"), line);
-        gitIn(up, ["add", "conf.txt"]);
-        gitIn(up, ["commit", "-qm", `main ${line.trim()}`]);
-        assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+        advanceRemoteBranch(remote, "main", "conf.txt", line, `main ${line.trim()}`);
       };
 
       // Stream pends a conflicting edit; first pull conflicts.
@@ -237,24 +241,14 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-edit-")));
     try {
-      const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      const remote = initBareRemote(r, tmp, "main");
 
       await r.runSd(["stream", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
       const advanceMain = (line: string) => {
-        fs.writeFileSync(path.join(up, "conf.txt"), line);
-        gitIn(up, ["add", "conf.txt"]);
-        gitIn(up, ["commit", "-qm", `main ${line.trim()}`]);
-        assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+        advanceRemoteBranch(remote, "main", "conf.txt", line, `main ${line.trim()}`);
       };
 
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
@@ -310,10 +304,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-chcarry-")));
     try {
-      const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
-      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
-      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+      const remote = initBareRemote(r, tmp, "main");
 
       // Fork a stream with a disjoint commit.
       await r.runSd(["stream", "feature-x"]);
@@ -331,14 +322,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.ok(before.data.some((d) => d.cl === "feat"), "the chunk is assigned to feat before the carry");
 
       // Advance origin/main with a disjoint file and pull (clean carry).
-      const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      fs.writeFileSync(path.join(up, "z.txt"), "z\n");
-      gitIn(up, ["add", "z.txt"]);
-      gitIn(up, ["commit", "-qm", "origin work"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "main"]).status, 0);
+      advanceRemoteBranch(remote, "main", "z.txt", "z\n", "origin work");
 
       assert.equal((await r.runSdRaw(["pull"])).status, 0);
 

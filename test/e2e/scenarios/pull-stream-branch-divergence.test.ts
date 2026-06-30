@@ -18,7 +18,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,17 +25,39 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-function gitIn(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: path.join(cwd, ".gitconfig-none"),
-      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    },
-  });
-  return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function gitIn(repo: TestRepo, cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
+  const prevCwd = repo.cwd;
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevSystem = process.env.GIT_CONFIG_SYSTEM;
+  (repo as { cwd: string }).cwd = cwd;
+  process.env.GIT_CONFIG_GLOBAL = path.join(cwd, ".gitconfig-none");
+  process.env.GIT_CONFIG_SYSTEM = process.platform === "win32" ? "NUL" : "/dev/null";
+  try {
+    const r = repo.runGit(args);
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  } finally {
+    (repo as { cwd: string }).cwd = prevCwd;
+    if (prevGlobal === undefined) {
+      delete process.env.GIT_CONFIG_GLOBAL;
+    } else {
+      process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    }
+    if (prevSystem === undefined) {
+      delete process.env.GIT_CONFIG_SYSTEM;
+    } else {
+      process.env.GIT_CONFIG_SYSTEM = prevSystem;
+    }
+  }
+}
+
+function initRemoteWorktree(repo: TestRepo, cwd: string, remote: string, branch: string): void {
+  fs.mkdirSync(cwd, { recursive: true });
+  assert.equal(gitIn(repo, cwd, ["init"]).status, 0);
+  assert.equal(gitIn(repo, cwd, ["remote", "add", "origin", remote]).status, 0);
+  assert.equal(gitIn(repo, cwd, ["fetch", "-q", "origin", branch]).status, 0);
+  const fetched = gitIn(repo, cwd, ["rev-parse", "FETCH_HEAD"]).stdout.trim();
+  assert.ok(fetched, "fetch must provide a FETCH_HEAD commit to reset the worktree onto");
+  assert.equal(gitIn(repo, cwd, ["reset", "--hard", fetched]).status, 0);
 }
 
 interface ConflictRecord {
@@ -56,7 +77,7 @@ interface ConflictRecord {
  */
 async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: string; remoteTip: string; remote: string; up: string }> {
   const remote = path.join(tmp, "remote.git");
-  assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+  assert.equal(gitIn(r, tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
   assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
   assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
@@ -74,15 +95,14 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: st
   // A separate clone advances origin/shared by changing the SAME line, so the
   // two tips truly diverge.
   const up = path.join(tmp, "up");
-  assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-  gitIn(up, ["config", "user.email", "u@t"]);
-  gitIn(up, ["config", "user.name", "u"]);
-  assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "origin/shared"]).status, 0);
+  initRemoteWorktree(r, up, remote, "shared");
+  gitIn(r, up, ["config", "user.email", "u@t"]);
+  gitIn(r, up, ["config", "user.name", "u"]);
   fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
-  gitIn(up, ["add", "conf.txt"]);
-  gitIn(up, ["commit", "-qm", "remote edit"]);
-  assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
-  const remoteTip = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+  gitIn(r, up, ["add", "conf.txt"]);
+  gitIn(r, up, ["commit", "-qm", "remote edit"]);
+  assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+  const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
   return { streamTip, remoteTip, remote, up };
 }
@@ -231,22 +251,21 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-bind-")));
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(gitIn(r, tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
       // origin/shared exists independently, forked from main and advanced, but the
       // stream was NEVER pushed to it: the stream is unbound.
       const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "main"]).status, 0);
+      initRemoteWorktree(r, up, remote, "main");
+      gitIn(r, up, ["config", "user.email", "u@t"]);
+      gitIn(r, up, ["config", "user.name", "u"]);
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
-      gitIn(up, ["add", "conf.txt"]);
-      gitIn(up, ["commit", "-qm", "remote edit"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
-      const remoteTip = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      gitIn(r, up, ["add", "conf.txt"]);
+      gitIn(r, up, ["commit", "-qm", "remote edit"]);
+      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
       // The stream forks from main and diverges on the same line, unbound.
       await r.runSd(["stream", "feature-x"]);
@@ -286,10 +305,10 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       // The remote advances AGAIN while the merge is mid-resolution, and the repo
       // fetches it, so the local remote-tracking ref moves past the recorded tip.
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE2\n");
-      gitIn(up, ["add", "conf.txt"]);
-      gitIn(up, ["commit", "-qm", "remote edit 2"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
-      const remoteTip2 = gitIn(up, ["rev-parse", "HEAD"]).stdout.trim();
+      gitIn(r, up, ["add", "conf.txt"]);
+      gitIn(r, up, ["commit", "-qm", "remote edit 2"]);
+      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const remoteTip2 = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(r.runGit(["fetch", "-q", "origin"]).status, 0);
       assert.notEqual(remoteTip2, remoteTip, "precondition: the remote moved");
 
@@ -360,7 +379,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-mode-")));
     try {
       const remote = path.join(tmp, "remote.git");
-      assert.equal(gitIn(tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(gitIn(r, tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
@@ -379,14 +398,13 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
 
       // The remote advances the same line with a non-executable file.
       const up = path.join(tmp, "up");
-      assert.equal(gitIn(tmp, ["clone", "-q", remote, up]).status, 0);
-      gitIn(up, ["config", "user.email", "u@t"]);
-      gitIn(up, ["config", "user.name", "u"]);
-      assert.equal(gitIn(up, ["checkout", "-q", "-b", "shared", "origin/shared"]).status, 0);
+      initRemoteWorktree(r, up, remote, "shared");
+      gitIn(r, up, ["config", "user.email", "u@t"]);
+      gitIn(r, up, ["config", "user.name", "u"]);
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
-      gitIn(up, ["add", "conf.txt"]);
-      gitIn(up, ["commit", "-qm", "remote edit"]);
-      assert.equal(gitIn(up, ["push", "-q", "origin", "shared"]).status, 0);
+      gitIn(r, up, ["add", "conf.txt"]);
+      gitIn(r, up, ["commit", "-qm", "remote edit"]);
+      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
 
       assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence is recorded");
 
