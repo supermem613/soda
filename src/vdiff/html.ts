@@ -75,6 +75,16 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 .icon-btn:hover{color:var(--fg)}
 .icon-btn svg{display:block}
 .icon-btn.spinning svg{animation:spin .7s linear infinite}
+.icon-btn.blame-toggle.is-disabled{opacity:.45;cursor:not-allowed}
+.icon-btn.blame-toggle.active{border-color:var(--accent)}
+.dtbl .blame{width:78px;max-width:78px;padding:1px 6px;border-right:1px solid var(--border);color:var(--muted);font-size:10px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;user-select:none}
+.dtbl .blame.blame-state-loading{color:var(--accent)}
+.dtbl .blame.blame-state-failed{color:#f85149}
+.dtbl .blame.blame-state-unsupported{color:var(--muted)}
+.dtbl .blame.blame-state-synthetic{color:#d29922}
+.dtbl .blame.blame-state-uncommitted{color:#58a6ff}
+.dtbl .blame.blame-state-missing-cl{color:#f85149}
+.blame-unsupported{padding:8px 10px 2px;color:var(--muted);font-size:11px}
 @keyframes spin{to{transform:rotate(360deg)}}
 #pane-content{flex:1;overflow-y:auto}
 #empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:13px}
@@ -187,6 +197,9 @@ button.active{border-color:var(--accent);color:var(--accent)}
       <button id="refresh-data" class="icon-btn" data-refresh-data title="Refresh diff" aria-label="Refresh diff">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834Zm6.295-5.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.505Z"/></svg>
       </button>
+      <button id="blame-toggle" class="icon-btn blame-toggle" data-blame-toggle title="Toggle blame gutter" aria-label="Toggle blame gutter" aria-pressed="false" disabled>
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M4 1.5a.5.5 0 0 0-.5.5v12a.5.5 0 0 0 1 0V8h7.5a.5.5 0 0 0 0-1H4.5V2a.5.5 0 0 0-.5-.5Zm8 4.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
+      </button>
     </div>
   </div>
   <div id="pane-content">
@@ -223,17 +236,35 @@ var ACTION_META={
 var liveDataUrl=location.protocol.indexOf('http')===0?'/data'+location.search:'';
 var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.search:'';
 var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
+var liveBlameUrl=location.protocol.indexOf('http')===0?'/blame'+location.search:'';
 var loadedFiles={};
 var inflightCls={};
 var prefetchGen=0;
 var displayedFileKey='';
 var displayedFileSig='';
+var blameEnabled=false;
+var blameCache={};
+var blameRequestToken=0;
+var blameToggleEl=document.getElementById('blame-toggle');
+
+function updateBlameToggle(){
+  if(!blameToggleEl)return;
+  var unavailable=!liveBlameUrl;
+  blameToggleEl.disabled=unavailable;
+  blameToggleEl.setAttribute('aria-pressed',blameEnabled?'true':'false');
+  blameToggleEl.setAttribute('data-blame-state',unavailable?'disabled':(blameEnabled?'enabled':'inactive'));
+  blameToggleEl.title=unavailable?'Blame unavailable':(blameEnabled?'Hide blame gutter':'Show blame gutter');
+  blameToggleEl.classList.toggle('active',!!blameEnabled && !!liveBlameUrl);
+  blameToggleEl.classList.toggle('is-disabled',unavailable);
+}
 
 function setData(nextData,opts){
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
+  blameCache={};
+  blameRequestToken++;
   // Each setData means the bundle changed, so drop cached file bodies and any
   // in-flight loads; a newer generation supersedes background prefetches so they
   // never write stale content. The active file re-fetches fresh.
@@ -452,6 +483,7 @@ function showFile(f,link){
   activeMergePath='';
   if(activeEl)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
+  blameRequestToken++;
   if(link)link.classList.add('active');
   activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
   expandedContextGroups={};
@@ -567,18 +599,152 @@ function loadFileBody(f){
     });
 }
 
+function buildBlameCacheKey(f,sig){
+  return fileKey(f)+'\\0'+String(sig||'')+'\\0'+(viewMode==='split'?'split':'unified');
+}
+
+function guardBlameResponse(token,f,sig){
+  return token===blameRequestToken && !activeMergePath && activeFile && fileKey(activeFile)===fileKey(f) && recordBodySig(f)===sig;
+}
+
+function makeBlameEntry(state,label,title){
+  return {state:state||'unsupported',label:label||'unsupported',title:title||'Blame unavailable'};
+}
+
+function normalizeBlameState(payload){
+  if(!payload||typeof payload!=='object')return 'unsupported';
+  if(payload.supported===false||payload.unsupported===true||payload.kind==='unsupported'||payload.type==='unsupported')return 'unsupported';
+  if(payload.synthetic===true||payload.synthetic==='true'||payload.kind==='synthetic')return 'synthetic';
+  if(payload.uncommitted===true||payload.uncommitted==='true'||payload.commitId==='uncommitted'||payload.commit==='uncommitted')return 'uncommitted';
+  if(payload.missingCl===true||payload.clMissing===true||payload.cl===null||payload.cl==='')return 'missing-cl';
+  var rows=Array.isArray(payload.data)?payload.data:[];
+  if(rows.length){
+    var first=rows[0];
+    if(first&&typeof first==='object'){
+      if(first.supported===false||first.unsupported===true||first.kind==='unsupported'||first.type==='unsupported')return 'unsupported';
+      if(first.synthetic===true||first.synthetic==='true'||first.kind==='synthetic')return 'synthetic';
+      if(first.uncommitted===true||first.uncommitted==='true'||first.commitId==='uncommitted'||first.commit==='uncommitted')return 'uncommitted';
+      if(first.missingCl===true||first.clMissing===true||first.cl===null||first.cl==='')return 'missing-cl';
+    }
+  }
+  return 'committed';
+}
+
+function normalizeBlameRecord(record,fallbackState){
+  if(!record||typeof record!=='object')return makeBlameEntry(fallbackState,'unsupported','Blame unavailable');
+  if(record.supported===false||record.unsupported===true||record.kind==='unsupported'||record.type==='unsupported')return makeBlameEntry('unsupported','unsupported','Blame unsupported');
+  if(record.synthetic===true||record.synthetic==='true'||record.kind==='synthetic')return makeBlameEntry('synthetic','synthetic','Synthetic change');
+  if(record.uncommitted===true||record.uncommitted==='true'||record.commitId==='uncommitted'||record.commit==='uncommitted')return makeBlameEntry('uncommitted','uncommitted','Uncommitted change');
+  if(record.missingCl===true||record.clMissing===true||record.cl===null||record.cl==='')return makeBlameEntry('missing-cl','missing CL','Missing changelist');
+  var commit=String(record.commitId||record.commit||record.sha||record.hash||'');
+  if(commit){return makeBlameEntry('committed',commit.length>8?commit.slice(0,8):commit,'Committed '+commit);}
+  return makeBlameEntry(fallbackState,'unsupported','Blame unavailable');
+}
+
+function normalizeBlamePayload(payload){
+  var state=normalizeBlameState(payload);
+  var records=Array.isArray(payload&&payload.data)?payload.data:[];
+  var entries=[];
+  for(var i=0;i<records.length;i++){
+    var record=records[i];
+    if(!record||typeof record!=='object')continue;
+    var line=Number(record.lineNumber||record.line||record.newLine||record.targetLine||record.targetLineNumber || record.oldLine);
+    if(!isNaN(line)&&line>0){entries.push({line:String(line),entry:normalizeBlameRecord(record,state)});}
+  }
+  return {state:state,entries:entries};
+}
+
+function getBlameEntryForRow(blameData,row){
+  var fallback=makeBlameEntry(blameData&&blameData.state?blameData.state:'unsupported');
+  if(!blameData||!blameData.entries||!blameData.entries.length)return fallback;
+  var line=String(row&&row.kind==='del'?'':(row&&row.newLine!=null&&row.newLine!=='')?row.newLine:(row&&row.line!=null?row.line:''));
+  if(!line){return fallback;}
+  for(var i=0;i<blameData.entries.length;i++){
+    if(blameData.entries[i]&&String(blameData.entries[i].line)===line){return blameData.entries[i].entry||fallback;}
+  }
+  return fallback;
+}
+
+function mapBlameRowsToDiffRows(rows,blameData){
+  var mapped=[];
+  if(!rows||!rows.length){return mapped;}
+  for(var i=0;i<rows.length;i++){
+    var row=rows[i];
+    if(row&&row.kind==='del'){
+      mapped.push(makeBlameEntry('unsupported','old-side','Deleted line (old-side blame unavailable)'));
+    }else{
+      mapped.push(getBlameEntryForRow(blameData,row));
+    }
+  }
+  return mapped;
+}
+
+function buildBlameBlockSpans(blameEntries){
+  var spans=[];
+  if(!blameEntries||!blameEntries.length){return spans;}
+  var blockStart=0;
+  var blockSize=1;
+  var prevMeta='';
+  function meta(entry){return String(entry&&entry.state||'')+'|'+String(entry&&entry.label||'')+'|'+String(entry&&entry.title||'');}
+  prevMeta=meta(blameEntries[0]);
+  for(var i=1;i<blameEntries.length;i++){
+    var curMeta=meta(blameEntries[i]);
+    if(curMeta===prevMeta){
+      blockSize++;
+    }else{
+      for(var j=blockStart;j<blockStart+blockSize;j++)spans.push(j===blockStart?blockSize:0);
+      blockStart=i;
+      blockSize=1;
+      prevMeta=curMeta;
+    }
+  }
+  for(var k=blockStart;k<blockStart+blockSize;k++)spans.push(k===blockStart?blockSize:0);
+  return spans;
+}
+
+function ensureBlameForFile(f){
+  if(!liveBlameUrl||!blameEnabled||!f||activeMergePath||viewMode==='split')return Promise.resolve();
+  var sig=recordBodySig(f);
+  var cacheKey=buildBlameCacheKey(f,sig);
+  if(blameCache[cacheKey])return Promise.resolve(blameCache[cacheKey]);
+  blameCache[cacheKey]={state:'loading',entries:[]};
+  var token=++blameRequestToken;
+  return fetch(liveBlameUrl+'&path='+encodeURIComponent(String(f.path||''))+'&cl='+encodeURIComponent(String(f.cl||'default')),{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('blame failed');return res.json();})
+    .then(function(payload){
+      if(guardBlameResponse(token,f,sig)){
+        blameCache[cacheKey]=normalizeBlamePayload(payload);
+        if(activeFile&&fileKey(activeFile)===fileKey(f))renderFileBody(resolveFileRecord(f)||f);
+      }
+    })
+    .catch(function(){
+      if(guardBlameResponse(token,f,sig)){
+        blameCache[cacheKey]={state:'failed',entries:[]};
+        if(activeFile&&fileKey(activeFile)===fileKey(f))renderFileBody(resolveFileRecord(f)||f);
+      }
+    });
+}
+
 function renderFileBody(f){
   displayedFileKey=fileKey(f);
   displayedFileSig=recordBodySig(f);
   var content=document.getElementById('pane-content');
   content.innerHTML='';
   var lang=detectLang(String(f.path||''));
+  var blameData=blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'?blameCache[buildBlameCacheKey(f,recordBodySig(f))]||null:null;
   if(viewMode==='split'){
+    if(blameEnabled&&liveBlameUrl&&!activeMergePath){
+      var unsupported=document.createElement('div');
+      unsupported.className='blame-unsupported';
+      unsupported.textContent='Blame gutter is unavailable in split view';
+      content.appendChild(unsupported);
+    }
     content.appendChild(renderSplit(f,lang));
   }else{
-    content.appendChild(renderUnified(f,lang));
+    content.appendChild(renderUnified(f,lang,blameData));
   }
   applyCtxVisibility();
+  if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){ensureBlameForFile(f);}
 }
 
 function findMergeLink(p){
@@ -854,10 +1020,14 @@ function parseDiffRows(diff){
   return rows;
 }
 
-function appendRows(tbl,rows,f,lang){
-  for(var i=0,group=0;i<rows.length;i++){
+function appendRows(tbl,rows,f,lang,blameData){
+  var showBlame=!!blameData;
+  var blameEntries=showBlame?mapBlameRowsToDiffRows(rows,blameData):[];
+  var spans=showBlame?buildBlameBlockSpans(blameEntries):[];
+  for(var i=0,group=0,rowIndex=0;i<rows.length;i++){
     if(rows[i].kind!=='ctx'){
-      tbl.appendChild(buildRow(rows[i],f,lang,''));
+      tbl.appendChild(buildRow(rows[i],f,lang,'',showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+      rowIndex++;
       continue;
     }
     var start=i,ctxRows=[];
@@ -866,7 +1036,8 @@ function appendRows(tbl,rows,f,lang){
     var id='g'+(++group);
     tbl.appendChild(buildElideRow(id,ctxRows));
     for(var j=0;j<ctxRows.length;j++){
-      tbl.appendChild(buildRow(ctxRows[j],f,lang,id));
+      tbl.appendChild(buildRow(ctxRows[j],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+      rowIndex++;
     }
   }
 }
@@ -888,7 +1059,7 @@ function buildElideRow(group,rows){
   return tr;
 }
 
-function buildRow(row,f,lang,group){
+function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
   var t=row.kind;
   var chg=t!=='ctx';
   var tr=document.createElement('tr');
@@ -906,15 +1077,28 @@ function buildRow(row,f,lang,group){
   var tx=document.createElement('td');tx.className='tx';
   if(chg&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
+  if(showBlame){
+    var blameEl=document.createElement('td');
+    blameEl.className='blame';
+    if(!isLead){
+      blameEl.style.display='none';
+    }else if(blameEntry){
+      blameEl.className='blame blame-state-'+(blameEntry.state||'unsupported');
+      blameEl.textContent=blameEntry.label||'unsupported';
+      blameEl.title=blameEntry.title||'';
+      if(blockSpan>1)blameEl.setAttribute('rowspan',String(blockSpan));
+    }
+    tr.appendChild(blameEl);
+  }
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
   return tr;
 }
 
-function renderUnified(f,lang){
+function renderUnified(f,lang,blameData){
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
-  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang);
+  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang,blameData);
   return tbl;
 }
 
@@ -1076,6 +1260,17 @@ for(var cm=0;cm<ctxModeBtns.length;cm++){
   })(ctxModeBtns[cm]);
 }
 
+updateBlameToggle();
+
+if(blameToggleEl){
+  blameToggleEl.addEventListener('click',function(){
+    if(!liveBlameUrl)return;
+    blameEnabled=!blameEnabled;
+    updateBlameToggle();
+    if(activeFile&&!activeMergePath){showFile(activeFile,activeEl);} 
+  });
+}
+
 document.getElementById('refresh-data').addEventListener('click',function(){
   refreshData(false);
 });
@@ -1106,6 +1301,7 @@ if(liveDataUrl){
 function refreshData(silent){
   if(!liveDataUrl)return;
   if(refreshInFlight)return;
+  blameRequestToken++;
   if(activeEditUnlocked){
     if(!silent)toast('Lock editing before refresh');
     return;

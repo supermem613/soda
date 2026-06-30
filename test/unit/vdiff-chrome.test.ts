@@ -92,6 +92,27 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
   });
 
+  it("renders a blame toggle and wires the client to /blame", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /id="blame-toggle"/, "a blame toggle control is present");
+    assert.match(html, /data-blame-toggle/, "the blame control is wired as a toolbar button");
+    assert.match(html, /\/blame/, "the client targets the /blame endpoint");
+    assert.match(html, /liveBlameUrl/, "the client computes a live blame URL");
+    assert.match(html, /fetch\(liveBlameUrl/, "the client fetches blame lazily when enabled");
+  });
+
+  it("maps blame payloads per line and merges only identical adjacent blocks", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /function guardBlameResponse/, "stale blame responses are guarded");
+    assert.match(html, /function buildBlameCacheKey/, "blame results are cached by signature");
+    assert.match(html, /function mapBlameRowsToDiffRows/, "blame payload rows are mapped to diff rows per line");
+    assert.match(html, /row\.newLine!=null&&row\.newLine!==''/, "added and context rows are keyed by target line numbers");
+    assert.match(html, /old-side/, "deleted rows use an explicit old-side placeholder");
+    assert.match(html, /function buildBlameBlockSpans/, "adjacent identical blame metadata produce merged spans");
+    assert.match(html, /var showBlame=!!blameData/, "normal diff rows do not get a blame gutter until blame is enabled");
+    assert.match(html, /if\(showBlame\)\{[\s\S]*tr\.appendChild\(blameEl\)/, "the blame cell is appended only when blame data is active");
+  });
+
   it("ships an aligned single-table split renderer with unique elide groups", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /function buildSplitRow/, "split builds paired rows");
