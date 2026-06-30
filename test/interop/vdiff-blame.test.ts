@@ -2,12 +2,12 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { blameRenderedContent } from "../../src/vdiff/blame.js";
-import { TestRepo } from "../e2e/harness.js";
+import { palMode, TestRepo } from "../e2e/harness.js";
 
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
 
 describe("vdiff blame interop", () => {
-  it("blames rendered content against a real git repo with synthetic all-zero records", () => {
+  it("blames rendered content against a real git repo with synthetic all-zero records", { skip: palMode() === "memory" }, () => {
     const repo = new TestRepo({ seed: [["file.txt", "alpha\nbeta\n", "base"]] });
     try {
       const baseCommit = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
