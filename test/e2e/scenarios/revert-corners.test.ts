@@ -19,6 +19,24 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
+async function seedAndSubmit(r: TestRepo, edits: Array<{ rel: string; content: string | null }>, desc: string): Promise<string> {
+  for (const e of edits) {
+    if (e.content === null) {
+      const del = await r.open("delete", [e.rel]);
+      assert.equal(del.status, 0, del.stderr);
+    } else if (r.exists(e.rel)) {
+      const edit = await r.open("edit", [e.rel], { content: e.content });
+      assert.equal(edit.status, 0, edit.stderr);
+    } else {
+      const add = await r.open("add", [e.rel], { content: e.content });
+      assert.equal(add.status, 0, add.stderr);
+    }
+  }
+  const sub = await r.runSd(["submit", "-d", desc]);
+  assert.equal(sub.status, 0, sub.stderr);
+  return String(json(sub).data[0].submittedChange);
+}
+
 describe("revert / content restore", () => {
   it("reverts an edit and restores HEAD content byte-exact", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
@@ -74,6 +92,24 @@ describe("revert / content restore", () => {
       const restored = r.readBytes("bin.dat");
       assert.equal(restored.equals(original), true,
         `binary revert mismatch: got ${[...restored].map((b) => b.toString(16))}`);
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("revert / submitted changes", () => {
+  it("revert <commit> opens an inverse pending CL", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
+      const rev = await r.runSd(["revert", change]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("a.txt"), "v1\n", "inverse revert should restore the parent content");
+      const opened = openedFiles(await r.runSd(["opened", "-a"]));
+      assert.equal(opened.length, 1, `expected one opened file, got ${JSON.stringify(opened)}`);
+      assert.equal(opened[0].path, "a.txt");
+      assert.equal(opened[0].action, "edit");
     } finally {
       r.destroy();
     }

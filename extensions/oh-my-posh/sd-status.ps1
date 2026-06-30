@@ -122,7 +122,7 @@ function Set-EnvVar {
     }
 
     $response = [string]::Join("`n", @($raw)) | ConvertFrom-Json
-    $view = $response.data.branch
+    $view = $response.data.summary
     if ($null -eq $view) {
         return
     }

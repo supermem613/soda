@@ -26,7 +26,9 @@ In git, the **branch is the workspace**. To keep two independent lines of work
 you must create and switch branches; a wrong checkout strands your edits; and
 every parallel effort forces branch ceremony into the daily loop. soda's goal
 (Scenario 3) is that **a normal day names zero branches.** Streams deliver that:
-you see streams and changelists; branches stay out of sight.
+you see streams and changelists; branches stay out of sight, and the current
+model uses `sd restore` / `sd revert` for path-level and submitted-change rewinds
+instead of a branch-navigation surface.
 
 ---
 
@@ -45,7 +47,7 @@ soda has three distinct concepts. Keeping them straight is the whole game:
   `sd submit` turns a CL into a commit **on the current stream**.
 - A **stream** is the chain of those commits. It is anchored by a git ref under
   `refs/sd/streams/`, which is **not** a branch, so it never shows up in
-  `git branch`, VS Code's branch picker, or `sd switch`.
+  `git branch`, VS Code's branch picker, or an explicit raw-git branch checkout.
 - A **branch** is ordinary git. The special `default` stream *is* your real
   branch; named streams are not branches at all.
 

@@ -49,10 +49,8 @@ change:
 These are principles we are committing to but have **not** finished building.
 They are listed here so new work moves toward them rather than away.
 
-- **Every local operation supports undo/redo.** Every command that mutates local
-  workspace state must be reversible with `sd undo` and re-applicable with
-  `sd redo`, backed by a workspace-local operation history. Today `sd undo` only
-  reverses a *submitted* changelist (via `git revert`) and there is no `sd redo`;
-  closing this gap — a uniform, undoable/redoable history for local operations —
-  is in-scope work. New local mutations should be designed with this end state in
-  mind.
+- **Undo/redo are reserved for future operation history.** The current surface
+  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds.
+  A future workspace-local operation history may add `sd undo`/`sd redo`, but
+  current docs should not present them as a current workflow. New local
+  mutations should be designed with that end state in mind.

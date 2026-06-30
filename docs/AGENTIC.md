@@ -101,7 +101,7 @@ Packs cover the pre-submit timeline. Once a change is submitted, reverse it
 with:
 
 ```bash
-sd undo <change>      # inverse of a submitted CL, opened as a new pending CL
+sd revert <change>    # inverse of a submitted change, opened as a new pending CL
 ```
 
 ## Reconcile shared append-only state without merge noise
@@ -206,5 +206,5 @@ cumulative-snapshot loop unless you specifically need per-step isolation.
 | Reconcile a shared branch (pull + publish) | `sd sync` |
 | Reconcile inbound only | `sd pull` |
 | Publish the current branch | `sd push` |
-| Undo a submitted step | `sd undo <change>` |
+| Undo a submitted step | `sd revert <change>` |
 | Land the finished work | `sd submit -d "<summary>"` |

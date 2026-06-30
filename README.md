@@ -186,10 +186,8 @@ change auto-tracks into the `default` changelist.
 | `sd resolve <file> [--accept <ref>] [--chunk <id>]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); `--accept <ref>` takes one side by ref identity (a stream, `origin/<branch>`, or `base`); add `--chunk <id>` to accept just one chunk. |
 | `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
 | `sd sync` | Reconcile inbound and publish the current branch (pull + push) in one step. Takes no path/rev args. |
-| `sd goto <rev>` | Move the whole workspace to a revision, detaching HEAD (history navigation; pairs with `sd log`). |
-| `sd restore <path>@<rev>` | Rewind a single file to a past revision in the worktree; HEAD is not moved. |
-| `sd branch [<name>] [-d <name>]` | List, create, or delete git branches (interop layer beneath streams). |
-| `sd switch <name> [-c]` | Switch branches (`-c` creates the branch first). |
+| `sd restore <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
+| `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
 ### Sidequests
 
@@ -222,7 +220,7 @@ the full model (and why it is a "sidequest" lifecycle, not a neutral jj-style
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha (linear history). |
 | `sd filelog <path>` | Per-file revision history. |
-| `sd undo <cl>` | Reverts a submitted CL via `git revert` and opens the result. |
+| `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
 | `sd help [<command>]` / `sd schema` / `sd doctor` / `sd update` | Help text, machine-readable catalog, environment check, and self-update via `npm`. |
