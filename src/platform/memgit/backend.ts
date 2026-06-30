@@ -196,7 +196,7 @@ export class MemGitBackend {
     for (let i = 0; i < parts.length; i += 1) {
       const arg = parts[i];
       if (arg === "--bare" || arg === "--initial-branch" || arg === "-b") {
-        if (arg === "--initial-branch") {
+        if (arg === "--initial-branch" || arg === "-b") {
           i += 1;
         }
         continue;
@@ -205,7 +205,7 @@ export class MemGitBackend {
         continue;
       }
       if (!arg.startsWith("-")) {
-        return path.resolve(arg);
+        return path.resolve(cwd, arg);
       }
     }
     return path.resolve(cwd);

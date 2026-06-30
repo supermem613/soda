@@ -27,11 +27,10 @@ export function palMode(): "memory" {
   return PAL;
 }
 
-// Commands whose in-process path is unsafe today: they touch the shared global
-// profile under the real home (doctor) or need a real subprocess (live vdiff,
-// update). Sidequest and vdiff --html stay in-process so they share the parent
-// MemGitBackend seeded by TestRepo fixtures.
-const SUBPROCESS_ONLY_COMMANDS = new Set(["doctor", "vdiff", "update"]);
+// Commands whose in-process path is unsafe today: live vdiff and update need
+// real process/window behavior. Sidequest, doctor, and vdiff --html stay
+// in-process so they share the sandboxed home and parent MemGitBackend.
+const SUBPROCESS_ONLY_COMMANDS = new Set(["vdiff", "update"]);
 
 function requiresSubprocess(command: string | undefined, args: readonly string[]): boolean {
   if (command === "vdiff" && args.includes("--html")) {

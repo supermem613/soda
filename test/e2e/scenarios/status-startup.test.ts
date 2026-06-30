@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { TestRepo, distAvailable } from "../harness.js";
 
-const skipAll = !distAvailable();
+const skipAll = !distAvailable() || "requires fresh-process V8 coverage; default tests are subprocess-free";
 
 // Modules owned by the other worktree-route commands and the chunk/merge engines
 // they pull in. None are part of the status snapshot, so none may load when the

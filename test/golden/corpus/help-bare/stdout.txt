@@ -55,8 +55,17 @@ Commands:
   - branch [options] [name]
     List, create, or delete branches
 
+  - clone [options] <remote> <path>
+    Clone a local or bare remote into a new working repository
+
+  - connect [options] <remote> [path]
+    Connect an existing repository to a local or bare remote
+
   - goto [options] <rev>
     Move the whole workspace to a revision (detaches HEAD)
+
+  - init [options] [path]
+    Initialize a git repository in the target directory
 
   - merge [options] [stream]
     Merge a local stream into the current stream, or --abort / --continue an in-flight merge
