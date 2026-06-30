@@ -29,8 +29,8 @@ function runProcess(command: string, args: readonly string[], cwd: string, env: 
     let settled = false;
     const worker = new Worker(
       String.raw`
-        import { parentPort, workerData } from "node:worker_threads";
-        import { spawnSync } from "node:child_process";
+        const { parentPort, workerData } = require("node:worker_threads");
+        const { spawnSync } = require("node:child_process");
 
         const { command, args, cwd, env } = workerData;
         const result = spawnSync(command, args, {
@@ -47,7 +47,6 @@ function runProcess(command: string, args: readonly string[], cwd: string, env: 
       `,
       {
         eval: true,
-        type: "module",
         execArgv: [],
         workerData: { command, args, cwd, env },
       },

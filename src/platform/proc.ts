@@ -5,6 +5,8 @@
 // backend here so the same calls are served without spawning git.
 
 import { spawnSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 export interface ProcResult {
   status: number;
@@ -41,6 +43,12 @@ export interface WindowLaunch {
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
+  /** Initialize a repository at repoRoot. Optional; defaults real. */
+  init?(repoRoot: string, opts: ProcRunOpts): CommandResult;
+  /** Clone repoUrl into targetPath. Optional; defaults real. */
+  clone?(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult;
+  /** Connect repoRoot to repoUrl as origin. Optional; defaults real. */
+  connect?(repoUrl: string, repoRoot: string, opts: ProcRunOpts): CommandResult;
   /** Self-update: pull the install dir fast-forward. Optional; defaults real. */
   selfUpdate?(repoRoot: string): CommandResult;
   /** Self-update: install deps + build. Optional; defaults real. */
@@ -81,6 +89,89 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
     stdout: r.stdout ?? Buffer.alloc(0),
     stderr: r.stderr?.toString("utf8") ?? "",
   };
+}
+
+/** Named: initialize a git repository at repoRoot. Backend serves it, else real git. */
+export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
+  if (activeBackend?.init) {
+    return activeBackend.init(repoRoot, opts);
+  }
+  const root = path.resolve(repoRoot);
+  const gitDir = path.join(path.dirname(root), `.${path.basename(root)}.git`);
+  if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.existsSync(path.join(root, ".git"))) {
+    return { status: 0, stdout: "", stderr: "" };
+  }
+  if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.readdirSync(root).length > 0) {
+    const parent = path.dirname(root);
+    fs.mkdirSync(parent, { recursive: true });
+    fs.mkdirSync(gitDir, { recursive: true });
+    const result = spawnSync("git", ["init", "--separate-git-dir", gitDir, root], {
+      cwd: root,
+      env: opts.env ?? process.env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+    return commandResult(result);
+  }
+  return commandResult(spawnSync("git", ["init", "--initial-branch=main"], {
+    cwd: root,
+    env: opts.env ?? process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+}
+
+/** Named: clone repoUrl into targetPath. Backend serves it, else real git. */
+export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult {
+  if (activeBackend?.clone) {
+    return activeBackend.clone(repoUrl, targetPath, opts);
+  }
+  return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], {
+    cwd: opts.cwd,
+    env: opts.env ?? process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+}
+
+/** Named: connect repoRoot to repoUrl as origin. Backend serves it, else real git. */
+export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
+  if (activeBackend?.connect) {
+    return activeBackend.connect(repoUrl, repoRoot, opts);
+  }
+
+  const env = opts.env ?? process.env;
+  const check = spawnSync("git", ["remote", "get-url", "origin"], {
+    cwd: repoRoot,
+    env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  });
+  let result: ReturnType<typeof spawnSync>;
+  if ((check.status ?? -1) === 0) {
+    result = spawnSync("git", ["remote", "set-url", "origin", repoUrl], {
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+  } else {
+    result = spawnSync("git", ["remote", "add", "origin", repoUrl], {
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+  }
+  if ((result.status ?? -1) !== 0) {
+    return commandResult(result);
+  }
+  return commandResult(spawnSync("git", ["fetch", "origin"], {
+    cwd: repoRoot,
+    env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
 }
 
 /** Named: pull the install dir fast-forward. Backend serves it, else real git. */
