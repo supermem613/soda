@@ -5,6 +5,8 @@
 // backend here so the same calls are served without spawning git.
 
 import { spawnSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 export interface ProcResult {
   status: number;
@@ -41,6 +43,12 @@ export interface WindowLaunch {
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
+  /** Initialize a repository at repoRoot. Optional; defaults real. */
+  init?(repoRoot: string, opts: ProcRunOpts): CommandResult;
+  /** Clone repoUrl into targetPath. Optional; defaults real. */
+  clone?(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult;
+  /** Connect repoRoot to repoUrl as origin. Optional; defaults real. */
+  connect?(repoUrl: string, repoRoot: string, opts: ProcRunOpts): CommandResult;
   /** Self-update: pull the install dir fast-forward. Optional; defaults real. */
   selfUpdate?(repoRoot: string): CommandResult;
   /** Self-update: install deps + build. Optional; defaults real. */
@@ -72,10 +80,6 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
     env: opts.env ?? process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
-    // Detached/headless parents (e.g. the background sd vdiff worker) have no
-    // console, so each git child would otherwise flash its own console window on
-    // Windows. Hide it.
-    windowsHide: true,
   });
   if (r.error) {
     throw r.error;
@@ -87,12 +91,95 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   };
 }
 
+/** Named: initialize a git repository at repoRoot. Backend serves it, else real git. */
+export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
+  if (activeBackend?.init) {
+    return activeBackend.init(repoRoot, opts);
+  }
+  const root = path.resolve(repoRoot);
+  const gitDir = path.join(path.dirname(root), `.${path.basename(root)}.git`);
+  if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.existsSync(path.join(root, ".git"))) {
+    return { status: 0, stdout: "", stderr: "" };
+  }
+  if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.readdirSync(root).length > 0) {
+    const parent = path.dirname(root);
+    fs.mkdirSync(parent, { recursive: true });
+    fs.mkdirSync(gitDir, { recursive: true });
+    const result = spawnSync("git", ["init", "--separate-git-dir", gitDir, root], {
+      cwd: root,
+      env: opts.env ?? process.env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+    return commandResult(result);
+  }
+  return commandResult(spawnSync("git", ["init", "--initial-branch=main"], {
+    cwd: root,
+    env: opts.env ?? process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+}
+
+/** Named: clone repoUrl into targetPath. Backend serves it, else real git. */
+export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult {
+  if (activeBackend?.clone) {
+    return activeBackend.clone(repoUrl, targetPath, opts);
+  }
+  return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], {
+    cwd: opts.cwd,
+    env: opts.env ?? process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+}
+
+/** Named: connect repoRoot to repoUrl as origin. Backend serves it, else real git. */
+export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
+  if (activeBackend?.connect) {
+    return activeBackend.connect(repoUrl, repoRoot, opts);
+  }
+
+  const env = opts.env ?? process.env;
+  const check = spawnSync("git", ["remote", "get-url", "origin"], {
+    cwd: repoRoot,
+    env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  });
+  let result: ReturnType<typeof spawnSync>;
+  if ((check.status ?? -1) === 0) {
+    result = spawnSync("git", ["remote", "set-url", "origin", repoUrl], {
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+  } else {
+    result = spawnSync("git", ["remote", "add", "origin", repoUrl], {
+      cwd: repoRoot,
+      env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    });
+  }
+  if ((result.status ?? -1) !== 0) {
+    return commandResult(result);
+  }
+  return commandResult(spawnSync("git", ["fetch", "origin"], {
+    cwd: repoRoot,
+    env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+}
+
 /** Named: pull the install dir fast-forward. Backend serves it, else real git. */
 export function selfUpdate(repoRoot: string): CommandResult {
   if (activeBackend?.selfUpdate) {
     return activeBackend.selfUpdate(repoRoot);
   }
-  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER, windowsHide: true });
+  const r = spawnSync("git", ["pull", "--ff-only"], { cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER });
   return commandResult(r);
 }
 
@@ -101,11 +188,11 @@ export function selfBuild(repoRoot: string): CommandResult {
   if (activeBackend?.selfBuild) {
     return activeBackend.selfBuild(repoRoot);
   }
-  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true });
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER });
   if ((install.status ?? -1) !== 0) {
     return commandResult(install);
   }
-  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true }));
+  return commandResult(spawnSync("npm", ["run", "build"], { cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
 }
 
 function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
@@ -132,7 +219,7 @@ export function runNpm(args: string[], cwd: string): CommandResult {
     return activeBackend.selfBuild(cwd);
   }
   return commandResult(
-    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER, windowsHide: true }),
+    spawnSync("npm", args, { cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }),
   );
 }
 

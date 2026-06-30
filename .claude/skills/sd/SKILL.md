@@ -67,3 +67,9 @@ sd submit -c step-1 -d "…"     # land just step 1
 `sd schema` emits the full machine-readable catalog of every command, flag, and
 output shape. `sd help <command>` shows per-command help. Trust those over this
 cheat sheet when in doubt.
+
+## References
+
+- [Conflict and sidequest workflow](references/conflict-workflow.md)
+- [Sidequest start workflow](references/sidequest-start.md)
+- [Sidequest finish workflow](references/sidequest-finish.md)

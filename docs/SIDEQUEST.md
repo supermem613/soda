@@ -15,9 +15,13 @@ Status is marked inline: ✅ shipped today.
 `sd sidequest start feature-x` forks a stream off your **current state** and
 checks it out in a **separate directory**. You (or an agent) work there with the
 normal `sd` loop — edit, `sd submit` — building commits on the sidequest stream.
-When the work is done, `sd sidequest finish feature-x`, run from the origin
-worktree, merges the sidequest stream back into its origin stream (or the default
-branch) as a **2-parent merge commit**, then removes the worktree, the stream ref,
+When the work is done, finish is **refresh-first**. `sd sidequest finish
+feature-x --dry-run` tells you whether the sidequest is stale. If the origin
+moved, `sd sidequest refresh feature-x` brings those origin changes into the
+sidequest worktree first. Once the sidequest is refreshed and conflicts, if any,
+are resolved there, `sd sidequest finish feature-x`, run from the origin
+worktree, merges the sidequest stream back into its origin stream or the default
+branch as a **2-parent merge commit**, then removes the worktree, the stream ref,
 and the sidequest's workspace state. Nothing touches a remote.
 
 ---
@@ -96,8 +100,18 @@ cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 # ...edit files; soda auto-discovers them...
 sd submit -d "first step"      # commits onto refs/sd/streams/feature-x
 
-# Fold the finished work back into the origin LOCAL repo. Run this from the
-# ORIGIN worktree (the one you started the sidequest from), not inside it.
+# Preview the fold-back. Run this from the ORIGIN worktree.
+cd <origin-repo>
+sd sidequest finish feature-x --dry-run
+
+# If the origin moved, refresh first. Conflicts are resolved inside the sidequest.
+sd sidequest refresh feature-x
+cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
+sd conflicts --chunks
+sd resolve app.txt --current     # or --incoming / --base / manual edit + bare resolve
+sd continue
+
+# Fold the refreshed work back into the origin LOCAL repo.
 cd <origin-repo>
 sd sidequest finish feature-x  # or just 'sd sidequest finish' if it's the only one
 # -> 2-parent merge commit on the origin (main, or a named origin stream),
@@ -165,8 +179,7 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   path, stream, origin stream, state, tip, **`originAhead`**, and **`repoRoot`**.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
-  moved on, so it can choose to finish now (the merge engine handles the
-  divergence) or rebase early. It is derived on demand from
+  moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. Run inside a
   repo it scopes to that repo; run outside any repo it lists every sidequest.
 
@@ -188,15 +201,32 @@ sidequest.
 
 ## Refreshing a sidequest
 
-`sd sidequest refresh [<name>]` re-checks the sidequest's stream state against its
-origin and updates the sidequest metadata, including `originAhead` and the
-current tip. A clean refresh succeeds without changing the sidequest's worktree
-or stream state; it simply reports the latest status.
+`sd sidequest refresh [<name>]` brings the origin line into the sidequest before
+finish is allowed to touch the origin. It runs from the origin worktree when a
+name is supplied, or from inside the sidequest with no name.
 
-If the refresh would need to apply a conflicting stream update, or the sidequest
-is already in a conflicted or unsafe state, refresh aborts and reports the
-conflict details instead of forcing a merge. The sidequest stays intact so the
-caller can inspect the conflict, resolve it, or abandon the sidequest.
+Refresh has three common outcomes:
+
+| Status | Meaning | Next |
+| --- | --- | --- |
+| `up-to-date` | The origin did not advance since the sidequest fork point | Run finish from the origin |
+| `refreshed` | Origin changes were absorbed cleanly and the sidequest base was updated | Run finish from the origin |
+| `conflicted` | The origin and sidequest changed the same content | Resolve inside the sidequest, then `sd continue` |
+
+When refresh conflicts, the conflict records and marker files are in the
+sidequest worktree, not the origin. The origin stays untouched.
+
+```bash
+sd sidequest refresh feature-x
+cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
+sd conflicts --chunks
+sd resolve app.txt --chunk <id> --incoming
+sd resolve app.txt --current
+sd continue
+```
+
+After `sd continue`, the sidequest remains active with an updated base. Return to
+the origin worktree and finish it.
 
 ---
 
@@ -206,15 +236,32 @@ caller can inspect the conflict, resolve it, or abandon the sidequest.
 
 - With no name, it finishes the **lone sidequest of the current worktree**; name
   the sidequest when more than one exists.
+- `--dry-run` reports the plan without mutating. A stale plan says to refresh
+  before finishing.
+- Bare finish refuses stale sidequests before writing to the origin worktree.
+  This is the main safety rule: upfront conflicts belong in the sidequest via
+  `sd sidequest refresh`, not in the origin checkout.
 - It merges `refs/sd/streams/<sidequest>` into the origin's current line — a named
   origin stream, or the attached **default branch** (the common "agent worked off
   main" case). Either way it finalizes a **2-parent merge commit**, so the
   sidequest boundary is preserved in history.
 - A **clean** merge finalizes immediately and prunes the sidequest.
-- A **conflicted** merge records structured conflicts and stops: the sidequest
-  stays alive and is marked `finishing`. Resolve in the origin worktree
-  (`sd conflicts`, `sd resolve <file>`), run `sd submit` to finalize the 2-parent
-  commit, then `sd sidequest abandon <name>` to clean up.
+- A conflicted finish is still represented as a transaction and `sd continue`
+  runs the same prune path after resolution. In the normal user flow, however,
+  stale content conflicts should be found during refresh first.
+
+Recommended finish flow:
+
+```bash
+sd sidequest finish feature-x --dry-run
+sd sidequest refresh feature-x
+cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
+sd conflicts --chunks
+sd resolve app.txt --current
+sd continue
+cd <origin-repo>
+sd sidequest finish feature-x
+```
 
 ### Safety guarantees
 
@@ -254,10 +301,87 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>]` | Merge the sidequest stream back into its origin as a 2-parent commit (no remote), then prune. No name = the lone sidequest of this worktree. Runs inside the origin repo. |
-| `sd sidequest refresh [<name>]` | Refresh the sidequest's stream state and metadata; a clean refresh reports the latest tip/originAhead, while a conflicted or unsafe refresh aborts and reports the conflict instead of mutating state. |
+| `sd sidequest finish [<name>] [--dry-run]` | Preview or finish the sidequest from its origin worktree. Bare finish refuses stale sidequests until refresh has updated the sidequest base. |
+| `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). Runs from anywhere. |
+
+---
+
+## Troubleshooting
+
+### `finish` says the sidequest must be refreshed
+
+The origin advanced after the sidequest started. This is intentional protection.
+Run:
+
+```bash
+sd sidequest refresh <name>
+```
+
+Resolve any conflicts inside the sidequest worktree, then run finish again from
+the origin.
+
+### Refresh reports `conflicted`
+
+Run conflict commands from the sidequest path:
+
+```bash
+sd sidequest path <name>
+cd <that-path>
+sd conflicts --chunks
+sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd continue
+```
+
+Then return to the origin worktree and run `sd sidequest finish <name>`.
+
+### You want to abandon a conflicted refresh
+
+From the sidequest worktree:
+
+```bash
+sd abort
+```
+
+This restores the sidequest to the pre-refresh state and leaves the origin
+untouched.
+
+### `finish` refuses from inside the sidequest
+
+Finish mutates the origin line, so it must run from the origin worktree that
+started the sidequest.
+
+```bash
+cd <origin-repo>
+sd sidequest finish <name>
+```
+
+### The sidequest has uncommitted work
+
+Finish and plain abandon refuse uncommitted sidequest work. Either submit or
+revert inside the sidequest, or explicitly discard the sidequest:
+
+```bash
+sd sidequest abandon <name> -f
+```
+
+### The sidequest directory remains after finish
+
+Another process may have pinned the directory. The fold-back is already
+committed, so soda records an orphaned husk instead of rolling back. Run:
+
+```bash
+sd doctor --fix
+```
+
+or start another sidequest later; start sweeps orphaned entries for the repo.
+
+### Do not land sidequests with raw git
+
+Do not use raw `git cherry-pick`, `git merge`, manual ref deletion, or manual
+worktree removal to finish a sidequest. Those paths bypass soda's registry,
+conflict transactions, source lease, and prune cleanup.
 
 All output is the standard JSON envelope (`{ ok, command, data }`).
 

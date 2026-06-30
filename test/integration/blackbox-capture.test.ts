@@ -8,10 +8,16 @@ import { runCommand } from "../../src/runtime.js";
 import { registerConfig } from "../../src/commands/config.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
+import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { setGitBackend } from "../../src/platform/proc.js";
 import { readRecords } from "../../src/blackbox/log.js";
 import { blackboxDir } from "../../src/blackbox/paths.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import type { BlackboxRecord } from "../../src/blackbox/types.js";
+import type { SdGlobalOpts } from "../../src/domain/types.js";
+
+const memBackend = new MemGitBackend();
+setGitBackend(memBackend);
 
 class ExitIntercept extends Error {
   constructor(readonly code: string | number | null | undefined) {
@@ -25,9 +31,10 @@ function tmpDir(prefix: string): string {
 
 function tmpRepo(): string {
   const repo = tmpDir("sd-blackbox-capture-");
-  fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
-  fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
-  fs.writeFileSync(path.join(repo, ".git", "info", "exclude"), "/.sd/\n", "utf8");
+  memBackend.run(["init"], { cwd: repo });
+  fs.writeFileSync(path.join(repo, "README.md"), "seed\n");
+  memBackend.run(["add", "README.md"], { cwd: repo });
+  memBackend.run(["commit", "-qm", "seed"], { cwd: repo });
   return repo;
 }
 
@@ -38,7 +45,7 @@ function blackboxRecords(repo: string): BlackboxRecord[] {
 async function withProcessHarness<T>(
   cwd: string,
   argv: string[],
-  fn: (writes: { stdout: string; stderr: string }) => Promise<T>,
+  fn: (writes: { stdout: string; stderr: string; globals: SdGlobalOpts }) => Promise<T>,
 ): Promise<T> {
   const originalCwd = process.cwd();
   const originalArgv = [...process.argv];
@@ -74,6 +81,23 @@ async function withProcessHarness<T>(
       get stderr() {
         return stderr;
       },
+      globals: {
+        workingDir: cwd,
+        host: {
+          out: (s) => {
+            stdout += s;
+          },
+          err: (s) => {
+            stderr += s;
+          },
+          setExitCode: () => {},
+          exit: (code) => {
+            throw new ExitIntercept(code);
+          },
+          exitCode: () => 0,
+          homeDir: () => cwd,
+        },
+      },
     });
   } finally {
     process.stdout.write = originalStdoutWrite;
@@ -102,8 +126,8 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
       await withProcessHarness(
         repo,
         ["node", "sd", "sample", "--token", "secret-value", "--safe", "visible"],
-        async () => {
-          await withExitIntercept(() => runCommand("sample", {}, async () => new ResultSet("sample")));
+        async (writes) => {
+          await withExitIntercept(() => runCommand("sample", writes.globals, async () => new ResultSet("sample")));
         },
       );
 
@@ -136,7 +160,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
     try {
       let written = "";
       await withProcessHarness(repo, ["node", "sd", "sample"], async (writes) => {
-        await withExitIntercept(() => runCommand("sample", {}, async () => new ResultSet("sample")));
+        await withExitIntercept(() => runCommand("sample", writes.globals, async () => new ResultSet("sample")));
         written = writes.stdout;
       });
 
@@ -153,10 +177,10 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
   it("records a SodaError end with the command exit code", async () => {
     const repo = tmpRepo();
     try {
-      await withProcessHarness(repo, ["node", "sd", "fail"], async () => {
+      await withProcessHarness(repo, ["node", "sd", "fail"], async (writes) => {
         await assert.rejects(
           withExitIntercept(() =>
-            runCommand("fail", {}, async () => {
+            runCommand("fail", writes.globals, async () => {
               throw new SodaError({ sdMessage: "boom --token secret-value", exitCode: 7 });
             }),
           ),
@@ -181,9 +205,9 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
   it("writes begin before the command function resolves", async () => {
     const repo = tmpRepo();
     try {
-      await withProcessHarness(repo, ["node", "sd", "slow"], async () => {
+      await withProcessHarness(repo, ["node", "sd", "slow"], async (writes) => {
         await withExitIntercept(() =>
-          runCommand("slow", {}, async () => {
+          runCommand("slow", writes.globals, async () => {
             const records = blackboxRecords(repo);
             assert.equal(records.length, 1);
             assert.equal(records[0]?.type, "begin");
@@ -204,8 +228,8 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
   it("records begin then ok end for config list", async () => {
     const repo = tmpRepo();
     try {
-      await withProcessHarness(repo, ["node", "sd", "config", "list"], async () => {
-        await withExitIntercept(() => registerConfig({})("list", [], {}));
+      await withProcessHarness(repo, ["node", "sd", "config", "list"], async (writes) => {
+        await withExitIntercept(() => registerConfig(writes.globals)("list", [], {}));
       });
 
       const records = blackboxRecords(repo);
@@ -226,7 +250,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
     try {
       await withProcessHarness(dir, ["node", "sd", "outside"], async (writes) => {
         await assert.rejects(
-          withExitIntercept(() => runCommand("outside", {}, async () => new ResultSet("outside"))),
+          withExitIntercept(() => runCommand("outside", writes.globals, async () => new ResultSet("outside"))),
           (err: unknown) => err instanceof ExitIntercept && err.code === 1,
         );
 

@@ -44,7 +44,7 @@ import type { SdContext, GlobalCtx } from "../context.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean }) => {
     const verb = op ?? "list";
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
@@ -54,7 +54,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return startSidequest(ctx, name!, cmdOpts.root);
         }
         if (verb === "finish") {
-          return finishSidequest(ctx, name);
+          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun));
         }
         return refreshSidequest(ctx, name);
       });
@@ -444,6 +444,7 @@ function resolveRefreshTarget(ctx: SdContext, name: string | undefined): Sideque
 
 async function refreshSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
   const entry = resolveRefreshTarget(ctx, name);
+  assertSidequestClean(entry, "refresh");
   const originTip = revParse(entry.originRef, entry.repoRoot);
   if (!originTip) {
     throw new SodaError({ sdMessage: `soda: could not resolve origin ref ${entry.originRef} for sidequest ${entry.name}.` });
@@ -475,47 +476,47 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
     return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
   }
 
-  const rebase = pal.merge.rebaseOnto(originTip, entry.baseSha, "HEAD", entry.path);
-  if (rebase.status === 0) {
-    const rebasedTip = revParse("HEAD", entry.path);
-    if (!rebasedTip) {
-      throw new SodaError({ sdMessage: `soda: refresh rebase completed but could not resolve the new sidequest tip.` });
-    }
-    const updateRef = pal.refs.updateRef(streamRef, rebasedTip, entry.repoRoot);
-    if (updateRef.status !== 0) {
-      throw new SodaError({ sdMessage: `soda: failed to update sidequest stream ${entry.stream} to ${rebasedTip}: ${updateRef.stderr.trim()}` });
-    }
-    await mutateGlobalSidequests(ctx.homeDir, (s) => {
-      const e = s.sidequests[entry.name];
-      if (e) {
-        e.baseSha = originTip;
-      }
-    });
-    return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
-  }
-
-  const conflicts = pal.diff.unmergedNames(entry.path).stdout
-    .split(/\r?\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const abort = pal.merge.rebaseAbort(entry.path);
-  if (abort.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: refresh hit a conflict and rebase abort failed: ${abort.stderr.trim()}` });
-  }
-  const rebaseMessage = `${rebase.stdout}\n${rebase.stderr}`;
-  const isConflict = /Resolve all conflicts manually|CONFLICT|could not apply/i.test(rebaseMessage);
-  if (isConflict) {
+  const sqCtx = sidequestContext(ctx, entry);
+  const currentRef: SideRef = {
+    ref: entry.stream,
+    name: `sidequest ${entry.name}`,
+    kind: "stream",
+    location: "local",
+    current: true,
+    commit: currentTip,
+  };
+  const otherRef: SideRef = {
+    ref: entry.originRef.replace(/^refs\/heads\//, ""),
+    name: entry.originStream === DEFAULT_STREAM ? entry.originRef.replace(/^refs\/heads\//, "") : `stream ${entry.originStream}`,
+    kind: entry.originStream === DEFAULT_STREAM ? "branch" : "stream",
+    location: "local",
+    current: false,
+    commit: originTip,
+  };
+  const { conflicts } = await recordMerge(sqCtx, {
+    ours: currentTip,
+    theirs: originTip,
+    origin: "sidequest-refresh",
+    currentRef,
+    otherRef,
+    targetRef: streamRef,
+    sidequest: { name: entry.name, stream: entry.stream },
+    label: "refresh",
+    force: false,
+  });
+  if (conflicts.length > 0) {
     return structured("sidequest", [
       {
         status: "conflicted",
         name: entry.name,
         stream: entry.stream,
-        conflicts: conflicts.length > 0 ? conflicts.map((pathValue) => ({ path: pathValue })) : [{ path: "<unknown>" }],
+        conflicts: conflicts.map((c) => ({ path: c.path })),
       },
     ]);
   }
-
-  throw new SodaError({ sdMessage: `soda: refresh failed: ${rebase.stderr.trim() || rebase.stdout.trim()}` });
+  await finalizeMerge(sqCtx, { d: `Refresh sidequest ${entry.name} from ${otherRef.name}` });
+  await markRefreshed(entry.name, originTip, ctx.homeDir);
+  return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
 }
 
 /** Resolve the sidequest a nameless `finish` targets: the lone one for this worktree. */
@@ -547,7 +548,7 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   });
 }
 
-async function finishSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
+async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun: boolean): Promise<StructuredResult> {
   const entry = resolveFinishTarget(ctx, name);
 
   // An orphaned sidequest is terminal: its work was already folded (or
@@ -590,6 +591,25 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
     throw new SodaError({ sdMessage: "soda: the origin worktree has no commits to finish into." });
   }
   const originTip = revParse(entry.originRef, entry.repoRoot);
+  const stale = Boolean(originTip && originTip !== entry.baseSha);
+  if (dryRun) {
+    const streamTip = safeStreamTip(entry);
+    return structured("sidequest", [{
+      status: "planned",
+      name: entry.name,
+      stream: entry.stream,
+      stale,
+      current: originTip,
+      incoming: streamTip,
+      next: stale ? [`sd sidequest refresh ${entry.name}`] : [`sd sidequest finish ${entry.name}`],
+    }]);
+  }
+  if (stale) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} must be refreshed before finish can touch the origin.`,
+      hint: `Run 'sd sidequest refresh ${entry.name}', resolve conflicts inside the sidequest, then run 'sd sidequest finish ${entry.name}'.`,
+    });
+  }
   const expectedBase = originTip ? pal.history.mergeBase(theirs, originTip, entry.repoRoot).stdout.trim() || null : null;
   if (expectedBase && expectedBase !== entry.baseSha) {
     throw new SodaError({
@@ -659,6 +679,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined): Promis
     currentRef,
     otherRef,
     targetRef,
+    sidequest: { name: entry.name, stream: entry.stream },
     label: "finish",
     force: false,
   });
@@ -706,6 +727,24 @@ async function markFinishing(name: string, homeDir: string): Promise<void> {
   });
 }
 
+async function markRefreshed(name: string, baseSha: string, homeDir: string): Promise<void> {
+  await mutateGlobalSidequests(homeDir, (s) => {
+    if (s.sidequests[name]) {
+      s.sidequests[name].baseSha = baseSha;
+      s.sidequests[name].state = "active";
+    }
+  });
+}
+
+function sidequestContext(ctx: SdContext, entry: SidequestEntry): SdContext {
+  return {
+    ...ctx,
+    repoRoot: entry.path,
+    workspaceDir: repoWorkspaceDir(entry.repoRoot),
+    wtName: entry.wtName,
+  };
+}
+
 async function abandonSidequest(name: string, force: boolean, homeDir: string): Promise<ResultSet> {
   const entry = readGlobalSidequests(homeDir).sidequests[name];
   if (!entry) {
@@ -726,6 +765,69 @@ async function abandonSidequest(name: string, force: boolean, homeDir: string): 
     rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: name }], `Abandoned sidequest ${name}.`);
   }
   return rs;
+}
+
+function sidequestByName(ctx: SdContext, name: string, state: SidequestEntry["state"]): SidequestEntry {
+  const here = mainRepoRootOf(ctx.repoRoot);
+  const hit = readGlobalSidequests(ctx.homeDir).sidequests[name];
+  if (!hit || !samePath(hit.repoRoot, here) || hit.state !== state) {
+    throw new SodaError({
+      sdMessage: "soda: could not find the sidequest for this finish transaction.",
+      hint: "Run 'sd sidequest diagnose' to inspect sidequest state.",
+    });
+  }
+  return hit;
+}
+
+export function sidequestNameForTransaction(ctx: SdContext, txn: { sidequest?: { name: string }; targetRef: string; incomingCommit: string }, state: SidequestEntry["state"]): string {
+  if (txn.sidequest) {
+    sidequestByName(ctx, txn.sidequest.name, state);
+    return txn.sidequest.name;
+  }
+  const here = mainRepoRootOf(ctx.repoRoot);
+  const hit = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find((entry) => {
+    if (!samePath(entry.repoRoot, here) || entry.state !== state) {
+      return false;
+    }
+    return `refs/sd/streams/${entry.stream}` === txn.targetRef || safeStreamTip(entry) === txn.incomingCommit;
+  });
+  if (!hit) {
+    throw new SodaError({
+      sdMessage: "soda: could not find the sidequest for this transaction.",
+      hint: "Run 'sd sidequest diagnose' to inspect sidequest state.",
+    });
+  }
+  return hit.name;
+}
+
+export async function completeSidequestRefreshAfterContinue(ctx: SdContext, sidequestName: string, baseSha: string): Promise<void> {
+  const entry = sidequestByName(ctx, sidequestName, "active");
+  await markRefreshed(entry.name, baseSha, ctx.homeDir);
+}
+
+export async function reactivateSidequestFinishAfterAbort(ctx: SdContext, sidequestName: string): Promise<void> {
+  const entry = sidequestByName(ctx, sidequestName, "finishing");
+  await mutateGlobalSidequests(ctx.homeDir, (s) => {
+    const current = s.sidequests[entry.name];
+    if (current) {
+      current.state = "active";
+    }
+  });
+}
+
+export async function completeSidequestFinishAfterContinue(
+  ctx: SdContext,
+  sidequestName: string,
+  leaseTip: string,
+  mergeCommit: string,
+): Promise<{ name: string; pruned: boolean }> {
+  const entry = sidequestByName(ctx, sidequestName, "finishing");
+  const outcome = await pruneSidequest(entry, { leaseTip, mergedCommit: mergeCommit }, ctx.homeDir);
+  if (outcome === "leaseFailed") {
+    await markFinishing(entry.name, ctx.homeDir);
+    return { name: entry.name, pruned: false };
+  }
+  return { name: entry.name, pruned: outcome === "removed" };
 }
 
 /** Whether the origin repo of an entry still exists on disk. */

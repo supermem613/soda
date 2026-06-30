@@ -10,7 +10,6 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
@@ -18,9 +17,9 @@ const skipAll = !distAvailable();
 /** Create a bare remote, wire it as origin, and publish the seeded main. */
 function withOrigin(r: TestRepo): string {
   const remote = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-remote-"))) + path.sep + "remote.git";
-  const init = spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
-  assert.equal(init.status, 0, `bare init failed: ${init.stderr}`);
-  r.runGit(["remote", "add", "origin", remote]);
+  fs.mkdirSync(remote, { recursive: true });
+  fs.writeFileSync(path.join(remote, "HEAD"), "ref: refs/heads/main\n");
+  assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
   const push = r.runGit(["push", "-q", "origin", "main"]);
   assert.equal(push.status, 0, `seed push failed: ${push.stderr}`);
   return remote;
@@ -35,14 +34,19 @@ function readStreams(r: TestRepo): {
 
 /** Clone the bare remote into a throwaway dir and push an empty commit onto <branch>. */
 function advanceRemoteBranch(remote: string, branch: string): void {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-other-")));
-  const dir = path.join(tmp, "clone");
-  assert.equal(spawnSync("git", ["clone", "-q", remote, dir], { encoding: "utf8" }).status, 0);
-  const g = (args: string[]) =>
-    spawnSync("git", ["-c", "user.email=o@t", "-c", "user.name=other", ...args], { cwd: dir, encoding: "utf8" });
-  assert.equal(g(["checkout", "-q", branch]).status, 0);
-  assert.equal(g(["commit", "-q", "--allow-empty", "-m", "remote tag"]).status, 0);
-  assert.equal(g(["push", "-q", "origin", branch]).status, 0);
+  const other = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+  try {
+    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
+    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
+    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
+    assert.equal(other.runGit(["commit", "-q", "--allow-empty", "-m", "remote tag"]).status, 0);
+    assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
+  } finally {
+    other.destroy();
+  }
 }
 
 /** The SHA origin currently has for <branch>, via ls-remote. */
@@ -208,7 +212,8 @@ describe("stream pull (Phase C)", () => {
       withOrigin(r);
       // A second named remote with no such branch.
       const up = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-up-"))) + path.sep + "up.git";
-      assert.equal(spawnSync("git", ["init", "--bare", "-b", "main", up], { encoding: "utf8" }).status, 0);
+      fs.mkdirSync(up, { recursive: true });
+      fs.writeFileSync(path.join(up, "HEAD"), "ref: refs/heads/main\n");
       r.runGit(["remote", "add", "upstream", up]);
       await r.runSd(["stream", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });

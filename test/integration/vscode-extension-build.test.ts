@@ -5,9 +5,9 @@
 // it locally / in CI). The schemaVersion-pin test always runs and ties the
 // extension's hard-coded version check to the CLI's source-of-truth constant.
 
+import { createRequire } from "node:module";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,9 @@ import { SCHEMA_VERSION } from "../../src/formatters/index.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXT_DIR = path.join(HERE, "..", "..", "extensions", "vscode");
 const EXT_SRC = path.join(EXT_DIR, "src", "extension.ts");
+const EXT_TSCONFIG = path.join(EXT_DIR, "tsconfig.json");
 const LOCAL_TSC = path.join(EXT_DIR, "node_modules", "typescript", "bin", "tsc");
+const requireFromExt = createRequire(import.meta.url);
 
 describe("vscode extension stays consumable", () => {
   const toolchainReady = fs.existsSync(LOCAL_TSC);
@@ -25,11 +27,21 @@ describe("vscode extension stays consumable", () => {
     "typechecks against its own tsconfig",
     { skip: toolchainReady ? false : "extensions/vscode toolchain not installed (npm install there to enable)" },
     () => {
-      const res = spawnSync("node", [LOCAL_TSC, "--noEmit", "-p", "."], {
-        cwd: EXT_DIR,
-        encoding: "utf8",
-      });
-      assert.equal(res.status, 0, `extension tsc failed:\n${res.stdout}\n${res.stderr}`);
+      const ts = requireFromExt(path.join(EXT_DIR, "node_modules", "typescript"));
+      const configFile = ts.readConfigFile(EXT_TSCONFIG, ts.sys.readFile);
+      assert.ifError(configFile.error);
+      const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, EXT_DIR, { noEmit: true }, EXT_TSCONFIG);
+      const program = ts.createProgram(parsed.fileNames, parsed.options);
+      const diagnostics = ts.getPreEmitDiagnostics(program);
+      assert.deepEqual(
+        diagnostics,
+        [],
+        `extension tsc failed:\n${ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+          getCanonicalFileName: (f: string) => f,
+          getCurrentDirectory: () => EXT_DIR,
+          getNewLine: () => "\n",
+        })}`,
+      );
     },
   );
 

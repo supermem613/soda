@@ -36,6 +36,7 @@ export interface ResolutionResult {
  * when the ref does not name a side of this conflict.
  */
 function sideForRef(rec: CarryConflict, ref: string): { bytes: Buffer | null; mode: string | null } {
+  const resolvedRef = resolveRoleRef(rec, ref);
   const candidates: Array<{ ref: string; b64: string | null; mode: string | null }> = [];
   if (rec.currentRef) {
     candidates.push({ ref: rec.currentRef.ref, b64: rec.ours, mode: rec.oursMode ?? null });
@@ -45,7 +46,7 @@ function sideForRef(rec: CarryConflict, ref: string): { bytes: Buffer | null; mo
   }
   candidates.push({ ref: "base", b64: rec.base, mode: rec.baseMode ?? null });
 
-  const hit = candidates.find((c) => c.ref === ref);
+  const hit = candidates.find((c) => c.ref === resolvedRef);
   if (!hit) {
     const valid = candidates.map((c) => c.ref).join(", ");
     throw new SodaError({
@@ -54,6 +55,16 @@ function sideForRef(rec: CarryConflict, ref: string): { bytes: Buffer | null; mo
     });
   }
   return { bytes: hit.b64 === null ? null : Buffer.from(hit.b64, "base64"), mode: hit.mode };
+}
+
+function resolveRoleRef(rec: CarryConflict, ref: string): string {
+  if (ref === "current") {
+    return rec.currentRef?.ref ?? ref;
+  }
+  if (ref === "incoming") {
+    return rec.otherRef?.ref ?? ref;
+  }
+  return ref;
 }
 
 /**
@@ -158,13 +169,14 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
  * "current" on a later operation.
  */
 function identityToPositional(rec: CarryConflict, ref: string): "base" | "ours" | "theirs" {
-  if (ref === rec.currentRef?.ref) {
+  const resolvedRef = resolveRoleRef(rec, ref);
+  if (resolvedRef === rec.currentRef?.ref) {
     return "ours";
   }
-  if (ref === rec.otherRef?.ref) {
+  if (resolvedRef === rec.otherRef?.ref) {
     return "theirs";
   }
-  if (ref === "base") {
+  if (resolvedRef === "base") {
     return "base";
   }
   const valid = [rec.currentRef?.ref, rec.otherRef?.ref, "base"].filter(Boolean).join(", ");

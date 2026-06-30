@@ -1,0 +1,136 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { TestRepo, distAvailable } from "../harness.js";
+
+const skipAll = !distAvailable();
+
+function mkRoot(): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-finish-")));
+}
+
+describe("sd sidequest finish flow", () => {
+  it("reports a non-mutating dry-run plan before finishing a sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const beforeList = JSON.parse((await r.runSd(["sidequest"])).stdout).data[0];
+
+      const dryRun = await r.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      assert.equal(dryRun.status, 0, `dry-run failed: ${dryRun.stderr || dryRun.stdout}`);
+      const plan = JSON.parse(dryRun.stdout).data[0];
+      assert.equal(plan.status, "planned", "dry-run reports a plan");
+      assert.equal(plan.name, "feat");
+      assert.equal(plan.stale, false);
+      assert.deepEqual(plan.next, ["sd sidequest finish feat"]);
+      const afterList = JSON.parse((await r.runSd(["sidequest"])).stdout).data[0];
+      assert.deepEqual(afterList, beforeList, "dry-run leaves sidequest registry state unchanged");
+      assert.ok(fs.existsSync(sqPath), "dry-run leaves the sidequest worktree intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to finish a stale sidequest before touching the origin", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
+      assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest change"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "stale sidequest finish must fail before mutating origin");
+      assert.match(finish.stdout, /sidequest feat must be refreshed/i);
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "finish does not write conflict markers into origin");
+      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data[0].state, "active", "failed finish leaves sidequest active");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refresh brings stale conflicts into the sidequest, and abort restores the sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
+      assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest change"])).status, 0, "sidequest submit failed");
+
+      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
+      assert.equal(JSON.parse(refresh.stdout).data[0].status, "conflicted", "refresh stops at conflicts");
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "refresh does not write conflict markers into origin");
+      assert.match(fs.readFileSync(path.join(sqPath, "conf.txt"), "utf8"), /<{7}|={7}|>{7}/, "conflict markers are in the sidequest");
+
+      const abort = await r.runSdIn(sqPath, ["abort"]);
+      assert.equal(abort.status, 0, `abort failed: ${abort.stderr || abort.stdout}`);
+      assert.equal(JSON.parse(abort.stdout).data[0].status, "aborted", "abort reports aborted");
+      assert.equal(fs.readFileSync(path.join(sqPath, "conf.txt"), "utf8"), "sidequest\n", "abort restores the sidequest worktree");
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "abort does not touch origin");
+      assert.ok(fs.existsSync(sqPath), "abort leaves the sidequest worktree intact");
+      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data[0].state, "active", "abort leaves the sidequest active");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("continues a resolved refresh, then finish lands cleanly and prunes the sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
+      assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest change"])).status, 0, "sidequest submit failed");
+
+      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "refresh leaves origin unmodified");
+      assert.match(fs.readFileSync(path.join(sqPath, "conf.txt"), "utf8"), /<{7}|={7}|>{7}/, "conflict markers are in the sidequest");
+
+      assert.equal((await r.runSdIn(sqPath, ["resolve", "conf.txt", "--current"])).status, 0, "resolve failed");
+      const cont = await r.runSdIn(sqPath, ["continue"]);
+      assert.equal(cont.status, 0, `continue failed: ${cont.stderr || cont.stdout}`);
+      assert.equal(JSON.parse(cont.stdout).data[0].status, "refreshed", "continue finalizes the refresh");
+      assert.ok(fs.existsSync(sqPath), "refresh continue leaves the sidequest worktree intact");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "finish lands the refreshed sidequest");
+      assert.ok(!fs.existsSync(sqPath), "continue prunes the sidequest worktree");
+      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data.length, 0, "continue deletes the sidequest registry entry");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

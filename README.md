@@ -67,6 +67,9 @@ hard-aborts**. A conflict becomes structured data — a `conflicted` status plus
 one record per unmerged path — with the stream left untouched so nothing is
 lost. You resolve and re-run; you never land in a half-broken mid-rebase state.
 
+See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md) for the conflict model, command
+flows, side roles, abort/continue semantics, and troubleshooting.
+
 ### JSON-only output
 
 Every command emits a structured JSON envelope — `{ ok, command, data }` on
@@ -153,7 +156,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-41 commands. Grouped by the primitive they serve. `sd schema` is the
+44 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -182,8 +185,10 @@ change auto-tracks into the `default` changelist.
 | `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->remote-branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
-| `sd conflicts [--chunks]` | List carried conflicts a stream pull or merge recorded (path, owning CL, the three `base`/`ours`/`theirs` sides). `--chunks` lists one record per conflict chunk with its content-addressed id. |
-| `sd resolve <file> [--accept <ref>] [--chunk <id>]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); `--accept <ref>` takes one side by ref identity (a stream, `origin/<branch>`, or `base`); add `--chunk <id>` to accept just one chunk. |
+| `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
+| `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
+| `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
+| `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
 | `sd sync` | Reconcile inbound and publish the current branch (pull + push) in one step. Takes no path/rev args. |
 | `sd restore <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
@@ -197,15 +202,14 @@ into the main **local** repo with no remote) or **abandons**. Sidequests are
 **local-only**: while a sidequest is active, remote `sd pull`, `sd push`, and `sd
 sync` from that worktree are blocked because they would mutate the shared stream
 state from the wrong checkout. See [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for
-the full model (and why it is a "sidequest" lifecycle, not a neutral jj-style
-"workspace").
+the full model, start flow, refresh-first finish flow, and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). Returns the worktree `path` so an agent can work there. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead` — commits the origin gained since the fork point). |
-| `sd sidequest finish [<name>]` | Run from the origin worktree: merge the sidequest stream back as a 2-parent merge commit (no remote), surfacing conflicts as data, then prune the worktree, stream ref, and state. Source-leased so a still-running agent's later commits are never stranded. No name = the lone sidequest of this worktree. |
-| `sd sidequest refresh [<name>]` | Refresh the sidequest's stream state and metadata; a clean refresh reports the latest tip and `originAhead`, while a conflicted or unsafe refresh aborts and reports the conflict instead of mutating state. |
+| `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
+| `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (a CLI can't change your shell's cwd; use for `cd`/scripting). |
 

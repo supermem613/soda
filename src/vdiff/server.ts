@@ -25,6 +25,10 @@ export interface VdiffServerOptions {
   // manifest and the client fetches each file's full diff/content from /file on
   // demand. Absent means /data already carries every file's content.
   getFile?: (path: string, cl: string) => VdiffRecord[] | Promise<VdiffRecord[]>;
+  // Lazy blame content for the requested file path/changelist/side. It is only
+  // consulted when /blame is requested so the server can stay cheap during /data
+  // startup or the initial page render.
+  getBlame?: (path: string, cl: string, side: string) => unknown | Promise<unknown>;
   // Arm the idle watchdog from the start instead of waiting for the first page
   // activity. The detached worker has no terminal Ctrl+C, so it must self-close
   // when no page ever connects rather than linger as an orphan.
@@ -66,7 +70,8 @@ export async function startVdiffServer(
         requestUrl.pathname !== "/data" &&
         requestUrl.pathname !== "/file" &&
         requestUrl.pathname !== "/action" &&
-        requestUrl.pathname !== "/keepalive"
+       requestUrl.pathname !== "/blame" &&
+       requestUrl.pathname !== "/keepalive"
       ) {
         writeText(res, 404, "not found");
         return;
@@ -105,6 +110,26 @@ export async function startVdiffServer(
         const path = requestUrl.searchParams.get("path") ?? "";
         const cl = requestUrl.searchParams.get("cl") ?? "default";
         writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
+        return;
+      }
+      if (requestUrl.pathname === "/blame") {
+        if (req.method !== "GET") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        if (!options?.getBlame) {
+          writeJson(res, 400, { ok: false, error: "vdiff blame is unavailable for this input" });
+          return;
+        }
+        const path = requestUrl.searchParams.get("path") ?? "";
+        const cl = requestUrl.searchParams.get("cl") ?? "default";
+        const rawSide = requestUrl.searchParams.get("side") ?? "target";
+        const side = normalizeBlameSide(rawSide);
+        if (!side) {
+          writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
+          return;
+        }
+        writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
         return;
       }
       if (options?.shellFirst) {
@@ -228,4 +253,18 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
     "Cache-Control": "no-store",
   });
   res.end(body);
+}
+
+function normalizeBlameSide(rawSide: string): string | undefined {
+  const normalized = rawSide.trim().toLowerCase();
+  if (normalized === "target") {
+    return "target";
+  }
+  if (normalized === "old" || normalized === "base") {
+    return normalized;
+  }
+  if (normalized === "new" || normalized === "current" || normalized === "worktree") {
+    return "new";
+  }
+  return undefined;
 }
