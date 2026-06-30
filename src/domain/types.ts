@@ -336,13 +336,13 @@ export interface StreamTipHistoryEntry {
 
 /**
  * The repo-wide stream registry plus the per-worktree current-stream pointer.
- * `current` maps a worktree name to its active stream; an absent entry means
- * the `default` stream. `defaultBranch` records the real git branch the
- * `default` stream re-attaches HEAD to (captured the first time a worktree
- * leaves the default stream).
+ * `current` maps a worktree name to its active stream and is required for the
+ * new schema; an absent entry is never treated as the `default` stream.
+ * `defaultBranch` records the real git branch the `default` stream re-attaches
+ * HEAD to (captured the first time a worktree leaves the default stream).
  */
 export interface StreamsState {
-  version: 2;
+  schemaVersion: 3;
   streams: Record<string, Stream>;
   current: Record<string, string>;
   defaultBranch?: string;

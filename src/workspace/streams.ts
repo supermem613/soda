@@ -5,13 +5,23 @@ import { ensureDir, streamsPath } from "./paths.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { Stream, StreamsState } from "../domain/types.js";
 
-const STREAMS_VERSION = 2 as const;
+const STREAMS_SCHEMA_VERSION = 3 as const;
 
-function emptyStreams(): StreamsState {
+function createStream(name = DEFAULT_STREAM): Stream {
   return {
-    version: STREAMS_VERSION,
-    streams: { [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: new Date(0).toISOString() } },
-    current: {},
+    name,
+    createdAt: new Date(0).toISOString(),
+    remote: undefined,
+    remoteBranch: undefined,
+    lastPushedTip: undefined,
+  };
+}
+
+function emptyStreams(wtName?: string): StreamsState {
+  return {
+    schemaVersion: STREAMS_SCHEMA_VERSION,
+    streams: { [DEFAULT_STREAM]: createStream(DEFAULT_STREAM) },
+    current: wtName ? { [wtName]: DEFAULT_STREAM } : {},
   };
 }
 
@@ -27,43 +37,50 @@ function writeJsonAtomic(p: string, value: unknown): void {
  * fresh repo whose `streams.json` does not yet exist. Stream state is user-owned
  * intent, so a corrupt file fails loud rather than silently resetting.
  *
- * Versioned and fail-loud: a v1 file (pre stream<->branch bindings) migrates to
- * v2 in place on the next write; an unknown future version is rejected rather
- * than silently dropped, because it may hold bindings this soda cannot honor.
+ * The current stream store schema is explicit and fail-loud: older stores are
+ * rejected rather than silently reinterpreted, because the new schema requires
+ * explicit per-worktree current bindings and the default stream is a first-class
+ * stream.
  */
 export function readStreams(workspaceDir: string): StreamsState {
   const p = streamsPath(workspaceDir);
   if (!fs.existsSync(p)) {
     return emptyStreams();
   }
-  let parsed: Omit<StreamsState, "version"> & { version: number };
+  let parsed: Partial<StreamsState> & { version?: number; schemaVersion?: number };
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Omit<StreamsState, "version"> & { version: number };
+    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<StreamsState> & { version?: number; schemaVersion?: number };
   } catch (err) {
     throw new Error(
       `workspace file ${p} is corrupt (${(err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
-  // v1 had no bindings; the fields are additive, so migration is a version bump.
-  if (parsed.version === 1) {
-    parsed.version = STREAMS_VERSION;
-  }
-  if (parsed.version !== STREAMS_VERSION) {
+  const loadedSchemaVersion = parsed.schemaVersion ?? parsed.version;
+  if (loadedSchemaVersion !== STREAMS_SCHEMA_VERSION) {
     throw new Error(
-      `workspace file ${p} is version ${parsed.version}, but this soda speaks version ${STREAMS_VERSION}. ` +
+      `workspace file ${p} is version ${loadedSchemaVersion ?? "unknown"}, but this soda speaks version ${STREAMS_SCHEMA_VERSION}. ` +
         `Upgrade soda; it will not silently drop stream bindings it cannot read.`,
     );
   }
-  if (!parsed.streams[DEFAULT_STREAM]) {
-    parsed.streams[DEFAULT_STREAM] = { name: DEFAULT_STREAM, createdAt: new Date(0).toISOString() };
+  const state = parsed as StreamsState;
+  state.streams = state.streams ?? {};
+  state.current = state.current ?? {};
+  if (!state.streams[DEFAULT_STREAM]) {
+    state.streams[DEFAULT_STREAM] = createStream(DEFAULT_STREAM);
   }
-  return parsed as StreamsState;
+  return state;
 }
 
-/** The active stream for a worktree; absent pointer means the default stream. */
+/** The active stream for a worktree; an explicit current binding is required. */
 export function currentStream(state: StreamsState, wtName: string): string {
-  return state.current[wtName] ?? DEFAULT_STREAM;
+  const streamName = state.current[wtName];
+  if (streamName === undefined) {
+    throw new Error(
+      `workspace stream current binding for worktree ${wtName} is missing; schema ${state.schemaVersion} requires an explicit current entry`,
+    );
+  }
+  return streamName;
 }
 
 export async function mutateStreams(
@@ -73,7 +90,7 @@ export async function mutateStreams(
   return withLock(workspaceDir, async () => {
     const cur = readStreams(workspaceDir);
     const next = fn(cur) ?? cur;
-    next.version = STREAMS_VERSION;
+    next.schemaVersion = STREAMS_SCHEMA_VERSION;
     writeJsonAtomic(streamsPath(workspaceDir), next);
     return next;
   });
