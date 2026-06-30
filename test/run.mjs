@@ -18,12 +18,20 @@ import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
 import { spawn } from "node:child_process";
+import { Worker } from "node:worker_threads";
 
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
 const SUBPROCESS_GUARD = pathToFileURL(join(process.cwd(), "test", "no-subprocess-guard.mjs")).href;
+
+class RunnerExit extends Error {
+  constructor(code) {
+    super(`runner exit ${code}`);
+    this.code = code;
+  }
+}
 
 /**
 * Output grammar:
@@ -56,7 +64,7 @@ const style = {
 *   --pal <name>   : force every selected file to that PAL and overrides --mode.
 *   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
 */
-function resolveRouting() {
+function resolveRouting(opts, env = process.env) {
   let interopFiles = new Set();
   try {
     const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
@@ -67,7 +75,7 @@ function resolveRouting() {
     }
   }
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
-  const envPal = process.env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+  const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
     if (forced) {
       return forced;
@@ -88,28 +96,30 @@ function resolveRouting() {
   return { label, palFor };
 }
 
-function usage() {
-  console.log(`Usage: node test/run.mjs [options] [glob...]
+function usage(log = console.log) {
+  log(`Usage: node test/run.mjs [options] [glob...]
 
 Options:
- --fail-fast                 Stop scheduling new files after the first failing file
- --mode <name>               PAL routing: prod (all files on production), ci
-                             (interop files on production, all others on memory),
-                             or default (skip interop files and run the rest on memory)
- --pal <name>                Force the PAL (production | memory). Overrides the
-                             SODA_TEST_PAL env var for this run and its children
- --name <pattern>            Run tests whose names match the node:test pattern
- --slow-threshold <ms>       Override the slow-test reporting threshold
- --concurrency <n>           Override file-level concurrency
- --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
- --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
- --verbose                   Show slowest files, slowest tests, threshold tests,
-                             and skipped tests sections
- --help                      Show this help
+--fail-fast                 Stop scheduling new files after the first failing file
+--mode <name>               PAL routing: prod (all files on production), ci
+                            (interop files on production, all others on memory),
+                            or default (skip interop files and run the rest on memory)
+--pal <name>                Force the PAL (production | memory). Overrides the
+                            SODA_TEST_PAL env var for this run and its children
+--name <pattern>            Run tests whose names match the node:test pattern
+--slow-threshold <ms>       Override the slow-test reporting threshold
+--concurrency <n>           Override file-level concurrency
+--report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
+--budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
+--verbose                   Show slowest files, slowest tests, threshold tests,
+                            and skipped tests sections
+--help                      Show this help
 `);
 }
 
-function parseArgs(argv) {
+function parseArgs(argv, { log = console.log, error = console.error, exit = (code) => {
+  throw new RunnerExit(code); 
+} } = {}) {
   const opts = {
     budgetsPath: DEFAULT_BUDGETS,
     concurrency: null,
@@ -129,8 +139,8 @@ function parseArgs(argv) {
     const key = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
 
     if (key === "--help" || key === "-h") {
-      usage();
-      process.exit(0);
+      usage(log);
+      exit(0);
     } else if (key === "--fail-fast") {
       opts.failFast = true;
     } else if (key === "--mode") {
@@ -150,9 +160,9 @@ function parseArgs(argv) {
     } else if (key === "--budgets") {
       opts.budgetsPath = valueAfterEquals ?? argv[++i];
     } else if (arg.startsWith("--")) {
-      console.error(`Unknown option: ${arg}`);
-      usage();
-      process.exit(2);
+      error(`Unknown option: ${arg}`);
+      usage(log);
+      exit(2);
     } else {
       opts.patterns.push(arg);
     }
@@ -197,12 +207,12 @@ function loadBudgets(path) {
   }
 }
 
-function defaultConcurrency(patterns) {
+function defaultConcurrency(patterns, env = process.env) {
   const cpuLimit = Math.min(cpus().length, 8);
   const isE2eOnly = patterns.every((p) => p.split("\\").join("/").startsWith("test/e2e/"));
-  const raw = process.env.SODA_TEST_CONCURRENCY
-    ?? (isE2eOnly ? process.env.SODA_TEST_E2E_CONCURRENCY : undefined)
-    ?? String(cpuLimit);
+  const raw = env.SODA_TEST_CONCURRENCY
+   ?? (isE2eOnly ? env.SODA_TEST_E2E_CONCURRENCY : undefined)
+   ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
 }
@@ -341,6 +351,174 @@ function budgetFor(test, budgets) {
   return maxMs;
 }
 
+function runFileInProcess(file, opts, env) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const startedAt = Date.now();
+    const workerEnv = {
+      ...process.env,
+      ...env,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", "tsx"].filter(Boolean).join(" "),
+    };
+    const worker = new Worker(
+      String.raw`
+import { parentPort, workerData } from "node:worker_threads";
+import { run as nodeTestRun } from "node:test";
+
+function escapeTapString(value) {
+ return String(value).replace(/'/g, "''");
+}
+
+const stdoutLines = ["TAP version 13"];
+const concurrencyFlag = workerData.concurrencyFlag;
+if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
+ process.execArgv.push(concurrencyFlag);
+}
+delete process.env.NODE_TEST_CONTEXT;
+delete process.env.NODE_TEST_WORKER_ID;
+if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA_TEST_PAL")) {
+ process.env.SODA_TEST_PAL = workerData.env.SODA_TEST_PAL;
+}
+
+let summary = { counts: {} };
+const reporter = nodeTestRun({
+ cwd: workerData.cwd,
+ files: [workerData.file],
+ isolation: "none",
+ concurrency: false,
+ testNamePatterns: workerData.namePattern ? [workerData.namePattern] : undefined,
+});
+
+reporter.on("data", (event) => {
+ if (event.type === "test:pass") {
+   const { details, name, testNumber } = event.data;
+   stdoutLines.push('ok ' + testNumber + ' - ' + name);
+   stdoutLines.push("  ---");
+   stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+   stdoutLines.push("  type: 'test'");
+ } else if (event.type === "test:fail") {
+   const { details, file: locationFile, line, name, testNumber, column } = event.data;
+   const error = details?.error;
+   stdoutLines.push('not ok ' + testNumber + ' - ' + name);
+   stdoutLines.push("  ---");
+   stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+   stdoutLines.push("  location: '" + locationFile + ':' + line + ':' + column + "'");
+   if (error) {
+     const message = error.message || String(error);
+     stdoutLines.push("  message: '" + escapeTapString(message) + "'");
+     if (error.stack) {
+       const stackLines = error.stack.split(/\r?\n/).map((stackLine) => stackLine.trim()).filter(Boolean);
+       if (stackLines.length > 0) {
+         stdoutLines.push("  stack: |-");
+         for (const stackLine of stackLines) {
+           stdoutLines.push('    ' + stackLine);
+         }
+       }
+     }
+   } else {
+     stdoutLines.push("  message: 'test failed'");
+   }
+   stdoutLines.push("  type: 'test'");
+ } else if (event.type === "test:skip") {
+   const { name, testNumber } = event.data;
+   stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # SKIP');
+   stdoutLines.push("  ---");
+   stdoutLines.push("  type: 'test'");
+ } else if (event.type === "test:todo") {
+   const { name, testNumber } = event.data;
+   stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # TODO');
+   stdoutLines.push("  ---");
+   stdoutLines.push("  type: 'test'");
+ } else if (event.type === "test:summary") {
+   summary = event.data;
+ }
+});
+
+reporter.on("error", (err) => {
+ parentPort.postMessage({ type: "error", error: err && err.stack ? err.stack : String(err) });
+});
+
+reporter.on("end", () => {
+ const counts = summary.counts ?? {};
+ stdoutLines.push('# tests ' + (counts.tests ?? 0));
+ stdoutLines.push('# pass ' + (counts.passed ?? 0));
+ stdoutLines.push('# fail ' + (counts.failed ?? 0));
+ stdoutLines.push('# skipped ' + (counts.skipped ?? 0));
+ stdoutLines.push('# todo ' + (counts.todo ?? 0));
+ stdoutLines.push('# duration_ms ' + Math.max(0, Math.round(summary.duration_ms ?? 0)));
+ parentPort.postMessage({
+   type: "result",
+   result: {
+     stdout: stdoutLines.join("\n"),
+     code: counts.failed ? 1 : 0,
+     tests: Number(counts.tests ?? 0),
+     pass: Number(counts.passed ?? 0),
+     fail: Number(counts.failed ?? 0),
+     skipped: Number(counts.skipped ?? 0),
+   },
+ });
+});
+`,
+      {
+        eval: true,
+        type: "module",
+        env: workerEnv,
+        workerData: {
+          cwd: process.cwd(),
+          file,
+          namePattern: opts.namePattern,
+          concurrencyFlag: nodeTestConcurrencyFlag(file),
+          env,
+        },
+      },
+    );
+
+    const finish = (callback) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      callback();
+    };
+
+    worker.on("message", (message) => {
+      if (message.type === "result") {
+        finish(() => {
+          resolve({
+            file,
+            stdout: message.result.stdout,
+            code: message.result.code,
+            tests: message.result.tests,
+            pass: message.result.pass,
+            fail: message.result.fail,
+            skipped: message.result.skipped,
+            testTimings: parseTapTestTimings(message.result.stdout, file),
+            durationMs: Date.now() - startedAt,
+          });
+        });
+      } else if (message.type === "error") {
+        finish(() => {
+          reject(new Error(message.error));
+        });
+      }
+    });
+
+    worker.on("error", (err) => {
+      finish(() => {
+        reject(err);
+      });
+    });
+
+    worker.on("exit", (code) => {
+      if (!settled && code !== 0) {
+        finish(() => {
+          reject(new Error(`worker exited with code ${code}`));
+        });
+      }
+    });
+  });
+}
+
 /** Run one file as a child process; resolve with parsed totals. */
 function runFile(file, opts, env) {
   return new Promise((resolve) => {
@@ -387,192 +565,229 @@ function writeReport(reportPath, report) {
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
 }
 
-function printSection(title, rows) {
+function printSection(title, rows, log) {
   if (rows.length === 0) {
     return;
   }
-  console.log(style.dim(`# ${title}`));
+  log(style.dim(`# ${title}`));
   for (const row of rows) {
-    console.log(row);
+    log(row);
   }
 }
 
-function summaryLine(label, elapsedMs) {
+function summaryLine(label, elapsedMs, totalTests, results, totalPass, totalFail, totalSkip) {
   const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} skip=${totalSkip} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
   return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
 }
 
-const opts = parseArgs(process.argv.slice(2));
-const budgets = loadBudgets(opts.budgetsPath);
-const routing = resolveRouting();
-const discoveredFiles = discoverFiles(opts.patterns);
-let allFiles = discoveredFiles;
-if (opts.mode === "default") {
-  const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-  const interop = new Set(manifest.interop ?? []);
-  allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
+export async function runRunnerInProcess(args = process.argv.slice(2), options = {}) {
+  return runRunner(args, { ...options, inProcess: true });
 }
 
-if (allFiles.length === 0) {
-  console.error(`No test files found matching: ${opts.patterns.join(", ")}`);
-  process.exit(1);
-}
+export async function runRunner(args = process.argv.slice(2), options = {}) {
+  const log = options.log ?? console.log;
+  const error = options.error ?? console.error;
+  const writeStdout = options.writeStdout ?? ((chunk) => process.stdout.write(chunk));
+  const exit = options.exit ?? ((code) => {
+    throw new RunnerExit(code); 
+  });
+  const envOverrides = options.envOverrides ?? {};
 
-const sandboxHome = process.env.SODA_TEST_REAL_HOME
-  ? null
-  : mkdtempSync(join(tmpdir(), "soda-test-home-"));
+  try {
+    const opts = parseArgs(args, { log, error, exit });
+    const budgets = loadBudgets(opts.budgetsPath);
+    const routing = resolveRouting(opts, { ...process.env, ...envOverrides });
+    const discoveredFiles = discoverFiles(opts.patterns);
+    let allFiles = discoveredFiles;
+    if (opts.mode === "default") {
+      const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+      const interop = new Set(manifest.interop ?? []);
+      allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
+    }
 
-const env = { ...process.env };
-// The PAL is chosen per file by the router, so the inherited value must not
-// leak into children as a default.
-delete env.SODA_TEST_PAL;
-if (sandboxHome) {
-  env.HOME = sandboxHome;
-  env.USERPROFILE = sandboxHome;
-  env.LOCALAPPDATA = join(sandboxHome, "AppData", "Local");
-}
+    if (allFiles.length === 0) {
+      error(`No test files found matching: ${opts.patterns.join(", ")}`);
+      exit(1);
+    }
 
-const palCounts = { memory: 0, production: 0 };
+    const sandboxHome = process.env.SODA_TEST_REAL_HOME
+      ? null
+      : mkdtempSync(join(tmpdir(), "soda-test-home-"));
 
-const fileConcurrency = opts.concurrency ?? defaultConcurrency(opts.patterns);
-const slowThresholdMs = opts.slowThresholdMs ?? budgets.slowThresholdMs;
+    const env = { ...process.env, ...envOverrides };
+    // The PAL is chosen per file by the router, so the inherited value must not
+    // leak into children as a default.
+    delete env.SODA_TEST_PAL;
+    if (sandboxHome) {
+      env.HOME = sandboxHome;
+      env.USERPROFILE = sandboxHome;
+      env.LOCALAPPDATA = join(sandboxHome, "AppData", "Local");
+    }
 
-let exitCode = 0;
-let totalTests = 0;
-let totalPass = 0;
-let totalFail = 0;
-let totalSkip = 0;
-const failedFiles = [];
-const results = [];
-const budgetViolations = [];
-const startedAt = Date.now();
-const startedAtIso = new Date(startedAt).toISOString();
+    const palCounts = { memory: 0, production: 0 };
 
-try {
-  const queue = [...allFiles];
-  let running = 0;
-  let stopScheduling = false;
+    const fileConcurrency = opts.concurrency ?? defaultConcurrency(opts.patterns, env);
+    const slowThresholdMs = opts.slowThresholdMs ?? budgets.slowThresholdMs;
+    const runFileImpl = options.inProcess ? runFileInProcess : runFile;
 
-  await new Promise((resolveAll) => {
-    const tryStart = () => {
-      while (!stopScheduling && running < fileConcurrency && queue.length > 0) {
-        const file = queue.shift();
-        running++;
-        const pal = routing.palFor(file);
-        palCounts[pal] += 1;
-        runFile(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
-          results.push(r);
-          const relPath = normalizeOutputPath(r.file);
-          if (r.code !== 0) {
-            console.log(`${style.red("FAIL")} ${relPath}   failed=${r.fail}   total=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
-            process.stdout.write(r.stdout);
-            for (const annotation of extractGitHubAnnotations(r.stdout, relPath)) {
-              console.log(annotation);
-            }
+    let exitCode = 0;
+    let totalTests = 0;
+    let totalPass = 0;
+    let totalFail = 0;
+    let totalSkip = 0;
+    const failedFiles = [];
+    const results = [];
+    const budgetViolations = [];
+    const startedAt = Date.now();
+    const startedAtIso = new Date(startedAt).toISOString();
+
+    try {
+      const queue = [...allFiles];
+      let running = 0;
+      let stopScheduling = false;
+
+      await new Promise((resolveAll) => {
+        const tryStart = () => {
+          while (!stopScheduling && running < fileConcurrency && queue.length > 0) {
+            const file = queue.shift();
+            running++;
+            const pal = routing.palFor(file);
+            palCounts[pal] += 1;
+            runFileImpl(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
+              results.push(r);
+              const relPath = normalizeOutputPath(r.file);
+              if (r.code !== 0) {
+                log(`${style.red("FAIL")} ${relPath}   failed=${r.fail}   total=${r.tests}   durationMs=${Math.max(0, Math.round(r.durationMs))}`);
+                writeStdout(r.stdout);
+                for (const annotation of extractGitHubAnnotations(r.stdout, relPath)) {
+                  log(annotation);
+                }
+              }
+              totalTests += r.tests;
+              totalPass += r.pass;
+              totalFail += r.fail;
+              totalSkip += r.skipped;
+              if (r.code !== 0 && r.fail === 0) {
+                totalFail += 1;
+              }
+              if (r.code !== 0) {
+                failedFiles.push(r.file);
+                if (opts.failFast) {
+                  stopScheduling = true;
+                }
+              }
+              for (const t of r.testTimings) {
+                const maxMs = budgetFor(t, budgets);
+                if (t.status !== "skip" && Number.isFinite(maxMs) && t.durationMs > maxMs) {
+                  budgetViolations.push({ ...t, maxMs });
+                }
+              }
+              running--;
+              if ((queue.length === 0 || stopScheduling) && running === 0) {
+                resolveAll();
+              } else {
+                tryStart();
+              }
+            });
           }
-          totalTests += r.tests;
-          totalPass += r.pass;
-          totalFail += r.fail;
-          totalSkip += r.skipped;
-          if (r.code !== 0 && r.fail === 0) {
-            totalFail += 1;
-          }
-          if (r.code !== 0) {
-            failedFiles.push(r.file);
-            if (opts.failFast) {
-              stopScheduling = true;
-            }
-          }
-          for (const t of r.testTimings) {
-            const maxMs = budgetFor(t, budgets);
-            if (t.status !== "skip" && Number.isFinite(maxMs) && t.durationMs > maxMs) {
-              budgetViolations.push({ ...t, maxMs });
-            }
-          }
-          running--;
-          if ((queue.length === 0 || stopScheduling) && running === 0) {
-            resolveAll();
-          } else {
-            tryStart();
-          }
-        });
+        };
+        tryStart();
+      });
+
+      if (budgetViolations.length) {
+        exitCode = 1;
       }
-    };
-    tryStart();
-  });
+      if (failedFiles.length) {
+        exitCode = 1;
+      }
 
-  if (budgetViolations.length) {
-    exitCode = 1;
-  }
-  if (failedFiles.length) {
-    exitCode = 1;
-  }
+      const elapsedMs = Date.now() - startedAt;
+      const slowFiles = [...results].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
+      const allTests = results.flatMap((r) => r.testTimings);
+      const slowTests = [...allTests].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
+      const thresholdTests = allTests
+        .filter((t) => t.status !== "skip" && t.durationMs >= slowThresholdMs)
+        .sort((a, b) => b.durationMs - a.durationMs);
+      const skippedTests = allTests.filter((t) => t.status === "skip").slice(0, 20);
 
-  const elapsedMs = Date.now() - startedAt;
-  const slowFiles = [...results].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
-  const allTests = results.flatMap((r) => r.testTimings);
-  const slowTests = [...allTests].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
-  const thresholdTests = allTests
-    .filter((t) => t.status !== "skip" && t.durationMs >= slowThresholdMs)
-    .sort((a, b) => b.durationMs - a.durationMs);
-  const skippedTests = allTests.filter((t) => t.status === "skip").slice(0, 20);
+      if (failedFiles.length) {
+        log("");
+      }
+      log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs, totalTests, results, totalPass, totalFail, totalSkip));
+      log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
+      if (opts.namePattern) {
+        log(style.dim(`# name pattern ${opts.namePattern}`));
+      }
 
-  if (failedFiles.length) {
-    console.log("");
-  }
-  console.log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs));
-  console.log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
-  if (opts.namePattern) {
-    console.log(style.dim(`# name pattern ${opts.namePattern}`));
-  }
+      printSection("Failures", failedFiles.map((f) => style.red(`#   ${f}`)), log);
+      printSection(
+        "Budget violations",
+        budgetViolations.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+        log,
+      );
+      if (opts.verbose) {
+        printSection(
+          "Slowest files",
+          slowFiles.map((r) => style.yellow(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`)),
+          log,
+        );
+        printSection(
+          "Slowest tests",
+          slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+          log,
+        );
+        printSection(
+          `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
+          thresholdTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
+          log,
+        );
+        printSection("Skipped tests", skippedTests.map((t) => style.dim(`#   ${t.file}  ${t.name}`)), log);
+      }
 
-  printSection("Failures", failedFiles.map((f) => style.red(`#   ${f}`)));
-  printSection(
-    "Budget violations",
-    budgetViolations.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s > ${(t.maxMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
-  );
-  if (opts.verbose) {
-    printSection(
-      "Slowest files",
-      slowFiles.map((r) => style.yellow(`#   ${(r.durationMs / 1000).toFixed(1)}s  ${r.file}  (${r.tests} tests)`)),
-    );
-    printSection(
-      "Slowest tests",
-      slowTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
-    );
-    printSection(
-      `Tests over slow threshold (${(slowThresholdMs / 1000).toFixed(1)}s)`,
-      thresholdTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
-    );
-    printSection("Skipped tests", skippedTests.map((t) => style.dim(`#   ${t.file}  ${t.name}`)));
-  }
+      writeReport(opts.reportPath, {
+        budgetsPath: opts.budgetsPath,
+        budgetViolations,
+        concurrency: fileConcurrency,
+        elapsedMs,
+        failFast: opts.failFast,
+        files: results.map(({ stdout: _stdout, ...r }) => r),
+        namePattern: opts.namePattern,
+        patterns: opts.patterns,
+        slowThresholdMs,
+        slowFiles: slowFiles.map(({ stdout: _stdout, ...r }) => r),
+        slowTests,
+        startedAt: startedAtIso,
+        thresholdTests,
+        totals: {
+          filesDiscovered: allFiles.length,
+          filesRun: results.length,
+          fail: totalFail,
+          pass: totalPass,
+          skipped: totalSkip,
+          tests: totalTests,
+        },
+      });
+    } finally {
+      if (sandboxHome) {
+        rmSync(sandboxHome, { recursive: true, force: true });
+      }
+    }
 
-  writeReport(opts.reportPath, {
-    budgetsPath: opts.budgetsPath,
-    budgetViolations,
-    concurrency: fileConcurrency,
-    elapsedMs,
-    failFast: opts.failFast,
-    files: results.map(({ stdout: _stdout, ...r }) => r),
-    namePattern: opts.namePattern,
-    patterns: opts.patterns,
-    slowThresholdMs,
-    slowFiles: slowFiles.map(({ stdout: _stdout, ...r }) => r),
-    slowTests,
-    startedAt: startedAtIso,
-    thresholdTests,
-    totals: {
-      filesDiscovered: allFiles.length,
-      filesRun: results.length,
-      fail: totalFail,
-      pass: totalPass,
-      skipped: totalSkip,
-      tests: totalTests,
-    },
-  });
-} finally {
-  if (sandboxHome) {
-    rmSync(sandboxHome, { recursive: true, force: true });
+    return { status: exitCode };
+  } catch (err) {
+    if (err instanceof RunnerExit) {
+      return { status: err.code };
+    }
+    throw err;
   }
 }
-process.exit(exitCode);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runRunner(process.argv.slice(2), {
+    log: console.log,
+    error: console.error,
+    writeStdout: (chunk) => process.stdout.write(chunk),
+  }).then((result) => {
+    process.exit(result.status);
+  });
+}

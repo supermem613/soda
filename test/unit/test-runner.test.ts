@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -19,12 +19,40 @@ function writeTestFile(testDir: string, name: string, body: readonly string[]): 
   return filePath;
 }
 
-function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}) {
-  return spawnSync(process.execPath, ["test/run.mjs", ...args], {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-    env: { ...process.env, SODA_TEST_PAL: "production", ...envOverrides },
+function createOutputCapture() {
+  let stdout = "";
+  let stderr = "";
+  return {
+    get stdout() {
+      return stdout;
+    },
+    get stderr() {
+      return stderr;
+    },
+    log(...args: readonly unknown[]) {
+      stdout += `${args.map((arg) => String(arg)).join(" ")}\n`;
+    },
+    error(...args: readonly unknown[]) {
+      stderr += `${args.map((arg) => String(arg)).join(" ")}\n`;
+    },
+    writeStdout(chunk: string | Uint8Array) {
+      stdout += String(chunk);
+      return true;
+    },
+  };
+}
+
+async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}) {
+  const output = createOutputCapture();
+  const result = await runRunnerEntry(args, {
+    envOverrides: { ...process.env, SODA_TEST_PAL: "production", ...envOverrides },
+    ...output,
   });
+  return {
+    status: result.status,
+    stdout: output.stdout,
+    stderr: output.stderr,
+  };
 }
 
 const ansi = String.raw`\x1b\[[0-9;]*m`;
@@ -37,7 +65,7 @@ function stripAnsi(value: string): string {
 }
 
 describe("test runner", () => {
-  it("runs e2e files without in-file node:test concurrency", () => {
+  it("runs e2e files without in-file node:test concurrency", async () => {
     const testDir = path.join(REPO_ROOT, "test", "e2e", `.runner-concurrency-${process.pid}`);
     const testFile = path.join(testDir, "concurrency-flag.test.ts");
     fs.mkdirSync(testDir, { recursive: true });
@@ -55,7 +83,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = runRunner([rel]);
+      const run = await runRunner([rel]);
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
     } finally {
@@ -63,7 +91,7 @@ describe("test runner", () => {
     }
   });
 
-  it("emits a quiet colored pass summary without raw TAP on success", () => {
+  it("emits a quiet colored pass summary without raw TAP on success", async () => {
     const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
     const testFile = writeTestFile(tempDir, "pass.test.ts", [
       'import { test } from "node:test";',
@@ -76,7 +104,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = runRunner(["--mode", "default", rel]);
+      const run = await runRunner(["--mode", "default", rel]);
       const plain = stripAnsi(run.stdout);
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -90,7 +118,7 @@ describe("test runner", () => {
     }
   });
 
-  it("colors slow verbose entries and replays failure detail with annotations", () => {
+  it("colors slow verbose entries and replays failure detail with annotations", async () => {
     const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
     const passingFile = writeTestFile(tempDir, "verbose-pass.test.ts", [
       'import { test } from "node:test";',
@@ -112,20 +140,20 @@ describe("test runner", () => {
     try {
       const passRel = path.relative(REPO_ROOT, passingFile).split(path.sep).join("/");
       const failRel = path.relative(REPO_ROOT, failingFile).split(path.sep).join("/");
-      const quietRun = runRunner(["--mode", "default", passRel]);
+      const quietRun = await runRunner(["--mode", "default", passRel]);
       const quietPlain = stripAnsi(quietRun.stdout);
       assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
       assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
       assert.doesNotMatch(quietPlain, /^# Slowest tests$/m);
 
-      const verboseRun = runRunner(["--mode", "default", "--verbose", passRel]);
+      const verboseRun = await runRunner(["--mode", "default", "--verbose", passRel]);
       const verbosePlain = stripAnsi(verboseRun.stdout);
       assert.equal(verboseRun.status, 0, verboseRun.stderr || verboseRun.stdout);
       assert.match(verbosePlain, /^# Slowest files$/m);
       assert.match(verbosePlain, /^# Slowest tests$/m);
       assert.match(verboseRun.stdout, new RegExp(`${ansi}#\\s+\\d+\\.\\d+s\\s+test/unit/\\.runner-output-.*verbose-pass\\.test\\.ts`));
 
-      const failRun = runRunner(["--mode", "default", failRel]);
+      const failRun = await runRunner(["--mode", "default", failRel]);
       const failPlain = stripAnsi(failRun.stdout);
       assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
       assert.match(failRun.stdout, coloredFailRegex);

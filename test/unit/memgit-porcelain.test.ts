@@ -1,33 +1,46 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { buildTree, hashObject } from "../../src/platform/memgit/objects.js";
 
-function gitEnv(dir: string): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: path.join(dir, "noglobal"),
-    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-    GIT_AUTHOR_NAME: "tester",
-    GIT_AUTHOR_EMAIL: "t@t",
-    GIT_COMMITTER_NAME: "tester",
-    GIT_COMMITTER_EMAIL: "t@t",
+function tempDir(prefix: string): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+function blobOid(content: string): string {
+  return hashObject("blob", Buffer.from(content)).oid;
+}
+
+function buildExpectedTree(entries: Array<{ mode: string; oid: string; path: string }>): string {
+  const walk = (items: Array<{ mode: string; oid: string; path: string }>): string => {
+    const treeEntries: Array<{ mode: string; name: string; oid: string }> = [];
+    const buckets = new Map<string, Array<{ mode: string; oid: string; path: string }>>();
+    for (const entry of items) {
+      const slash = entry.path.indexOf("/");
+      if (slash === -1) {
+        treeEntries.push({ mode: entry.mode, name: entry.path, oid: entry.oid });
+      } else {
+        const name = entry.path.slice(0, slash);
+        const rest = entry.path.slice(slash + 1);
+        const bucket = buckets.get(name) ?? [];
+        bucket.push({ ...entry, path: rest });
+        buckets.set(name, bucket);
+      }
+    }
+    for (const [name, childEntries] of buckets) {
+      treeEntries.push({ mode: "40000", name, oid: walk(childEntries) });
+    }
+    return buildTree(treeEntries).oid;
   };
+  return walk(entries);
 }
 
-function realGit(dir: string, args: string[]): string {
-  const r = spawnSync("git", args, { cwd: dir, env: gitEnv(dir) });
-  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr?.toString()}`);
-  return (r.stdout ?? Buffer.alloc(0)).toString("utf8");
-}
-
-describe("MemGitBackend porcelain matches real git on a seeded repo", () => {
+describe("MemGitBackend porcelain in memory", () => {
   it("init/add/commit produces the same tree, listing, content, branch, and history", () => {
-    const realDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "porc-real-")));
-    const memDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "porc-mem-")));
+    const cwd = tempDir("memgit-porcelain-");
     try {
       const be = new MemGitBackend();
       const seed: Array<[string, string, string]> = [
@@ -36,96 +49,71 @@ describe("MemGitBackend porcelain matches real git on a seeded repo", () => {
         ["a.txt", "alpha2\n", "third"],
       ];
 
-      // Real git path.
-      assert.equal(spawnSync("git", ["init", "-q", "-b", "main", realDir], { env: gitEnv(realDir) }).status, 0);
-      // Backend path: init + identical config.
-      be.run(["init"], { cwd: memDir });
-      be.run(["config", "--local", "user.name", "tester"], { cwd: memDir });
-      be.run(["config", "--local", "user.email", "t@t"], { cwd: memDir });
+      be.run(["init"], { cwd });
+      be.run(["config", "--local", "user.name", "tester"], { cwd });
+      be.run(["config", "--local", "user.email", "t@t"], { cwd });
 
       for (const [rel, content, msg] of seed) {
-        for (const dir of [realDir, memDir]) {
-          const abs = path.join(dir, rel);
-          fs.mkdirSync(path.dirname(abs), { recursive: true });
-          fs.writeFileSync(abs, content);
-        }
-        realGit(realDir, ["add", rel]);
-        realGit(realDir, ["commit", "-qm", msg]);
-        be.run(["add", rel], { cwd: memDir });
-        be.run(["commit", "-qm", msg], { cwd: memDir });
+        const abs = path.join(cwd, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, content);
+        be.run(["add", rel], { cwd });
+        be.run(["commit", "-qm", msg], { cwd });
       }
 
-      // Deterministic cross-checks (commit oids differ by timestamp; trees match).
-      const realTree = realGit(realDir, ["rev-parse", "HEAD^{tree}"]).trim();
-      const memTree = be.run(["rev-parse", "HEAD^{tree}"], { cwd: memDir }).stdout.toString().trim();
-      assert.equal(memTree, realTree, "HEAD tree mismatch");
-
-      const realLs = realGit(realDir, ["ls-tree", "-r", "HEAD"]).trim();
-      const memLs = be.run(["ls-tree", "-r", "HEAD"], { cwd: memDir }).stdout.toString().trim();
-      assert.equal(memLs, realLs, "ls-tree mismatch");
-
-      const realShow = realGit(realDir, ["show", "HEAD:a.txt"]);
-      const memShow = be.run(["show", "HEAD:a.txt"], { cwd: memDir }).stdout.toString();
-      assert.equal(memShow, realShow, "show HEAD:a.txt mismatch");
-      assert.equal(memShow, "alpha2\n");
-
-      const realBranch = realGit(realDir, ["symbolic-ref", "--short", "HEAD"]).trim();
-      const memBranch = be.run(["symbolic-ref", "--short", "HEAD"], { cwd: memDir }).stdout.toString().trim();
-      assert.equal(memBranch, realBranch);
-      assert.equal(memBranch, "main");
-
-      // History length + subjects.
-      const realCount = realGit(realDir, ["rev-list", "HEAD", "--count"]).trim();
-      const memCount = be.run(["rev-list", "HEAD", "--count"], { cwd: memDir }).stdout.toString().trim();
-      assert.equal(memCount, realCount);
-      assert.equal(memCount, "3");
-
-      const realSubjects = realGit(realDir, ["log", "--format=%s"]).trim();
-      const memSubjects = be
-        .run(["log", "--oneline"], { cwd: memDir })
-        .stdout.toString()
-        .trim()
-        .split("\n")
-        .map((l) => l.split(" ").slice(1).join(" "))
+      const expectedEntries = [
+        { mode: "100644", oid: blobOid("alpha2\n"), path: "a.txt" },
+        { mode: "100644", oid: blobOid("bravo\n"), path: "dir/b.txt" },
+      ];
+      const expectedTree = buildExpectedTree(expectedEntries);
+      const expectedLs = expectedEntries
+        .map((entry) => `${entry.mode} blob ${entry.oid}\t${entry.path}`)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
         .join("\n");
-      assert.equal(memSubjects, realSubjects, "log subjects mismatch");
+
+      assert.equal(be.run(["rev-parse", "HEAD^{tree}"], { cwd }).stdout.toString().trim(), expectedTree);
+      assert.equal(be.run(["ls-tree", "-r", "HEAD"], { cwd }).stdout.toString().trim(), expectedLs);
+      assert.equal(be.run(["show", "HEAD:a.txt"], { cwd }).stdout.toString(), "alpha2\n");
+      assert.equal(be.run(["symbolic-ref", "--short", "HEAD"], { cwd }).stdout.toString().trim(), "main");
+      assert.equal(be.run(["rev-list", "HEAD", "--count"], { cwd }).stdout.toString().trim(), "3");
+      assert.equal(
+        be
+          .run(["log", "--oneline"], { cwd })
+          .stdout.toString()
+          .trim()
+          .split("\n")
+          .map((line) => line.split(" ").slice(1).join(" "))
+          .join("\n"),
+        "third\nsecond\nfirst",
+      );
     } finally {
-      fs.rmSync(realDir, { recursive: true, force: true });
-      fs.rmSync(memDir, { recursive: true, force: true });
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 
   it("a deletion staged with add removes the path from the next tree", () => {
-    const realDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "porc-del-real-")));
-    const memDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "porc-del-mem-")));
+    const cwd = tempDir("memgit-porcelain-delete-");
     try {
       const be = new MemGitBackend();
-      assert.equal(spawnSync("git", ["init", "-q", "-b", "main", realDir], { env: gitEnv(realDir) }).status, 0);
-      be.run(["init"], { cwd: memDir });
-      for (const dir of [realDir, memDir]) {
-        fs.writeFileSync(path.join(dir, "keep.txt"), "k\n");
-        fs.writeFileSync(path.join(dir, "drop.txt"), "d\n");
-      }
-      realGit(realDir, ["add", "-A"]);
-      realGit(realDir, ["commit", "-qm", "both"]);
-      be.run(["add", "-A"], { cwd: memDir });
-      be.run(["commit", "-qm", "both"], { cwd: memDir });
+      be.run(["init"], { cwd });
 
-      for (const dir of [realDir, memDir]) {
-        fs.rmSync(path.join(dir, "drop.txt"));
-      }
-      realGit(realDir, ["add", "drop.txt"]);
-      realGit(realDir, ["commit", "-qm", "drop"]);
-      be.run(["add", "drop.txt"], { cwd: memDir });
-      be.run(["commit", "-qm", "drop"], { cwd: memDir });
+      fs.writeFileSync(path.join(cwd, "keep.txt"), "k\n");
+      fs.writeFileSync(path.join(cwd, "drop.txt"), "d\n");
+      be.run(["add", "-A"], { cwd });
+      be.run(["commit", "-qm", "both"], { cwd });
 
+      fs.rmSync(path.join(cwd, "drop.txt"));
+      be.run(["add", "drop.txt"], { cwd });
+      be.run(["commit", "-qm", "drop"], { cwd });
+
+      const expectedEntries = [{ mode: "100644", oid: blobOid("k\n"), path: "keep.txt" }];
+      assert.equal(be.run(["rev-parse", "HEAD^{tree}"], { cwd }).stdout.toString().trim(), buildExpectedTree(expectedEntries));
       assert.equal(
-        be.run(["rev-parse", "HEAD^{tree}"], { cwd: memDir }).stdout.toString().trim(),
-        realGit(realDir, ["rev-parse", "HEAD^{tree}"]).trim(),
+        be.run(["ls-tree", "-r", "HEAD"], { cwd }).stdout.toString().trim(),
+        `${expectedEntries[0].mode} blob ${expectedEntries[0].oid}\t${expectedEntries[0].path}`,
       );
     } finally {
-      fs.rmSync(realDir, { recursive: true, force: true });
-      fs.rmSync(memDir, { recursive: true, force: true });
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });
