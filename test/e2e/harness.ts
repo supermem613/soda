@@ -464,7 +464,7 @@ export class TestRepo {
     } catch {
       // cwd is not inside a repo; the home profile dir above already covers it.
     }
-    const records = [...candidateDirs].flatMap((dir) => readRecords(dir));
+    const records = [...candidateDirs].flatMap((dir) => readRecords(dir, 20));
     const captured = records.some((record) => record.type === "begin" && record.command === command);
     if (!captured) {
       throw new Error(
