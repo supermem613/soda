@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { formatResult } from "../formatters/index.js";
-import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
+import { beginJournalCapture, writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
 import { worktreeName } from "../git/head.js";
@@ -364,7 +364,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
 export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
   const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
-  const capture = fix ? beginBlackboxCapture("doctor streams", globals) : null;
+  const capture = fix ? beginJournalCapture("doctor streams", globals) : null;
   const results = await runStreamDiagnostics(globals, fix);
   const allOk = results.every((result) => result.ok);
   const rs = new ResultSet("doctor streams");
@@ -382,7 +382,7 @@ export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGloba
   const out = formatResult(rs);
   io.out(out);
   const exitCode = allOk ? 0 : 1;
-  writeBlackboxEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
+  writeJournalEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
   io.setExitCode(exitCode);
 }
 
@@ -391,7 +391,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   const fix = opts.fix === true;
   // Plain `doctor` is read-only and blackbox-exempt. `doctor --fix` mutates the
   // sidequest root, so it is captured like any other write command.
-  const capture = fix ? beginBlackboxCapture("doctor", globals) : null;
+  const capture = fix ? beginJournalCapture("doctor", globals) : null;
 
   const results = await runChecks(globals, fix);
   const allOk = results.every((r) => r.ok);
@@ -414,6 +414,6 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   const out = formatResult(rs);
   io.out(out);
   const exitCode = allOk ? 0 : 1;
-  writeBlackboxEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
+  writeJournalEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
   io.setExitCode(exitCode);
 }

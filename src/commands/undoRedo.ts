@@ -1,7 +1,7 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { runMutatingCommand } from "../runtime.js";
-import { redoLast, undoLast } from "../blackbox/undo.js";
+import { redoLast, undoLast } from "../journal/undo.js";
 
 export function registerUndo(globals: SdGlobalOpts) {
   return async () => runMutatingCommand("undo", globals, "undoing last sd operation", async (ctx) => {

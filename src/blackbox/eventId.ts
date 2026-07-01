@@ -1,3 +1,4 @@
-export function newEventId(): string {
-  return crypto.randomUUID();
-}
+import { newJournalEventId } from "../journal/eventId.js";
+
+export { newJournalEventId };
+export const newEventId = newJournalEventId;
