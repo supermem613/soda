@@ -90,6 +90,7 @@ export interface ShelfFile {
 export interface ShelfView {
   description: string;
   files: ShelfFile[];
+  provenance: Record<string, string>;
 }
 
 export interface ShelfSummary {
@@ -121,7 +122,7 @@ export async function readShelf(workspaceDir: string, cl: string): Promise<Shelf
     type: r.type,
     content: r.action === "delete" ? null : changedFacet(r, entries),
   }));
-  return { description: decoded.meta.description, files };
+  return { description: decoded.meta.description, files, provenance: decoded.meta.provenance ?? {} };
 }
 
 export async function summarizeShelf(workspaceDir: string, cl: string): Promise<ShelfSummary | null> {

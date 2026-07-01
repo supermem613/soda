@@ -42,7 +42,7 @@ describe("top-level help formatting", () => {
 
     assert.match(help, / {2}== Workspace ==\n {2}- chunks \[options\] \[file\]\n {4}List the per-chunk ownership/);
     assert.match(help, / {2}== Changelists ==\n {2}- abort \[options\]\n {4}Abort the active conflict transaction/);
-    assert.match(help, / {2}- change \[options\] \[cl\]\n {4}Create or delete/);
+    assert.match(help, / {2}- change \[options\] \[cl\]\n {4}Create, delete, or protect\/unprotect/);
     assert.ok(help.indexOf("  == Workspace ==") < help.indexOf("  == Changelists =="));
     assert.equal(help.includes(`${ESC}[`), false);
   });

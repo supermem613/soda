@@ -31,7 +31,7 @@ Commands:
     Abort the active conflict transaction
 
   - change [options] [cl]
-    Create or delete a named pending changelist
+    Create, delete, or protect/unprotect a named pending changelist
 
   - chunk [options] <spec>
     Assign changed lines of a file to a changelist (file:start-end)

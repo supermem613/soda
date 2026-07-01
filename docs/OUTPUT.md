@@ -111,8 +111,8 @@ exactly three sanctioned shapes:
 
 Examples in-tree:
 
-- `opened` → `{ changelists: [ { cl, description, files: [ { path, rev, action, type, chunks? } ] } ], conflicts: [ { path, cls } ] }`
-- `status` → `{ branch: { ... }, files: [ ... ], conflicts: [ { path, cls } ] }`
+- `opened` → `{ changelists: [ { cl, description, files: [ { path, rev, action, type, chunks? } ], blockedOperations: string[], reason?, markedAt? } ], conflicts: [ { path, cls } ] }`
+- `status` → `{ summary: { ..., blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 
@@ -155,6 +155,10 @@ not a license to flatten agent trees.
   `ResultField` model only holds scalars, so any record needing an array field
   (e.g. `conflicts` with `cls[]`, `apply`/`pack`/`undo` with `paths[]`) must use
   `StructuredResult`, not repeated tags.
+- Additive block metadata is allowed on tree-shaped payloads: `opened`
+  changelist records may carry `blockedOperations`, `reason`, and `markedAt`,
+  and `status.summary` may add `blockedSubmit` without removing or reshaping
+  existing fields.
 - Derive, don't duplicate: drop redundant counters an agent can compute
   (`files.length` replaced the old `fileCount`).
 

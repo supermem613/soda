@@ -79,6 +79,12 @@ interface StatusFile {
   auto: boolean;
 }
 
+interface StatusBlockMetadata {
+  blockedOperations: string[];
+  reason?: string;
+  markedAt?: string;
+}
+
 function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
   const workspaceDir = repoWorkspaceDir(repoRoot);
@@ -100,6 +106,10 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const actions = countActions(files);
   const shelves = listShelves(workspaceDir).length;
   const clean = files.length === 0 && conflicts === 0;
+  const blockedSubmit = Object.entries(pending.changelists)
+    .filter(([, ch]) => readStatusBlockMetadata(ch).blockedOperations.some((operation) => operation.toLowerCase() === "submit"))
+    .map(([cl]) => cl)
+    .sort((left, right) => left.localeCompare(right));
   const upstream = binding?.remoteBranch ? `${binding.remote ?? "origin"}/${binding.remoteBranch}` : gitState.upstream;
   const sodaStateToken = hashJson({
     pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
@@ -107,6 +117,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     shelves,
     stream,
     remoteBranch: binding?.remoteBranch ?? "",
+    blockedSubmit,
   });
   const snapshotToken = hashJson({
     head: head.sha ?? "",
@@ -140,6 +151,9 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     gitStateToken: gitState.token,
     sodaStateToken,
   };
+  if (blockedSubmit.length > 0) {
+    Object.assign(summaryView, { blockedSubmit });
+  }
 
   const fileRecords = files.map((file) => ({
     cl: file.cl,
@@ -154,6 +168,18 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
   });
+}
+
+function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: string | null }> | undefined }): StatusBlockMetadata {
+  const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
+  const submitBlocks = blocks.filter((block) => block?.op === "submit");
+  const reason = submitBlocks
+    .map((block) => block.reason)
+    .find((value): value is string => typeof value === "string" && value.length > 0);
+  return {
+    blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
+    ...(reason !== undefined ? { reason } : {}),
+  };
 }
 
 function resolveStatusStreamIdentity(

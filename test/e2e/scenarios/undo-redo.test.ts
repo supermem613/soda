@@ -92,6 +92,48 @@ describe("undo/redo operation history", () => {
     }
   });
 
+  it("undoes and redoes submit protection metadata", async () => {
+    const undoRepo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      const cl = "feature";
+      assert.equal((await undoRepo.runSd(["change", cl])).status, 0);
+      await undoRepo.open("edit", ["a.txt"], { cl, content: "pending\n" });
+      const blocked = await undoRepo.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      assert.equal(blocked.status, 0, blocked.stderr || blocked.stdout);
+
+      const undoEventId = latestUndoEventId(undoRepo);
+      const undo = await undoRepo.runSd(["undo", undoEventId]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const submit = await undoRepo.runSd(["submit", "-c", cl, "-d", "submit after undo"]);
+      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+    } finally {
+      undoRepo.destroy();
+    }
+
+    const redoRepo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      const cl = "feature";
+      assert.equal((await redoRepo.runSd(["change", cl])).status, 0);
+      await redoRepo.open("edit", ["a.txt"], { cl, content: "pending\n" });
+      const blocked = await redoRepo.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      assert.equal(blocked.status, 0, blocked.stderr || blocked.stdout);
+
+      const undoEventId = latestUndoEventId(redoRepo);
+      const undo = await redoRepo.runSd(["undo", undoEventId]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const redoEventId = latestRedoEventId(redoRepo);
+      const redo = await redoRepo.runSd(["redo", redoEventId]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+
+      const status = parseEnvelope<{ summary: { blockedSubmit: string[] } }>((await redoRepo.runSd(["status"])).stdout);
+      assert.ok(status.data.summary.blockedSubmit.includes(cl), "expected redo to restore submit protection");
+      const submit = await redoRepo.runSd(["submit", "-c", cl, "-d", "blocked after redo"]);
+      assert.notEqual(submit.status, 0, "submit must fail after redo restores submit protection");
+    } finally {
+      redoRepo.destroy();
+    }
+  });
+
   it("undoes and redoes stream switches", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {

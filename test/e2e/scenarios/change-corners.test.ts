@@ -233,3 +233,64 @@ describe("change / create-and-reopen workflow", () => {
     }
   });
 });
+
+describe("change / submit protection", () => {
+  it("reports submit-blocked in opened/status and rejects submit while blocked", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const cl = "feature-x";
+      assert.equal((await r.runSd(["change", cl])).status, 0);
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+
+      const blocked = await r.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      assert.equal(blocked.status, 0, blocked.stderr);
+
+      const opened = await r.runSd(["opened"]);
+      assert.equal(opened.status, 0, opened.stderr);
+      const openedPayload = JSON.parse(opened.stdout) as {
+        data: { changelists?: Array<{ cl: string; blockedOperations?: string[] }> };
+      };
+      const openedCl = (openedPayload.data.changelists ?? []).find((record) => record.cl === cl);
+      assert.ok(openedCl, `expected ${cl} in opened output`);
+      assert.ok(Array.isArray(openedCl!.blockedOperations), "opened should expose blocked operations");
+      assert.ok(openedCl!.blockedOperations!.includes("submit"), "opened should advertise submit blocking");
+
+      const status = await r.runSd(["status"]);
+      assert.equal(status.status, 0, status.stderr);
+      const statusPayload = JSON.parse(status.stdout) as {
+        data: { summary?: { blockedSubmit?: string[] } };
+      };
+      const blockedSubmit = statusPayload.data.summary?.blockedSubmit;
+      assert.ok(Array.isArray(blockedSubmit), "status summary should expose blockedSubmit");
+      assert.ok(blockedSubmit!.includes(cl), "status summary should list the blocked CL");
+
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "blocked submit"]);
+      assert.notEqual(submit.status, 0, "submit must fail while the CL is blocked");
+      assert.match(errorMessage(submit.stdout, "submit"), /blocked|protect/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("unblocks a changelist with --allow-submit so submit can proceed", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const cl = "feature-x";
+      assert.equal((await r.runSd(["change", cl])).status, 0);
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+
+      assert.equal((await r.runSd(["change", "--block-submit", cl, "-m", "protect"])).status, 0);
+      const unblocked = await r.runSd(["change", "--allow-submit", cl]);
+      assert.equal(unblocked.status, 0, unblocked.stderr);
+      assert.ok(successData(unblocked.stdout, "change").some((record) => record.cl === cl && record.action === "allow-submit"));
+
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "allow submit"]);
+      assert.equal(submit.status, 0, submit.stderr);
+      const submitted = successData(submit.stdout, "submit")[0];
+      assert.ok(typeof submitted.submittedChange === "string");
+      assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
+    } finally {
+      r.destroy();
+    }
+  });
+});

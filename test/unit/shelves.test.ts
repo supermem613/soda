@@ -25,7 +25,7 @@ describe("shelf archive replacement", () => {
     try {
       await writeShelfArchive(workspaceDir, cl, manifestText, []);
       const original = await readShelf(workspaceDir, cl);
-      assert.deepEqual(original, { description: "original", files: [] });
+      assert.deepEqual(original, { description: "original", files: [], provenance: {} });
 
       await assert.rejects(async () => {
         await writeShelfArchive(workspaceDir, cl, manifestText, [{ name: "missing.txt", sourcePath: path.join(workspaceDir, "missing-file.txt") }]);

@@ -7,22 +7,45 @@ import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
+type ChangeCommandOpts = {
+ d?: string;
+ blockSubmit?: string;
+ allowSubmit?: string;
+ message?: string;
+ m?: string;
+};
+
 /**
- * sd change [cl] — create or delete a named pending changelist.
- *
- * Modes:
- *   sd change <name>   — create the named CL if absent, else report it exists
- *   sd change -d <cl>  — delete the named changelist
- *
- * A pending CL is just a named bucket: the name is its identity. Files enter a
- * CL via `sd reopen -c <name>`; a description is the commit message and is set
- * at submit time (`sd submit -d`), not on the pending CL. The old SD form
- * surfaces (`-o` output form, `-i` stdin form) were cut, so pending CLs no
- * longer carry an editable description.
- */
+* sd change [cl] — create, delete, or protect/unprotect a named pending changelist.
+*
+* Modes:
+*   sd change <name>             — create the named CL if absent, else report it exists
+*   sd change -d <cl>            — delete the named changelist
+*   sd change --block-submit <cl> [--message <reason>] — mark a CL as protected from submit
+*   sd change --allow-submit <cl> — clear submit protection from a CL
+*
+* A pending CL is just a named bucket: the name is its identity. Files enter a
+* CL via `sd reopen -c <name>`; a description is the commit message and is set
+* at submit time (`sd submit -d`), not on the pending CL. The old SD form
+* surfaces (`-o` output form, `-i` stdin form) were cut, so pending CLs no
+* longer carry an editable description.
+*/
 export function registerChange(globals: SdGlobalOpts) {
-  return async (cl: string | undefined, cmdOpts: { d?: string }) => {
+  return async (cl: string | undefined, cmdOpts: ChangeCommandOpts) => {
     return runCommand("change", globals, async (ctx) => {
+      const hasProtectionFlag = cmdOpts.blockSubmit !== undefined || cmdOpts.allowSubmit !== undefined;
+      if (hasProtectionFlag && cmdOpts.d !== undefined) {
+        throw new SodaError({ sdMessage: "Use either -d <cl> for deletion or a protection flag, not both." });
+      }
+
+      if (cmdOpts.blockSubmit !== undefined) {
+        return setSubmitProtection(ctx.workspaceDir, ctx.wtName, cmdOpts.blockSubmit, cmdOpts.message ?? cmdOpts.m);
+      }
+
+      if (cmdOpts.allowSubmit !== undefined) {
+        return clearSubmitProtection(ctx.workspaceDir, ctx.wtName, cmdOpts.allowSubmit);
+      }
+
       // -d <cl>: delete the named changelist.
       if (cmdOpts.d !== undefined) {
         return deleteChange(ctx.workspaceDir, ctx.wtName, cmdOpts.d);
@@ -64,6 +87,53 @@ async function createNamedChange(workspaceDir: string, wtName: string, cl: strin
       { tag: "action", value: action },
     ],
     exists ? `${label} already exists.` : `${label} created.`,
+  );
+  return rs;
+}
+
+async function setSubmitProtection(workspaceDir: string, wtName: string, cl: string, reason?: string): Promise<ResultSet> {
+  await mutatePending(workspaceDir, wtName, (state) => {
+    const target = state.changelists[cl];
+    if (!target) {
+      throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+    }
+    const nextBlocks = (target.blocks ?? []).filter((block) => block.op !== "submit");
+    nextBlocks.push({ op: "submit", reason: reason ?? null });
+    target.blocks = nextBlocks;
+    target.updatedAt = new Date().toISOString();
+  });
+  const rs = new ResultSet("change");
+  rs.addRecord(
+    [
+      { tag: "cl", value: cl },
+      { tag: "action", value: "block-submit" },
+    ],
+    `Submit protection enabled for Change ${cl}.`,
+  );
+  return rs;
+}
+
+async function clearSubmitProtection(workspaceDir: string, wtName: string, cl: string): Promise<ResultSet> {
+  await mutatePending(workspaceDir, wtName, (state) => {
+    const target = state.changelists[cl];
+    if (!target) {
+      throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+    }
+    const nextBlocks = (target.blocks ?? []).filter((block) => block.op !== "submit");
+    if (nextBlocks.length > 0) {
+      target.blocks = nextBlocks;
+    } else {
+      delete target.blocks;
+    }
+    target.updatedAt = new Date().toISOString();
+  });
+  const rs = new ResultSet("change");
+  rs.addRecord(
+    [
+      { tag: "cl", value: cl },
+      { tag: "action", value: "allow-submit" },
+    ],
+    `Submit protection disabled for Change ${cl}.`,
   );
   return rs;
 }

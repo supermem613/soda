@@ -9,7 +9,7 @@ import { readHeadDirect } from "../git/head.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
-import type { SdGlobalOpts } from "../domain/types.js";
+import type { PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd shelf restore <source-cl> [-c <target-cl>] — restore a shelf DPK.
@@ -78,6 +78,7 @@ function restoreShelf(globals: SdGlobalOpts, sourceCl: string | undefined, targe
     const rs = new ResultSet("shelf restore");
     await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
       ensureChangelist(state, dst);
+      applyShelfBlockMetadata(state.changelists[dst], shelf.provenance);
       const now = new Date().toISOString();
       for (const { f, abs } of steps) {
         if (f.action !== "delete" && f.content) {
@@ -107,4 +108,17 @@ function restoreShelf(globals: SdGlobalOpts, sourceCl: string | undefined, targe
 
     return rs;
   });
+}
+
+function applyShelfBlockMetadata(changelist: PendingChangelist, provenance: Record<string, string> | undefined): void {
+  if (!provenance?.BlockedOperations?.split(",").map((operation) => operation.trim()).includes("submit")) {
+    return;
+  }
+  const blocks = (changelist.blocks ?? []).filter((block) => block.op !== "submit");
+  const submitBlock: PendingChangelistBlock = { op: "submit" };
+  if (provenance.BlockSubmitReason) {
+    submitBlock.reason = provenance.BlockSubmitReason;
+  }
+  blocks.push(submitBlock);
+  changelist.blocks = blocks;
 }
