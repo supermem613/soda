@@ -296,17 +296,26 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
     for (const [clName, c] of Object.entries(state.changelists)) {
-      const before = c.files.length;
-      c.files = c.files.filter((f) => {
+      const kept: typeof c.files = [];
+      let changed = false;
+      for (const f of c.files) {
         if (!submittedSet.has(f.depotPath)) {
-          return true;
+          kept.push(f);
+          continue;
         }
         if (clName === cl) {
-          return false;
+          changed = true;
+          continue;
         }
-        return !isConsumedBySubmit(ctx.repoRoot, f.workspacePath);
-      });
-      if (c.files.length !== before) {
+        if (isConsumedBySubmit(ctx.repoRoot, f.workspacePath)) {
+          changed = true;
+          dropAssignments(state.chunkOwnership, f.depotPath, clName);
+          continue;
+        }
+        kept.push(f);
+      }
+      c.files = kept;
+      if (changed) {
         c.updatedAt = now;
       }
     }

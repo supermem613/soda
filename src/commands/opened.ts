@@ -1,6 +1,6 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runCommand } from "../runtime.js";
-import { readPending } from "../workspace/pending.js";
+import { fileVisibleForChangelist, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { conflictOwners } from "./conflictView.js";
 import { DEFAULT_CL } from "../domain/types.js";
@@ -69,7 +69,10 @@ export function registerOpened(globals: SdGlobalOpts) {
         }
 
         const description = (ch.description ?? "").split(/\r?\n/)[0] || "";
-        const files: OpenedFile[] = ch.files.map((f) => {
+        const files: OpenedFile[] = ch.files.flatMap((f) => {
+          if (!fileVisibleForChangelist(pending, ctx.repoRoot, cl, f)) {
+            return [];
+          }
           const rev = f.haveRev === "0" ? "1" : "head";
           const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl);
           const file: OpenedFile = {
@@ -81,7 +84,7 @@ export function registerOpened(globals: SdGlobalOpts) {
           if (chunks) {
             file.chunks = chunks;
           }
-          return file;
+          return [file];
         });
 
         changelists.push({ cl, description, files });

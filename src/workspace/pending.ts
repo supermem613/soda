@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readHeadBlob } from "../chunks/reconstruct.js";
+import { chunkViews } from "../chunks/ownership.js";
 import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
 import { DEFAULT_CL, looksLikeCommitSha } from "../domain/types.js";
@@ -150,6 +152,45 @@ export function findOpenedFile(
     }
   }
   return null;
+}
+
+export function fileVisibleForChangelist(
+  pending: PendingState,
+  repoRoot: string,
+  cl: string,
+  file: Pick<OpenedFile, "workspacePath" | "depotPath" | "action" | "type">,
+): boolean {
+  const assignments = pending.chunkOwnership?.[file.depotPath];
+  if (!assignments || assignments.length === 0) {
+    return true;
+  }
+  if (file.action !== "edit" || file.type !== "text") {
+    return true;
+  }
+  if (!fs.existsSync(file.workspacePath)) {
+    return true;
+  }
+  const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+  const headBytes = readHeadBlob(repoRoot, rel);
+  if (headBytes === null || headBytes === undefined) {
+    return true;
+  }
+  const workBytes = fs.readFileSync(file.workspacePath);
+  const views = chunkViews(headBytes, workBytes, assignments, DEFAULT_CL);
+  return views.some((view) => view.cl === cl);
+}
+
+export function fileHasVisibleChunksForChangelist(
+  pending: PendingState,
+  repoRoot: string,
+  cl: string,
+  file: Pick<OpenedFile, "workspacePath" | "depotPath" | "action" | "type">,
+): boolean {
+  const assignments = pending.chunkOwnership?.[file.depotPath];
+  if (!assignments || assignments.length === 0) {
+    return false;
+  }
+  return fileVisibleForChangelist(pending, repoRoot, cl, file);
 }
 
 export function normalizePath(p: string): string {
