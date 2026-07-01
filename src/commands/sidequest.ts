@@ -4,7 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
-import { revParse, isAncestor, revListCount } from "../git/plumbing.js";
+import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
@@ -866,6 +866,15 @@ function assertSidequestClean(entry: SidequestEntry, verb: string): void {
     });
   }
   if (status.stdout.trim().length > 0) {
+    healStaleCleanIndexEntries(entry.path, status.stdout);
+  }
+  const healedStatus = pal.index.statusPorcelain(entry.path);
+  if (healedStatus.status !== 0) {
+    throw new SodaError({
+      sdMessage: `soda: could not inspect sidequest ${entry.name} worktree at ${entry.path}: ${healedStatus.stderr.trim()}`,
+    });
+  }
+  if (healedStatus.stdout.trim().length > 0 && !allDirtyPathsEqualHead(entry.path, healedStatus.stdout)) {
     throw new SodaError({
       sdMessage: `soda: sidequest ${entry.name} has uncommitted changes.`,
       hint:
@@ -884,6 +893,56 @@ function assertSidequestClean(entry: SidequestEntry, verb: string): void {
   if (mergeTransactionExists(workspaceDir, entry.wtName)) {
     throw new SodaError({ sdMessage: `soda: sidequest ${entry.name} has a merge in progress.` });
   }
+}
+
+function allDirtyPathsEqualHead(repoRoot: string, porcelain: string): boolean {
+  const paths = dirtyPorcelainPaths(porcelain);
+  return paths.length > 0 && paths.every((rel) => pathEqualsHead(repoRoot, rel));
+}
+
+function healStaleCleanIndexEntries(repoRoot: string, porcelain: string): void {
+  for (const rel of dirtyPorcelainPaths(porcelain)) {
+    if (!pathEqualsHead(repoRoot, rel)) {
+      continue;
+    }
+    const treeEntry = pal.commit.lsTreePath("HEAD", rel, repoRoot).stdout.trim();
+    const match = treeEntry.match(/^(\d+) \w+ ([0-9a-f]+)\t/);
+    if (!match) {
+      continue;
+    }
+    pal.index.updateIndexCacheinfo(match[1], match[2], rel, { cwd: repoRoot });
+    pal.worktree.checkoutPath("HEAD", rel, repoRoot);
+  }
+}
+
+function pathEqualsHead(repoRoot: string, rel: string): boolean {
+  const abs = path.join(repoRoot, rel);
+  if (!fs.existsSync(abs)) {
+    return false;
+  }
+  const treeEntry = pal.commit.lsTreePath("HEAD", rel, repoRoot).stdout.trim();
+  const match = treeEntry.match(/^\d+ \w+ ([0-9a-f]+)\t/);
+  if (!match) {
+    return false;
+  }
+  try {
+    return hashObjectForPathNoWrite(fs.readFileSync(abs), repoRoot, rel) === match[1];
+  } catch {
+    return false;
+  }
+}
+
+function dirtyPorcelainPaths(porcelain: string): string[] {
+  return porcelain
+    .split(/\0|\r?\n/)
+    .filter(Boolean)
+    .flatMap((line) => {
+      const pathPart = line.slice(3);
+      if (!pathPart || pathPart.includes(" -> ")) {
+        return [];
+      }
+      return [pathPart.split("\\").join("/")];
+    });
 }
 
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */

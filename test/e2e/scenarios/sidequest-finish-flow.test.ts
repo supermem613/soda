@@ -40,6 +40,29 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
+  it("finishes when the sidequest index has a stale no-content-diff entry", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const staleBlob = r.runGitIn(sqPath, ["hash-object", "-w", "--stdin"], { input: "stale-index\n" });
+      assert.equal(staleBlob.status, 0, staleBlob.stderr);
+      const staged = r.runGitIn(sqPath, ["update-index", "--add", "--cacheinfo", `100644,${staleBlob.stdout.trim()},app.txt`]);
+      assert.equal(staged.status, 0, staged.stderr);
+      assert.match(r.runGitIn(sqPath, ["status", "--porcelain"]).stdout, /app\.txt/, "test setup creates a stale index entry");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish should ignore stale no-content index entries: ${finish.stderr || finish.stdout}`);
+      assert.ok(!fs.existsSync(sqPath), "finish prunes the clean sidequest");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to finish a stale sidequest before touching the origin", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();

@@ -55,29 +55,29 @@ describe("undo/redo read-only command matrix", () => {
       const submitted = await repo.runSd(["submit", "-d", "edit read-preserves-redo"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
-        const undoEventId = latestUndoEventId(repo);
-        const undo = await repo.runSd(["undo", undoEventId]);
-        assert.equal(undo.status, 0, undo.stderr || undo.stdout);
-        const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
-        assert.equal(undoEnvelope.command, "undo");
-        assert.equal(undoEnvelope.data.command, "submit");
-        assert.equal(undoEnvelope.data.eventId, undoEventId);
-        assert.equal(undoEnvelope.data.dryRun, false);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
+      assert.equal(undoEnvelope.command, "undo");
+      assert.equal(undoEnvelope.data.command, "submit");
+      assert.equal(undoEnvelope.data.eventId, undoEventId);
+      assert.equal(undoEnvelope.data.dryRun, false);
 
       for (const { name, args, expectedStatus = 0 } of cases) {
         const readResult = await repo.runSd([...args]);
         assert.equal(readResult.status, expectedStatus, `${name} failed: ${readResult.stderr || readResult.stdout}`);
       }
 
-        const redoEventId = latestRedoEventId(repo);
-        const redo = await repo.runSd(["redo", redoEventId]);
-        assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-        const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
-        assert.equal(redoEnvelope.command, "redo");
-        assert.equal(redoEnvelope.data.command, "submit");
-        assert.equal(redoEnvelope.data.eventId, redoEventId);
-        assert.equal(redoEnvelope.data.dryRun, false);
-        assert.equal(repo.readFile("a.txt"), "pending\n");
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
+      assert.equal(redoEnvelope.command, "redo");
+      assert.equal(redoEnvelope.data.command, "submit");
+      assert.equal(redoEnvelope.data.eventId, redoEventId);
+      assert.equal(redoEnvelope.data.dryRun, false);
+      assert.equal(repo.readFile("a.txt"), "pending\n");
 
       const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);
       assert.equal(statusAfterRedo.data.summary.clean, true, "expected clean status after redo");

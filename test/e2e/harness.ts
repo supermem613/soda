@@ -214,8 +214,13 @@ export class TestRepo {
 
   /** Run a git command in the test repo via the in-memory backend. */
   runGit(args: string[], opts: RunOptions = {}): RunResult {
+    return this.runGitIn(this.cwd, args, opts);
+  }
+
+  /** Run a git command in an arbitrary worktree owned by this test repo. */
+  runGitIn(cwd: string, args: string[], opts: RunOptions = {}): RunResult {
     const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
-    const r = memBackend.run(args, { cwd: this.cwd, stdin });
+    const r = memBackend.run(args, { cwd, stdin });
     return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
   }
 
