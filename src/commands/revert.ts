@@ -4,7 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
-import { findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
+import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob, resolveCommit } from "../git/plumbing.js";
@@ -159,11 +159,14 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     const successes: { cl: string; file: OpenedFile }[] = [];
 
     for (const t of targets) {
-      const assigns = state.chunkOwnership?.[t.file.depotPath];
-      const ownsChunks = !!assigns?.some((a) => a.cl === t.cl);
+      const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
+      const hasChunkAssignments = assigns.length > 0;
+      const visibleToCl = hasChunkAssignments && fileHasVisibleChunksForChangelist(state, ctx.repoRoot, t.cl, t.file);
       const outcome =
-        ownsChunks && t.file.action === "edit" && t.file.type === "text"
-          ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
+        t.file.action === "edit" && t.file.type === "text" && hasChunkAssignments
+          ? visibleToCl
+            ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
+            : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
           : applyRestore(t.file, ctx.repoRoot);
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
@@ -244,7 +247,13 @@ function findOpenedInCl(state: PendingState, abs: string, filterCl: string | und
  * assignments for the file. The file's entries in other changelists are left
  * untouched.
  */
-function applyChunkRestore(file: OpenedFile, cl: string, state: PendingState, repoRoot: string): RestoreOutcome {
+function applyChunkRestore(
+  file: OpenedFile,
+  cl: string,
+  state: PendingState,
+  repoRoot: string,
+  fallbackCl: string = DEFAULT_CL,
+): RestoreOutcome {
   const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
   const headBytes = readHeadBlob(repoRoot, rel);
   if (headBytes === null) {
@@ -257,7 +266,7 @@ function applyChunkRestore(file: OpenedFile, cl: string, state: PendingState, re
     return { removeFromPending: false, error: `cannot read workspace file: ${(err as Error).message}` };
   }
   const assignments = state.chunkOwnership?.[file.depotPath] ?? [];
-  const reverted = materializeExcludingOwnership(headBytes, workBytes, assignments, cl);
+  const reverted = materializeExcludingOwnership(headBytes, workBytes, assignments, cl, fallbackCl);
   try {
     fs.writeFileSync(file.workspacePath, reverted);
   } catch (err) {
