@@ -63,6 +63,24 @@ describe("sd conflicts", () => {
       assert.equal(rec!.ours, stored!.ours, "our side is emitted as the sidecar's exact base64 bytes");
       assert.equal(rec!.theirs, stored!.theirs, "their side is emitted as the sidecar's exact base64 bytes");
       assert.ok(rec!.ours && Buffer.from(rec!.ours, "base64").length > 0, "our side decodes to real bytes");
+
+      const status = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: {
+          summary: { conflicts?: number };
+          conflicts: Array<{ path: string; cls: string[] }>;
+        };
+      };
+      assert.equal(status.data.summary.conflicts, 1, "status summary counts the carried conflict");
+      const statusConflict = status.data.conflicts.find((c) => c.path === "conf.txt");
+      assert.ok(statusConflict, "conf.txt surfaced as a conflict record in sd status");
+      assert.deepEqual(statusConflict!.cls, ["default"], "status reports the owning changelist");
+
+      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+        data: { conflicts: Array<{ path: string; cls: string[] }> };
+      };
+      const openedConflict = opened.data.conflicts.find((c) => c.path === "conf.txt");
+      assert.ok(openedConflict, "conf.txt surfaced as a conflict record in sd opened");
+      assert.deepEqual(openedConflict!.cls, ["default"], "opened reports the owning changelist");
     } finally {
       r.destroy();
     }
@@ -112,46 +130,6 @@ describe("sd conflicts", () => {
 });
 
 describe("sd status / sd opened surface carried conflicts", () => {
-  it("sd status flags a carried conflict inline and counts it in the summary", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
-    try {
-      await makeConflict(r);
-      const out = await r.runSdRaw(["status"]);
-      assert.equal(out.status, 0, out.stderr);
-      const js = JSON.parse(out.stdout) as {
-        data: {
-          summary: { conflicts?: number };
-          conflicts: Array<{ path: string; cls: string[] }>;
-        };
-      };
-      const summary = js.data.summary;
-      assert.ok(summary, "status summary present");
-      assert.equal(summary!.conflicts, 1, "summary counts the carried conflict");
-      const rec = js.data.conflicts.find((c) => c.path === "conf.txt");
-      assert.ok(rec, "conf.txt surfaced as a conflict record in sd status");
-      assert.deepEqual(rec!.cls, ["default"], "owning changelist reported");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd opened flags a carried conflict inline", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
-    try {
-      await makeConflict(r);
-      const out = await r.runSdRaw(["opened"]);
-      assert.equal(out.status, 0, out.stderr);
-      const js = JSON.parse(out.stdout) as {
-        data: { conflicts: Array<{ path: string; cls: string[] }> };
-      };
-      const rec = js.data.conflicts.find((c) => c.path === "conf.txt");
-      assert.ok(rec, "conf.txt surfaced as a conflict record in sd opened");
-      assert.deepEqual(rec!.cls, ["default"], "owning changelist reported");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("sd status is not clean while a carried conflict outlives its opened entry", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
@@ -262,32 +240,24 @@ describe("sd submit refuses carried conflicts", () => {
 });
 
 describe("sd pack / sd shelve refuse carried conflicts", () => {
-  it("sd pack refuses a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
+  it("sd pack and sd shelve refuse a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
-      const res = await r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
-      assert.notEqual(res.status, 0, "pack must refuse while a carried conflict is unresolved");
-      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
-      assert.match(env.error, /cannot pack/i, "error names the pack operation the user ran");
-      assert.match(env.error, /conf\.txt/, "error names the conflicted file");
-      assert.match(`${env.error} ${env.hint ?? ""}`, /sd resolve/, "next step points at sd resolve");
+      const pack = await r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
+      assert.notEqual(pack.status, 0, "pack must refuse while a carried conflict is unresolved");
+      const packEnv = JSON.parse(pack.stdout) as { error: string; hint?: string };
+      assert.match(packEnv.error, /cannot pack/i, "error names the pack operation the user ran");
+      assert.match(packEnv.error, /conf\.txt/, "error names the conflicted file");
+      assert.match(`${packEnv.error} ${packEnv.hint ?? ""}`, /sd resolve/, "pack next step points at sd resolve");
       assert.equal(fs.existsSync(path.join(r.cwd, "out.dpk")), false, "no artifact was written");
-    } finally {
-      r.destroy();
-    }
-  });
 
-  it("sd shelve refuses a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
-    try {
-      await makeConflict(r);
-      const res = await r.runSdRaw(["shelve"]);
-      assert.notEqual(res.status, 0, "shelve must refuse while a carried conflict is unresolved");
-      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
-      assert.match(env.error, /cannot shelve/i, "error names the shelve operation the user ran, not pack");
-      assert.doesNotMatch(env.error, /cannot pack/i, "shelve error must not say pack");
-      assert.match(`${env.error} ${env.hint ?? ""}`, /sd resolve/, "next step points at sd resolve");
+      const shelve = await r.runSdRaw(["shelve"]);
+      assert.notEqual(shelve.status, 0, "shelve must refuse while a carried conflict is unresolved");
+      const shelveEnv = JSON.parse(shelve.stdout) as { error: string; hint?: string };
+      assert.match(shelveEnv.error, /cannot shelve/i, "error names the shelve operation the user ran, not pack");
+      assert.doesNotMatch(shelveEnv.error, /cannot pack/i, "shelve error must not say pack");
+      assert.match(`${shelveEnv.error} ${shelveEnv.hint ?? ""}`, /sd resolve/, "shelve next step points at sd resolve");
     } finally {
       r.destroy();
     }

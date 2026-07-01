@@ -49,12 +49,11 @@ describe("undo/redo read-only command matrix", () => {
       { name: "labels", args: ["labels"] },
     ];
 
-    for (const { name, args, expectedStatus = 0 } of cases) {
-      const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
-      try {
-        await repo.open("edit", ["a.txt"], { content: "pending\n" });
-        const submitted = await repo.runSd(["submit", "-d", `edit ${name}`]);
-        assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      const submitted = await repo.runSd(["submit", "-d", "edit read-preserves-redo"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
         const undoEventId = latestUndoEventId(repo);
         const undo = await repo.runSd(["undo", undoEventId]);
@@ -65,8 +64,10 @@ describe("undo/redo read-only command matrix", () => {
         assert.equal(undoEnvelope.data.eventId, undoEventId);
         assert.equal(undoEnvelope.data.dryRun, false);
 
+      for (const { name, args, expectedStatus = 0 } of cases) {
         const readResult = await repo.runSd([...args]);
         assert.equal(readResult.status, expectedStatus, `${name} failed: ${readResult.stderr || readResult.stdout}`);
+      }
 
         const redoEventId = latestRedoEventId(repo);
         const redo = await repo.runSd(["redo", redoEventId]);
@@ -78,12 +79,11 @@ describe("undo/redo read-only command matrix", () => {
         assert.equal(redoEnvelope.data.dryRun, false);
         assert.equal(repo.readFile("a.txt"), "pending\n");
 
-        const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);
-        assert.equal(statusAfterRedo.data.summary.clean, true, `${name}: expected clean status after redo`);
-        assert.equal(statusAfterRedo.data.summary.opened, 0, `${name}: expected no opened files after redo`);
-      } finally {
-        repo.destroy();
-      }
+      const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);
+      assert.equal(statusAfterRedo.data.summary.clean, true, "expected clean status after redo");
+      assert.equal(statusAfterRedo.data.summary.opened, 0, "expected no opened files after redo");
+    } finally {
+      repo.destroy();
     }
   });
 });

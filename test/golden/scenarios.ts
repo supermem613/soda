@@ -124,7 +124,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-bare",
     description: "sd help with no command",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help"]) };
     },
   },
@@ -132,7 +132,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-pack",
     description: "sd help pack",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "pack"]) };
     },
   },
@@ -140,7 +140,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-apply",
     description: "sd help apply",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "apply"]) };
     },
   },
@@ -164,7 +164,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-undo",
     description: "sd help undo",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "undo"]) };
     },
   },
@@ -172,7 +172,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-redo",
     description: "sd help redo",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "redo"]) };
     },
   },
@@ -180,7 +180,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-reopen",
     description: "sd help reopen",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "reopen"]) };
     },
   },
@@ -188,7 +188,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-label",
     description: "sd help label",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "label"]) };
     },
   },
@@ -196,7 +196,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-labels",
     description: "sd help labels",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "labels"]) };
     },
   },
@@ -204,7 +204,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-opened",
     description: "sd help opened",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "opened"]) };
     },
   },
@@ -212,7 +212,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-change",
     description: "sd help change",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "change"]) };
     },
   },
@@ -220,7 +220,7 @@ export const scenarios: GoldenScenario[] = [
     name: "help-submit",
     description: "sd help submit",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["help", "submit"]) };
     },
   },
@@ -502,7 +502,7 @@ export const scenarios: GoldenScenario[] = [
     name: "schema-summary",
     description: "sd schema --summary returns the command catalog summary",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["schema", "--summary"]) };
     },
   },
@@ -510,7 +510,7 @@ export const scenarios: GoldenScenario[] = [
     name: "schema-doctor",
     description: "sd schema doctor returns the catalog slice for one command",
     run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      const repo = new TestRepo();
       return { repo, result: await repo.runSd(["schema", "doctor"]) };
     },
   },

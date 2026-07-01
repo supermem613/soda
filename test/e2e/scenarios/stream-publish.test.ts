@@ -97,7 +97,7 @@ it("reads a schemaVersion streams registry without failing", { skip: skipAll }, 
 });
 
 describe("stream binding display (Phase C)", () => {
-  it("sd stream lists the remote branch each stream is bound to", { skip: skipAll }, async () => {
+  it("sd stream, status, and log show the bound remote branch", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -109,19 +109,6 @@ describe("stream binding display (Phase C)", () => {
       const data = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as { data: Array<{ name?: string; remoteBranch?: string }> }).data;
       const rec = data.find((d) => d.name === "feature-x");
       assert.equal(rec?.remoteBranch, "feature-x", "stream listing shows the bound remote branch");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd status on a bound stream shows the binding as upstream", { skip: skipAll }, async () => {
-    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
-    try {
-      withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
-      await r.open("edit", ["a.txt"], { content: "work\n" });
-      await r.runSd(["submit", "-d", "step"]);
-      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       const branch = (JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remoteBranch?: string; upstream?: string } } }).data.summary;
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
