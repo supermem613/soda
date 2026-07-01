@@ -1,7 +1,7 @@
 ---
 name: sd
 description: |
-  Use `sd` (the soda binary), not raw `git`, for version control in this repo. Fires whenever you are about to commit, stage, diff, branch, switch, sync, pull, push, stash, log, revert, or cherry-pick — and for soda-native moves git has no verb for: pack / unpack / apply / restore / rewind / checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist. Reach for `sd` first; drop to raw `git` only when soda has no equivalent.
+  Use when working in this repo and you are about to commit, stage, diff, branch, switch, sync, pull, push, stash, log, revert, or cherry-pick. Use `sd` (the soda binary), not raw `git`, for version control, and reach for soda-native moves git lacks: pack, unpack, apply, restore, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist.
 ---
 
 # sd — drive version control through soda, not git
@@ -20,6 +20,19 @@ Do not finish a sidequest, submit a changelist, or otherwise land work while the
 repo has known failing tests. Treat existing failures as the first task: reproduce
 the failing test slice, fix or explicitly isolate the failure, and rerun the
 smallest relevant test command before finishing or submitting unrelated work.
+
+## Freeze verified work before widening scope
+
+When a coherent slice is verified, freeze it before taking on follow-up work,
+replans, cleanup, or adjacent fixes. If the user approved submit or auto-commit,
+submit that slice first. Otherwise move every file in the verified slice into a
+named changelist with `sd reopen -c <cl> ...`, or pack it with `sd pack <cl> -o
+<file>.dpk` when it needs to be portable. New investigation or repair work then
+starts in a separate changelist.
+
+This is mandatory after a phase-level verification, before a swarm replan, and
+before trying a speculative fix that might need to be abandoned. Do not keep
+layering unrelated attempts into `default` after a verified state exists.
 
 ## When you'd reach for git, use sd
 
@@ -43,8 +56,8 @@ smallest relevant test command before finishing or submitting unrelated work.
 ## Pack / unpack / restore — the soda-native moves git lacks
 
 A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
-branch, so checkpointing, rewinding, or shipping an approach never rewrites git
-history.
+branch, so checkpointing, rewinding, or shipping an approach never rewrites
+commits.
 
 | Goal | Command |
 | --- | --- |
@@ -109,5 +122,4 @@ cheat sheet when in doubt.
 ## References
 
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
-- [Sidequest start workflow](references/sidequest-start.md)
-- [Sidequest finish workflow](references/sidequest-finish.md)
+- [Sidequest workflows](references/sidequest/README.md)
