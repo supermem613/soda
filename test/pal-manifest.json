@@ -1,9 +1,4 @@
 {
-  "comment": "The interop set is routed to the production PAL in CI mode; all other discovered files run on memory in CI/default modes.",
-  "interop": [
-    "test/interop/sd-git-concurrency.test.ts",
-    "test/interop/sd-git-real-fixtures.test.ts",
-    "test/interop/sd-git-submit-crash.test.ts",
-    "test/interop/sidequest-refresh-interop.test.ts"
-  ]
+  "comment": "The current no-subprocess e2e harness skips subprocess-only interop coverage, so CI mode leaves these files on memory and the suites skip explicitly.",
+  "interop": []
 }

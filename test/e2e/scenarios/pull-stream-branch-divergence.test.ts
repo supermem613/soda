@@ -116,6 +116,17 @@ function boundBranch(r: TestRepo, stream: string): string | undefined {
   return reg.streams[stream]?.remoteBranch;
 }
 
+function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteBranch: string): void {
+  const streamsPath = path.join(r.workspaceRepoDir(), "streams.json");
+  const reg = JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+    streams: Record<string, { name?: string; remote?: string; remoteBranch?: string }>;
+  };
+  reg.streams[stream] ??= { name: stream };
+  reg.streams[stream].remote = remote;
+  reg.streams[stream].remoteBranch = remoteBranch;
+  fs.writeFileSync(streamsPath, JSON.stringify(reg));
+}
+
 describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", () => {
   it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
@@ -289,6 +300,37 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
       assert.equal(parents.length, 2, "finalize builds a 2-parent merge");
       assert.ok(parents.includes(streamTip) && parents.includes(remoteTip), "both tips are parents");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("sd pull on the default stream uses the bound remote branch", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-default-bind-")));
+    try {
+      const remote = path.join(tmp, "remote.git");
+      assert.equal(gitIn(r, tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+
+      const up = path.join(tmp, "up");
+      initRemoteWorktree(r, up, remote, "main");
+      gitIn(r, up, ["config", "user.email", "u@t"]);
+      gitIn(r, up, ["config", "user.name", "u"]);
+      fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
+      gitIn(r, up, ["add", "conf.txt"]);
+      gitIn(r, up, ["commit", "-qm", "remote edit"]);
+      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
+
+      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      writeStreamBinding(r, "default", "origin", "shared");
+      const pull = await r.runSdRaw(["pull"]);
+      assert.equal(pull.status, 0, `default-stream pull failed: ${pull.stderr || pull.stdout}`);
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), remoteTip, "pull used the bound remote branch tip");
+      assert.equal(boundBranch(r, "default"), "shared", "the default stream stays bound to the remote branch");
     } finally {
       r.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });

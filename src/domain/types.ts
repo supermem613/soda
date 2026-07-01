@@ -336,19 +336,52 @@ export interface StreamTipHistoryEntry {
 
 /**
  * The repo-wide stream registry plus the per-worktree current-stream pointer.
- * `current` maps a worktree name to its active stream; an absent entry means
- * the `default` stream. `defaultBranch` records the real git branch the
- * `default` stream re-attaches HEAD to (captured the first time a worktree
- * leaves the default stream).
+ * `current` maps a worktree name to its active stream and is required for the
+ * new schema; an absent entry is never treated as the `default` stream.
+ * `defaultBranch` records the real git branch the `default` stream re-attaches
+ * HEAD to (captured the first time a worktree leaves the default stream).
  */
 export interface StreamsState {
-  version: 2;
+  schemaVersion: 3;
   streams: Record<string, Stream>;
   current: Record<string, string>;
   defaultBranch?: string;
 }
 
-export interface StreamsStateFile extends Omit<StreamsState, "version"> {
+export type StreamIdentityBindingKind = "default" | "named-stream";
+
+export interface StreamIdentityBinding {
+  kind: StreamIdentityBindingKind;
+  streamName: string;
+  branchRef: string | null;
+}
+
+export type StreamIdentityDiagnosticKind =
+  | "missing-current-pointer"
+  | "missing-stream-entry"
+  | "missing-default-binding"
+  | "detached-head"
+  | "branch-upstream-mismatch"
+  | "remote-upstream-mismatch";
+
+export interface StreamIdentityDiagnostic {
+  kind: StreamIdentityDiagnosticKind;
+  message: string;
+}
+
+export interface StreamIdentityResolution {
+  currentStreamName: string;
+  currentStream: string;
+  streamName: string;
+  canonicalLabel: string;
+  storageKey: string;
+  binding: StreamIdentityBinding;
+  attachedBranchRef: string | null;
+  attachedRef: string | null;
+  diagnostics: StreamIdentityDiagnostic[];
+}
+
+export interface StreamsStateFile extends Omit<StreamsState, "schemaVersion"> {
   version?: number;
   schemaVersion?: number;
 }

@@ -4,16 +4,52 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
 
+function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  if (maybeCommand && typeof maybeCommand.opts === "function") {
+    const merged: Record<string, unknown> = {};
+    let current: typeof maybeCommand | undefined = maybeCommand;
+    while (current) {
+      if (typeof current.opts === "function") {
+        const currentOpts = current.opts();
+        Object.assign(merged, currentOpts);
+      }
+      current = current.parent as typeof maybeCommand | undefined;
+    }
+    return merged;
+  }
+  const first = args[0];
+  if (first && typeof first === "object" && !Array.isArray(first)) {
+    return first as Record<string, unknown>;
+  }
+  return {};
+}
+
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
-  program
+  const doctor = program
     .command("doctor")
     .description("Health check: verify environment and configuration")
     .option("--fix", "reclaim stray sidequest worktree dirs not backed by a live sidequest")
     .action(lazyAction(async () => {
       const { doctorCommand } = await import("../commands/doctor.js");
-      return ((opts: unknown) => doctorCommand((opts ?? {}) as { fix?: boolean }, globals)) as CommandAction;
+      return ((...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { fix?: boolean };
+        return doctorCommand({ fix: opts.fix === true }, globals);
+      }) as CommandAction;
+    }));
+
+  doctor
+    .command("streams")
+    .description("Diagnose stream identity and binding drift")
+    .option("--fix", "repair stream bindings and schema drift")
+    .action(lazyAction(async () => {
+      const { doctorStreamsCommand } = await import("../commands/doctor.js");
+      return ((...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { fix?: boolean };
+        return doctorStreamsCommand({ fix: opts.fix === true }, globals);
+      }) as CommandAction;
     }));
 
   program

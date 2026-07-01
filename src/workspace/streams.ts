@@ -1,18 +1,95 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readHeadDirect } from "../git/head.js";
 import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { Stream, StreamsState, StreamsStateFile } from "../domain/types.js";
+import type { Stream, StreamsState } from "../domain/types.js";
 
-const STREAMS_VERSION = 2 as const;
+const STREAMS_SCHEMA_VERSION = 3 as const;
 
-function emptyStreams(): StreamsState {
+type LegacyStreamsState = Partial<StreamsState> & {
+  version?: number;
+  schemaVersion?: number;
+  bindings?: unknown;
+  current?: unknown;
+  defaultBranch?: unknown;
+  defaultBranchRef?: unknown;
+  defaultBinding?: unknown;
+  defaultStreamBinding?: unknown;
+};
+
+function createStream(name = DEFAULT_STREAM): Stream {
   return {
-    version: STREAMS_VERSION,
-    streams: { [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: new Date(0).toISOString() } },
-    current: {},
+    name,
+    createdAt: new Date(0).toISOString(),
+    remote: undefined,
+    remoteBranch: undefined,
+    lastPushedTip: undefined,
   };
+}
+
+export interface ReadStreamsOptions {
+  ensureDefaultStream?: boolean;
+  wtName?: string;
+  migrate?: boolean;
+}
+
+export interface StreamsFileInspection {
+  filePath: string;
+  parsed: LegacyStreamsState | null;
+  legacySchemaVersion: number | null;
+}
+
+export interface RepairStreamsStateOptions {
+  wtName?: string;
+  repoRoot?: string;
+  headRef?: string | null;
+  upstreamRef?: string | null;
+  ensureDefaultStream?: boolean;
+  repairCurrent?: boolean;
+}
+
+function emptyStreams(wtName?: string, ensureDefaultStream = true): StreamsState {
+  return {
+    schemaVersion: STREAMS_SCHEMA_VERSION,
+    streams: ensureDefaultStream ? { [DEFAULT_STREAM]: createStream(DEFAULT_STREAM) } : {},
+    current: { [(wtName ?? "main")]: DEFAULT_STREAM },
+  };
+}
+
+function hasLegacyStreamsShape(state: LegacyStreamsState): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(state, "bindings") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBinding") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultStreamBinding") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBranch") ||
+    Object.prototype.hasOwnProperty.call(state, "defaultBranchRef") ||
+    (typeof state.streams === "object" && state.streams !== null && !Array.isArray(state.streams)) ||
+    (typeof state.current === "object" && state.current !== null && !Array.isArray(state.current))
+  );
+}
+
+function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | null {
+  if (!state || typeof state !== "object" || Array.isArray(state)) {
+    return null;
+  }
+  if (typeof state.schemaVersion === "number") {
+    return state.schemaVersion === STREAMS_SCHEMA_VERSION ? null : state.schemaVersion;
+  }
+  if (typeof state.version === "number") {
+    return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
+  }
+  return hasLegacyStreamsShape(state) ? 2 : null;
+}
+
+export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection {
+  const filePath = streamsPath(workspaceDir);
+  if (!fs.existsSync(filePath)) {
+    return { filePath, parsed: null, legacySchemaVersion: null };
+  }
+  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
+  return { filePath, parsed, legacySchemaVersion: detectLegacyStreamsSchema(parsed) };
 }
 
 function writeJsonAtomic(p: string, value: unknown): void {
@@ -22,51 +99,239 @@ function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function normalizeBranchRef(ref: string | null | undefined): string | null {
+  if (!ref) {
+    return null;
+  }
+  const trimmed = ref.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith("refs/heads/")) {
+    return trimmed.slice("refs/heads/".length);
+  }
+  if (trimmed.startsWith("refs/remotes/")) {
+    const rest = trimmed.slice("refs/remotes/".length);
+    const slashIndex = rest.indexOf("/");
+    return slashIndex >= 0 ? rest.slice(slashIndex + 1) : rest;
+  }
+  return trimmed;
+}
+
+function bindingStreamName(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value;
+  }
+  const record = asRecord(value);
+  if (!record) {
+    return null;
+  }
+  return asString(record.stream) ?? asString(record.streamName) ?? asString(record.name);
+}
+
+function normalizeStringRecord(value: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  const record = asRecord(value);
+  if (!record) {
+    return result;
+  }
+  for (const [key, entry] of Object.entries(record)) {
+    const streamName = bindingStreamName(entry);
+    if (streamName) {
+      result[key] = streamName;
+    }
+  }
+  return result;
+}
+
+function normalizeStream(name: string, value: unknown): Stream {
+  const record = asRecord(value) ?? {};
+  return {
+    name,
+    createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
+    tip: asString(record.tip) ?? undefined,
+    tipHistory: Array.isArray(record.tipHistory) ? (record.tipHistory as Stream["tipHistory"]) : undefined,
+    remote: asString(record.remote) ?? undefined,
+    remoteBranch: asString(record.remoteBranch) ?? undefined,
+    lastPushedTip: asString(record.lastPushedTip) ?? undefined,
+  };
+}
+
+function collectCurrentPointers(parsed: LegacyStreamsState): Record<string, string> {
+  const direct = normalizeStringRecord(parsed.current);
+  if (Object.keys(direct).length > 0) {
+    return direct;
+  }
+  return normalizeStringRecord(parsed.bindings);
+}
+
+function deriveDefaultBranch(parsed: LegacyStreamsState, options: RepairStreamsStateOptions): string | undefined {
+  const directBranch =
+    asString(parsed.defaultBranch) ??
+    asString(parsed.defaultBranchRef) ??
+    asString(asRecord(parsed.defaultBinding)?.branch) ??
+    asString(asRecord(parsed.defaultBinding)?.branchRef) ??
+    asString(asRecord(parsed.defaultStreamBinding)?.branch) ??
+    asString(asRecord(parsed.defaultStreamBinding)?.branchRef);
+  if (directBranch) {
+    return normalizeBranchRef(directBranch) ?? undefined;
+  }
+
+  const bindings = asRecord(parsed.bindings);
+  if (bindings) {
+    const defaultBinding = asRecord(bindings.default) ?? asRecord(bindings[DEFAULT_STREAM]);
+    const branchFromBinding =
+      asString(defaultBinding?.branch) ??
+      asString(defaultBinding?.branchRef) ??
+      asString(defaultBinding?.ref);
+    if (branchFromBinding) {
+      return normalizeBranchRef(branchFromBinding) ?? undefined;
+    }
+  }
+
+  const headRef = options.headRef ?? (options.repoRoot ? readHeadDirect(options.repoRoot).ref : null) ?? options.upstreamRef;
+  if (headRef) {
+    return normalizeBranchRef(headRef) ?? undefined;
+  }
+  return undefined;
+}
+
+function migrateLegacyStreamsState(parsed: LegacyStreamsState, options: RepairStreamsStateOptions): StreamsState {
+  const state: StreamsState = {
+    schemaVersion: STREAMS_SCHEMA_VERSION,
+    streams: {},
+    current: {},
+  };
+
+  const parsedStreams = asRecord(parsed.streams);
+  if (parsedStreams) {
+    for (const [name, value] of Object.entries(parsedStreams)) {
+      state.streams[name] = normalizeStream(name, value);
+    }
+  }
+  if (!state.streams[DEFAULT_STREAM]) {
+    state.streams[DEFAULT_STREAM] = createStream(DEFAULT_STREAM);
+  }
+
+  const current = collectCurrentPointers(parsed);
+  state.current = current;
+  if (options.wtName && state.current[options.wtName] === undefined) {
+    state.current[options.wtName] = DEFAULT_STREAM;
+  }
+
+  const defaultBranch = deriveDefaultBranch(parsed, options);
+  if (defaultBranch) {
+    state.defaultBranch = defaultBranch;
+  }
+  return state;
+}
+
+function repairStreamsStateInternal(state: StreamsState, options: RepairStreamsStateOptions): StreamsState {
+  state.schemaVersion = STREAMS_SCHEMA_VERSION;
+  state.streams = state.streams ?? {};
+  state.current = state.current ?? {};
+  if (options.ensureDefaultStream ?? true) {
+    if (!state.streams[DEFAULT_STREAM]) {
+      state.streams[DEFAULT_STREAM] = createStream(DEFAULT_STREAM);
+    }
+  }
+  if (options.repairCurrent && options.wtName && state.current[options.wtName] === undefined) {
+    state.current[options.wtName] = DEFAULT_STREAM;
+  }
+  if (!state.defaultBranch) {
+    const defaultBranch = deriveDefaultBranch(state as LegacyStreamsState, options);
+    if (defaultBranch) {
+      state.defaultBranch = defaultBranch;
+    }
+  }
+  return state;
+}
+
+export function repairStreamsState(state: StreamsState, options: RepairStreamsStateOptions = {}): StreamsState {
+  return repairStreamsStateInternal(state, options);
+}
+
 /**
  * Read the stream registry. The `default` stream is always present, even on a
  * fresh repo whose `streams.json` does not yet exist. Stream state is user-owned
  * intent, so a corrupt file fails loud rather than silently resetting.
  *
- * Versioned and fail-loud: a v1 file (pre stream<->branch bindings) migrates to
- * v2 in place on the next write; an unknown future version is rejected rather
- * than silently dropped, because it may hold bindings this soda cannot honor.
+ * Older stores are migrated forward to schemaVersion 3 in place. The migration
+ * preserves stream entries and repairs current bindings for the caller's worktree
+ * when a worktree name is supplied, while leaving unknown future versions fail-loud.
  */
-export function readStreams(workspaceDir: string): StreamsState {
+export function readStreams(workspaceDir: string, options: ReadStreamsOptions = {}): StreamsState {
+  const ensureDefaultStream = options.ensureDefaultStream ?? true;
+  const migrate = options.migrate ?? true;
   const p = streamsPath(workspaceDir);
   if (!fs.existsSync(p)) {
-    return emptyStreams();
+    return repairStreamsState(emptyStreams(options.wtName, ensureDefaultStream), {
+      wtName: options.wtName,
+      ensureDefaultStream,
+      repairCurrent: false,
+    });
   }
-  let parsed: StreamsStateFile;
+  let parsed: LegacyStreamsState;
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as StreamsStateFile;
+    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as LegacyStreamsState;
   } catch (err) {
     throw new Error(
       `workspace file ${p} is corrupt (${(err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
-  if (parsed.version === undefined && typeof parsed.schemaVersion === "number") {
-    parsed.version = STREAMS_VERSION;
+  const loadedSchemaVersion = detectLegacyStreamsSchema(parsed);
+  if (loadedSchemaVersion === null) {
+    const state = repairStreamsState(parsed as StreamsState, {
+      wtName: options.wtName,
+      ensureDefaultStream,
+      repairCurrent: false,
+    });
+    return state;
   }
-  // v1 had no bindings; the fields are additive, so migration is a version bump.
-  if (parsed.version === 1) {
-    parsed.version = STREAMS_VERSION;
+  if (loadedSchemaVersion === 1 || loadedSchemaVersion === 2) {
+    const next = migrateLegacyStreamsState(parsed, {
+      wtName: options.wtName,
+      ensureDefaultStream,
+      repairCurrent: true,
+    });
+    repairStreamsStateInternal(next, {
+      wtName: options.wtName,
+      ensureDefaultStream,
+      repairCurrent: true,
+    });
+    if (migrate) {
+      writeJsonAtomic(p, next);
+    }
+    return next;
   }
-  if (parsed.version !== STREAMS_VERSION) {
-    throw new Error(
-      `workspace file ${p} is version ${parsed.version ?? "undefined"}, but this soda speaks version ${STREAMS_VERSION}. ` +
-        `Upgrade soda; it will not silently drop stream bindings it cannot read.`,
-    );
-  }
-  if (!parsed.streams[DEFAULT_STREAM]) {
-    parsed.streams[DEFAULT_STREAM] = { name: DEFAULT_STREAM, createdAt: new Date(0).toISOString() };
-  }
-  return parsed as StreamsState;
+  throw new Error(
+    `workspace file ${p} is version ${loadedSchemaVersion ?? "unknown"}, but this soda speaks version ${STREAMS_SCHEMA_VERSION}. ` +
+      `Upgrade soda; it will not silently drop stream bindings it cannot read.`,
+  );
 }
 
-/** The active stream for a worktree; absent pointer means the default stream. */
+/** The active stream for a worktree; an explicit current binding is required. */
 export function currentStream(state: StreamsState, wtName: string): string {
-  return state.current[wtName] ?? DEFAULT_STREAM;
+  const streamName = state.current[wtName];
+  if (streamName === undefined) {
+    throw new Error(
+      `workspace stream current binding for worktree ${wtName} is missing; schema ${state.schemaVersion} requires an explicit current entry`,
+    );
+  }
+  return streamName;
 }
 
 export async function mutateStreams(
@@ -76,7 +341,7 @@ export async function mutateStreams(
   return withLock(workspaceDir, async () => {
     const cur = readStreams(workspaceDir);
     const next = fn(cur) ?? cur;
-    next.version = STREAMS_VERSION;
+    next.schemaVersion = STREAMS_SCHEMA_VERSION;
     writeJsonAtomic(streamsPath(workspaceDir), next);
     return next;
   });

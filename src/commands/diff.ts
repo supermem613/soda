@@ -13,7 +13,7 @@ import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
-import { currentStream, readStreams } from "../workspace/streams.js";
+import { currentStream, readStreams, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SdContext } from "../context.js";
 
@@ -370,7 +370,7 @@ async function buildStreamPreviewDiffTargets(
   ctx: SdContext,
   requestedStreamName: string,
 ): Promise<{ diffTargets: ClDiffTarget[]; head: string | null; streamName: string }> {
-  const streamName = resolveRequestedStreamName(ctx, requestedStreamName);
+  const streamName = await resolveRequestedStreamName(ctx, requestedStreamName);
   const defaultHead = readHeadDirect(ctx.repoRoot);
   const defaultTip = defaultHead.sha ?? null;
   const tipSha = await resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip);
@@ -402,7 +402,7 @@ async function buildStreamPreviewDiffTargets(
     });
   }
 
-  if (shouldOverlayPendingForStream(ctx, streamName, tipSha, defaultTip)) {
+  if (await shouldOverlayPendingForStream(ctx, streamName, tipSha, defaultTip)) {
     overlayPendingStreamTargets(ctx, streamName, baseTree, diffTargets);
   }
 
@@ -432,9 +432,17 @@ async function resolveStreamTipSha(repoRoot: string, streamName: string, fallbac
   return fallback;
 }
 
-function resolveRequestedStreamName(ctx: SdContext, streamName: string): string {
+async function resolveRequestedStreamName(ctx: SdContext, streamName: string): Promise<string> {
   if (streamName === ".") {
-    return currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+    let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+    if (streams.current[ctx.wtName] === undefined) {
+      streams = await mutateStreams(ctx.workspaceDir, (s) => {
+        if (s.current[ctx.wtName] === undefined) {
+          s.current[ctx.wtName] = DEFAULT_STREAM;
+        }
+      });
+    }
+    return currentStream(streams, ctx.wtName);
   }
   return streamName;
 }
@@ -455,8 +463,16 @@ function makeEmptyTree(repoRoot: string): string {
   return r.stdout.trim();
 }
 
-function shouldOverlayPendingForStream(ctx: SdContext, streamName: string, streamTip: string | null, currentTip: string | null): boolean {
-  const activeStream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+async function shouldOverlayPendingForStream(ctx: SdContext, streamName: string, streamTip: string | null, currentTip: string | null): Promise<boolean> {
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
+  const activeStream = currentStream(streams, ctx.wtName);
   return streamName === activeStream || (streamTip !== null && currentTip !== null && streamTip === currentTip);
 }
 

@@ -21,10 +21,9 @@ function Format-SdPromptText {
         $View
     )
 
-    $branchGlyph = [char]0x2387
     $aheadGlyph = [char]0x2191
     $behindGlyph = [char]0x2193
-    $name = if ($View.stream -and $View.stream -ne 'default') { $View.stream } else { "$branchGlyph $($View.branch)" }
+    $name = if (-not [string]::IsNullOrWhiteSpace($View.stream)) { $View.stream } elseif (-not [string]::IsNullOrWhiteSpace($View.branch)) { $View.branch } else { '' }
     $parts = @($name)
     if ($View.added -gt 0) {
         $parts += "+$($View.added)"

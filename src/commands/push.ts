@@ -38,8 +38,10 @@ export function registerPush(globals: SdGlobalOpts) {
 
       // On a named stream (detached HEAD at refs/sd/streams/<name>), push
       // publishes the stream tip to a bound remote BRANCH, not the current git
-      // branch. The default stream is the real branch and keeps the plain path.
-      const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
+      // branch. The default stream uses its own binding metadata when present,
+      // otherwise it falls back to the current branch name.
+      const streams = readStreams(ctx.workspaceDir);
+      const stream = currentStream(streams, ctx.wtName);
       if (stream !== DEFAULT_STREAM) {
         return publishStream(ctx, stream, branch, cmdOpts);
       }
@@ -61,7 +63,9 @@ export function registerPush(globals: SdGlobalOpts) {
         });
       }
       const branchName = head.ref.replace(/^refs\/heads\//, "");
-      const remote = cmdOpts.r ?? "origin";
+      const binding = streams.streams[DEFAULT_STREAM];
+      const remote = cmdOpts.r ?? binding?.remote ?? "origin";
+      const target = binding?.remoteBranch ?? branchName;
 
       if (remote === "origin" && !originUrl(ctx.repoRoot)) {
         throw new SodaError({
@@ -76,7 +80,7 @@ export function registerPush(globals: SdGlobalOpts) {
       }
 
       if (cmdOpts.n) {
-        return previewPush(ctx, branchName, remote, ours);
+        return previewPush(ctx, target, remote, ours);
       }
 
       const io = ctx.globals.host ?? productionHost;
@@ -91,28 +95,36 @@ export function registerPush(globals: SdGlobalOpts) {
         columns: process.stderr.columns,
       });
       try {
-        renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${branchName}`, attempt: 1 });
-        const pr = pushFf(remote, ours, branchName, ctx.repoRoot);
+        renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
+        const pr = pushFf(remote, ours, target, ctx.repoRoot);
         if (pr.kind === "retry") {
           throw new SodaError({
-            sdMessage: `soda: push to ${remote}/${branchName} was rejected: the remote has advanced.`,
+            sdMessage: `soda: push to ${remote}/${target} was rejected: the remote has advanced.`,
             hint: "Run sd pull (to keep your commits) or sd sync (to reconcile and publish) first.",
           });
         }
         if (pr.kind !== "ok") {
-          throw new SodaError({ sdMessage: pushFailedMessage("push", remote, branchName, pr.stderr) });
+          throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pr.stderr) });
         }
+
+        await mutateStreams(ctx.workspaceDir, (s) => {
+          const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
+          st.remote = remote;
+          st.remoteBranch = target;
+          st.lastPushedTip = ours;
+          s.streams[DEFAULT_STREAM] = st;
+        });
 
         const rs = new ResultSet("push");
         rs.addRecord(
           [
             { tag: "status", value: "published" },
-            { tag: "branch", value: branchName },
+            { tag: "branch", value: target },
             { tag: "remote", value: remote },
-            { tag: "upstream", value: `${remote}/${branchName}` },
+            { tag: "upstream", value: `${remote}/${target}` },
             { tag: "commit", value: ours },
           ],
-          `Pushed ${branchName} to ${remote}/${branchName} at ${ours}.`,
+          `Pushed ${target} to ${remote}/${target} at ${ours}.`,
         );
         return rs;
       } finally {

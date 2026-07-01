@@ -5,7 +5,7 @@ import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { catBlob, revParse, isAncestor } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
-import { readStreams, currentStream } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { withCarryGuard, assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { withLock } from "../workspace/locks.js";
 import { mutatePending } from "../workspace/pending.js";
@@ -165,7 +165,14 @@ async function mergeStream(ctx: SdContext, source: string, force: boolean): Prom
     });
   }
 
-  const streams = readStreams(ctx.workspaceDir);
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
   const current = currentStream(streams, ctx.wtName);
   if (current === DEFAULT_STREAM) {
     throw new SodaError({

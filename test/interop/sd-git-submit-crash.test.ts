@@ -2,12 +2,15 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../e2e/harness.js";
+import { TestRepo, distAvailable, supportsSubprocessInterop } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
+const skipSubprocessInterop = skipAll || !supportsSubprocessInterop()
+  ? "subprocess-only interop coverage is not available in the no-subprocess harness"
+  : false;
 
 describe("submit is resilient to crashing between the commit and the pending cleanup", () => {
-  it("self-heals a committed-but-uncleaned changelist on the next command", { skip: skipAll }, async () => {
+  it("self-heals a committed-but-uncleaned changelist on the next command", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     let release: (() => void) | null = null;
     try {
@@ -71,7 +74,7 @@ describe("submit is resilient to crashing between the commit and the pending cle
 });
 
 describe("submit does not leave a ghost-opened entry after a concurrent reopen", () => {
-  it("prunes a whole-file submission from the CL it was moved into mid-submit", { skip: skipAll }, async () => {
+  it("prunes a whole-file submission from the CL it was moved into mid-submit", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     let release: (() => void) | null = null;
     try {
@@ -117,7 +120,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
     }
   });
 
-  it("prunes a split file whose chunks were ALL owned by the submitting CL", { skip: skipAll }, async () => {
+  it("prunes a split file whose chunks were ALL owned by the submitting CL", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\n", "c1"]] });
     let release: (() => void) | null = null;
     try {
@@ -160,7 +163,7 @@ describe("submit does not leave a ghost-opened entry after a concurrent reopen",
     }
   });
 
-  it("keeps a file re-edited after the commit, not silently dropping new work", { skip: skipAll }, async () => {
+  it("keeps a file re-edited after the commit, not silently dropping new work", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     let release: (() => void) | null = null;
     try {

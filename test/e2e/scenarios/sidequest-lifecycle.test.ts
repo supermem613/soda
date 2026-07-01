@@ -38,6 +38,37 @@ function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {
+  it("repairs a missing current stream binding before starting a sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const p = path.join(r.cwd, ".sd", "streams.json");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(
+        p,
+        JSON.stringify(
+          {
+            schemaVersion: 3,
+            streams: {
+              default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
+            },
+            current: {},
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const repaired = JSON.parse(fs.readFileSync(p, "utf8")) as { current: Record<string, string> };
+      assert.equal(repaired.current.main, "default", "the origin worktree's current binding is repaired to default");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();

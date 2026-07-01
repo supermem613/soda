@@ -108,22 +108,27 @@ reason that pull/merge fails.**
 
 ---
 
-## Scenario 3 — Branchless daily loop ✅
+## Scenario 3 — Stream-first daily loop ✅
 
-**Story.** I never think about branches. I open work, edit, submit, and keep
-several independent lines going — without naming, creating, or switching a
-branch. A branch name only appears when I publish (push) or when I explicitly
-ask to check one out.
+**Story.** I never think about a no-stream state. I always work on a stream;
+the reserved `default` stream is the base stream and the branch is only the
+binding detail for that stream. I open work, edit, submit, and keep several
+independent lines going — without naming, creating, or switching a branch. A
+branch name only appears when I publish (push) or when I explicitly ask to check
+one out.
 
 **Why it's hard.** In git the branch *is* the workspace; parallel lines force
-branch ceremony, and a wrong checkout strands work.
+branch ceremony, and a wrong checkout strands work. soda's surface needs to be
+stream-first so the daily loop never requires a no-stream state.
 
-**soda's promise.** Lines of work are **streams** — hidden, auto-named,
-first-class (jj's bookmarks / Sapling's stacks). Day-to-day you see streams and
-changelists, never branches. `sd log` is a **smartlog**: your streams, your
-unpushed stack, and where you are — with the thousands of upstream commits and
-all branch ceremony elided. Branches are *publish-time metadata*, materialized
-only at `sd push` or on an explicit raw-git branch checkout.
+**soda's promise.** Lines of work are **streams**. Every worktree is always on
+one stream; `default` is the reserved base stream, not a no-stream state, and
+the branch is only the attached implementation detail for that stream.
+Day-to-day you see streams and changelists, never branches. `sd log` is a
+**smartlog**: your streams, your unpushed stack, and where you are — with the
+thousands of upstream commits and all branch ceremony elided. Branches remain
+publish-time or default-stream binding metadata, not the primary identity of the
+workspace.
 
 **Walkthrough.**
 ```bash

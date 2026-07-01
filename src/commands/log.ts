@@ -12,6 +12,13 @@ interface LogCommit {
   subject: string;
 }
 
+interface StreamBindingState {
+  attachedRef?: string;
+  branch?: string;
+  remote?: string;
+  remoteBranch?: string;
+}
+
 interface LogStream {
   name: string;
   current: boolean;
@@ -36,9 +43,11 @@ export function registerLog(globals: SdGlobalOpts) {
       const state = readStreams(ctx.workspaceDir);
       const current = currentStream(state, ctx.wtName);
       const head = readHeadDirect(ctx.repoRoot);
+      const defaultIdentity = resolveLogStreamIdentity(state, DEFAULT_STREAM, head);
       const defaultBranch =
-        state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : "main");
-      const defaultTip = pal.history.revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
+        state.defaultBranch ?? defaultIdentity.branch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : "main");
+      const defaultRef = ensureLogRef(defaultIdentity.attachedRef ?? defaultBranch);
+      const defaultTip = pal.history.revParse(defaultRef ?? "refs/heads/main", ctx.repoRoot);
 
       const names = Object.keys(state.streams).sort((a, b) =>
         a === current ? -1 : b === current ? 1 : a < b ? -1 : a > b ? 1 : 0,
@@ -80,6 +89,27 @@ export function registerLog(globals: SdGlobalOpts) {
       return new StructuredResult("log", { streams });
     });
   };
+}
+
+function resolveLogStreamIdentity(
+  streamsState: ReturnType<typeof readStreams>,
+  stream: string,
+  head: ReturnType<typeof readHeadDirect>,
+): { branch: string | null; attachedRef: string | null } {
+  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
+  const normalized = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
+  return {
+    branch: normalized,
+    attachedRef: normalized,
+  };
+}
+
+function ensureLogRef(ref: string | null | undefined): string | null {
+  if (!ref) {
+    return null;
+  }
+  return ref.startsWith("refs/") ? ref : `refs/heads/${ref}`;
 }
 
 function stackCommits(

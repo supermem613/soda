@@ -5,6 +5,8 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
@@ -30,6 +32,35 @@ describe("stream / list", () => {
       const def = list.find((s) => s.name === "default");
       assert.ok(def, "a default stream exists");
       assert.equal(def!.current, true, "default is the current stream on a fresh repo");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("repairs a missing current stream binding before listing", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const p = path.join(r.cwd, ".sd", "streams.json");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(
+        p,
+        JSON.stringify(
+          {
+            schemaVersion: 3,
+            streams: {
+              default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
+            },
+            current: {},
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+
+      const list = await streams(r);
+      const def = list.find((s) => s.name === "default");
+      assert.ok(def, "a default stream exists after repair");
+      assert.equal(def!.current, true, "the repaired current binding points at default");
     } finally {
       r.destroy();
     }
@@ -180,9 +211,16 @@ describe("stream / status awareness", () => {
       await r.runSd(["stream", "feature-x"]);
       const raw = await r.runSdRaw(["status"]);
       assert.equal(raw.status, 0, raw.stderr);
-      const summary = (JSON.parse(raw.stdout) as { data: { summary: { stream?: string } } }).data.summary;
+      const summary = (
+        JSON.parse(raw.stdout) as {
+          data: { summary: { stream?: string; identity?: string; streamIdentity?: string; attachedRef?: string | null } };
+        }
+      ).data.summary;
       assert.ok(summary, "status has a summary record");
       assert.equal(summary!.stream, "feature-x", "status JSON carries the current stream");
+      assert.equal(summary!.identity, "feature-x", "status JSON exposes the stream as the primary identity");
+      assert.equal(summary!.streamIdentity, "feature-x", "status JSON exposes the stream identity separately");
+      assert.equal(summary!.attachedRef, null, "named streams do not render a branch identity as the primary identity");
     } finally {
       r.destroy();
     }

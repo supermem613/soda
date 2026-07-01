@@ -121,7 +121,14 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   if (name === DEFAULT_STREAM) {
     throw new SodaError({ sdMessage: "soda: 'default' is reserved; choose another sidequest name." });
   }
-  const streams = readStreams(ctx.workspaceDir);
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
   if (streams.streams[name]) {
     throw new SodaError({
       sdMessage: `soda: a stream named ${name} already exists.`,
@@ -618,7 +625,14 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     });
   }
 
-  const streams = readStreams(ctx.workspaceDir);
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
   const originStream = currentStream(streams, ctx.wtName);
   const head = readHeadDirect(ctx.repoRoot);
 
