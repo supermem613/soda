@@ -60,6 +60,11 @@ const OUT_OF_SUBSET = new Set([
   "blame",
 ]);
 
+interface WorkspaceEntry {
+  name?: string;
+  files: Map<string, Buffer>;
+}
+
 export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
   /** Scratch indexes keyed by their GIT_INDEX_FILE path. */
@@ -69,6 +74,8 @@ export class MemGitBackend {
   private commitClock = 1700000000;
   /** Set while an in-process rebase or merge is stopped on conflict, keyed by repo root. */
   private readonly conflictStates = new Map<string, { conflictPaths: string[] }>();
+  private readonly workspaces = new Map<string, WorkspaceEntry>();
+  private workspaceCounter = 0;
 
   private repoKey(repoRoot: string): string {
     const resolved = path.resolve(repoRoot);
@@ -164,6 +171,99 @@ export class MemGitBackend {
     this.configs.clear();
     this.commitClock = 1700000000;
     this.conflictStates.clear();
+    this.workspaces.clear();
+    this.workspaceCounter = 0;
+  }
+
+  private normalizeWorkspacePath(relPath: string): string {
+    const normalized = path.posix.normalize(relPath.replace(/\\/g, "/"));
+    if (normalized === "." || normalized === "") {
+      return "";
+    }
+    if (normalized.startsWith("/")) {
+      return "";
+    }
+    if (normalized === ".." || normalized.startsWith("../")) {
+      return "";
+    }
+    return normalized;
+  }
+
+  createWorkspace(opts?: { name?: string }): string {
+    const id = `workspace-${++this.workspaceCounter}`;
+    this.workspaces.set(id, { name: opts?.name, files: new Map<string, Buffer>() });
+    return id;
+  }
+
+  deleteWorkspace(id: string): void {
+    this.workspaces.delete(id);
+  }
+
+  writeFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    const normalizedPath = this.normalizeWorkspacePath(relPath);
+    if (!normalizedPath) {
+      return;
+    }
+    workspace.files.set(normalizedPath, Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data, "utf8"));
+  }
+
+  readFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    const normalizedPath = this.normalizeWorkspacePath(relPath);
+    const entry = workspace.files.get(normalizedPath);
+    return entry ? entry.toString("utf8") : undefined;
+  }
+
+  exists(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    const normalizedPath = this.normalizeWorkspacePath(relPath);
+    return !!normalizedPath && workspace.files.has(normalizedPath);
+  }
+
+  listFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    const root = this.normalizeWorkspacePath(rootRelPath);
+    const files = Array.from(workspace.files.keys())
+      .filter((filePath) => {
+        if (!root) {
+          return true;
+        }
+        return filePath === root || filePath.startsWith(`${root}/`);
+      })
+      .map((filePath) => {
+        if (!root) {
+          return filePath;
+        }
+        return filePath.slice(root.length + 1);
+      });
+    return files.sort();
+  }
+
+  cloneWorkspace(id: string): string {
+    const workspace = this.workspaces.get(id);
+    const cloneId = this.createWorkspace({ name: workspace?.name ? `${workspace.name}-clone` : undefined });
+    const cloneWorkspace = this.workspaces.get(cloneId);
+    if (!cloneWorkspace) {
+      return cloneId;
+    }
+    if (!workspace) {
+      return cloneId;
+    }
+    cloneWorkspace.files = new Map(Array.from(workspace.files.entries(), ([filePath, data]) => [filePath, Buffer.from(data)]));
+    return cloneId;
   }
 
   private ensureGitLayout(repoRoot: string, bare: boolean): void {
