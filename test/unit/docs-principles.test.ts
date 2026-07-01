@@ -8,7 +8,6 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const docsFiles = [
   "ROADMAP.md",
   "docs/AGENTIC.md",
-  "docs/BLACKBOX.md",
   "docs/JOURNAL.md",
   "docs/CONFLICTS.md",
   "docs/CONFIG.md",

@@ -49,7 +49,7 @@ change:
 9. **State schemas never coexist silently.** Durable soda state has exactly one
    current schema at a time. Normal commands must fail loudly on legacy, future,
    or mixed-format state and point at the explicit doctor repair command. Only
-   `sd doctor ... --fix` may migrate old state or remove obsolete schema markers.
+   `sd doctor ... --fix` may migrate old state or remove retired schema markers.
 
 ## Engineering discipline
 

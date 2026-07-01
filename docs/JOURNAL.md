@@ -31,13 +31,13 @@ workspace state) remain the authoritative state that can be restored. Journal
 records help you discover the right recovery artifact and the event that produced
 it.
 
-## Migration and config
+## Config
 
-- Legacy `.sd/blackbox` data migrates to `.sd/journal` during workspace repair
-  (`sd doctor --fix`).
-- Config entries under `journal.*` replace legacy `blackbox.*` settings.
-- The old `sd blackbox` surface is not the public command surface; the public
-docs now point to `sd journal` and `sd history`.
+Journal retention is controlled by `journal.*` settings:
+
+- `journal.ringMaxBytes`: total retained bytes.
+- `journal.segmentMaxBytes`: per-segment size before rotation.
+- `journal.outputPreviewCapBytes`: maximum stored output preview.
 
 ## Public commands
 
