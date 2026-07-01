@@ -610,7 +610,7 @@ describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
       assert.equal(dec.meta.provenance?.sourceStream, "default");
       assert.ok(dec.meta.provenance?.sourceWorktree);
       assert.match(dec.meta.provenance?.sourceHead ?? "", /^[0-9a-f]{40}$/);
-      assert.match(dec.meta.provenance?.blackboxEventId ?? "", /^[0-9a-f-]{36}$/i);
+      assert.match(dec.meta.provenance?.journalEventId ?? "", /^[0-9a-f-]{36}$/i);
     } finally {
       r.destroy();
     }

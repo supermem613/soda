@@ -84,23 +84,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("blackbox [op]")
-    .description("Inspect the local-only command event log")
-    .option("--limit <n>", "maximum records for show (default: 50)")
-    .option("--worktree <name>", "query: filter by worktree name")
-    .option("--stream <name>", "query: filter by stream name")
-    .option("--sidequest <name>", "query: filter by sidequest name")
-    .option("--command <name>", "query: filter by command name")
-    .option("--event-id <id>", "query: filter by blackbox event id")
-    .option("--since <iso>", "query: filter records at or after an ISO timestamp")
-    .option("--status <ok|error>", "query: filter by end status")
-    .option("--output <file>", "export: write a forensic blackbox archive")
-    .option("--from <file>", "import: read a forensic blackbox archive")
+    .command("journal [op]")
+    .description("Inspect, export, or import the local journal operation history")
+    .option("--limit <n>", "maximum operations for list/undoable/redoable (default: 50)")
+    .option("--since <iso>", "filter records at or after an ISO timestamp")
+    .option("--command <name>", "filter by command name")
+    .option("--status <ok|error>", "filter by end status")
+    .option("--output <file>", "export: write the journal archive")
+    .option("--from <file>", "import: read the journal archive")
     .action(lazyAction(async () => {
-      const { registerBlackbox } = await import("../commands/blackbox.js");
-      return registerBlackbox(globals) as CommandAction;
+      const { registerJournal } = await import("../commands/journal.js");
+      return registerJournal(globals) as CommandAction;
     }));
-
+ 
   program
     .command("recovery [op]")
     .description("Inspect, export, or import soda recovery state")

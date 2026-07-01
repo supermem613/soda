@@ -7,9 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { BLACKBOX_CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
-import { readRecords } from "../../src/blackbox/log.js";
-import { blackboxDir } from "../../src/blackbox/paths.js";
+import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
+import { readRecords } from "../../src/journal/log.js";
+import { journalDir } from "../../src/journal/paths.js";
 import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
@@ -450,17 +450,17 @@ export class TestRepo {
 
   private assertBlackboxContract(args: readonly string[], result: RunResult, cwd: string): void {
     const command = args.find((arg) => !arg.startsWith("-"));
-    if (command === undefined || BLACKBOX_CAPTURE_EXEMPT.has(command) || result.status !== 0) {
+    if (command === undefined || JOURNAL_CAPTURE_EXEMPT.has(command) || result.status !== 0) {
       return;
     }
 
-    // Resolve the blackbox dir the way the product does, not as `cwd/.sd`: a
+    // Resolve the journal dir the way the product does, not as `cwd/.sd`: a
     // command run inside a linked worktree (a sidequest) records into the SHARED
     // main-repo `.sd`, and a global verb run outside any repo records into the
     // profile `~/.sd`. Check every dir a successful command could have written.
-    const candidateDirs = new Set<string>([path.join(this.home, ".sd", "blackbox")]);
+    const candidateDirs = new Set<string>([path.join(this.home, ".sd", "journal")]);
     try {
-      candidateDirs.add(blackboxDir(repoWorkspaceDir(findRepoRoot(cwd))));
+      candidateDirs.add(journalDir(repoWorkspaceDir(findRepoRoot(cwd))));
     } catch {
       // cwd is not inside a repo; the home profile dir above already covers it.
     }
@@ -468,19 +468,23 @@ export class TestRepo {
     const captured = records.some((record) => record.type === "begin" && record.command === command);
     if (!captured) {
       throw new Error(
-        `blackbox contract violation: command '${command}' ran successfully but produced no blackbox record and is not in BLACKBOX_CAPTURE_EXEMPT (src/blackbox/captureContract.ts). Route it through runCommand/runMutatingCommand, or add an explicit exemption with a reason.`,
+        `journal contract violation: command '${command}' ran successfully but produced no journal record and is not in JOURNAL_CAPTURE_EXEMPT (src/journal/captureContract.ts). Route it through runCommand/runMutatingCommand, or add an explicit exemption with a reason.`,
       );
     }
   }
 
-  blackboxSinkDir(): string {
-    const candidateDirs = [path.join(this.home, ".sd", "blackbox")];
+  journalSinkDir(): string {
+    const candidateDirs = [path.join(this.home, ".sd", "journal")];
     try {
-      candidateDirs.push(blackboxDir(repoWorkspaceDir(findRepoRoot(this.cwd))));
+      candidateDirs.push(journalDir(repoWorkspaceDir(findRepoRoot(this.cwd))));
     } catch {
       // cwd is not inside a repo; the home profile dir above already covers it.
     }
     return candidateDirs.find((dir) => fs.existsSync(dir)) ?? candidateDirs[0];
+  }
+
+  blackboxSinkDir(): string {
+    return this.journalSinkDir();
   }
 
   destroy(): void {

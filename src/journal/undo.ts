@@ -161,21 +161,30 @@ export function readUndoHistory(workspaceDir: string): UndoHistory {
   return parsed;
 }
 
-export async function undoLast(ctx: SnapshotContext): Promise<UndoOperation> {
-  return moveHistoryEntry(ctx, "undo");
+export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
+  return moveHistoryEntry(ctx, "undo", eventId, dryRun);
 }
 
-export async function redoLast(ctx: SnapshotContext): Promise<UndoOperation> {
-  return moveHistoryEntry(ctx, "redo");
+export async function redoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
+  return moveHistoryEntry(ctx, "redo", eventId, dryRun);
 }
 
-async function moveHistoryEntry(ctx: SnapshotContext, direction: "undo" | "redo"): Promise<UndoOperation> {
+async function moveHistoryEntry(ctx: SnapshotContext, direction: "undo" | "redo", eventId: string, dryRun = false): Promise<UndoOperation> {
+  if (!eventId) {
+    throw new SodaError({ sdMessage: `soda: ${direction} requires an eventId positional argument.` });
+  }
+
   const history = readUndoHistory(ctx.workspaceDir);
   const from = direction === "undo" ? history.undo : history.redo;
   const to = direction === "undo" ? history.redo : history.undo;
   const op = from.at(-1);
   if (!op) {
     throw new SodaError({ sdMessage: `soda: nothing to ${direction}.` });
+  }
+  if (op.eventId !== eventId) {
+    throw new SodaError({
+      sdMessage: `soda: event id ${JSON.stringify(eventId)} does not match the next ${direction}able event ${JSON.stringify(op.eventId)}.`,
+    });
   }
   const expected = direction === "undo" ? op.after : op.before;
   const target = direction === "undo" ? op.before : op.after;
@@ -185,6 +194,9 @@ async function moveHistoryEntry(ctx: SnapshotContext, direction: "undo" | "redo"
       sdMessage: `soda: cannot ${direction}; workspace changed after ${op.command}.`,
       hint: "Run sd status, then submit, revert, or finish newer work before retrying.",
     });
+  }
+  if (dryRun) {
+    return op;
   }
   await restoreUndoSnapshot(ctx, target.file);
   from.pop();

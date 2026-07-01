@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
+import { readUndoHistory } from "../../../src/journal/undo.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { TestRepo } from "../harness.js";
 
 interface Envelope<T> {
@@ -11,6 +13,20 @@ interface Envelope<T> {
 
 function parseEnvelope<T>(stdout: string): Envelope<T> {
   return JSON.parse(stdout) as Envelope<T>;
+}
+
+function latestUndoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.undo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
+}
+
+function latestRedoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.redo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
 }
 
 describe("undo/redo read-only command matrix", () => {
@@ -27,7 +43,7 @@ describe("undo/redo read-only command matrix", () => {
       { name: "chunks", args: ["chunks", "a.txt"] },
       { name: "conflicts", args: ["conflicts"] },
       { name: "diff", args: ["diff", "a.txt"] },
-      { name: "blackbox", args: ["blackbox", "latest"] },
+      { name: "journal", args: ["journal"] },
       { name: "materialize", args: ["materialize", "a.txt"] },
       { name: "describe", args: ["describe", "HEAD"] },
       { name: "filelog", args: ["filelog", "a.txt"] },
@@ -41,20 +57,26 @@ describe("undo/redo read-only command matrix", () => {
         const submitted = await repo.runSd(["submit", "-d", `edit ${name}`]);
         assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
-        const undo = await repo.runSd(["undo"]);
+        const undoEventId = latestUndoEventId(repo);
+        const undo = await repo.runSd(["undo", undoEventId]);
         assert.equal(undo.status, 0, undo.stderr || undo.stdout);
-        const undoEnvelope = parseEnvelope<{ command: string }>(undo.stdout);
+        const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
         assert.equal(undoEnvelope.command, "undo");
         assert.equal(undoEnvelope.data.command, "submit");
+        assert.equal(undoEnvelope.data.eventId, undoEventId);
+        assert.equal(undoEnvelope.data.dryRun, false);
 
         const readResult = await repo.runSd([...args]);
         assert.equal(readResult.status, expectedStatus, `${name} failed: ${readResult.stderr || readResult.stdout}`);
 
-        const redo = await repo.runSd(["redo"]);
+        const redoEventId = latestRedoEventId(repo);
+        const redo = await repo.runSd(["redo", redoEventId]);
         assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-        const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+        const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
         assert.equal(redoEnvelope.command, "redo");
         assert.equal(redoEnvelope.data.command, "submit");
+        assert.equal(redoEnvelope.data.eventId, redoEventId);
+        assert.equal(redoEnvelope.data.dryRun, false);
         assert.equal(repo.readFile("a.txt"), "pending\n");
 
         const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);

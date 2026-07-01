@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
+import { readUndoHistory } from "../../../src/journal/undo.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { TestRepo } from "../harness.js";
 
 interface Envelope<T> {
@@ -17,6 +19,20 @@ function parseOpened(stdout: string): { changelists: Array<{ cl: string; files: 
   return parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>(stdout).data;
 }
 
+function latestUndoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.undo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
+}
+
+function latestRedoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.redo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
+}
+
 describe("undo/redo local commands", () => {
   it("undoes and redoes change creation", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
@@ -27,12 +43,14 @@ describe("undo/redo local commands", () => {
       const openedAfterCreate = parseOpened((await repo.runSd(["opened"])).stdout);
       assert.ok(openedAfterCreate.changelists.some((cl) => cl.cl === "local"));
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
       const openedAfterUndo = parseOpened((await repo.runSd(["opened"])).stdout);
       assert.ok(!openedAfterUndo.changelists.some((cl) => cl.cl === "local"));
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
       const openedAfterRedo = parseOpened((await repo.runSd(["opened"])).stdout);
       assert.ok(openedAfterRedo.changelists.some((cl) => cl.cl === "local"));

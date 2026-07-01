@@ -96,7 +96,7 @@ Commands:
   - filelog [options] <files...>
     Show revision history for file(s)
 
-  - files [options] <pattern...>
+  - files [options] [pattern...]
     List files in the depot matching pattern(s)
 
   - label [options] <name>
@@ -111,11 +111,11 @@ Commands:
   - print [options] <files...>
     Print contents of file(s) at a given revision (#have by default)
 
-  - redo [options]
-    Redo the last operation undone by sd undo
+  - redo [options] <eventId>
+    Redo a specific operation undone by sd undo by event ID
 
-  - undo [options]
-    Undo the last undoable sd operation in this workspace
+  - undo [options] <eventId>
+    Undo a specific undoable sd operation in this workspace by event ID
 
   == Artifacts ==
   - apply [options] <file>
@@ -136,9 +136,6 @@ Commands:
     bound to a stream; remote pull/push/sync are blocked while active)
 
   == Setup and help ==
-  - blackbox [options] [op]
-    Inspect the local-only command event log
-
   - config [options] [op] [args...]
     Get, set, list, and import soda configuration
 
@@ -147,6 +144,9 @@ Commands:
 
   - help [options] [topic]
     Show help for a command or topic
+
+  - journal [options] [op]
+    Inspect, export, or import the local journal operation history
 
   - recovery [options] [op]
     Inspect, export, or import soda recovery state

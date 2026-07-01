@@ -4,21 +4,86 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
+import { runJournal } from "../../../src/commands/journal.js";
+import type { SdGlobalOpts } from "../../../src/domain/types.js";
+import { appendRecord } from "../../../src/journal/log.js";
 import { journalDir } from "../../../src/journal/paths.js";
+import { JOURNAL_SCHEMA_VERSION, type JournalBeginRecord, type JournalEndRecord } from "../../../src/journal/types.js";
 import { readUndoHistory, undoHistoryPath } from "../../../src/journal/undo.js";
 
-function withWorkspaceDir(fn: (workspaceDir: string) => void): void {
+async function withWorkspaceDir(fn: (workspaceDir: string) => Promise<void>): Promise<void> {
   const workspaceDir = mkdtempSync(path.join(tmpdir(), "soda-journal-command-"));
   try {
-    fn(workspaceDir);
+    await fn(workspaceDir);
   } finally {
     rmSync(workspaceDir, { recursive: true, force: true });
   }
 }
 
+function writeJournalOperation(workspaceDir: string, eventId: string, command: string, status: "ok" | "error", undoEligible: boolean): void {
+  const dir = journalDir(workspaceDir);
+  const begin: JournalBeginRecord = {
+    v: JOURNAL_SCHEMA_VERSION,
+    type: "begin",
+    eventId,
+    ts: `2026-01-01T00:00:${String(eventId.endsWith("2") ? "02" : "01")}.000Z`,
+    command,
+    argv: [command],
+    cwd: workspaceDir,
+    worktree: "wt-1",
+    pid: 1,
+    undo: { eligible: undoEligible, reason: undoEligible ? undefined : "not eligible" },
+  };
+  appendRecord(dir, begin);
+  const end: JournalEndRecord = {
+    v: JOURNAL_SCHEMA_VERSION,
+    type: "end",
+    eventId,
+    ts: `2026-01-01T00:00:${String(eventId.endsWith("2") ? "03" : "02")}.000Z`,
+    status,
+    exitCode: status === "ok" ? 0 : 1,
+    durationMs: 1000,
+    errorMessage: status === "ok" ? undefined : "boom",
+  };
+  appendRecord(dir, end);
+}
+
+function writeUndoHistory(workspaceDir: string): void {
+  const historyPath = path.join(journalDir(workspaceDir), "undo", "history.json");
+  mkdirSync(path.dirname(historyPath), { recursive: true });
+  const history = {
+    version: 1,
+    undo: [{
+      eventId: "evt-1",
+      command: "submit",
+      argv: ["submit"],
+      worktree: "wt-1",
+      status: "ok" as const,
+      recordedAt: "2026-01-01T00:00:02.000Z",
+      before: { file: "before", rel: "undo/snapshots/evt-1-before", stateHash: "abc" },
+      after: { file: "after", rel: "undo/snapshots/evt-1-after", stateHash: "def" },
+    }],
+    redo: [{
+      eventId: "evt-2",
+      command: "pull",
+      argv: ["pull"],
+      worktree: "wt-1",
+      status: "error" as const,
+      recordedAt: "2026-01-01T00:00:03.000Z",
+      before: { file: "before", rel: "undo/snapshots/evt-2-before", stateHash: "ghi" },
+      after: { file: "after", rel: "undo/snapshots/evt-2-after", stateHash: "jkl" },
+    }],
+  };
+  writeFileSync(historyPath, `${JSON.stringify(history, null, 2)}\n`, "utf8");
+}
+
+function globalsFor(workspaceDir: string): SdGlobalOpts {
+  return { workingDir: workspaceDir } as SdGlobalOpts;
+}
+
 describe("journal undo command helpers", () => {
   it("reads a migrated legacy undo history from the journal dir", () => {
-    withWorkspaceDir((workspaceDir) => {
+    withWorkspaceDir(async (workspaceDir) => {
       const historyPath = path.join(workspaceDir, "blackbox", "undo", "history.json");
       mkdirSync(path.dirname(historyPath), { recursive: true });
       const historyBody = JSON.stringify({ version: 1, undo: [{ eventId: "evt-1", command: "submit", argv: ["submit"], worktree: null, status: "ok", recordedAt: "2026-01-01T00:00:00.000Z", before: { file: "before", rel: "undo/snapshots/evt-before", stateHash: "abc" }, after: { file: "after", rel: "undo/snapshots/evt-after", stateHash: "def" } }], redo: [] }, null, 2);
@@ -32,6 +97,70 @@ describe("journal undo command helpers", () => {
       assert.equal(history.undo[0].command, "submit");
       assert.equal(history.redo.length, 0);
       assert.equal(path.join(journalRoot, "undo", "history.json"), undoHistoryPath(workspaceDir));
+    });
+  });
+
+  it("returns list and detail payloads shaped for journal operations", async () => {
+    await withWorkspaceDir(async (workspaceDir) => {
+      writeJournalOperation(workspaceDir, "evt-1", "submit", "ok", true);
+      writeJournalOperation(workspaceDir, "evt-2", "pull", "error", false);
+
+      const listResult = await runJournal(globalsFor(workspaceDir), undefined, { limit: "1", command: "submit", status: "ok" });
+      const listPayload = listResult.data as { count: number; operations: Array<{ eventId: string; command: string; undoable: boolean }> };
+      assert.equal(listPayload.count, 1);
+      assert.equal(listPayload.operations[0].eventId, "evt-1");
+      assert.equal(listPayload.operations[0].command, "submit");
+      assert.equal(listPayload.operations[0].undoable, true);
+
+      const detailResult = await runJournal(globalsFor(workspaceDir), "evt-2", {});
+      const detailPayload = detailResult.data as { eventId: string; operation: { eventId: string; status: "ok" | "error" | null } | null };
+      assert.equal(detailPayload.eventId, "evt-2");
+      assert.equal(detailPayload.operation?.status, "error");
+    });
+  });
+
+  it("surfaces undoable and redoable journal operations", async () => {
+    await withWorkspaceDir(async (workspaceDir) => {
+      writeJournalOperation(workspaceDir, "evt-1", "submit", "ok", true);
+      writeJournalOperation(workspaceDir, "evt-2", "pull", "error", false);
+      writeUndoHistory(workspaceDir);
+
+      const undoableResult = await runJournal(globalsFor(workspaceDir), "undoable", { limit: "1" });
+      const undoablePayload = undoableResult.data as { count: number; operations: Array<{ eventId: string; undoable: boolean }> };
+      assert.equal(undoablePayload.count, 1);
+      assert.equal(undoablePayload.operations[0].eventId, "evt-1");
+      assert.equal(undoablePayload.operations[0].undoable, true);
+
+      const redoableResult = await runJournal(globalsFor(workspaceDir), "redoable", {});
+      const redoablePayload = redoableResult.data as { count: number; operations: Array<{ eventId: string; redoable: boolean }> };
+      assert.equal(redoablePayload.count, 1);
+      assert.equal(redoablePayload.operations[0].eventId, "evt-2");
+      assert.equal(redoablePayload.operations[0].redoable, true);
+    });
+  });
+
+  it("exports and imports journal archives", async () => {
+    await withWorkspaceDir(async (workspaceDir) => {
+      writeJournalOperation(workspaceDir, "evt-1", "submit", "ok", true);
+      writeJournalOperation(workspaceDir, "evt-2", "pull", "error", false);
+      const outputFile = path.join(workspaceDir, "journal-export.zip");
+
+      const exportResult = await runJournal(globalsFor(workspaceDir), "export", { output: outputFile });
+      const exportPayload = exportResult.data as { file: string; entries: number; records: number };
+      assert.equal(exportPayload.file, outputFile);
+      assert.equal(exportPayload.records, 4);
+      assert.ok(exportPayload.entries > 0);
+
+      const importWorkspaceDir = mkdtempSync(path.join(tmpdir(), "soda-journal-import-"));
+      try {
+        const importResult = await runJournal(globalsFor(importWorkspaceDir), "import", { from: outputFile });
+        const importPayload = importResult.data as { importedDir: string; entries: number; records: number };
+        assert.equal(importPayload.importedDir, path.join(importWorkspaceDir, "journal"));
+        assert.equal(importPayload.records, 4);
+        assert.ok(importPayload.entries > 0);
+      } finally {
+        rmSync(importWorkspaceDir, { recursive: true, force: true });
+      }
     });
   });
 });

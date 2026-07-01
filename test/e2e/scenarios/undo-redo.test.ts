@@ -18,6 +18,20 @@ function parseEnvelope<T>(stdout: string): Envelope<T> {
   return JSON.parse(stdout) as Envelope<T>;
 }
 
+function latestUndoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.undo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
+}
+
+function latestRedoEventId(repo: TestRepo): string {
+  const history = readUndoHistory(repoWorkspaceDir(repo.cwd));
+  const eventId = history.redo.at(-1)?.eventId;
+  assert.ok(eventId);
+  return eventId;
+}
+
 describe("undo/redo operation history", () => {
   it("undoes and redoes a submitted changelist by restoring HEAD and pending state", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
@@ -26,20 +40,26 @@ describe("undo/redo operation history", () => {
       const submitted = await repo.runSd(["submit", "-d", "edit a"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
-      const undoEnvelope = parseEnvelope<{ command: string }>(undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
       assert.equal(undoEnvelope.command, "undo");
       assert.equal(undoEnvelope.data.command, "submit");
+      assert.equal(undoEnvelope.data.eventId, undoEventId);
+      assert.equal(undoEnvelope.data.dryRun, false);
       assert.equal(repo.readFile("a.txt"), "pending\n");
       const openedAfterUndo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
       assert.ok(openedAfterUndo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")));
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-      const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
       assert.equal(redoEnvelope.command, "redo");
       assert.equal(redoEnvelope.data.command, "submit");
+      assert.equal(redoEnvelope.data.eventId, redoEventId);
+      assert.equal(redoEnvelope.data.dryRun, false);
       assert.equal(repo.readFile("a.txt"), "pending\n");
       const statusAfterRedo = parseEnvelope<{ summary: { clean: boolean; opened: number } }>((await repo.runSd(["status"])).stdout);
       assert.equal(statusAfterRedo.data.summary.clean, true);
@@ -56,12 +76,14 @@ describe("undo/redo operation history", () => {
       const moved = await repo.runSd(["reopen", "-c", "feature", "a.txt"]);
       assert.equal(moved.status, 0, moved.stderr || moved.stdout);
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
       let opened = parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
       assert.ok(opened.data.changelists.some((cl) => cl.cl === "default" && cl.files.some((file) => file.path === "a.txt")));
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
       opened = parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
       assert.ok(opened.data.changelists.some((cl) => cl.cl === "feature" && cl.files.some((file) => file.path === "a.txt")));
@@ -76,12 +98,14 @@ describe("undo/redo operation history", () => {
       const switched = await repo.runSd(["stream", "feature"]);
       assert.equal(switched.status, 0, switched.stderr || switched.stdout);
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
       let streams = parseEnvelope<{ name: string; current: boolean }[]>((await repo.runSd(["stream"])).stdout);
       assert.ok(streams.data.some((stream) => stream.name === "default" && stream.current));
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
       streams = parseEnvelope<{ name: string; current: boolean }[]>((await repo.runSd(["stream"])).stdout);
       assert.ok(streams.data.some((stream) => stream.name === "feature" && stream.current));
@@ -98,19 +122,54 @@ describe("undo/redo operation history", () => {
       const shelved = await repo.runSd(["shelve"]);
       assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
-      const undoEnvelope = parseEnvelope<{ command: string }>(undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
       assert.equal(undoEnvelope.command, "undo");
       assert.equal(undoEnvelope.data.command, "shelve");
+      assert.equal(undoEnvelope.data.eventId, undoEventId);
+      assert.equal(undoEnvelope.data.dryRun, false);
       const openedAfterUndo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
       assert.ok(openedAfterUndo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")));
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-      const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
       assert.equal(redoEnvelope.command, "redo");
       assert.equal(redoEnvelope.data.command, "shelve");
+      assert.equal(redoEnvelope.data.eventId, redoEventId);
+      assert.equal(redoEnvelope.data.dryRun, false);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("supports event-specific dry-run previews", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      const submitted = await repo.runSd(["submit", "-d", "edit dry-run"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+
+      const beforeContent = repo.readFile("a.txt");
+      const historyBefore = readUndoHistory(repoWorkspaceDir(repo.cwd));
+      const undoEventId = historyBefore.undo.at(-1)?.eventId;
+      assert.ok(undoEventId);
+
+      const dryRun = await repo.runSd(["undo", undoEventId, "--dry-run"]);
+      assert.equal(dryRun.status, 0, dryRun.stderr || dryRun.stdout);
+      const dryRunEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun: boolean }>(dryRun.stdout);
+      assert.equal(dryRunEnvelope.command, "undo");
+      assert.equal(dryRunEnvelope.data.command, "submit");
+      assert.equal(dryRunEnvelope.data.eventId, undoEventId);
+      assert.equal(dryRunEnvelope.data.dryRun, true);
+      assert.equal(repo.readFile("a.txt"), beforeContent);
+
+      const historyAfter = readUndoHistory(repoWorkspaceDir(repo.cwd));
+      assert.equal(historyAfter.undo.length, historyBefore.undo.length);
+      assert.equal(historyAfter.redo.length, historyBefore.redo.length);
     } finally {
       repo.destroy();
     }
@@ -123,7 +182,8 @@ describe("undo/redo operation history", () => {
       const submitted = await repo.runSd(["submit", "-d", "edit a"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
 
       const readCommands = [
@@ -142,11 +202,14 @@ describe("undo/redo operation history", () => {
         assert.equal(result.status, expectedStatus, `${args.join(" ")} failed: ${result.stderr || result.stdout}`);
       }
 
-      const redo = await repo.runSd(["redo"]);
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-      const redoEnvelope = parseEnvelope<{ command: string }>(redo.stdout);
+      const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
       assert.equal(redoEnvelope.command, "redo");
       assert.equal(redoEnvelope.data.command, "submit");
+      assert.equal(redoEnvelope.data.eventId, redoEventId);
+      assert.equal(redoEnvelope.data.dryRun, false);
     } finally {
       repo.destroy();
     }
@@ -160,7 +223,8 @@ describe("undo/redo operation history", () => {
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
       repo.writeFile("b.txt", "newer\n");
-      const undo = await repo.runSd(["undo"]);
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 1);
       const envelope = parseEnvelope<unknown>(undo.stdout);
       assert.equal(envelope.ok, false);

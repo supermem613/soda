@@ -17,9 +17,9 @@ test("schema --summary output is captured by the host", async () => {
   JSON.parse(cap.stdout());
 });
 
-test("blackbox unknown op routes a JSON error envelope through the host", async () => {
+test("journal missing export output routes a JSON error envelope through the host", async () => {
   const cap = mk();
-  const code = await runCli(["blackbox", "bogus-op"], cap.host);
+  const code = await runCli(["journal", "export"], cap.host);
   assert.notEqual(code, 0);
   assert.match(cap.stdout(), /"ok":false/);
 });

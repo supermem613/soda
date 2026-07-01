@@ -10,7 +10,7 @@ export const JOURNAL_CAPTURE_EXEMPT: ReadonlyMap<string, string> = new Map([
   ["schema", "emits the static command catalog; does no repo work"],
   ["doctor", "read-only health check records nothing; only `doctor --fix` mutates and is captured at runtime"],
   ["help", "usage text handled by commander"],
-  ["blackbox", "reads the recorder; must not record itself (avoids self-noise and recursion)"],
+  ["journal", "reads the recorder; must not record itself (avoids self-noise and recursion)"],
 ]);
 
 export function isJournalCaptureExempt(command: string): boolean {
