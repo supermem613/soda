@@ -45,6 +45,31 @@ async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResul
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+function assertSingleJsonEnvelope(stdout: string): { ok?: boolean; data?: Array<Record<string, unknown>> } {
+  const trimmed = stdout.trim();
+  assert.equal(
+    trimmed.split("\n").filter(Boolean).length,
+    1,
+    `stdout should be exactly one JSON envelope, got: ${JSON.stringify(stdout)}`,
+  );
+  return JSON.parse(trimmed) as { ok?: boolean; data?: Array<Record<string, unknown>> };
+}
+
+function assertProgressStderr(stderr: string, phrases: RegExp[]): void {
+  assert.ok(stderr.length > 0, "expected progress output on stderr");
+  assert.equal(stderr.includes("\r"), false, "non-TTY progress should not include carriage returns");
+  assert.equal(stderr.includes("\u001b"), false, "non-TTY progress should not include ANSI escapes");
+  assert.ok(
+    stderr.split("\n").filter(Boolean).length >= 1,
+    "expected at least one newline-delimited progress line",
+  );
+  const combined = stderr.toLowerCase();
+  assert.ok(
+    phrases.some((phrase) => phrase.test(combined)),
+    `expected stderr progress to include one of ${phrases.map((phrase) => phrase.toString()).join(", ")}, got ${JSON.stringify(stderr)}`,
+  );
+}
+
 interface World {
   root: string;
   remote: string;
@@ -133,14 +158,19 @@ describe("interop sd sync reconcile", () => {
       appendCommit(a, "lA\n");
       const ra = await sd(["sync"], a.dir, a.repo);
       assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
+      const raEnvelope = assertSingleJsonEnvelope(ra.stdout);
+      assert.equal(raEnvelope.ok, true);
+      assertProgressStderr(ra.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
 
       appendCommit(b, "lB\n");
       const rb = await sd(["sync"], b.dir, b.repo);
       assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
-      const rbRec = JSON.parse(rb.stdout).data[0];
+      const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+      const rbRec = (rbEnvelope.data?.[0] as { status?: string; branch?: string; upstream?: string }) ?? {};
       assert.equal(rbRec.status, "reconciled");
       assert.equal(rbRec.branch, "main");
       assert.equal(rbRec.upstream, "origin/main");
+      assertProgressStderr(rb.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
 
       assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
     } finally {
