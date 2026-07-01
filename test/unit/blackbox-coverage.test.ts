@@ -10,7 +10,7 @@ function sorted(values: Iterable<string>): string[] {
   return [...values].sort();
 }
 
-describe("blackbox command coverage accounting", () => {
+describe("journal command coverage accounting", () => {
   it("classifies every registry command as captured or exempt", () => {
     const classified = new Set([...CAPTURED_SAMPLES.keys(), ...CAPTURE_EXEMPT.keys()]);
     const unclassified = sorted([...registryCommands].filter((command) => !classified.has(command)));
@@ -22,14 +22,14 @@ describe("blackbox command coverage accounting", () => {
       unclassified
         .map(
           (command) =>
-            `Command '${command}' is in the registry but not classified for blackbox coverage. Route it through runCommand/runMutatingCommand and add a sample to test/fixtures/blackboxCoverage.ts, or add it to CAPTURE_EXEMPT with a reason.`,
+            `Command '${command}' is in the registry but not classified for journal coverage. Route it through runCommand/runMutatingCommand and add a sample to test/fixtures/blackboxCoverage.ts, or add it to CAPTURE_EXEMPT with a reason.`,
         )
         .join("\n"),
     );
     assert.deepEqual(
       phantom,
       [],
-      `Blackbox coverage classifies command(s) that are not in the registry: ${phantom.join(", ")}`,
+      `Journal coverage classifies command(s) that are not in the registry: ${phantom.join(", ")}`,
     );
   });
 

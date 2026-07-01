@@ -1,0 +1,309 @@
+import fs from "node:fs";
+import path from "node:path";
+import { StructuredResult } from "../domain/StructuredResult.js";
+import type { SdGlobalOpts } from "../domain/types.js";
+import { SodaError } from "../errors.js";
+import { formatErrorJson, formatStructured } from "../formatters/index.js";
+import type { JournalBeginRecord, JournalEndRecord, JournalRecord } from "../journal/types.js";
+import { readRecords } from "../journal/log.js";
+import { journalDir } from "../journal/paths.js";
+import { readUndoHistory } from "../journal/undo.js";
+import { productionHost } from "../platform/host.js";
+import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+
+interface JournalOptions {
+  limit?: string;
+  since?: string;
+  command?: string;
+  status?: "ok" | "error";
+  output?: string;
+  from?: string;
+}
+
+type JournalOperation = {
+  eventId: string;
+  command: string;
+  argv: string[];
+  worktree: string | null;
+  status: "ok" | "error" | null;
+  recordedAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  exitCode: number | null;
+  durationMs: number | null;
+  errorMessage?: string;
+  recovery?: JournalBeginRecord["recovery"] | JournalEndRecord["recovery"];
+  undoable: boolean;
+  undoReason?: string;
+  redoable: boolean;
+};
+
+type JournalOperationGroup = {
+  begin?: JournalBeginRecord;
+  end?: JournalEndRecord;
+  sentinel?: JournalRecord & { type: "sentinel" };
+};
+
+export function registerJournal(globals: SdGlobalOpts) {
+  return async (op: string | undefined, opts: JournalOptions) => {
+    const io = globals.host ?? productionHost;
+    try {
+      const rs = await runJournal(globals, op, opts);
+      io.out(formatStructured(rs));
+    } catch (err) {
+      if (err instanceof SodaError) {
+        io.out(formatErrorJson("journal", err));
+        io.exit(err.exitCode);
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      io.err(`soda: internal error: ${msg}\n`);
+      io.exit(2);
+    }
+  };
+}
+
+export async function runJournal(globals: SdGlobalOpts, op: string | undefined, opts: JournalOptions): Promise<StructuredResult> {
+  const workspaceDir = resolveWorkspaceDir(globals);
+  const journalRoot = journalDir(workspaceDir);
+  const selection = op ?? "list";
+  switch (selection) {
+    case "list":
+      return new StructuredResult("journal", listJournalOperations(journalRoot, opts));
+    case "undoable":
+      return new StructuredResult("journal", listUndoableOperations(journalRoot, opts));
+    case "redoable":
+      return new StructuredResult("journal", listRedoableOperations(journalRoot, workspaceDir, opts));
+    case "export":
+      return new StructuredResult("journal", await exportJournal(journalRoot, opts));
+    case "import":
+      return new StructuredResult("journal", await importJournal(journalRoot, opts));
+    default:
+      return new StructuredResult("journal", detailJournalOperation(journalRoot, selection));
+  }
+}
+
+function listJournalOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+  const operations = buildOperationsFromRecords(journalRoot);
+  const filtered = applyFilters(operations, opts);
+  return {
+    count: filtered.length,
+    operations: filtered,
+  };
+}
+
+function listUndoableOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+  const operations = buildOperationsFromRecords(journalRoot).filter((operation) => operation.undoable);
+  const filtered = applyFilters(operations, opts);
+  return {
+    count: filtered.length,
+    operations: filtered,
+  };
+}
+
+function listRedoableOperations(journalRoot: string, workspaceDir: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+  const history = readUndoHistory(workspaceDir);
+  const operations = buildOperationsFromRecords(journalRoot);
+  const byEventId = new Map(operations.map((operation) => [operation.eventId, operation]));
+  const redoable = history.redo
+    .map((entry) => {
+      const operation = byEventId.get(entry.eventId);
+      return {
+        ...(operation ?? {
+          eventId: entry.eventId,
+          command: entry.command,
+          argv: entry.argv,
+          worktree: entry.worktree,
+          status: entry.status,
+          recordedAt: entry.recordedAt,
+          startedAt: null,
+          endedAt: null,
+          exitCode: null,
+          durationMs: null,
+          undoable: false,
+          redoable: true,
+        }),
+        redoable: true,
+        recordedAt: entry.recordedAt,
+      } satisfies JournalOperation;
+    });
+  const filtered = applyFilters(redoable, opts);
+  return {
+    count: filtered.length,
+    operations: filtered,
+  };
+}
+
+function detailJournalOperation(journalRoot: string, eventId: string): { eventId: string; operation: JournalOperation | null } {
+  const operations = buildOperationsFromRecords(journalRoot);
+  const operation = operations.find((entry) => entry.eventId === eventId) ?? null;
+  return { eventId, operation };
+}
+
+function buildOperationsFromRecords(journalRoot: string): JournalOperation[] {
+  const records = readRecords(journalRoot);
+  const groups = new Map<string, JournalOperationGroup>();
+  for (const record of records) {
+    const group = groups.get(record.eventId) ?? {};
+    if (record.type === "begin") {
+      group.begin = record;
+    } else if (record.type === "end") {
+      group.end = record;
+    } else if (record.type === "sentinel") {
+      group.sentinel = record;
+    }
+    groups.set(record.eventId, group);
+  }
+  const operations = Array.from(groups.entries()).map(([, group]) => toOperation(group));
+  return operations.filter((operation): operation is JournalOperation => operation !== null);
+}
+
+function toOperation(group: JournalOperationGroup): JournalOperation | null {
+  const begin = group.begin;
+  const end = group.end;
+  const sentinel = group.sentinel;
+  if (!begin && !end && !sentinel) {
+    return null;
+  }
+  const command = begin?.command ?? sentinel?.command ?? "";
+  const argv = begin?.argv ?? sentinel?.argv ?? [];
+  const worktree = begin?.worktree ?? null;
+  const status = end?.status ?? null;
+  const recordedAt = end?.ts ?? begin?.ts ?? sentinel?.ts ?? new Date(0).toISOString();
+  const undoable = begin?.undo?.eligible === true;
+  const undoReason = begin?.undo?.reason;
+  return {
+    eventId: begin?.eventId ?? end?.eventId ?? sentinel?.eventId ?? "",
+    command,
+    argv,
+    worktree,
+    status,
+    recordedAt,
+    startedAt: begin?.ts ?? null,
+    endedAt: end?.ts ?? null,
+    exitCode: end?.exitCode ?? null,
+    durationMs: end?.durationMs ?? null,
+    errorMessage: end?.errorMessage,
+    recovery: begin?.recovery ?? end?.recovery,
+    undoable,
+    undoReason,
+    redoable: false,
+  };
+}
+
+function applyFilters(operations: JournalOperation[], opts: JournalOptions): JournalOperation[] {
+  const limit = parseLimit(opts.limit);
+  const since = parseSince(opts.since);
+  const status = opts.status;
+  const command = opts.command;
+  return operations.filter((operation) => {
+    if (command && operation.command !== command) {
+      return false;
+    }
+    if (status && operation.status !== status) {
+      return false;
+    }
+    if (since !== null && Date.parse(operation.recordedAt) < since) {
+      return false;
+    }
+    return true;
+  }).slice(0, limit);
+}
+
+function parseLimit(value: string | undefined): number {
+  if (value === undefined) {
+    return 50;
+  }
+  const limit = Number.parseInt(value, 10);
+  if (!Number.isInteger(limit) || String(limit) !== value || limit < 0) {
+    throw new SodaError({
+      sdMessage: "soda: journal --limit must be a non-negative integer.",
+      hint: "Use --limit 50, or omit it for the default.",
+    });
+  }
+  return limit;
+}
+
+function parseSince(value: string | undefined): number | null {
+  if (value === undefined) {
+    return null;
+  }
+  const since = Date.parse(value);
+  if (Number.isNaN(since)) {
+    throw new SodaError({ sdMessage: "soda: journal --since must be an ISO timestamp." });
+  }
+  return since;
+}
+
+async function exportJournal(journalRoot: string, opts: JournalOptions): Promise<{ file: string; entries: number; records: number }> {
+  if (!opts.output) {
+    throw new SodaError({ sdMessage: "soda: journal export requires --output <file>." });
+  }
+  const file = path.resolve(opts.output);
+  const entries = collectJournalEntries(journalRoot);
+  const manifest = {
+    kind: "soda-journal-export",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    entries: entries.map((entry) => ({ name: entry.rel, bytes: fs.statSync(entry.abs).size })),
+  };
+  const archiveEntries: DpkEntry[] = [
+    { name: "manifest.json", data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8") },
+    ...entries.map((entry) => ({ name: entry.rel, sourcePath: entry.abs })),
+  ];
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  await writeArchive(file, archiveEntries);
+  return { file, entries: archiveEntries.length, records: readRecords(journalRoot).length };
+}
+
+async function importJournal(journalRoot: string, opts: JournalOptions): Promise<{ importedDir: string; entries: number; records: number }> {
+  if (!opts.from) {
+    throw new SodaError({ sdMessage: "soda: journal import requires --from <file>." });
+  }
+  const archive = await readArchive(path.resolve(opts.from));
+  const manifest = archive.get("manifest.json");
+  if (!manifest) {
+    throw new SodaError({ sdMessage: "soda: journal import archive is missing manifest.json." });
+  }
+  fs.mkdirSync(journalRoot, { recursive: true });
+  let entries = 0;
+  for (const [name, data] of archive) {
+    if (name === "manifest.json") {
+      continue;
+    }
+    const absolutePath = path.join(journalRoot, name);
+    fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+    fs.writeFileSync(absolutePath, data);
+    entries += 1;
+  }
+  return { importedDir: journalRoot, entries, records: readRecords(journalRoot).length };
+}
+
+function collectJournalEntries(root: string): Array<{ rel: string; abs: string }> {
+  const out: Array<{ rel: string; abs: string }> = [];
+  const walk = (dir: string, prefix: string): void => {
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs, rel);
+      } else if (entry.isFile()) {
+        out.push({ rel, abs });
+      }
+    }
+  };
+  walk(root, "");
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function resolveWorkspaceDir(globals: SdGlobalOpts): string {
+  const cwd = globals.workingDir ?? process.cwd();
+  try {
+    return repoWorkspaceDir(findRepoRoot(cwd));
+  } catch {
+    return cwd;
+  }
+}

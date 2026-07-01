@@ -139,7 +139,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git log` | `sd changes` (alias `sd log`) | ✅ Submitted changelists are identified by commit sha. |
+| `git log` | `sd history` | ✅ Submitted changelists are identified by commit sha in the stream-first history view. |
 | `git show <commit>` | `sd describe <cl>` | ✅ Full description and file list of a changelist. |
 | `git show <rev>:<path>` | `sd print <path>@<rev>` | ✅ Prints a path at any git revision (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date). Bare `sd print <path>` reads HEAD. |
 | `git log -- <path>` | `sd filelog <path>` | ✅ Per-file revision history. |
@@ -162,11 +162,12 @@ no longer carries any revspec form. See the design note at the end of this file.
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
 Phase 2 contract: `sd undo` and `sd redo` restore snapshot-backed sd operation
-state for captured local sd operations. The blackbox remains the forensic
-timeline, and the undo snapshots are local workspace recovery data, not remote
-backup. They cannot recover missing git objects, cannot undo external non-sd
-edits made after an operation, do not use `outputPreview` as state, and do not
-turn stack-management or read-only commands into undoable operations.
+state for captured local sd operations by exact journal event ID. The journal
+remains the forensic timeline, and the undo snapshots are local workspace
+recovery data, not remote backup. They cannot recover missing git objects,
+cannot undo external non-sd edits made after an operation, do not use
+`outputPreview` as state, and do not turn stack-management or read-only commands
+into undoable operations.
 
 ## Undo/redo coverage classification
 

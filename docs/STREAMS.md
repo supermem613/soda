@@ -1,7 +1,7 @@
 # Streams: stream-first lines of work
 
 This document explains **streams** — soda's answer to "branches suck" — in
-detail, and how the planned **`sd log` smartlog** fits. It is the companion to
+detail, and how the planned **`sd history` smartlog** fits. It is the companion to
 [`SCENARIOS.md`](./SCENARIOS.md) Scenario 3 (branchless daily loop) and
 Scenario 4 (stream → PR).
 
@@ -17,14 +17,14 @@ A worktree is always on a stream. The reserved `default` stream is the base
 stream; it is not a no-stream state. `default` is the only stream that may be
 backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached lines of
-work. `sd status`, `sd log`, `sd pull`, `sd push`, and `sd sync` all operate from
+work. `sd status`, `sd history`, `sd pull`, `sd push`, and `sd sync` all operate from
 the current stream context; `sd stream default` returns to the base stream.
 
 ---
 
 ## Stream-first command behavior
 
-- `sd status` and `sd log` always report the current stream identity first.
+- `sd status` and `sd history` always report the current stream identity first.
 - `sd push`, `sd pull`, and `sd sync` operate from the current stream context.
   On the reserved `default` stream, that means the default stream's branch
   binding.
@@ -139,11 +139,10 @@ common "branch off my current work" case, and it stays frictionless.
 
 ---
 
-## Where `sd log` (the smartlog) fits ✅
+## Where `sd history` (the smartlog) fits ✅
 
-`sd log` is no longer an alias for `sd changes`. It is now the **smartlog** (the
-Sapling model): the lens onto your streams. `sd changes` keeps the linear list
-of submitted changelists.
+`sd history` is the **smartlog** (the Sapling model): the lens onto your streams.
+`sd journal` is the lower-level raw event-feed view.
 
 The **smartlog is the lens onto streams.** Where `sd stream` lists names, the
 smartlog shows the *shape* of your work:
@@ -154,10 +153,10 @@ smartlog shows the *shape* of your work:
 - planned: the base branch collapsed to a single line, and PR status per stream
   once Scenario 4 (stream → PR) lands.
 
-In short: **`sd stream` answers "what lines of work exist?"; `sd log` (smartlog)
+In short: **`sd stream` answers "what lines of work exist?"; `sd history` (smartlog)
 answers "what does my work look like right now?"** — without you ever building a
-mental model from `git log` + `git branch`. `sd changes` remains for the plain
-linear history.
+mental model from `git log` + `git branch`. `sd journal` remains for the raw
+event timeline.
 
 The JSON stream is a flat `kind`-tagged list: a `kind:"stream"` record per
 stream (name, current, ahead) followed by a `kind:"commit"` record per commit in
@@ -212,7 +211,7 @@ soda never overloads one name to mean both a local line and a remote branch,
 because different verbs own different name-spaces:
 
 - A **stream** is a *local* line of work (`refs/sd/streams/*`). It is named only
-  by `sd stream <name>` and shown in `sd log`. It never refers to anything remote.
+  by `sd stream <name>` and shown in `sd history`. It never refers to anything remote.
 - A **remote branch** is `origin/*`. It is named *only* as the argument to
   `sd push <branch>` / `sd pull <branch>`, where the argument is **always** a
   remote branch.
@@ -418,7 +417,7 @@ branch pushes; the parent/base wiring is deferred until a PR base needs it.
 | `default` stream = the real git branch; switch re-attaches | ✅ |
 | `sd submit` advances the stream ref (base branch untouched) | ✅ |
 | Opened-files guard on worktree-moving switches | ✅ |
-| `sd log` smartlog — streams + each stream's unpushed commit stack | ✅ |
+| `sd history` smartlog — streams + each stream's unpushed commit stack | ✅ |
 | `sd status` shows the current stream instead of raw detached HEAD | ✅ |
 | `sd stream -d <name>` (delete a stream) | ✅ |
 | `sd pull` on a stream rebases onto the advanced default (fetch + ff first) | ✅ |
@@ -433,7 +432,7 @@ branch pushes; the parent/base wiring is deferred until a PR base needs it.
 | `sd push` updates the bound branch (auto ff / `--force-with-lease`, refuses on remote-advance) | ✅ |
 | `sd pull <branch>` adopts/integrates a remote branch into the current stream (fast-forward); retargets | ✅ |
 | `sd pull` stream/branch true-divergence union-merge (records a pending merge, finalize builds the 2-parent commit) | ✅ |
-| Bindings shown in `sd stream`, `sd status`, and the `sd log` smartlog | ✅ |
+| Bindings shown in `sd stream`, `sd status`, and the `sd history` smartlog | ✅ |
 | Local stream-to-stream merge (`sd merge <stream>`) — avoids the remote round-trip | ✅ |
 
 ---

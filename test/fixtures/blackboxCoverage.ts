@@ -1,10 +1,19 @@
-export { BLACKBOX_CAPTURE_EXEMPT as CAPTURE_EXEMPT } from "../../src/blackbox/captureContract.js";
+import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
+
+function normalizeCaptureExempt(value: string | readonly [string, string]): string {
+  return typeof value === "string" ? value : value[0];
+}
+
+export const CAPTURE_EXEMPT = new Set<string>(
+  [...JOURNAL_CAPTURE_EXEMPT]
+    .map((value) => normalizeCaptureExempt(value))
+    .filter((command) => command !== "blackbox"),
+);
 
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["abort", ["abort"]],
   ["apply", ["apply", "nonexistent.dpk"]],
   ["change", ["change", "tmp-cl"]],
-  ["changes", ["changes"]],
   ["chunk", ["chunk", "README.md:1-1"]],
   ["chunks", ["chunks"]],
   ["config", ["config", "list"]],
@@ -19,7 +28,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["init", ["init", "blackbox-init-sample"]],
   ["label", ["label", "tmp-label"]],
   ["labels", ["labels"]],
-  ["log", ["log"]],
+  ["history", ["history"]],
   ["materialize", ["materialize", "README.md"]],
   ["merge", ["merge"]],
   ["opened", ["opened"]],
@@ -36,8 +45,8 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["sidequest", ["sidequest"]],
   ["stream", ["stream"]],
   ["submit", ["submit"]],
-  ["undo", ["undo"]],
-  ["redo", ["redo"]],
+  ["undo", ["undo", "missing-event"]],
+  ["redo", ["redo", "missing-event"]],
   ["sync", ["sync", "-n"]],
   ["unshelve", ["unshelve"]],
   ["vdiff", ["vdiff", "--html", "vdiff-coverage.html"]],

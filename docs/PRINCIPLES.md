@@ -22,7 +22,7 @@ change:
 
 1. **Chunks are the minimum unit of operation.** A changelist owns changed lines at **chunk** granularity, so the changed lines of a single dirty file can belong to several changelists at once. Every command, contract, and data  shape treats the chunk — not the file — as the smallest thing soda operates on. Ownership is content-anchored so it survives line shifts, and the union of every changelist's chunks for a file reconstructs the working-tree bytes exactly. A new surface that can only act on whole files is incomplete.
 
-2. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd log`, and `sd status` are side-effect free. An inspect command that changes workspace state is a bug.
+2. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd history`, `sd journal`, and `sd status` are side-effect free. An inspect command that changes workspace state is a bug.
 
 3. **The worktree stays a valid git repo.** git sees consistent bytes at all times. soda adds exactly one ignored `.sd/` directory and writes no commits, trailers, or hooks of its own. Run `git` against the repo and it behaves exactly as it always has.
 
@@ -32,9 +32,9 @@ change:
 
 6. **Registry is the source of truth.** `src/registry.ts` drives `sd schema`, docs, help examples, and generated skill prompts. They stay in parity — never  edit one in isolation and let the others drift.
 
-7. **Every command is in the local blackbox.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in `src/blackbox/captureContract.ts`. Undo/redo coverage is a separate explicit classification: the authoritative manifest is `test/fixtures/undoRedoCoverage.ts`, and the guard is `test/unit/undo-redo-coverage.test.ts`. Commands are classified as `cycle-covered`, `read-preserves-redo`, `explicit-exception`, or `exempt`, and every explicit exception names the workflow it skips (network reconciliation/publish, bootstrap repo creation/connection, sidequest orchestration, merge-conflict state transitions, recovery tooling, configuration edits, or artifact pack/apply workflows) instead of using a blanket "outside coverage" reason. Keep [`BLACKBOX.md`](./BLACKBOX.md) and the blackbox-coverage tests green.
+7. **Every command is in the local journal.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in the journal capture contract. Undo/redo coverage is a separate explicit classification: the authoritative manifest is `test/fixtures/undoRedoCoverage.ts`, and the guard is `test/unit/undo-redo-coverage.test.ts`. Commands are classified as `cycle-covered`, `read-preserves-redo`, `explicit-exception`, or `exempt`, and every explicit exception names the workflow it skips (network reconciliation/publish, bootstrap repo creation/connection, sidequest orchestration, merge-conflict state transitions, recovery tooling, configuration edits, or artifact pack/apply workflows) instead of using a blanket "outside coverage" reason. Keep [`JOURNAL.md`](./JOURNAL.md) and the journal-coverage tests green.
 
-8. **Recovery is blackbox evidence plus explicit state.** Blackbox records the
+8. **Recovery is journal evidence plus explicit state.** The journal records the
    forensic timeline and compact recovery pointers. It is not the sole backup.
    Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
@@ -49,7 +49,7 @@ change:
 9. **State schemas never coexist silently.** Durable soda state has exactly one
    current schema at a time. Normal commands must fail loudly on legacy, future,
    or mixed-format state and point at the explicit doctor repair command. Only
-   `sd doctor ... --fix` may migrate old state or remove obsolete schema markers.
+   `sd doctor ... --fix` may migrate old state or remove retired schema markers.
 
 ## Engineering discipline
 
@@ -69,5 +69,5 @@ They are listed here so new work moves toward them rather than away.
 - **Undo and redo are current local snapshot recovery.** The current surface
   uses `sd restore` and `sd revert` for path-level and submitted-change rewinds,
   and it also supports local snapshot recovery for captured local sd operations.
-  Blackbox stays forensic evidence; recoverable state needs an explicit artifact.
+  The journal stays forensic evidence; recoverable state needs an explicit artifact.
   New local mutations should be designed with that end state in mind.

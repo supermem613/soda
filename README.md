@@ -54,14 +54,14 @@ Every worktree is always on a stream. The reserved `default` stream is the base
 stream; it is not a no-stream state. `default` is the only stream that may be
 backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached and never
-appear as git branches. `sd status` and `sd log` are stream-first views;
+appear as git branches. `sd status` and `sd history` are stream-first views;
 `sd push`, `sd pull`, and `sd sync` all operate from the current stream context,
 and `sd stream default` returns to the base stream.
 
 ```bash
 sd stream feature-x        # fork a hidden stream and switch to it
 # ...work, sd submit...
-sd log                     # smartlog: streams + their stacks
+sd history                 # smartlog: streams + their stacks
 ```
 
 See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
@@ -133,7 +133,7 @@ sd status
 # edit src/foo.ts in your editor — soda auto-discovers the change
 sd opened
 sd submit -d "fix foo"
-sd log
+sd history
 ```
 
 Requires Node 22+ and git on PATH.
@@ -187,7 +187,7 @@ change auto-tracks into the `default` changelist.
 | Command | What it does |
 | --- | --- |
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
-| `sd log` | Smartlog: the current stream and the other streams, with their unpushed stacks. |
+| `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
 | `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, and opened files grouped by CL. |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
@@ -228,7 +228,8 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
 | `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd changes [-m <n>] [-u <user>]` | Lists submitted CLs, identified by full commit sha (linear history). |
+| `sd history [-m <n>] [-u <user>]` | Stream-first history view for submitted changes and the current stream state. |
+| `sd journal [<query>]` | Inspect the local event journal and recovery metadata. |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |

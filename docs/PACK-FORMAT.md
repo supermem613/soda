@@ -11,7 +11,7 @@ itself copyrightable.
 ## Design principle: one change, two forms
 
 A single logical change can be carried in two first-class forms. A pack is an
-explicit recovery artifact. The blackbox is forensic evidence; the pack or a
+explicit recovery artifact. The journal is forensic evidence; the pack or a
 recovery export is the state artifact that restores recoverable work.
 
 - `sd pack` writes the portable `DPK` archive form for transport and archival.

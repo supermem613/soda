@@ -6,23 +6,23 @@ import { describe, it } from "node:test";
 import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../../fixtures/blackboxCoverage.js";
 import { TestRepo } from "../harness.js";
 
-type BlackboxRecord =
+type JournalRecord =
   | { type: "begin"; eventId: string; command: string; undo?: { eligible: boolean; reason?: string } }
   | { type: "end"; eventId: string; command?: never; undo?: { eligible: boolean; reason?: string } };
 
 const SEED: Array<[string, string, string]> = [["README.md", "# seeded\n", "seed README"]];
 const EXEMPT_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
-  ["blackbox", ["blackbox", "latest"]],
   ["doctor", ["doctor"]],
   ["help", ["help"]],
+  ["journal", ["journal"]],
   ["schema", ["schema"]],
   ["status", ["status"]],
 ]);
 
-function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
+function readJournalRecords(repo: TestRepo): JournalRecord[] {
   let dir: string;
   try {
-    dir = path.join(repo.workspaceRepoDir(), "blackbox");
+    dir = path.join(repo.workspaceRepoDir(), "journal");
   } catch {
     return [];
   }
@@ -36,9 +36,9 @@ function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
           .readFileSync(path.join(dir, name), "utf8")
           .split(/\r?\n/)
           .filter(Boolean)
-          .flatMap((line): BlackboxRecord[] => {
+          .flatMap((line): JournalRecord[] => {
             try {
-              const parsed = JSON.parse(line) as BlackboxRecord;
+              const parsed = JSON.parse(line) as JournalRecord;
               return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
             } catch {
               return [];
@@ -50,7 +50,7 @@ function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
   }
 }
 
-function assertUndoMetadata(record: BlackboxRecord, command: string): void {
+function assertUndoMetadata(record: JournalRecord, command: string): void {
   assert.ok(record.undo, `command '${command}' ${record.type} record missing undo metadata`);
   assert.equal(typeof record.undo?.eligible, "boolean", `command '${command}' ${record.type} record should set undo.eligible`);
   if (record.undo?.eligible === false) {
@@ -59,22 +59,22 @@ function assertUndoMetadata(record: BlackboxRecord, command: string): void {
   }
 }
 
-function assertCaptured(command: string, records: readonly BlackboxRecord[]): void {
+function assertCaptured(command: string, records: readonly JournalRecord[]): void {
   const begin = records.find((record) => record.type === "begin" && record.command === command);
-  assert.ok(begin, `command '${command}' produced no blackbox begin record - is it routed through runCommand?`);
+  assert.ok(begin, `command '${command}' produced no journal begin record - is it routed through runCommand?`);
   assertUndoMetadata(begin, command);
   const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
-  assert.ok(end, `command '${command}' produced no matching blackbox end record - is it routed through runCommand?`);
+  assert.ok(end, `command '${command}' produced no matching journal end record - is it routed through runCommand?`);
   assertUndoMetadata(end, command);
 }
 
-describe("blackbox command coverage", () => {
+describe("journal command coverage", () => {
   for (const [command, argv] of CAPTURED_SAMPLES) {
     it(`records begin and end for ${command}`, async () => {
       const repo = new TestRepo({ seed: SEED });
       try {
         await repo.runSd([...argv]);
-        assertCaptured(command, readBlackboxRecords(repo));
+        assertCaptured(command, readJournalRecords(repo));
       } finally {
         repo.destroy();
       }
@@ -92,13 +92,13 @@ describe("blackbox command coverage", () => {
       const repo = new TestRepo({ seed: SEED });
       try {
         await repo.runSd([...argv]);
-        const recordedCommands = readBlackboxRecords(repo)
+        const recordedCommands = readJournalRecords(repo)
           .filter((record) => record.type === "begin")
           .map((record) => record.command);
         assert.equal(
           recordedCommands.includes(command),
           false,
-          `exempt command '${command}' produced a blackbox record, so CAPTURE_EXEMPT is stale`,
+          `exempt command '${command}' produced a journal record, so CAPTURE_EXEMPT is stale`,
         );
       } finally {
         repo.destroy();

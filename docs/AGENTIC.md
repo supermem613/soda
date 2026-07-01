@@ -10,7 +10,7 @@ The model has one rule:
 
 > **Snapshot every step as a portable pack. Submit once, at the end.**
 
-Packs and recovery exports are explicit recovery artifacts. The blackbox is
+Packs and recovery exports are explicit recovery artifacts. The journal is
 forensic evidence; use it to diagnose a failure, then use the pack or recovery
 export to restore the state you need.
 
@@ -146,8 +146,8 @@ append-only branch converged.
 
 ```bash
 sd opened        # files open in this workspace, grouped by pending CL
-sd changes       # submitted changelists (linear commit history)
-sd log           # smartlog: streams and their unpushed commit stacks
+sd history       # stream-first history view for submitted changelists
+sd journal       # inspect the local event journal and recovery metadata
 sd describe <cl> # full description and file list of a changelist
 ```
 

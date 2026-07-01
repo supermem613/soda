@@ -456,6 +456,7 @@ export interface SdGlobalOpts {
   password?: string;
   workingDir?: string;
   host?: PlatformHost;
+  journalEventId?: string;
   blackboxEventId?: string;
   iniFile?: string;
   maxResults?: number;

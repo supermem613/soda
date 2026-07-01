@@ -24,8 +24,8 @@ function mkRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctorfix-"));
 }
 
-function blackboxCommands(repo: TestRepo): string[] {
-  const dir = path.join(repo.workspaceRepoDir(), "blackbox");
+function journalCommands(repo: TestRepo): string[] {
+  const dir = path.join(repo.workspaceRepoDir(), "journal");
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".ndjson"));
@@ -204,21 +204,21 @@ describe("sd doctor --fix sidequest root reclaim", () => {
       fs.mkdirSync(stray, { recursive: true });
       fs.writeFileSync(path.join(stray, "leftover.txt"), "junk\n");
 
-      // Read path: report it but never mutate, and never record to the blackbox.
+      // Read path: report it but never mutate, and never record to the journal.
       const read = await r.runSd(["doctor"]);
       const sidequestCheck = doctorData(read.stdout).find((d) => d.name === "sidequest-root");
       assert.ok(sidequestCheck, "doctor includes a sidequest-root check");
       assert.equal(sidequestCheck!.ok, false, "the stray dir is reported as reclaimable");
       assert.ok(fs.existsSync(stray), "plain doctor does not remove the stray dir");
-      assert.equal(blackboxCommands(r).includes("doctor"), false, "plain doctor stays blackbox-exempt");
+      assert.equal(journalCommands(r).includes("doctor"), false, "plain doctor stays journal-exempt");
 
-      // Fix path: reclaim the stray dir and record the mutation to the blackbox.
+      // Fix path: reclaim the stray dir and record the mutation to the journal.
       const fix = await r.runSd(["doctor", "--fix"]);
       const fixedCheck = doctorData(fix.stdout).find((d) => d.name === "sidequest-root");
       assert.ok(fixedCheck, "doctor --fix includes a sidequest-root check");
       assert.equal(fixedCheck!.ok, true, "after --fix the root is clean");
       assert.ok(!fs.existsSync(stray), "doctor --fix removed the stray dir");
-      assert.ok(blackboxCommands(r).includes("doctor"), "doctor --fix is captured by the blackbox");
+      assert.ok(journalCommands(r).includes("doctor"), "doctor --fix is captured by the journal");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-// E2E scenarios for sd changes flag matrix: -m, -u.
+// E2E scenarios for sd history submitted-tail flags.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -6,21 +6,25 @@ import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
 
-type JsonRecord = Record<string, unknown>;
-
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+interface HistoryPayload {
+  ok: boolean;
+  command: string;
+  data?: { submitted?: Array<Record<string, unknown>> };
 }
 
-function data(stdout: string): JsonRecord[] {
+function parseJson(stdout: string): HistoryPayload {
+  return JSON.parse(stdout) as HistoryPayload;
+}
+
+function submitted(stdout: string): Array<Record<string, unknown>> {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
-  assert.equal(json.command, "changes");
-  assert.ok(Array.isArray(json.data));
-  return json.data;
+  assert.equal(json.command, "history");
+  assert.ok(Array.isArray(json.data?.submitted));
+  return json.data.submitted;
 }
 
-describe("changes / -m and -u", () => {
+describe("history submitted tail / -m", () => {
   it("respects -m count limit", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
@@ -30,15 +34,15 @@ describe("changes / -m and -u", () => {
       ],
     });
     try {
-      const out = await r.runSd(["changes", "-m", "2"]);
+      const out = await r.runSd(["history", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.equal(data(out.stdout).length, 2, `expected 2 changes: ${out.stdout}`);
+      assert.equal(submitted(out.stdout).length, 2, `expected 2 submitted commits: ${out.stdout}`);
     } finally {
       r.destroy();
     }
   });
 
-  it("filters by -u <author-substring>", { skip: skipAll }, async () => {
+  it("does not filter history by the old -u author option", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Set a distinctive identity for one of the commits.
@@ -52,16 +56,16 @@ describe("changes / -m and -u", () => {
       r.writeFile("a.txt", "a3\n");
       r.runGit(["commit", "-aqm", "bob change"]);
 
-      const all = await r.runSd(["changes"]);
-      const allDescriptions = data(all.stdout).map((record) => record.description);
+      const all = await r.runSd(["history"]);
+      const allDescriptions = submitted(all.stdout).map((record) => record.description);
       assert.ok(allDescriptions.includes("alice change"));
       assert.ok(allDescriptions.includes("bob change"));
 
-      const onlyAlice = await r.runSd(["changes", "-u", "alice"]);
-      assert.equal(onlyAlice.status, 0, onlyAlice.stderr);
-      const onlyAliceDescriptions = data(onlyAlice.stdout).map((record) => record.description);
-      assert.ok(onlyAliceDescriptions.includes("alice change"));
-      assert.ok(!onlyAliceDescriptions.includes("bob change"));
+      const filtered = await r.runSd(["history", "-u", "alice"]);
+      assert.equal(filtered.status, 0, filtered.stderr);
+      const filteredDescriptions = submitted(filtered.stdout).map((record) => record.description);
+      assert.ok(filteredDescriptions.includes("alice change"));
+      assert.ok(filteredDescriptions.includes("bob change"));
     } finally {
       r.destroy();
     }

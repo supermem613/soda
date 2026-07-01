@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { journalDir } from "../journal/paths.js";
 
 export function profileDir(homeDir = os.homedir()): string {
   if (!homeDir) {
@@ -31,13 +32,15 @@ export function profileSidequestsRoot(homeDir?: string): string {
 }
 
 /**
- * Blackbox dir for commands that run with no repo context (the global sidequest
- * verbs). Repo-bound commands still record under `<repo>/.sd/blackbox`; this is
+ * Journal dir for commands that run with no repo context (the global sidequest
+ * verbs). Repo-bound commands still record under `<repo>/.sd/journal`; this is
  * the home for captures that have no repo to anchor to.
  */
-export function profileBlackboxDir(homeDir?: string): string {
-  return path.join(profileDir(homeDir), "blackbox");
+export function profileJournalDir(homeDir?: string): string {
+  return journalDir(profileDir(homeDir));
 }
+
+export const profileBlackboxDir = profileJournalDir;
 
 export function workspaceConfigPath(workspaceDir: string): string {
   return path.join(workspaceDir, "config.json");

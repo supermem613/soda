@@ -17,8 +17,8 @@ import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } f
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
-import { readRecords } from "../blackbox/log.js";
-import { blackboxDir } from "../blackbox/paths.js";
+import { readRecords } from "../journal/log.js";
+import { journalDir } from "../journal/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 
@@ -311,7 +311,7 @@ function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
   const mergeBase = tip && originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || null : null;
   const staleBase = Boolean(mergeBase && mergeBase !== entry.baseSha);
   const worktreeExists = fs.existsSync(entry.path);
-  const lastPull = lastBlackboxCommand(entry, "pull");
+  const lastPull = lastJournalCommand(entry, "pull");
   return {
     name: entry.name,
     stream: entry.stream,
@@ -391,9 +391,9 @@ async function recoverSidequest(name: string, to: string | undefined, homeDir: s
   }]);
 }
 
-function lastBlackboxCommand(entry: SidequestEntry, command: string): { eventId: string; ts: string } | null {
+function lastJournalCommand(entry: SidequestEntry, command: string): { eventId: string; ts: string } | null {
   try {
-    const records = readRecords(blackboxDir(repoWorkspaceDir(entry.repoRoot)));
+    const records = readRecords(journalDir(repoWorkspaceDir(entry.repoRoot)));
     const hit = records.find(
       (record) =>
         record.type === "begin" &&

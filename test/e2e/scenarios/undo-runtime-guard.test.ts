@@ -5,14 +5,14 @@ import { describe, it } from "node:test";
 
 import { TestRepo } from "../harness.js";
 
-type BlackboxRecord =
+type JournalRecord =
   | { type: "begin"; eventId: string; command: string; undo?: { eligible: boolean; reason?: string } }
   | { type: "end"; eventId: string; undo?: { eligible: boolean; reason?: string } };
 
-function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
+function readJournalRecords(repo: TestRepo): JournalRecord[] {
   let dir: string;
   try {
-    dir = path.join(repo.workspaceRepoDir(), "blackbox");
+    dir = path.join(repo.workspaceRepoDir(), "journal");
   } catch {
     return [];
   }
@@ -26,9 +26,9 @@ function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
           .readFileSync(path.join(dir, name), "utf8")
           .split(/\r?\n/)
           .filter(Boolean)
-          .flatMap((line): BlackboxRecord[] => {
+          .flatMap((line): JournalRecord[] => {
             try {
-              const parsed = JSON.parse(line) as BlackboxRecord;
+              const parsed = JSON.parse(line) as JournalRecord;
               return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
             } catch {
               return [];
@@ -40,7 +40,7 @@ function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
   }
 }
 
-function assertUndoMeta(record: BlackboxRecord, command: string): void {
+function assertUndoMeta(record: JournalRecord, command: string): void {
   assert.ok(record.undo, `${command} ${record.type} record missing undo metadata`);
   assert.equal(typeof record.undo?.eligible, "boolean", `${command} ${record.type} record should set undo.eligible`);
   if (record.undo?.eligible === false) {
@@ -56,9 +56,9 @@ describe("undo runtime guards", () => {
       const init = await repo.runSd(["init", "undo-guard-sample"]);
       assert.equal(init.status, 0, `init should succeed; stderr: ${init.stderr}`);
 
-      fs.mkdirSync(path.join(repo.cwd, ".sd", "blackbox"), { recursive: true });
-      fs.rmSync(path.join(repo.cwd, ".sd", "blackbox", "undo"), { recursive: true, force: true });
-      fs.writeFileSync(path.join(repo.cwd, ".sd", "blackbox", "undo"), "blocked", "utf8");
+      fs.mkdirSync(path.join(repo.cwd, ".sd", "journal"), { recursive: true });
+      fs.rmSync(path.join(repo.cwd, ".sd", "journal", "undo"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(repo.cwd, ".sd", "journal", "undo"), "blocked", "utf8");
       fs.writeFileSync(path.join(repo.cwd, "README.md"), "# changed\n", "utf8");
 
       const command = "revert";
@@ -68,12 +68,12 @@ describe("undo runtime guards", () => {
       assert.match(result.stderr, /(capture|forensic|evidence)/i, "expected warning to mention undo capture or forensic evidence");
       assert.match(result.stderr, /(eventid|event id|command)/i, "expected warning to mention an eventId or command");
 
-      const records = readBlackboxRecords(repo);
+      const records = readJournalRecords(repo);
       const begin = records.find((record) => record.type === "begin" && record.command === command);
-      assert.ok(begin, `${command} command should create a blackbox begin record`);
+      assert.ok(begin, `${command} command should create a journal begin record`);
       assertUndoMeta(begin, command);
       const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
-      assert.ok(end, `${command} command should create a matching blackbox end record`);
+      assert.ok(end, `${command} command should create a matching journal end record`);
       assertUndoMeta(end, command);
     } finally {
       repo.destroy();

@@ -32,21 +32,12 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("changes [pattern...]")
-    .description("List submitted changelists matching pattern(s)")
-    .option("-m <count>", "max number of changes to list")
-    .option("-u <user>", "filter by author (substring match against name or email)")
+    .command("history")
+    .description("Consolidated code history: your streams and a bounded submitted tail")
+    .option("-m <count>", "max number of submitted changes to include")
     .action(lazyAction(async () => {
-      const { registerChanges } = await import("../commands/changes.js");
-      return registerChanges(globals) as CommandAction;
-    }));
-
-  program
-    .command("log")
-    .description("Smartlog: your streams and their unpushed stacks")
-    .action(lazyAction(async () => {
-      const { registerLog } = await import("../commands/log.js");
-      return registerLog(globals) as CommandAction;
+      const { registerHistory } = await import("../commands/history.js");
+      return registerHistory(globals) as CommandAction;
     }));
 
   program
@@ -77,16 +68,18 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
  
   program
-    .command("undo")
-    .description("Undo the last undoable sd operation in this workspace")
+    .command("undo <eventId>")
+    .description("Undo a specific undoable sd operation in this workspace by event ID")
+    .option("--dry-run", "preview the targeted undo event without restoring state")
     .action(lazyAction(async () => {
       const { registerUndo } = await import("../commands/undoRedo.js");
       return registerUndo(globals) as CommandAction;
     }));
- 
+  
   program
-    .command("redo")
-    .description("Redo the last operation undone by sd undo")
+    .command("redo <eventId>")
+    .description("Redo a specific operation undone by sd undo by event ID")
+    .option("--dry-run", "preview the targeted redo event without restoring state")
     .action(lazyAction(async () => {
       const { registerRedo } = await import("../commands/undoRedo.js");
       return registerRedo(globals) as CommandAction;
