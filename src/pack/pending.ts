@@ -91,8 +91,17 @@ export async function buildPendingArchive(
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [] };
   }
-  const description = pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`;
+  const changelist = pending.changelists[cl];
+  const description = changelist?.description ?? `Pack of changelist ${cl}`;
   const meta = await buildMeta(repoRoot, description, workspaceDir);
+  const submitBlock = changelist?.blocks?.find((block) => block.op === "submit");
+  if (submitBlock) {
+    meta.provenance = {
+      ...meta.provenance,
+      BlockedOperations: "submit",
+      ...(submitBlock.reason ? { BlockSubmitReason: submitBlock.reason } : {}),
+    };
+  }
   return { manifestText: encodeManifest(meta, records), entries, records };
 }
 

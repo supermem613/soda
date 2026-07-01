@@ -1,7 +1,12 @@
 Usage: sd change [options] [cl]
 
-Create or delete a named pending changelist
+Create, delete, or protect/unprotect a named pending changelist
 
 Options:
-  -d <cl>     delete the specified pending changelist
-  -h, --help  display help for command
+  -d <cl>                 delete the specified pending changelist
+  --block-submit <cl>     mark the specified pending changelist as protected
+                          from submit
+  --allow-submit <cl>     remove submit protection from the specified pending
+                          changelist
+  -m, --message <reason>  optional reason to record when blocking submit
+  -h, --help              display help for command

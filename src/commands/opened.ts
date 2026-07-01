@@ -25,7 +25,7 @@ interface OpenedChangelist {
   cl: string;
   description: string;
   files: OpenedFile[];
-  blockedOperations: string[];
+  blockedOperations?: string[];
   reason?: string;
   markedAt?: string;
 }
@@ -113,8 +113,10 @@ export function registerOpened(globals: SdGlobalOpts) {
           cl,
           description,
           files,
-          blockedOperations: blockMetadata.blockedOperations,
         };
+        if (blockMetadata.blockedOperations.length > 0) {
+          blockRecord.blockedOperations = blockMetadata.blockedOperations;
+        }
         if (blockMetadata.reason !== undefined) {
           blockRecord.reason = blockMetadata.reason;
         }
@@ -141,4 +143,3 @@ export function registerOpened(globals: SdGlobalOpts) {
     });
   };
 }
-

@@ -147,11 +147,13 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     deleted: actions.deleted,
     conflicts,
     shelves,
-    blockedSubmit,
     snapshotToken,
     gitStateToken: gitState.token,
     sodaStateToken,
   };
+  if (blockedSubmit.length > 0) {
+    Object.assign(summaryView, { blockedSubmit });
+  }
 
   const fileRecords = files.map((file) => ({
     cl: file.cl,

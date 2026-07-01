@@ -80,7 +80,7 @@ describe("change / -d delete", () => {
     try {
       const cl = await r.newCl("shelved");
       await r.open("edit", ["a.txt"], { cl, content: "shelved-content\n" });
-      const sh = await r.runSd(["shelve", "save", cl]);
+      const sh = await r.runSd(["shelf", "save", cl]);
       assert.equal(sh.status, 0, sh.stderr);
       // Revert opened files so the only thing keeping the CL alive is the shelf.
       await r.runSd(["revert", "-c", cl, "a.txt"]);

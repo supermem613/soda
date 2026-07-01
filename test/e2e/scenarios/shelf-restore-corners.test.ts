@@ -16,6 +16,16 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
+function openedChangelist(res: { stdout: string }, cl: string): { blockedOperations?: string[]; files?: JsonRecord[] } | undefined {
+  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; blockedOperations?: string[]; files?: JsonRecord[] }> };
+  return (data.changelists ?? []).find((record) => record.cl === cl);
+}
+
+function blockedSubmit(res: { stdout: string }): string[] {
+  const data = json(res).data as unknown as { summary?: { blockedSubmit?: string[] } };
+  return data.summary?.blockedSubmit ?? [];
+}
+
 describe("sd shelf restore", () => {
   it("restores a shelved edit into a target changelist", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
@@ -36,6 +46,65 @@ describe("sd shelf restore", () => {
       const files = openedFiles(await r.runSd(["opened", "-c", dst]));
       assert.ok(files.some((f) => f.path === "a.txt" && f.action === "edit"), `expected shelf restore entry for a.txt, got ${JSON.stringify(files)}`);
       assert.deepEqual(json(u).data.map((row) => row.path), ["a.txt"]);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("restores submit protection metadata into the target changelist", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      const src = await r.newCl("protected-src");
+      await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
+      assert.equal((await r.runSd(["change", "--block-submit", src, "-m", "protect"])).status, 0);
+      const sh = await r.runSd(["shelf", "save", src]);
+      assert.equal(sh.status, 0, sh.stderr);
+
+      await r.runSd(["revert", "-c", src, "a.txt"]);
+      r.runGit(["checkout", "--", "a.txt"]);
+
+      const dst = await r.newCl("protected-dst");
+      const restored = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      assert.equal(restored.status, 0, restored.stderr);
+
+      assert.ok(openedChangelist(await r.runSd(["opened", "-c", dst]), dst)?.blockedOperations?.includes("submit"));
+      assert.ok(blockedSubmit(await r.runSd(["status"])).includes(dst));
+      const submit = await r.runSd(["submit", "-c", dst, "-d", "blocked after shelf restore"]);
+      assert.notEqual(submit.status, 0, "submit must fail after shelf restore restores submit protection");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("restores submit protection when a whole protected changelist shelf restores multiple files", { skip: skipAll }, async () => {
+    const r = new TestRepo({
+      seed: [
+        ["a.txt", "a\n", "first"],
+        ["b.txt", "b\n", "first"],
+      ],
+    });
+    try {
+      const src = await r.newCl("protected-all-src");
+      await r.open("edit", ["a.txt"], { cl: src, content: "a2\n" });
+      await r.open("edit", ["b.txt"], { cl: src, content: "b2\n" });
+      assert.equal((await r.runSd(["change", "--block-submit", src, "-m", "protect all"])).status, 0);
+      const sh = await r.runSd(["shelf", "save", src]);
+      assert.equal(sh.status, 0, sh.stderr);
+
+      await r.runSd(["revert", "-c", src, "a.txt"]);
+      await r.runSd(["revert", "-c", src, "b.txt"]);
+      r.runGit(["checkout", "--", "a.txt", "b.txt"]);
+
+      const dst = await r.newCl("protected-all-dst");
+      const restored = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      assert.equal(restored.status, 0, restored.stderr);
+
+      const restoredCl = openedChangelist(await r.runSd(["opened", "-c", dst]), dst);
+      assert.ok(restoredCl?.blockedOperations?.includes("submit"));
+      assert.equal(restoredCl?.files?.length, 2);
+      assert.ok(blockedSubmit(await r.runSd(["status"])).includes(dst));
+      const submit = await r.runSd(["submit", "-c", dst, "-d", "blocked whole shelf"]);
+      assert.notEqual(submit.status, 0, "submit must fail for restored whole protected changelist shelf");
     } finally {
       r.destroy();
     }
