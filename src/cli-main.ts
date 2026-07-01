@@ -379,20 +379,12 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerDescribe(globals) as CommandAction;
     }));
   program
-    .command("changes [pattern...]")
-    .description("List submitted changelists matching pattern(s)")
-    .option("-m <count>", "max number of changes to list")
-    .option("-u <user>", "filter by author (substring match against name or email)")
+    .command("history")
+    .description("Consolidated code history: your streams and a bounded submitted tail")
+    .option("-m <count>", "max number of submitted changes to include")
     .action(lazyAction(async () => {
-      const { registerChanges } = await import("./commands/changes.js");
-      return registerChanges(globals) as CommandAction;
-    }));
-  program
-    .command("log")
-    .description("Smartlog: your streams and their unpushed stacks")
-    .action(lazyAction(async () => {
-      const { registerLog } = await import("./commands/log.js");
-      return registerLog(globals) as CommandAction;
+      const { registerHistory } = await import("./commands/history.js");
+      return registerHistory(globals) as CommandAction;
     }));
   program
     .command("filelog <files...>")

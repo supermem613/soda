@@ -87,26 +87,23 @@ Commands:
     Reconcile inbound and publish the current branch (pull + push)
 
   == History and files ==
-  - changes [options] [pattern...]
-    List submitted changelists matching pattern(s)
-
   - describe [options] <cls...>
     Describe one or more changelists (submitted = commit)
 
   - filelog [options] <files...>
     Show revision history for file(s)
 
-  - files [options] [pattern...]
+  - files [options] <pattern...>
     List files in the depot matching pattern(s)
+
+  - history [options]
+    Consolidated code history: your streams and a bounded submitted tail
 
   - label [options] <name>
     Create, annotate, or delete a label (git tag)
 
   - labels [options] [pattern]
     List labels (git tags) matching optional substring pattern
-
-  - log [options]
-    Smartlog: your streams and their unpushed stacks
 
   - print [options] <files...>
     Print contents of file(s) at a given revision (#have by default)

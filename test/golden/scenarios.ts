@@ -121,16 +121,6 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "changes-limit-2",
-    description: "sd changes -m 2 on a 3-commit repo",
-    run: async () => {
-      const repo = new TestRepo({
-        seed: [["a.txt", "a\n", "c1"], ["b.txt", "b\n", "c2"], ["c.txt", "c\n", "c3"]],
-      });
-      return { repo, result: await repo.runSd(["changes", "-m", "2"]) };
-    },
-  },
-  {
     name: "help-bare",
     description: "sd help with no command",
     run: async () => {
@@ -152,6 +142,14 @@ export const scenarios: GoldenScenario[] = [
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       return { repo, result: await repo.runSd(["help", "apply"]) };
+    },
+  },
+  {
+    name: "help-history",
+    description: "sd help history",
+    run: async () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: await repo.runSd(["help", "history"]) };
     },
   },
   {
@@ -254,14 +252,6 @@ export const scenarios: GoldenScenario[] = [
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       await repo.runSd(["stream", "feature-x"]);
       return { repo, result: await repo.runSd(["stream"]) };
-    },
-  },
-  {
-    name: "log-smartlog",
-    description: "sd log smartlog on a single-stream repo",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      return { repo, result: await repo.runSd(["log"]) };
     },
   },
   {

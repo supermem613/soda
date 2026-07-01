@@ -121,7 +121,6 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     stream,
     identity: identity.identity,
     streamIdentity: identity.identity,
-    streamDiagnostics: identity.diagnostics,
     attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
