@@ -1,8 +1,8 @@
 import path from "node:path";
-import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
+import { clonePrefixFor, findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { firstCommit, originUrl } from "./git/plumbing.js";
-import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
+import { ensureRepoBootstrapped, readMeta } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import { retireConsumedOpened } from "./reconcile/selfHeal.js";
@@ -32,47 +32,64 @@ export interface SdContext {
 export interface BuildContextOpts {
   cwd: string;
   globals: SdGlobalOpts;
+  mutate?: boolean;
 }
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
+  const mutate = opts.mutate !== false;
   const repoRoot = findRepoRoot(opts.globals.workingDir ?? opts.cwd);
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
 
-  // Keep the in-repo workspace out of git from the very first command.
-  ensureSdExcluded(repoRoot);
+  if (mutate) {
+    // Keep the in-repo workspace out of git from the very first mutating command.
+    ensureSdExcluded(repoRoot);
+  }
 
   // First-run cost: one git rev-list to capture firstCommitSha; one git config
   // to read remote.origin.url. Cached in meta.json after first bootstrap.
   const firstCommitSha = firstCommit(repoRoot);
   const url = originUrl(repoRoot);
 
-  const meta = await ensureRepoBootstrapped({
-    repoRoot,
-    workspaceDir,
-    wtName,
-    firstCommitSha,
-    originUrl: url,
-  });
+  const meta = mutate
+    ? await ensureRepoBootstrapped({
+      repoRoot,
+      workspaceDir,
+      wtName,
+      firstCommitSha,
+      originUrl: url,
+    })
+    : readMeta(workspaceDir) ?? {
+      version: 1,
+      repoId: clonePrefixFor(firstCommitSha, repoRoot),
+      repoPath: repoRoot,
+      originUrl: url,
+      firstCommitSha,
+      createdAt: new Date(0).toISOString(),
+      lastUsed: new Date(0).toISOString(),
+      clonePrefix: clonePrefixFor(firstCommitSha, repoRoot),
+    };
 
-  const reconcileReport = await reconcile(workspaceDir, wtName, repoRoot);
+  const head = readHeadDirect(repoRoot);
+  const reconcileReport = mutate
+    ? await reconcile(workspaceDir, wtName, repoRoot)
+    : { drift: "none" as const, before: head.sha ?? null, after: head.sha ?? null, message: null };
 
-  // Auto-discovery: walk git status and mirror working-tree changes into
-  // the workspace's default changelist. This is the ONLY mode — there is no
-  // opt-out flag. Explicit user-promised entries (auto !== true, or in any
-  // numbered CL) are preserved across reconciles.
-  await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+  if (mutate) {
+    // Auto-discovery: walk git status and mirror working-tree changes into
+    // the workspace's default changelist. Explicit user-promised entries
+    // are preserved across reconciles.
+    await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+  }
 
   // Self-heal: retire any opened entry whose change is already fully in HEAD so
   // it does not linger as a phantom open. Most importantly this recovers a
   // `sd submit` that crashed between its durable commit and its pending cleanup.
   // It is self-gating: a clean workspace short-circuits before any lock or git
   // spawn, and a live submit is deferred to so we never race its cleanup window.
-  await retireConsumedOpened(workspaceDir, wtName, repoRoot);
-
-  // Touch readHeadDirect once early so any malformed HEAD blows up here with
-  // a clean error rather than mid-command.
-  readHeadDirect(repoRoot);
+  if (mutate) {
+    await retireConsumedOpened(workspaceDir, wtName, repoRoot);
+  }
 
   return {
     repoRoot,

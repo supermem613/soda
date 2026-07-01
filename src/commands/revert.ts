@@ -277,7 +277,53 @@ function applyChunkRestore(
 
 function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
   switch (file.action) {
-    case "edit":
+    case "edit": {
+      if (!file.haveRev || file.haveRev === "0") {
+        const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+        const headBytes = readHeadBlob(repoRoot, rel);
+        if (headBytes === null) {
+          return {
+            removeFromPending: false,
+            error: `cannot read HEAD version for ${file.action}`,
+          };
+        }
+        let workBytes: Buffer;
+        try {
+          workBytes = fs.readFileSync(file.workspacePath);
+        } catch (err) {
+          return {
+            removeFromPending: false,
+            error: `cannot read workspace file: ${(err as Error).message}`,
+          };
+        }
+        if (headBytes.equals(workBytes)) {
+          return { removeFromPending: true };
+        }
+        return {
+          removeFromPending: false,
+          error: `cannot restore (no recorded have-revision for ${file.action})`,
+        };
+      }
+      let content: Buffer;
+      try {
+        content = catBlob(file.haveRev, repoRoot);
+      } catch (err) {
+        return {
+          removeFromPending: false,
+          error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
+        };
+      }
+      try {
+        fs.mkdirSync(path.dirname(file.workspacePath), { recursive: true });
+        fs.writeFileSync(file.workspacePath, content);
+        return { removeFromPending: true };
+      } catch (err) {
+        return {
+          removeFromPending: true,
+          warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
+        };
+      }
+    }
     case "delete": {
       if (!file.haveRev || file.haveRev === "0") {
         return {

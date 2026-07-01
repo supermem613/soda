@@ -9,6 +9,8 @@ export const JOURNAL_CAPTURE_EXEMPT: ReadonlyMap<string, string> = new Map([
   ["update", "self-update (git pull + npm install + rebuild); not a workspace operation"],
   ["schema", "emits the static command catalog; does no repo work"],
   ["doctor", "read-only health check records nothing; only `doctor --fix` mutates and is captured at runtime"],
+  ["opened", "read-only pending-changelist view; reports auto-discovery as an overlay without writing workspace state"],
+  ["diff", "read-only diff rendering; reports auto-discovery as an overlay without writing workspace state"],
   ["help", "usage text handled by commander"],
   ["journal", "reads the recorder; must not record itself (avoids self-noise and recursion)"],
 ]);

@@ -8,7 +8,7 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { fileVisibleForChangelist, normalizePath, readPending } from "../workspace/pending.js";
+import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
@@ -96,6 +96,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const identity = resolveStatusStreamIdentity(streamsState, stream, head, streamIdentity.diagnostics);
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = readPending(workspaceDir, wtName);
+  const diagnostics = readPendingStaleOpenedDiagnostics(pending, repoRoot);
   const gitState = readStatusGitState(repoRoot, pending);
   const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
   const carried = readConflicts(workspaceDir, wtName).conflicts;
@@ -141,6 +142,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     clean,
     changelists,
     defaultOpened,
+    staleOpened: diagnostics.length,
     opened: files.length,
     added: actions.added,
     changed: actions.changed,
@@ -167,6 +169,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     summary: summaryView,
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
+    diagnostics,
   });
 }
 

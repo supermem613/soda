@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
+import { worktreeName } from "../../../src/git/head.js";
+import { pendingPath, repoWorkspaceDir, findRepoRoot } from "../../../src/workspace/paths.js";
 import { TestRepo } from "../harness.js";
 
 const DIST_CLI = path.resolve("dist/cli.js");
@@ -55,6 +57,12 @@ function findStructuralCheck(records: DoctorRecord[], scope: "profile" | "repo")
     const haystack = `${record.name} ${record.detail}`.toLowerCase();
     return scopeTokens.some((token) => haystack.includes(token.toLowerCase())) && /struct|layout|corrupt|broken/.test(haystack);
   });
+}
+
+function pendingStatePath(repo: TestRepo): string {
+  const repoRoot = findRepoRoot(repo.cwd);
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  return pendingPath(workspaceDir, worktreeName(repoRoot));
 }
 
 describe("sd doctor health checks", () => {
@@ -185,6 +193,68 @@ describe("sd doctor health checks", () => {
 
       assert.ok(fs.existsSync(profileUnsafeIssueDir), "doctor --fix leaves unsafe profile structural issues alone");
       assert.ok(fs.existsSync(repoUnsafeIssueDir), "doctor --fix leaves unsafe repo structural issues alone");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("sd doctor stale opened repair", () => {
+  it("reports safe stale opened metadata without mutating it and repairs only the safe entries under --fix", { skip: skipDist }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const pendingFile = pendingStatePath(r);
+      const unsafePath = path.join(r.cwd, "unsafe.txt");
+
+      r.externalCommit("unsafe.txt", "tracked\n", "unsafe");
+      fs.writeFileSync(unsafePath, "modified\n");
+
+      const oldBlobId = "1111111111111111111111111111111111111111";
+      const staleState = {
+        version: 1,
+        changelists: {
+          default: {
+            description: "<created by soda; use 'sd change' to add description>",
+            files: [
+              {
+                workspacePath: path.join(r.cwd, "app.txt"),
+                depotPath: "app.txt",
+                action: "edit",
+                haveRev: oldBlobId,
+              },
+              {
+                workspacePath: unsafePath,
+                depotPath: "unsafe.txt",
+                action: "edit",
+                haveRev: oldBlobId,
+              },
+            ],
+            createdAt: new Date(0).toISOString(),
+            updatedAt: new Date(0).toISOString(),
+          },
+        },
+        chunkOwnership: {},
+      };
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(pendingFile, `${JSON.stringify(staleState, null, 2)}\n`, "utf8");
+
+      const before = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
+
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 1, "plain doctor should report safe stale opened metadata");
+      const record = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "stale-opened");
+      assert.ok(record, "doctor includes a stale-opened check");
+      assert.equal(record!.ok, false, "the safe stale opened record is reported as unhealthy");
+      assert.deepEqual(JSON.parse(fs.readFileSync(pendingFile, "utf8")), before, "plain doctor does not mutate pending metadata");
+
+      const fix = await r.runSd(["doctor", "--fix"]);
+      assert.equal(fix.status, 0, "doctor --fix should repair safe stale opened metadata without failing");
+      const fixedRecord = findDoctorCheck(doctorData(fix.stdout), (check) => check.name === "stale-opened");
+      assert.ok(fixedRecord, "doctor --fix includes a stale-opened check");
+      assert.equal(fixedRecord!.ok, true, "after --fix the stale-opened check is resolved");
+      const after = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as typeof staleState;
+      assert.equal(after.changelists.default.files.length, 1, "doctor --fix removes the safe stale opened record");
+      assert.equal(after.changelists.default.files[0].workspacePath, unsafePath, "doctor --fix leaves the unsafe stale opened record in place");
     } finally {
       r.destroy();
     }

@@ -45,14 +45,48 @@ interface DiscoveredEntry {
  *    are skipped with a stderr warning. Directories (untracked dir
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
+export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: string): {
+  pending: PendingState;
+  warnings: string[];
+  addedCount: number;
+} {
+  const discovery = collectAutoDiscovery(repoRoot);
+  if (!discovery) {
+    return { pending: structuredClone(pending), warnings: [], addedCount: 0 };
+  }
+  const preview = structuredClone(pending);
+  const { addedCount } = applyAutoDiscovery(preview, repoRoot, discovery.byKey, discovery.headBlobs);
+  return { pending: preview, warnings: discovery.warnings, addedCount };
+}
+
 export async function autoDiscoverPending(
   workspaceDir: string,
   wtName: string,
   repoRoot: string,
 ): Promise<void> {
+  const discovery = collectAutoDiscovery(repoRoot);
+  if (!discovery) {
+    return;
+  }
+
+  let addedCount = 0;
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    const applied = applyAutoDiscovery(state, repoRoot, discovery.byKey, discovery.headBlobs);
+    addedCount = applied.addedCount;
+    return applied.changed;
+  });
+
+  emitAutoDiscoveryWarnings(discovery.warnings, addedCount);
+}
+
+function collectAutoDiscovery(repoRoot: string): {
+  byKey: Map<string, DiscoveredEntry>;
+  headBlobs: Map<string, string | null>;
+  warnings: string[];
+} | null {
   const status = pal.index.statusFull(repoRoot);
   if (status.status !== 0) {
-    return;
+    return null;
   }
 
   const head = readHeadDirect(repoRoot);
@@ -99,77 +133,87 @@ export async function autoDiscoverPending(
     warnings.push(`soda: path case collision at ${key}; skipping auto-discovery for this path.`);
   }
 
+  return { byKey, headBlobs, warnings };
+}
+
+function applyAutoDiscovery(
+  state: PendingState,
+  repoRoot: string,
+  byKey: Map<string, DiscoveredEntry>,
+  headBlobs: Map<string, string | null>,
+): { changed: boolean; addedCount: number } {
+  void repoRoot;
+  const explicit = new Set<string>();
+  for (const [cl, ch] of Object.entries(state.changelists)) {
+    for (const f of ch.files) {
+      const key = normalizePath(f.workspacePath);
+      if (cl === DEFAULT_CL && f.auto) {
+        continue;
+      }
+      explicit.add(key);
+    }
+  }
+
+  let changed = false;
   let addedCount = 0;
-  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
-    const explicit = new Set<string>();
-    for (const [cl, ch] of Object.entries(state.changelists)) {
-      for (const f of ch.files) {
-        const key = normalizePath(f.workspacePath);
-        if (cl === DEFAULT_CL && f.auto) {
-          continue;
-        }
-        explicit.add(key);
-      }
-    }
 
-    let changed = false;
-
-    const defaultCh = state.changelists[DEFAULT_CL];
-    if (defaultCh) {
-      const before = defaultCh.files.length;
-      defaultCh.files = defaultCh.files.filter((f) => {
-        if (!f.auto) {
-          return true;
-        }
-        const key = normalizePath(f.workspacePath);
-        const want = byKey.get(key);
-        if (!want) {
-          return false;
-        }
-        if (want.action !== f.action) {
-          return false;
-        }
+  const defaultCh = state.changelists[DEFAULT_CL];
+  if (defaultCh) {
+    const before = defaultCh.files.length;
+    defaultCh.files = defaultCh.files.filter((f) => {
+      if (!f.auto) {
         return true;
-      });
-      if (defaultCh.files.length !== before) {
-        changed = true;
       }
-    }
-
-    const haveAuto = new Set<string>(
-      (state.changelists[DEFAULT_CL]?.files ?? [])
-        .filter((f) => f.auto)
-        .map((f) => normalizePath(f.workspacePath)),
-    );
-
-    for (const [key, d] of byKey) {
-      if (explicit.has(key)) {
-        continue;
+      const key = normalizePath(f.workspacePath);
+      const want = byKey.get(key);
+      if (!want) {
+        return false;
       }
-      if (haveAuto.has(key)) {
-        continue;
+      if (want.action !== f.action) {
+        return false;
       }
-      ensureDefault(state);
-      const haveRev = headBlobs.get(d.rel) ?? "0";
-      const type = d.action === "delete" ? "text" : safeDetectType(d.abs);
-      const entry: OpenedFile = {
-        workspacePath: d.abs,
-        depotPath: d.depot,
-        action: d.action,
-        type,
-        haveRev,
-        openedAt: new Date().toISOString(),
-        auto: true,
-      };
-      state.changelists[DEFAULT_CL].files.push(entry);
-      state.changelists[DEFAULT_CL].updatedAt = new Date().toISOString();
-      addedCount += 1;
+      return true;
+    });
+    if (defaultCh.files.length !== before) {
       changed = true;
     }
+  }
 
-    return changed;
-  });
+  const haveAuto = new Set<string>(
+    (state.changelists[DEFAULT_CL]?.files ?? [])
+      .filter((f) => f.auto)
+      .map((f) => normalizePath(f.workspacePath)),
+  );
 
+  for (const [key, d] of byKey) {
+    if (explicit.has(key)) {
+      continue;
+    }
+    if (haveAuto.has(key)) {
+      continue;
+    }
+    ensureDefault(state);
+    const haveRev = headBlobs.get(d.rel) ?? "0";
+    const type = d.action === "delete" ? "text" : safeDetectType(d.abs);
+    const entry: OpenedFile = {
+      workspacePath: d.abs,
+      depotPath: d.depot,
+      action: d.action,
+      type,
+      haveRev,
+      openedAt: new Date().toISOString(),
+      auto: true,
+    };
+    state.changelists[DEFAULT_CL].files.push(entry);
+    state.changelists[DEFAULT_CL].updatedAt = new Date().toISOString();
+    addedCount += 1;
+    changed = true;
+  }
+
+  return { changed, addedCount };
+}
+
+export function emitAutoDiscoveryWarnings(warnings: string[], addedCount: number): void {
   for (const w of warnings) {
     process.stderr.write(`${w}\n`);
   }

@@ -41,7 +41,7 @@ export interface JournalCapture {
 
 export type BlackboxCapture = JournalCapture;
 
-const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "blackbox"]);
+const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "blackbox", "opened", "diff"]);
 
 /**
  * Standardized command runner. Builds context, runs the command, formats
@@ -53,6 +53,23 @@ export async function runCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
+  return runCommandWithContextMode(name, globals, true, fn);
+}
+
+export async function runReadCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
+  return runCommandWithContextMode(name, globals, false, fn);
+}
+
+async function runCommandWithContextMode(
+  name: string,
+  globals: SdGlobalOpts,
+  mutateContext: boolean,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
   const io = globals.host ?? productionHost;
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
@@ -60,7 +77,7 @@ export async function runCommand(
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   let ctx: SdContext;
   try {
-    ctx = await buildContext({ cwd: process.cwd(), globals });
+    ctx = await buildContext({ cwd: process.cwd(), globals, mutate: mutateContext });
   } catch (err) {
     return handleError(name, err, capture, io);
   }
@@ -166,7 +183,10 @@ function resolveJournalSinkDir(globals: SdGlobalOpts): string {
   }
 }
 
-export function beginJournalCapture(name: string, globals: SdGlobalOpts): JournalCapture | null {
+export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: { force?: boolean } = {}): JournalCapture | null {
+  if (!opts.force && isJournalCaptureExempt(name)) {
+    return null;
+  }
   const startedAtMs = Date.now();
   try {
     let dir: string;

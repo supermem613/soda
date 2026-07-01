@@ -85,6 +85,58 @@ export function readPending(workspaceDir: string, wtName: string): PendingState 
   return readJsonStrict<PendingState>(p, structuredClone(EMPTY_PENDING));
 }
 
+export interface PendingStaleOpenedDiagnostic {
+  kind: "stale-opened";
+  cl: string;
+  depotPath: string;
+  path: string;
+  haveRev: string | null;
+  issue: "missing-have-rev" | "invalid-have-rev";
+  repairHint: string;
+}
+
+export function readPendingStaleOpenedDiagnostics(pending: PendingState, repoRoot: string): PendingStaleOpenedDiagnostic[] {
+  const diagnostics: PendingStaleOpenedDiagnostic[] = [];
+  for (const [cl, ch] of Object.entries(pending.changelists)) {
+    for (const file of ch.files) {
+      if (file.auto === true) {
+        continue;
+      }
+      const issue = diagnosePendingHaveRev(file.haveRev);
+      if (!issue) {
+        continue;
+      }
+      const pathRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+      diagnostics.push({
+        kind: "stale-opened",
+        cl,
+        depotPath: file.depotPath,
+        path: pathRel,
+        haveRev: file.haveRev ?? null,
+        issue,
+        repairHint: issue === "missing-have-rev"
+          ? "Repair this opened record by reopening it with sd reopen -c <cl> <path> or restoring a valid have-revision."
+          : "Repair this opened record by reopening it with sd reopen -c <cl> <path> or restoring a valid have-revision (head or a blob id).",
+      });
+    }
+  }
+  return diagnostics.sort((left, right) => left.cl.localeCompare(right.cl) || left.path.localeCompare(right.path));
+}
+
+function diagnosePendingHaveRev(haveRev: string | undefined): PendingStaleOpenedDiagnostic["issue"] | null {
+  if (haveRev === undefined || haveRev === null || haveRev === "") {
+    return "missing-have-rev";
+  }
+  if (haveRev === "0" || haveRev === "head" || isBlobId(haveRev)) {
+    return null;
+  }
+  return "invalid-have-rev";
+}
+
+function isBlobId(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
+}
+
 export function readState(workspaceDir: string, wtName: string): WorkspaceState {
   return readJsonLenient<WorkspaceState>(statePath(workspaceDir, wtName), structuredClone(EMPTY_STATE));
 }

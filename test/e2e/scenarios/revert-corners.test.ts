@@ -71,6 +71,45 @@ describe("revert / content restore", () => {
     }
   });
 
+  it("explicit revert un-opens a stale opened edit with no have-revision when the worktree already matches HEAD", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "hello\n");
+      await r.runSd(["opened"]);
+      const now = new Date().toISOString();
+      const initWorkspace = await r.runSd(["change", "stale-holder"]);
+      assert.equal(initWorkspace.status, 0, initWorkspace.stderr);
+      const pending = {
+        version: 2,
+        changelists: {
+          default: {
+            description: "",
+            files: [
+              {
+                workspacePath: r.abs("a.txt"),
+                depotPath: "//depot/a.txt",
+                action: "edit",
+                type: "text",
+                openedAt: now,
+              },
+            ],
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        chunkOwnership: {},
+      };
+      r.writePendingRaw(`${JSON.stringify(pending, null, 2)}\n`);
+
+      const rev = await r.runSd(["revert", "a.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("a.txt"), "hello\n", "revert should leave the file bytes unchanged");
+      assert.equal(openedFiles(await r.runSd(["opened", "-a"])).length, 0);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("reverts a delete by restoring file content from HEAD", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {

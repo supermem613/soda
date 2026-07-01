@@ -9,6 +9,24 @@ import { submitAtomicDir } from "../workspace/paths.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
 
+export interface StaleOpenedRecord {
+  clName: string;
+  workspacePath: string;
+  depotPath: string;
+  action: OpenedFile["action"];
+  haveRev: string | undefined;
+}
+
+export interface StaleOpenedAudit {
+  safe: StaleOpenedRecord[];
+  unsafe: StaleOpenedRecord[];
+}
+
+export interface StaleOpenedRepairResult {
+  removed: StaleOpenedRecord[];
+  retained: StaleOpenedRecord[];
+}
+
 /**
  * Self-heal: retire opened entries whose pending change is already fully
  * reflected in HEAD. This recovers the workspace after a change lands in git
@@ -40,17 +58,65 @@ export async function retireConsumedOpened(
   wtName: string,
   repoRoot: string,
 ): Promise<void> {
+  await repairStaleOpened(workspaceDir, wtName, repoRoot);
+}
+
+export async function auditStaleOpened(
+  workspaceDir: string,
+  wtName: string,
+  repoRoot: string,
+): Promise<StaleOpenedAudit> {
+  const state = readPending(workspaceDir, wtName);
+  if (!hasAnyFiles(state)) {
+    return { safe: [], unsafe: [] };
+  }
+  const rels = collectRels(state, repoRoot);
+  if (rels.size === 0) {
+    return { safe: [], unsafe: [] };
+  }
+  const headSha = readHeadDirect(repoRoot).sha;
+  const headBlobs = headSha
+    ? lookupBlobsAtBatch(headSha, [...rels.values()], repoRoot)
+    : new Map<string, string | null>();
+
+  const safe: StaleOpenedRecord[] = [];
+  const unsafe: StaleOpenedRecord[] = [];
+  for (const [clName, ch] of Object.entries(state.changelists)) {
+    for (const f of ch.files) {
+      const rel = rels.get(f.workspacePath);
+      if (rel === undefined) {
+        continue;
+      }
+      const headBlobSha = headBlobs.get(rel) ?? null;
+      const record = toStaleOpenedRecord(clName, f);
+      if (isConsumedByHead(f, rel, headBlobSha, repoRoot)) {
+        safe.push(record);
+      } else {
+        unsafe.push(record);
+      }
+    }
+  }
+  return { safe, unsafe };
+}
+
+export async function repairStaleOpened(
+  workspaceDir: string,
+  wtName: string,
+  repoRoot: string,
+): Promise<StaleOpenedRepairResult> {
+  const result: StaleOpenedRepairResult = { removed: [], retained: [] };
+
   // Cheap short-circuit: nothing opened means nothing to heal. Avoids the
   // workspace lock and the HEAD blob lookup on every clean invocation.
   if (!hasAnyFiles(readPending(workspaceDir, wtName))) {
-    return;
+    return result;
   }
 
   // A submit in flight owns its own files' cleanup, so defer rather than racing
   // its post-commit window. Once that submit ends, or crashes and its lock goes
   // stale, the next command heals what it left behind.
   if (await isLockHeld(submitAtomicDir(workspaceDir, wtName))) {
-    return;
+    return result;
   }
 
   const headSha = readHeadDirect(repoRoot).sha;
@@ -68,25 +134,42 @@ export async function retireConsumedOpened(
     const now = new Date().toISOString();
     for (const [clName, ch] of Object.entries(state.changelists)) {
       const before = ch.files.length;
+      const retained: StaleOpenedRecord[] = [];
       ch.files = ch.files.filter((f) => {
         const rel = rels.get(f.workspacePath);
         if (rel === undefined) {
+          retained.push(toStaleOpenedRecord(clName, f));
           return true;
         }
         const headBlobSha = headBlobs.get(rel) ?? null;
         if (!isConsumedByHead(f, rel, headBlobSha, repoRoot)) {
+          retained.push(toStaleOpenedRecord(clName, f));
           return true;
         }
         dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        result.removed.push(toStaleOpenedRecord(clName, f));
         return false;
       });
       if (ch.files.length !== before) {
         ch.updatedAt = now;
         changed = true;
       }
+      result.retained.push(...retained);
     }
     return changed;
   });
+
+  return result;
+}
+
+function toStaleOpenedRecord(clName: string, f: OpenedFile): StaleOpenedRecord {
+  return {
+    clName,
+    workspacePath: f.workspacePath,
+    depotPath: f.depotPath,
+    action: f.action,
+    haveRev: f.haveRev,
+  };
 }
 
 function hasAnyFiles(state: PendingState): boolean {

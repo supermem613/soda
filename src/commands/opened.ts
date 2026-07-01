@@ -1,11 +1,12 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { depotToRepoRel, runCommand } from "../runtime.js";
-import { fileVisibleForChangelist, readPending } from "../workspace/pending.js";
+import { depotToRepoRel, runReadCommand } from "../runtime.js";
+import { fileVisibleForChangelist, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { conflictOwners } from "./conflictView.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 
 interface OpenedFile {
   path: string;
@@ -65,8 +66,11 @@ function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
 
 export function registerOpened(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; a?: boolean }) => {
-    return runCommand("opened", globals, async (ctx) => {
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+    return runReadCommand("opened", globals, async (ctx) => {
+      const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
+      emitAutoDiscoveryWarnings(preview.warnings, preview.addedCount);
+      const pending = preview.pending;
+      const diagnostics = readPendingStaleOpenedDiagnostics(pending, ctx.repoRoot);
 
       const cls: string[] = cmdOpts.c
         ? [cmdOpts.c]
@@ -139,7 +143,7 @@ export function registerOpened(globals: SdGlobalOpts) {
         cls: conflictOwners(pending, c),
       }));
 
-      return new StructuredResult("opened", { changelists, conflicts });
+      return new StructuredResult("opened", { changelists, conflicts, diagnostics });
     });
   };
 }

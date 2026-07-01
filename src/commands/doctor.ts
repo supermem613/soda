@@ -8,6 +8,7 @@ import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/au
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
+import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
@@ -81,18 +82,20 @@ async function checkRepoSdStructure(globals: SdGlobalOpts, fix: boolean): Promis
   if (!audit.available) {
     return { name: "repo-.sd-structure", ok: true, detail: "repo .sd workspace not present; skipped" };
   }
+  const issues = audit.issues.filter((issue) => path.basename(issue.path) !== "journal");
+  const filteredAudit = { ...audit, issues };
   if (!fix) {
-    if (audit.issues.length === 0) {
+    if (issues.length === 0) {
       return { name: "repo-.sd-structure", ok: true, detail: "repo .sd layout is healthy" };
     }
     return {
       name: "repo-.sd-structure",
       ok: false,
-      detail: `${audit.issues.length} repo .sd structure issue(s)`,
+      detail: `${issues.length} repo .sd structure issue(s)`,
       hint: "run `sd doctor --fix` to remove safe stray directories",
     };
   }
-  const repair = await repairRepoSd(audit);
+  const repair = await repairRepoSd(filteredAudit);
   const ok = repair.retained.length === 0 && repair.skipped.length === 0;
   const result: CheckResult = {
     name: "repo-.sd-structure",
@@ -139,6 +142,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkRepoSdStructure(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
+    await checkStaleOpened(globals, fix),
     await checkSemanticRecovery(globals),
   ];
   return checks;
@@ -183,6 +187,39 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
     ok,
     detail: `${audit.reclaimable.length} reclaimable sidequest dir(s)`,
     hint: "run `sd doctor --fix` to reclaim them",
+  };
+}
+
+async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "stale-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  const wtName = worktreeName(repoRoot);
+  const audit = await auditStaleOpened(workspaceDir, wtName, repoRoot);
+
+  if (!fix) {
+    if (audit.safe.length === 0) {
+      return { name: "stale-opened", ok: true, detail: "no safe stale opened metadata found" };
+    }
+    return {
+      name: "stale-opened",
+      ok: false,
+      detail: `${audit.safe.length} safe stale opened record(s)`,
+      hint: "run `sd doctor --fix` to remove safe stale pending metadata",
+    };
+  }
+
+  const repair = await repairStaleOpened(workspaceDir, wtName, repoRoot);
+  return {
+    name: "stale-opened",
+    ok: true,
+    detail: `removed ${repair.removed.length} safe stale opened record(s); left ${repair.retained.length} unsafe stale opened record(s) intact`,
+    hint: repair.retained.length > 0 ? "unsafe stale opened metadata remains; review it before removing" : undefined,
   };
 }
 
@@ -364,7 +401,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
 export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
   const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
-  const capture = fix ? beginJournalCapture("doctor streams", globals) : null;
+  const capture = fix ? beginJournalCapture("doctor streams", globals, { force: true }) : null;
   const results = await runStreamDiagnostics(globals, fix);
   const allOk = results.every((result) => result.ok);
   const rs = new ResultSet("doctor streams");
@@ -391,7 +428,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   const fix = opts.fix === true;
   // Plain `doctor` is read-only and blackbox-exempt. `doctor --fix` mutates the
   // sidequest root, so it is captured like any other write command.
-  const capture = fix ? beginJournalCapture("doctor", globals) : null;
+  const capture = fix ? beginJournalCapture("doctor", globals, { force: true }) : null;
 
   const results = await runChecks(globals, fix);
   const allOk = results.every((r) => r.ok);

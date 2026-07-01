@@ -29,7 +29,7 @@ export interface CommandSpec {
 export const commandSpecs: CommandSpec[] = [
   {
     path: ["doctor"],
-    summary: "Verify environment, configuration, and recovery semantics; with --fix, run structural checks and apply conservative repairs.",
+    summary: "Verify environment, configuration, and recovery semantics; with --fix, run structural checks and repair safe stale pending metadata.",
     effect: "read",
     input: {
       positionals: [],
@@ -37,7 +37,7 @@ export const commandSpecs: CommandSpec[] = [
         {
           name: "--fix",
           type: "boolean",
-          summary: "Run structural checks and apply conservative repairs, including reclaiming stray sidequest worktree dirs when appropriate.",
+          summary: "Run structural and stale-opened checks and apply conservative repairs, including reclaiming stray sidequest worktree dirs when appropriate.",
         },
       ],
     },

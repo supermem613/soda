@@ -63,6 +63,19 @@ function assertNotOpenedFile(stdout: string, pathName: string, message?: string)
   assert.equal(openedFile(stdout, pathName), undefined, message ?? `${pathName} should not be opened`);
 }
 
+function pendingSnapshot(repoRoot: string): string {
+  const worktrees = path.join(repoRoot, ".sd", "worktrees");
+  if (!fs.existsSync(worktrees)) {
+    return "";
+  }
+  const entries = fs.readdirSync(worktrees);
+  if (entries.length === 0) {
+    return "";
+  }
+  const pending = path.join(worktrees, entries[0], "pending.json");
+  return fs.existsSync(pending) ? fs.readFileSync(pending, "utf8") : "";
+}
+
 describe("auto-discovery / basic detection", () => {
   it("an untracked file shows in sd opened as 'add' in default change", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -486,23 +499,84 @@ describe("auto-discovery / edge cases", () => {
   });
 });
 
-describe("auto-discovery / no spurious writes", () => {
-  it("clean workspace: sd opened does not modify pending.json mtime", { skip: skipAll }, async () => {
+describe("auto-discovery / stale explicit opened diagnostics", () => {
+  it("stale explicit opened records are reported on read surfaces without mutating pending state", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
-      // Prime the workspace (first run creates pending.json).
-      await r.runSd(["opened"]);
-      const pendingPath = r.workspacePendingPath();
-      const before = fs.existsSync(pendingPath) ? fs.statSync(pendingPath).mtimeMs : 0;
+      r.writeFile("a.txt", "v2\n");
+      const reopened = await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      assert.equal(reopened.status, 0, reopened.stderr);
 
-      // Wait a tick so mtime resolution can distinguish.
-      const start = Date.now();
-      while (Date.now() - start < 50) {
-        // busy-spin small amount
-      }
-      await r.runSd(["opened"]);
-      const after = fs.existsSync(pendingPath) ? fs.statSync(pendingPath).mtimeMs : 0;
-      assert.equal(after, before, "clean-workspace opened should not rewrite pending.json");
+      r.runGit(["restore", "a.txt"]);
+
+      const pendingPath = r.workspacePendingPath();
+      const pending = JSON.parse(fs.readFileSync(pendingPath, "utf8")) as JsonRecord;
+      const changelists = pending.changelists as Record<string, { files?: JsonRecord[] }>;
+      const file = changelists["1234.0"]?.files?.[0];
+      assert.ok(file, "expected explicit pending entry");
+      file.haveRev = "bogus";
+      fs.writeFileSync(pendingPath, JSON.stringify(pending, null, 2) + "\n", "utf8");
+
+      const before = fs.readFileSync(pendingPath, "utf8");
+
+      const opened = await r.runSd(["opened"]);
+      assert.equal(opened.status, 0, opened.stderr);
+      const openedJson = JSON.parse(opened.stdout) as { data?: { diagnostics?: JsonRecord[] } };
+      const openedDiagnostics = openedJson.data?.diagnostics ?? [];
+      assert.equal(openedDiagnostics.length, 1, opened.stdout);
+      assert.equal(openedDiagnostics[0]?.kind, "stale-opened");
+      assert.match(String(openedDiagnostics[0]?.repairHint ?? ""), /reopen|repair/i, opened.stdout);
+      assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "opened should not rewrite pending.json");
+
+      const status = await r.runSd(["status"]);
+      assert.equal(status.status, 0, status.stderr);
+      const statusJson = JSON.parse(status.stdout) as { data?: { diagnostics?: JsonRecord[]; summary?: { staleOpened?: number } } };
+      const statusDiagnostics = statusJson.data?.diagnostics ?? [];
+      assert.equal(statusDiagnostics.length, 1, status.stdout);
+      assert.match(String(statusDiagnostics[0]?.repairHint ?? ""), /reopen|repair/i, status.stdout);
+      assert.equal(statusJson.data?.summary?.staleOpened, 1, status.stdout);
+      assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "status should not rewrite pending.json");
+
+      const diff = await r.runSd(["diff"]);
+      assert.equal(diff.status, 0, diff.stderr);
+      assert.match(diff.stdout, /reopen|repair/i, diff.stdout);
+      assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "diff should not rewrite pending.json");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("auto-discovery / no spurious writes", () => {
+  it("dirty workspace: sd opened reports auto-discovered files without modifying pending.json", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "v2\n");
+      const before = pendingSnapshot(r.cwd);
+
+      const opened = await r.runSd(["opened"]);
+      assert.equal(opened.status, 0, opened.stderr);
+      assertOpenedFile(opened.stdout, "a.txt", "edit", "default");
+      const after = pendingSnapshot(r.cwd);
+      assert.equal(after, before, "opened should report dirty files without writing pending.json");
+      assert.equal(fs.existsSync(path.join(r.cwd, ".sd")), false, "opened should not create soda workspace state");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("dirty workspace: sd diff renders auto-discovered files without modifying pending.json", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "v2\n");
+      const before = pendingSnapshot(r.cwd);
+
+      const diff = await r.runSd(["diff"]);
+      assert.equal(diff.status, 0, diff.stderr);
+      assert.match(diff.stdout, /a\.txt/, diff.stdout);
+      const after = pendingSnapshot(r.cwd);
+      assert.equal(after, before, "diff should render dirty files without writing pending.json");
+      assert.equal(fs.existsSync(path.join(r.cwd, ".sd")), false, "diff should not create soda workspace state");
     } finally {
       r.destroy();
     }

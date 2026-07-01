@@ -1,20 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { fileVisibleForChangelist, findOpenedFile, readPending } from "../workspace/pending.js";
+import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStaleOpenedDiagnostics, type PendingStaleOpenedDiagnostic } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
-import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type SdGlobalOpts } from "../domain/types.js";
+import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type PendingState, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 import { currentStream, readStreams, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
+import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import type { SdContext } from "../context.js";
 
 /**
@@ -26,13 +27,15 @@ import type { SdContext } from "../context.js";
  */
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string }) => {
-    return runCommand("diff", globals, async (ctx) => {
+    return runReadCommand("diff", globals, async (ctx) => {
       if (cmdOpts.fromDpk) {
         return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
       }
+      const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
+      emitAutoDiscoveryWarnings(preview.warnings, preview.addedCount);
       // JSON-only: the structured bundle (meta + file + chunk records) is the
       // sole diff output. The old lean --text patch path is gone.
-      return buildDiffResultSet(ctx, files, cmdOpts, true);
+      return buildDiffResultSet(ctx, files, cmdOpts, true, {}, preview.pending);
     });
   };
 }
@@ -43,11 +46,34 @@ export async function buildDiffResultSet(
   cmdOpts: { c?: string; stream?: string },
   bundle: boolean,
   opts: { fullText?: boolean } = {},
+  pendingOverride?: PendingState,
 ): Promise<ResultSet> {
-  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  const pending = pendingOverride ?? readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
 
   const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string; ownsCurrentChunks: boolean }[] = [];
+  const staleDiagnostics = !cmdOpts.stream ? readPendingStaleOpenedDiagnostics(pending, ctx.repoRoot) : [];
+  const staleDiagnosticsByKey = new Map(staleDiagnostics.map((diagnostic) => [`${diagnostic.cl}:${diagnostic.depotPath}`, diagnostic]));
+  const emittedDiagnostics = new Set<string>();
+  const emitStaleDiagnostic = (diagnostic: PendingStaleOpenedDiagnostic) => {
+    const key = `${diagnostic.cl}:${diagnostic.depotPath}`;
+    if (emittedDiagnostics.has(key)) {
+      return;
+    }
+    emittedDiagnostics.add(key);
+    rs.addRecord(
+      [
+        { tag: "kind", value: "diagnostic" },
+        { tag: "diagnosticKind", value: diagnostic.kind },
+        { tag: "cl", value: diagnostic.cl },
+        { tag: "path", value: diagnostic.path },
+        { tag: "issue", value: diagnostic.issue },
+        { tag: "repairHint", value: diagnostic.repairHint },
+        { tag: "haveRev", value: diagnostic.haveRev ?? "" },
+      ],
+      `${diagnostic.path} (${diagnostic.issue})`,
+    );
+  };
 
   if (cmdOpts.stream) {
     const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
@@ -144,6 +170,11 @@ export async function buildDiffResultSet(
       return rs;
     }
     for (const [index, f] of ch.files.entries()) {
+      const stale = staleDiagnosticsByKey.get(`${cmdOpts.c}:${f.depotPath}`);
+      if (stale) {
+        emitStaleDiagnostic(stale);
+        continue;
+      }
       targets.push({
         abs: f.workspacePath,
         depot: f.depotPath,
@@ -158,6 +189,11 @@ export async function buildDiffResultSet(
   } else if (files.length === 0) {
     for (const [cl, ch] of orderedChangelists(pending.changelists)) {
       for (const [index, f] of ch.files.entries()) {
+        const stale = staleDiagnosticsByKey.get(`${cl}:${f.depotPath}`);
+        if (stale) {
+          emitStaleDiagnostic(stale);
+          continue;
+        }
         targets.push({
           abs: f.workspacePath,
           depot: f.depotPath,
@@ -176,6 +212,11 @@ export async function buildDiffResultSet(
       const found = findOpenedFile(pending, abs);
       if (!found) {
         throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
+      }
+      const stale = staleDiagnosticsByKey.get(`${found.cl}:${found.file.depotPath}`);
+      if (stale) {
+        emitStaleDiagnostic(stale);
+        continue;
       }
       targets.push({
         abs,
