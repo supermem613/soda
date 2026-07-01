@@ -56,21 +56,25 @@ describe("undo runtime guards", () => {
       const init = await repo.runSd(["init", "undo-guard-sample"]);
       assert.equal(init.status, 0, `init should succeed; stderr: ${init.stderr}`);
 
-      fs.writeFileSync(path.join(repo.cwd, ".sd", "undo"), "blocked", "utf8");
+      fs.mkdirSync(path.join(repo.cwd, ".sd", "blackbox"), { recursive: true });
+      fs.rmSync(path.join(repo.cwd, ".sd", "blackbox", "undo"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(repo.cwd, ".sd", "blackbox", "undo"), "blocked", "utf8");
+      fs.writeFileSync(path.join(repo.cwd, "README.md"), "# changed\n", "utf8");
 
-      const result = await repo.runSd(["opened"]);
-      assert.equal(result.status, 0, `opened should still succeed; stderr: ${result.stderr}`);
+      const command = "revert";
+      const result = await repo.runSd([command, "README.md"]);
+      assert.equal(result.status, 0, `${command} should still succeed; stderr: ${result.stderr}`);
       assert.match(result.stderr, /undo/i, "expected warning to mention undo");
       assert.match(result.stderr, /(capture|forensic|evidence)/i, "expected warning to mention undo capture or forensic evidence");
       assert.match(result.stderr, /(eventid|event id|command)/i, "expected warning to mention an eventId or command");
 
       const records = readBlackboxRecords(repo);
-      const begin = records.find((record) => record.type === "begin" && record.command === "opened");
-      assert.ok(begin, "opened command should create a blackbox begin record");
-      assertUndoMeta(begin, "opened");
+      const begin = records.find((record) => record.type === "begin" && record.command === command);
+      assert.ok(begin, `${command} command should create a blackbox begin record`);
+      assertUndoMeta(begin, command);
       const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
-      assert.ok(end, "opened command should create a matching blackbox end record");
-      assertUndoMeta(end, "opened");
+      assert.ok(end, `${command} command should create a matching blackbox end record`);
+      assertUndoMeta(end, command);
     } finally {
       repo.destroy();
     }

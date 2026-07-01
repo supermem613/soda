@@ -358,6 +358,10 @@ function shouldWarnForUndoCaptureGap(command: string, reason?: string): boolean 
     || normalizedReason.includes("did not change")
     || normalizedReason.includes("non-undoable")
     || normalizedReason.includes("stream inspection")
+    || (command === "opened" && (
+      normalizedReason.includes("manages the undo stack directly")
+      || normalizedReason.includes("manage the undo stack directly")
+    ))
   ) {
     return false;
   }
