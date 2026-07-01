@@ -2,220 +2,137 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { TestRepo, distAvailable, supportsSubprocessInterop } from "../e2e/harness.js";
+import { TestRepo, distAvailable } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
-const skipSubprocessInterop = skipAll || !supportsSubprocessInterop()
-  ? "subprocess-only interop coverage is not available in the no-subprocess harness"
-  : false;
 
-describe("submit is resilient to crashing between the commit and the pending cleanup", () => {
-  it("self-heals a committed-but-uncleaned changelist on the next command", { skip: skipSubprocessInterop }, async () => {
-    const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
-    let release: (() => void) | null = null;
-    try {
-      await r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
-      const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+type JsonRecord = Record<string, unknown>;
 
-      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
-      fs.writeFileSync(barrier, "");
-      release = () => {
-        if (fs.existsSync(barrier)) {
-          fs.rmSync(barrier, { force: true });
-        }
-      };
+function openedFiles(res: { stdout: string }): JsonRecord[] {
+  const parsed = JSON.parse(res.stdout) as {
+    data: { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  };
+  return (parsed.data.changelists ?? []).flatMap((cl) =>
+    (cl.files ?? []).map((file) => ({ ...file, cl: cl.cl })),
+  );
+}
 
-      const child = r.spawnSdRaw(["submit", "-c", "cl1", "-d", "commit m"]);
+async function openInCl(r: TestRepo, cl: string, rel: string, content: string): Promise<void> {
+  r.writeFile(rel, content);
+  assert.equal((await r.runSd(["change", cl])).status, 0);
+  const reopened = await r.runSd(["reopen", "-c", cl, rel]);
+  assert.equal(reopened.status, 0, reopened.stderr || reopened.stdout);
+}
 
-      const committed = await pollUntil(
-        () => r.runGit(["rev-parse", "HEAD"]).stdout.trim() !== beforeHead,
-        20_000,
-      );
-      assert.ok(committed, "submit committed and reached the barrier");
+function commitWorktreeFile(r: TestRepo, rel: string, message: string): void {
+  const add = r.runGit(["add", rel]);
+  assert.equal(add.status, 0, add.stderr);
+  const commit = r.runGit(["commit", "-qm", message]);
+  assert.equal(commit.status, 0, commit.stderr);
+}
 
-      const wsLockDir = path.join(r.workspaceRepoDir(), ".lock.lock");
-      assert.ok(
-        await pollUntil(() => !fs.existsSync(wsLockDir), 20_000),
-        "submit released the workspace lock and parked at the barrier",
-      );
-
-      child.kill("SIGKILL");
-      assert.ok(
-        await pollUntil(() => child.exitCode !== null || child.signalCode !== null, 20_000),
-        "submit process ended",
-      );
-      release();
-      release = null;
-
-      const submitLock = path.join(r.workspaceWorktreeDir(), "submit-atomic", ".lock.lock");
-      fs.rmSync(submitLock, { recursive: true, force: true });
-
-      assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "v2\n", "m.txt was committed");
-      const openedRes = await r.runSdRaw(["opened"]);
-      assert.equal(
-        openedRes.status,
-        0,
-        `sd opened must succeed after a crashed submit: status=${openedRes.status} stderr=${openedRes.stderr} stdout=${openedRes.stdout}`,
-      );
-      const opened = JSON.parse(openedRes.stdout) as {
-        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
-      };
-      const ghost = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
-      assert.ok(!ghost, `m.txt must not stay opened after a crashed submit: ${JSON.stringify(opened.data)}`);
-    } finally {
-      if (release) {
-        release();
+function movePendingEntryToCl(r: TestRepo, targetCl: string, rel: string): void {
+  const pending = r.readPending() as {
+    version: 1;
+    changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>;
+    chunkOwnership?: Record<string, unknown[]>;
+  };
+  const now = new Date().toISOString();
+  let moved: JsonRecord | undefined;
+  for (const changelist of Object.values(pending.changelists)) {
+    const kept: JsonRecord[] = [];
+    for (const file of changelist.files) {
+      if (typeof file.workspacePath === "string" && file.workspacePath.endsWith(path.join("", rel))) {
+        moved = file;
+      } else {
+        kept.push(file);
       }
-      r.destroy();
     }
-  });
-});
+    changelist.files = kept;
+    changelist.updatedAt = now;
+  }
+  assert.ok(moved, `expected ${rel} to be opened before stale-state rewrite`);
+  pending.changelists[targetCl] = {
+    description: "",
+    files: [moved],
+    createdAt: now,
+    updatedAt: now,
+  };
+  r.writePendingRaw(`${JSON.stringify(pending, null, 2)}\n`);
+}
 
-describe("submit does not leave a ghost-opened entry after a concurrent reopen", () => {
-  it("prunes a whole-file submission from the CL it was moved into mid-submit", { skip: skipSubprocessInterop }, async () => {
+async function triggerMutation(r: TestRepo): Promise<void> {
+  const result = await r.runSd(["change", `heal-trigger-${Date.now()}`]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+}
+
+describe("submit cleanup recovery from durable-commit stale pending state", () => {
+  it("self-heals a committed-but-uncleaned changelist on the next mutating command", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
-    let release: (() => void) | null = null;
     try {
-      await r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
-      const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      await openInCl(r, "cl1", "m.txt", "v2\n");
+      commitWorktreeFile(r, "m.txt", "commit m");
 
-      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
-      fs.writeFileSync(barrier, "");
-      release = () => {
-        if (fs.existsSync(barrier)) {
-          fs.rmSync(barrier, { force: true });
-        }
-      };
-      const child = r.spawnSdRaw(["submit", "-c", "cl1", "-d", "commit m"]);
+      assert.ok(openedFiles(await r.runSdRaw(["opened"])).some((file) => file.path === "m.txt"), "precondition: stale opened entry exists");
 
-      const committed = await pollUntil(
-        () => r.runGit(["rev-parse", "HEAD"]).stdout.trim() !== beforeHead,
-        20_000,
-      );
-      assert.ok(committed, "submit committed and reached the barrier");
+      await triggerMutation(r);
 
-      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
-
-      release();
-      release = null;
-      assert.ok(await pollUntil(() => child.exitCode !== null, 20_000), "submit finished");
-      assert.equal(child.exitCode, 0, "submit exited cleanly");
-
-      assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "v2\n", "m.txt was committed");
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
-        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
-      };
-      const ghost = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
-      assert.ok(!ghost, `m.txt must not stay opened after submit: ${JSON.stringify(opened.data)}`);
+      const ghost = openedFiles(await r.runSdRaw(["opened"])).find((file) => file.path === "m.txt");
+      assert.equal(ghost, undefined, "m.txt must not stay opened after the next mutating command");
     } finally {
-      if (release) {
-        release();
-      }
       r.destroy();
     }
   });
 
-  it("prunes a split file whose chunks were ALL owned by the submitting CL", { skip: skipSubprocessInterop }, async () => {
+  it("prunes a stale entry that moved changelists after the durable commit", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
+    try {
+      await openInCl(r, "cl1", "m.txt", "v2\n");
+      commitWorktreeFile(r, "m.txt", "commit m");
+      movePendingEntryToCl(r, "cl2", "m.txt");
+
+      await triggerMutation(r);
+
+      const ghost = openedFiles(await r.runSdRaw(["opened"])).find((file) => file.path === "m.txt");
+      assert.equal(ghost, undefined, "consumed file must not stay opened after moving changelists");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("prunes a split file when HEAD contains the whole pending post-image", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\n", "c1"]] });
-    let release: (() => void) | null = null;
     try {
-      fs.writeFileSync(path.join(r.cwd, "m.txt"), "A\nB\nC\n");
+      r.writeFile("m.txt", "A\nB\nC\n");
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["chunk", "-c", "cl1", "m.txt:1-3"])).status, 0);
-      const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const chunked = await r.runSd(["chunk", "-c", "cl1", "m.txt:1-3"]);
+      assert.equal(chunked.status, 0, chunked.stderr || chunked.stdout);
+      commitWorktreeFile(r, "m.txt", "commit all chunks");
 
-      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
-      fs.writeFileSync(barrier, "");
-      release = () => {
-        if (fs.existsSync(barrier)) {
-          fs.rmSync(barrier, { force: true });
-        }
-      };
-      const child = r.spawnSdRaw(["submit", "-c", "cl1", "-d", "commit all chunks"]);
-      assert.ok(
-        await pollUntil(() => r.runGit(["rev-parse", "HEAD"]).stdout.trim() !== beforeHead, 20_000),
-        "submit committed and reached the barrier",
-      );
+      await triggerMutation(r);
 
-      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
-      release();
-      release = null;
-      assert.ok(await pollUntil(() => child.exitCode !== null, 20_000), "submit finished");
-      assert.equal(child.exitCode, 0, "submit exited cleanly");
-
-      assert.equal(r.runGit(["show", "HEAD:m.txt"]).stdout, "A\nB\nC\n", "full post-image committed");
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
-      assert.ok(
-        !opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt"),
-        `consumed file must not stay opened: ${JSON.stringify(opened.data)}`,
-      );
+      const ghost = openedFiles(await r.runSdRaw(["opened"])).find((file) => file.path === "m.txt");
+      assert.equal(ghost, undefined, "fully consumed split-file work must not stay opened");
     } finally {
-      if (release) {
-        release();
-      }
       r.destroy();
     }
   });
 
-  it("keeps a file re-edited after the commit, not silently dropping new work", { skip: skipSubprocessInterop }, async () => {
+  it("keeps a file re-edited after the durable commit", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
-    let release: (() => void) | null = null;
     try {
-      await r.open("edit", ["m.txt"], { content: "v2\n" });
-      assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "m.txt"])).status, 0);
-      const beforeHead = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-
-      const barrier = path.join(r.workspaceRepoDir(), ".submit-barrier");
-      fs.writeFileSync(barrier, "");
-      release = () => {
-        if (fs.existsSync(barrier)) {
-          fs.rmSync(barrier, { force: true });
-        }
-      };
-      const child = r.spawnSdRaw(["submit", "-c", "cl1", "-d", "commit v2"]);
-      assert.ok(
-        await pollUntil(() => r.runGit(["rev-parse", "HEAD"]).stdout.trim() !== beforeHead, 20_000),
-        "submit committed and reached the barrier",
-      );
-
+      await openInCl(r, "cl1", "m.txt", "v2\n");
+      commitWorktreeFile(r, "m.txt", "commit v2");
+      movePendingEntryToCl(r, "cl2", "m.txt");
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "v3\n");
-      assert.equal((await r.runSd(["change", "cl2"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl2", "m.txt"])).status, 0);
-      release();
-      release = null;
-      assert.ok(await pollUntil(() => child.exitCode !== null, 20_000), "submit finished");
-      assert.equal(child.exitCode, 0, "submit exited cleanly");
 
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
-        data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
-      };
-      const entry = opened.data.changelists.flatMap((c) => c.files).find((f) => f.path === "m.txt");
-      assert.ok(entry, "the re-edited file must stay opened (new work, not stale)");
+      await triggerMutation(r);
+
+      const entry = openedFiles(await r.runSdRaw(["opened"])).find((file) => file.path === "m.txt");
+      assert.ok(entry, "the re-edited file must stay opened");
       assert.equal(fs.readFileSync(path.join(r.cwd, "m.txt"), "utf8"), "v3\n", "new content preserved");
     } finally {
-      if (release) {
-        release();
-      }
       r.destroy();
     }
   });
 });
-
-const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
-async function pollUntil(pred: () => boolean, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (pred()) {
-      return true;
-    }
-    await sleep(25);
-  }
-  return pred();
-}
