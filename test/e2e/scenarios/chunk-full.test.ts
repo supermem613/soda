@@ -5,6 +5,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { readShelf } from "../../../src/workspace/shelves.js";
 
 const skipAll = !distAvailable();
 
@@ -68,19 +70,22 @@ describe("chunk-full / pack and apply round-trip", () => {
   });
 });
 
-describe("chunk-full / shelve and unshelve", () => {
-  it("shelves a chunk-split CL and unshelves only its chunk into a fresh CL", { skip: skipAll }, async () => {
+describe("chunk-full / shelve", () => {
+  it("shelve save captures only a chunk-split CL's owned content", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      assert.equal((await r.runSd(["shelve", "-c", a])).status, 0);
+      assert.equal((await r.runSd(["shelve", "save", a])).status, 0);
 
-      // Reset the worktree, then unshelve: only cl-a's chunk (line 2) returns.
-      r.runGit(["checkout", "--", "f.txt"]);
-      const dst = await r.newCl("cl-restore");
-      assert.equal((await r.runSd(["unshelve", "-s", a, "-c", dst])).status, 0);
-      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
+      const show = await r.runSd(["shelve", "show", a]);
+      assert.equal(show.status, 0, show.stderr);
+      const shown = JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
+      assert.deepEqual(shown.data.map((file) => [file.path, file.action, file.type]), [["f.txt", "edit", "text"]]);
+
+      const shelf = await readShelf(repoWorkspaceDir(r.cwd), a);
+      assert.equal(shelf?.files.length, 1);
+      assert.equal(shelf.files[0].content?.toString("utf8"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
     }
