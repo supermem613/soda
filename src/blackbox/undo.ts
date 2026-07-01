@@ -438,7 +438,7 @@ function safeReadStreams(workspaceDir: string): ReturnType<typeof readStreams> {
   try {
     return readStreams(workspaceDir);
   } catch {
-    return { version: 2, streams: { default: { name: "default", createdAt: new Date(0).toISOString() } }, current: {} };
+    return { schemaVersion: 3, streams: { default: { name: "default", createdAt: new Date(0).toISOString() } }, current: {} };
   }
 }
 
