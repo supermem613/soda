@@ -186,6 +186,7 @@ export async function buildDiffResultSet(
   }
 
   const diffTargets = targets.map((t): ClDiffTarget => {
+    const baseBlob = baseBlobForTarget(ctx, t);
     const dt: ClDiffTarget = {
       depotPath: t.depot,
       workspacePath: t.abs,
@@ -194,7 +195,7 @@ export async function buildDiffResultSet(
       haveRev: t.haveRev,
       change: t.change,
       header: t.header,
-      baseBlob: t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : undefined,
+      baseBlob,
       targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
     };
     // Chunk-scoped diff: when a changelist is named and the file is split
@@ -203,9 +204,8 @@ export async function buildDiffResultSet(
     if (t.change && t.action === "edit") {
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
-        const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-        const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : null);
-        if (headBytes !== null) {
+        const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlob ?? null;
+        if (headBytes !== null && headBytes !== undefined) {
           const workBytes = fs.readFileSync(t.abs);
           dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
           dt.targetWorkspacePath = undefined;
@@ -269,8 +269,7 @@ export async function buildDiffResultSet(
         continue;
       }
       seen.add(t.depot);
-      const rel = path.relative(ctx.repoRoot, t.abs).split(path.sep).join("/");
-      const headBytes = readHeadBlob(ctx.repoRoot, rel) ?? (t.haveRev && t.haveRev !== "0" ? pal.objects.catBlob(t.haveRev, ctx.repoRoot) : null);
+      const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t) ?? null;
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
@@ -308,6 +307,30 @@ export async function buildDiffResultSet(
     }
   }
   return rs;
+}
+
+function baseBlobForTarget(
+  ctx: SdContext,
+  target: { abs: string; haveRev: string },
+): Buffer | undefined {
+  if (!target.haveRev || target.haveRev === "0") {
+    return undefined;
+  }
+  if (isBlobId(target.haveRev)) {
+    return pal.objects.catBlob(target.haveRev, ctx.repoRoot);
+  }
+  if (target.haveRev.toLowerCase() === "head") {
+    return readHeadBlob(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
+  }
+  throw new SodaError({ sdMessage: `soda: invalid have-revision ${target.haveRev}.` });
+}
+
+function repoRelPath(ctx: SdContext, target: { abs: string }): string {
+  return path.relative(ctx.repoRoot, target.abs).split(path.sep).join("/");
+}
+
+function isBlobId(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
 }
 
 type RenderedDiffTarget = {
