@@ -22,6 +22,11 @@ interface HelpLayout {
   columns: number;
 }
 
+interface OutputShape {
+  columns?: number;
+  isTTY?: boolean;
+}
+
 interface CommandLine {
   text: string;
   kind: "command" | "summary";
@@ -45,24 +50,24 @@ const ANSI = {
   yellow: "\u001b[33m",
 };
 
-function shouldStyleHelp(): boolean {
-  return process.stdout.isTTY === true;
+function shouldStyleHelp(output: OutputShape): boolean {
+  return output.isTTY === true;
 }
 
-function style(text: string, open: string): string {
-  return shouldStyleHelp() ? `${open}${text}${ANSI.reset}` : text;
+function style(text: string, open: string, output: OutputShape): string {
+  return shouldStyleHelp(output) ? `${open}${text}${ANSI.reset}` : text;
 }
 
-function styleSection(text: string): string {
-  return style(text, `${ANSI.bold}${ANSI.cyan}`);
+function styleSection(text: string, output: OutputShape): string {
+  return style(text, `${ANSI.bold}${ANSI.cyan}`, output);
 }
 
-function styleCommand(text: string): string {
-  return style(text, `${ANSI.bold}${ANSI.yellow}`);
+function styleCommand(text: string, output: OutputShape): string {
+  return style(text, `${ANSI.bold}${ANSI.yellow}`, output);
 }
 
-function helpLayout(): HelpLayout {
-  const columns = process.stdout.columns;
+function helpLayout(output: OutputShape): HelpLayout {
+  const columns = output.columns;
   if (typeof columns === "number" && Number.isFinite(columns)) {
     const width = Math.max(MIN_HELP_WIDTH, Math.floor(columns));
     return {
@@ -112,8 +117,8 @@ function padLine(line: string, width: number): string {
   return line.length >= width ? line : line.padEnd(width);
 }
 
-function formatSectionTitle(title: string): string {
-  return styleSection(`== ${title} ==`);
+function formatSectionTitle(title: string, output: OutputShape): string {
+  return styleSection(`== ${title} ==`, output);
 }
 
 function commandCard(command: HelpCommand, width: number): CommandLine[] {
@@ -129,14 +134,14 @@ function commandCard(command: HelpCommand, width: number): CommandLine[] {
   ];
 }
 
-function renderCellLine(line: CommandLine, width: number): string {
+function renderCellLine(line: CommandLine, width: number, output: OutputShape): string {
   if (line.kind === "command") {
-    return `${styleCommand(line.text)}${" ".repeat(Math.max(0, width - line.text.length))}`;
+    return `${styleCommand(line.text, output)}${" ".repeat(Math.max(0, width - line.text.length))}`;
   }
   return padLine(line.text, width);
 }
 
-function commandGrid(commands: HelpCommand[], layout: HelpLayout): string[] {
+function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: OutputShape): string[] {
   const columns = Math.min(layout.columns, commands.length);
   const width = layout.width;
   const cellWidth = Math.floor((width - 2 - COLUMN_GAP.length * (columns - 1)) / columns);
@@ -154,7 +159,7 @@ function commandGrid(commands: HelpCommand[], layout: HelpLayout): string[] {
         cells.pop();
       }
       const row = cells
-        .map((line) => line === undefined ? "".padEnd(cellWidth) : renderCellLine(line, cellWidth))
+        .map((line) => line === undefined ? "".padEnd(cellWidth) : renderCellLine(line, cellWidth, output))
         .join(COLUMN_GAP)
         .trimEnd();
       lines.push(`  ${row}`);
@@ -168,8 +173,8 @@ function commandGrid(commands: HelpCommand[], layout: HelpLayout): string[] {
   return lines;
 }
 
-export function formatTopLevelHelp(program: Command): string {
-  const layout = helpLayout();
+export function formatTopLevelHelp(program: Command, output: OutputShape = process.stderr): string {
+  const layout = helpLayout(output);
   const commands = program.commands
     .map((command) => ({
       name: command.name(),
@@ -197,7 +202,7 @@ export function formatTopLevelHelp(program: Command): string {
       continue;
     }
 
-    lines.push("", `  ${formatSectionTitle(group.title)}`, ...commandGrid(groupCommands, layout));
+    lines.push("", `  ${formatSectionTitle(group.title, output)}`, ...commandGrid(groupCommands, layout, output));
   }
 
   lines.push("", "Run 'sd help <command>' for details on a command.");

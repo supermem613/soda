@@ -11,7 +11,7 @@ export function registerHelp(globals: SdGlobalOpts, program: Command) {
   return async (topic: string | undefined) => {
     const io = globals.host ?? productionHost;
     if (!topic) {
-      io.out(program.helpInformation());
+      io.err(program.helpInformation());
       return;
     }
     const sub = program.commands.find((c) => c.name() === topic);
@@ -20,6 +20,6 @@ export function registerHelp(globals: SdGlobalOpts, program: Command) {
       io.setExitCode(1);
       return;
     }
-    io.out(sub.helpInformation());
+    io.err(sub.helpInformation());
   };
 }

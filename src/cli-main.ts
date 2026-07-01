@@ -41,6 +41,18 @@ function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
   };
 }
 
+function isHelpRequest(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--") {
+      return false;
+    }
+    if (arg === "help" || arg === "--help" || arg === "-h") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function buildProgram(globals: SdGlobalOpts): Command {
   const program = new Command();
 
@@ -487,22 +499,24 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   // Bare `sd` with no command prints the usage screen, which is the documented
   // text exemption (same class as `--help`). It exits non-zero because SD treats
   // a command-less invocation as an error, with the usage as the "what next".
-    host.out(`sd v${VERSION} (soda)\n\n`);
-    host.out(program.helpInformation());
+    host.err(`sd v${VERSION} (soda)\n\n`);
+    host.err(program.helpInformation());
     host.exit(1);
   }
 
-  // soda is JSON-only. Help and version are the text-exempt usage screens, so
-  // commander writes those to stdout. Every other parser failure (unknown option
+  // soda is JSON-only. Help and version are the text-exempt usage screens. Help
+  // goes to stderr so stdout wrappers and agents never intercept it as command
+  // data; version remains stdout. Every other parser failure (unknown option
   // such as a removed `--text` / `-ztag`, missing argument, unknown command) must
   // surface as the standard JSON error envelope, not commander's human text.
+  const helpRequest = isHelpRequest(remaining);
   const TEXT_EXEMPT_CODES = new Set([
     "commander.help",
     "commander.helpDisplayed",
     "commander.version",
   ]);
   const jsonOutput = {
-    writeOut: (str: string) => host.out(str),
+    writeOut: (str: string) => helpRequest ? host.err(str) : host.out(str),
     // Suppress commander's human error text; the catch below emits JSON instead.
     writeErr: () => {},
   };
@@ -525,7 +539,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     const e = err as { code?: string; exitCode?: number; message?: string };
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
-    // Help / version text was already written to stdout by commander.
+    // Help / version text was already written by commander.
       host.exit(e.exitCode ?? 0);
     }
     if (isCommanderError) {

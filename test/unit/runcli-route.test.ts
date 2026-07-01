@@ -12,3 +12,11 @@ test("route parse error returns a JSON error envelope via the host and a nonzero
   assert.notEqual(code, 0);
   assert.match(cap.stdout(), /"ok":false/);
 });
+
+test("routed command help prints to stderr", async () => {
+  const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
+  const code = await runCli(["status", "--help"], cap.host);
+  assert.equal(code, 0);
+  assert.equal(cap.stdout(), "");
+  assert.match(cap.stderr(), /Usage: sd status/);
+});

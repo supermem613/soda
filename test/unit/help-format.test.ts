@@ -5,30 +5,40 @@ import { buildProgram } from "../../src/cli-main.js";
 
 const ESC = String.fromCharCode(27);
 
-function withStdoutShape<T>(shape: { columns?: number; isTTY?: boolean }, run: () => T): T {
-  const columnsDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "columns");
-  const isTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
-  Object.defineProperty(process.stdout, "columns", { configurable: true, value: shape.columns });
-  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: shape.isTTY });
+interface StreamShape {
+  columns?: number;
+  isTTY?: boolean;
+}
+
+function withStreamShape<T>(stream: NodeJS.WriteStream, shape: StreamShape, run: () => T): T {
+  const columnsDescriptor = Object.getOwnPropertyDescriptor(stream, "columns");
+  const isTtyDescriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
+  Object.defineProperty(stream, "columns", { configurable: true, value: shape.columns });
+  Object.defineProperty(stream, "isTTY", { configurable: true, value: shape.isTTY });
   try {
     return run();
   } finally {
     if (columnsDescriptor) {
-      Object.defineProperty(process.stdout, "columns", columnsDescriptor);
+      Object.defineProperty(stream, "columns", columnsDescriptor);
     } else {
-      Reflect.deleteProperty(process.stdout, "columns");
+      Reflect.deleteProperty(stream, "columns");
     }
     if (isTtyDescriptor) {
-      Object.defineProperty(process.stdout, "isTTY", isTtyDescriptor);
+      Object.defineProperty(stream, "isTTY", isTtyDescriptor);
     } else {
-      Reflect.deleteProperty(process.stdout, "isTTY");
+      Reflect.deleteProperty(stream, "isTTY");
     }
   }
 }
 
+function withOutputShapes<T>(shapes: { stdout?: StreamShape; stderr?: StreamShape }, run: () => T): T {
+  return withStreamShape(process.stdout, shapes.stdout ?? {}, () =>
+    withStreamShape(process.stderr, shapes.stderr ?? {}, run));
+}
+
 describe("top-level help formatting", () => {
   it("keeps non-tty help detailed and grouped", () => {
-    const help = withStdoutShape({ columns: undefined, isTTY: false }, () => buildProgram({}).helpInformation());
+    const help = withOutputShapes({ stderr: { columns: undefined, isTTY: false } }, () => buildProgram({}).helpInformation());
 
     assert.match(help, / {2}== Workspace ==\n {2}- chunks \[options\] \[file\]\n {4}List the per-chunk ownership/);
     assert.match(help, / {2}== Changelists ==\n {2}- abort \[options\]\n {4}Abort the active conflict transaction/);
@@ -38,15 +48,18 @@ describe("top-level help formatting", () => {
   });
 
   it("flows wrapped command cards horizontally when the terminal is wide", () => {
-    const help = withStdoutShape({ columns: 160, isTTY: false }, () => buildProgram({}).helpInformation());
+    const help = withOutputShapes({ stderr: { columns: 160, isTTY: false } }, () => buildProgram({}).helpInformation());
 
     assert.match(help, / {2}- chunks \[options\] \[file\]\s+\|\s+- conflicts \[options\]/);
     assert.match(help, / {4}List the per-chunk ownership.+List carried conflicts/);
     assert.match(help, /freshness tokens/);
   });
 
-  it("styles section names and command names only for an interactive terminal", () => {
-    const help = withStdoutShape({ columns: 160, isTTY: true }, () => buildProgram({}).helpInformation());
+  it("styles section names and command names when stderr is interactive", () => {
+    const help = withOutputShapes({
+      stdout: { columns: 160, isTTY: false },
+      stderr: { columns: 160, isTTY: true },
+    }, () => buildProgram({}).helpInformation());
 
     assert.ok(help.includes(`${ESC}[1m${ESC}[36m== Workspace ==${ESC}[0m`));
     assert.ok(help.includes(`${ESC}[1m${ESC}[33m- chunks [options] [file]`));

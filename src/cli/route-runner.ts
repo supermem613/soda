@@ -35,15 +35,28 @@ export function createRouteProgram(): Command {
   return program;
 }
 
+function isHelpRequest(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--") {
+      return false;
+    }
+    if (arg === "help" || arg === "--help" || arg === "-h") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function parseRouteProgram(program: Command, remaining: string[], globals: SdGlobalOpts): Promise<void> {
   const host = globals.host ?? productionHost;
+  const helpRequest = isHelpRequest(remaining);
   const textExemptCodes = new Set([
     "commander.help",
     "commander.helpDisplayed",
     "commander.version",
   ]);
   const jsonOutput = {
-    writeOut: (str: string) => host.out(str),
+    writeOut: (str: string) => helpRequest ? host.err(str) : host.out(str),
     writeErr: () => {},
   };
 
