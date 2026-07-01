@@ -261,17 +261,29 @@ async function reconcileDefaultStreamBinding(
   const action = theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
 
   if (action === "refuse") {
-    return defaultStreamBindingRecord(opts.label, branch, remote, target, ours, action, false, false, "default stream and remote branch have diverged");
+    return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, ours, action, false, false, "default stream and remote branch have diverged");
   }
 
   if (action === "ahead") {
+    const published = opts.publish ? await publishDefaultStreamBinding(ctx, remote, target, ours) : false;
     await mutateStreams(ctx.workspaceDir, (s) => {
       const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
       st.remote = remote;
       st.remoteBranch = target;
       s.streams[DEFAULT_STREAM] = st;
     });
-    return defaultStreamBindingRecord(opts.label, branch, remote, target, ours, action, false, false, `local branch ${branch} is ahead of ${upstream}`);
+    return defaultStreamBindingRecord(
+      ctx,
+      opts.label,
+      branch,
+      remote,
+      target,
+      ours,
+      published ? "already-ahead" : action,
+      false,
+      published,
+      published ? `Published ${branch} to ${upstream} at ${ours}.` : `local branch ${branch} is ahead of ${upstream}`,
+    );
   }
 
   if (action === "up-to-date") {
@@ -284,7 +296,7 @@ async function reconcileDefaultStreamBinding(
       st.remoteBranch = target;
       s.streams[DEFAULT_STREAM] = st;
     });
-    return defaultStreamBindingRecord(opts.label, branch, remote, target, ours, action, false, opts.publish, `${branch} is up to date with ${upstream}`);
+    return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, ours, action, false, opts.publish, `${branch} is up to date with ${upstream}`);
   }
 
   if (countOpened(ctx) > 0 && !opts.force) {
@@ -311,7 +323,7 @@ async function reconcileDefaultStreamBinding(
     st.lastKnownHEAD = theirs;
     st.lastReconcileAt = new Date().toISOString();
   });
-  return defaultStreamBindingRecord(opts.label, branch, remote, target, theirs, "fast-forward", true, published, `Integrated ${upstream} into ${branch} at ${theirs}.`);
+  return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, theirs, "fast-forward", true, published, `Integrated ${upstream} into ${branch} at ${theirs}.`);
 }
 
 async function publishDefaultStreamBinding(ctx: SdContext, remote: string, target: string, ours: string): Promise<boolean> {
@@ -336,6 +348,7 @@ async function publishDefaultStreamBinding(ctx: SdContext, remote: string, targe
 }
 
 function defaultStreamBindingRecord(
+  ctx: SdContext,
   label: string,
   branch: string,
   remote: string,
@@ -347,19 +360,21 @@ function defaultStreamBindingRecord(
   text: string,
 ): ResultSet {
   const rs = new ResultSet(label);
-  rs.addRecord(
-    [
-      { tag: "status", value: action },
-      { tag: "branch", value: branch },
-      { tag: "remote", value: remote },
-      { tag: "branchTarget", value: target },
-      { tag: "upstream", value: `${remote}/${target}` },
-      { tag: "tip", value: tip },
-      { tag: "worktreeUpdated", value: worktreeUpdated },
-      { tag: "published", value: published },
-    ],
-    text,
-  );
+  const fields = [
+    { tag: "status", value: action },
+    { tag: "branch", value: branch },
+    { tag: "remote", value: remote },
+    { tag: "branchTarget", value: target },
+    { tag: "upstream", value: `${remote}/${target}` },
+    { tag: "tip", value: tip },
+    { tag: "worktreeUpdated", value: worktreeUpdated },
+    { tag: "published", value: published },
+  ];
+  const eventId = ctx.globals.journalEventId;
+  if (eventId) {
+    fields.push({ tag: "eventId", value: eventId });
+  }
+  rs.addRecord(fields, text);
   return rs;
 }
 

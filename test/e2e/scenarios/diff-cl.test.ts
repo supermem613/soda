@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
@@ -23,6 +24,25 @@ function diffData(stdout: string): DiffRecord[] {
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
+}
+
+function appliedCl(stdout: string): string {
+  const payload = JSON.parse(stdout) as { ok: boolean; data: Array<{ cl?: string }> };
+  assert.equal(payload.ok, true);
+  const cl = payload.data[0]?.cl;
+  if (typeof cl !== "string") {
+    assert.fail("apply output includes a changelist name");
+  }
+  return cl;
+}
+
+async function applyPackedDefault(source: TestRepo, target: TestRepo, fileName: string): Promise<string> {
+  const packPath = path.join(source.cwd, fileName);
+  const pack = await source.runSd(["pack", "default", "-o", packPath]);
+  assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+  const apply = await target.runSd(["apply", packPath]);
+  assert.equal(apply.status, 0, apply.stderr || apply.stdout);
+  return appliedCl(apply.stdout);
 }
 
 describe("sd diff changelist scope", () => {
@@ -194,6 +214,73 @@ describe("sd diff changelist scope", () => {
       assert.equal(rec.format, "unified");
     } finally {
       r.destroy();
+    }
+  });
+
+  it("sd diff -c <applied-cl> diffs applied edit and delete records against HEAD", { skip: skipAll }, async () => {
+    const source = new TestRepo({ seed: [["edit.txt", "old\n", "edit seed"], ["gone.txt", "remove me\n", "delete seed"]] });
+    const target = new TestRepo({ seed: [["edit.txt", "old\n", "edit seed"], ["gone.txt", "remove me\n", "delete seed"]] });
+    try {
+      const edit = await source.open("edit", ["edit.txt"], { content: "new\n" });
+      assert.equal(edit.status, 0, edit.stderr);
+      const del = await source.open("delete", ["gone.txt"]);
+      assert.equal(del.status, 0, del.stderr);
+
+      const cl = await applyPackedDefault(source, target, "applied-head-sentinel.dpk");
+
+      const out = await target.runSd(["diff", "-c", cl]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const files = diffData(out.stdout).filter((d) => d.kind === "file");
+      const editRecord = files.find((d) => d.path === "edit.txt");
+      const deleteRecord = files.find((d) => d.path === "gone.txt");
+      const editBundleRecord = payload.data.find((d) => d.kind === "file" && d.path === "edit.txt")!;
+      const deleteBundleRecord = payload.data.find((d) => d.kind === "file" && d.path === "gone.txt")!;
+      assert.ok(editRecord, "applied edit record present");
+      assert.ok(deleteRecord, "applied delete record present");
+      assert.equal(editRecord.action, "edit");
+      assert.equal(deleteRecord.action, "delete");
+      assert.equal(editRecord.cl, cl);
+      assert.equal(deleteRecord.cl, cl);
+      assert.match(editRecord.diff ?? "", /-old/);
+      assert.match(editRecord.diff ?? "", /\+new/);
+      assert.match(deleteRecord.diff ?? "", /-remove me/);
+      assert.equal(editBundleRecord.oldContent, "old\n");
+      assert.equal(editBundleRecord.newContent, "new\n");
+      assert.equal((editBundleRecord.orig as { content?: string }).content, "old\n");
+      assert.equal((editBundleRecord.changed as { content?: string }).content, "new\n");
+      assert.equal(deleteBundleRecord.oldContent, "remove me\n");
+      assert.equal(deleteBundleRecord.newContent, null);
+      assert.equal((deleteBundleRecord.orig as { content?: string }).content, "remove me\n");
+    } finally {
+      source.destroy();
+      target.destroy();
+    }
+  });
+
+  it("sd diff with no file args includes applied changelists that use HEAD sentinels", { skip: skipAll }, async () => {
+    const source = new TestRepo({ seed: [["applied.txt", "source old\n", "applied seed"]] });
+    const target = new TestRepo({ seed: [["applied.txt", "source old\n", "applied seed"], ["local.txt", "local old\n", "local seed"]] });
+    try {
+      const edit = await source.open("edit", ["applied.txt"], { content: "source new\n" });
+      assert.equal(edit.status, 0, edit.stderr);
+      const cl = await applyPackedDefault(source, target, "applied-default-diff.dpk");
+      const local = await target.open("edit", ["local.txt"], { content: "local new\n" });
+      assert.equal(local.status, 0, local.stderr);
+
+      const out = await target.runSd(["diff"]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const files = diffData(out.stdout).filter((d) => d.kind === "file");
+      const appliedIndex = files.findIndex((d) => d.path === "applied.txt" && d.cl === cl);
+      const defaultIndex = files.findIndex((d) => d.path === "local.txt" && d.cl === "default");
+      assert.notEqual(appliedIndex, -1, "applied changelist file is present");
+      assert.notEqual(defaultIndex, -1, "default changelist file is present");
+      assert.ok(appliedIndex < defaultIndex, "named applied changelist sorts before default");
+      assert.match(files[appliedIndex].diff ?? "", /-source old/);
+      assert.match(files[appliedIndex].diff ?? "", /\+source new/);
+    } finally {
+      source.destroy();
+      target.destroy();
     }
   });
 

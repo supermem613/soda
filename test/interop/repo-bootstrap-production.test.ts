@@ -87,6 +87,33 @@ async function runSd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promi
   return runProcess(process.execPath, [cliPath, ...args], cwd, env);
 }
 
+function findNestedValue(root: unknown, key: string): unknown {
+  if (Array.isArray(root)) {
+    for (const child of root) {
+      const found = findNestedValue(child, key);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  if (root && typeof root === "object") {
+    const record = root as Record<string, unknown>;
+    if (key in record) {
+      return record[key];
+    }
+    for (const child of Object.values(record)) {
+      const found = findNestedValue(child, key);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+
+  return undefined;
+}
+
 describe("repo bootstrap production smoke", { skip: skipAll }, () => {
   it("runs sd init against a real git repository", async () => {
     const root = mkTempDir("soda-bootstrap-init-");
@@ -118,13 +145,13 @@ describe("repo bootstrap production smoke", { skip: skipAll }, () => {
     fs.mkdirSync(repoDir, { recursive: true });
 
     try {
-      assert.equal((await runGit(["init"], sourceDir, env)).status, 0, "source repo init");
+      assert.equal((await runGit(["init", "-b", "main"], sourceDir, env)).status, 0, "source repo init");
       assert.equal((await runGit(["config", "user.name", "Test User"], sourceDir, env)).status, 0);
       assert.equal((await runGit(["config", "user.email", "test@example.com"], sourceDir, env)).status, 0);
       fs.writeFileSync(path.join(sourceDir, "README.md"), "hello\n");
       assert.equal((await runGit(["add", "README.md"], sourceDir, env)).status, 0);
       assert.equal((await runGit(["commit", "-m", "init"], sourceDir, env)).status, 0, "source repo commit");
-      assert.equal((await runGit(["init", "--bare", remoteDir], root, env)).status, 0, "remote init");
+      assert.equal((await runGit(["init", "--bare", "-b", "main", remoteDir], root, env)).status, 0, "remote init");
       assert.equal((await runGit(["remote", "add", "origin", remoteDir], sourceDir, env)).status, 0);
       assert.equal((await runGit(["push", "origin", "HEAD:main"], sourceDir, env)).status, 0, "source push");
       assert.equal((await runGit(["init", "-b", "main"], repoDir, env)).status, 0, "target repo init");
@@ -150,7 +177,7 @@ describe("repo bootstrap production smoke", { skip: skipAll }, () => {
     fs.mkdirSync(sourceDir, { recursive: true });
 
     try {
-      assert.equal((await runGit(["init"], sourceDir, env)).status, 0, "source repo init");
+      assert.equal((await runGit(["init", "-b", "main"], sourceDir, env)).status, 0, "source repo init");
       assert.equal((await runGit(["config", "user.name", "Test User"], sourceDir, env)).status, 0);
       assert.equal((await runGit(["config", "user.email", "test@example.com"], sourceDir, env)).status, 0);
       fs.writeFileSync(path.join(sourceDir, "README.md"), "hello\n");
@@ -165,6 +192,57 @@ describe("repo bootstrap production smoke", { skip: skipAll }, () => {
       const insideGit = await runGit(["rev-parse", "--is-inside-work-tree"], cloneDir, env);
       assert.equal(insideGit.status, 0, `git rev-parse failed: ${insideGit.stderr || insideGit.stdout}`);
       assert.equal(insideGit.stdout.trim(), "true");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("publishes local-ahead sync for a bound default stream and records published detail", async () => {
+    const root = mkTempDir("soda-sync-bound-");
+    const home = mkTempDir("soda-bootstrap-home-");
+    const env = makeEnv(home);
+    const sourceDir = path.join(root, "source");
+    const remoteDir = path.join(root, "remote.git");
+    const cloneDir = path.join(root, "clone");
+    fs.mkdirSync(sourceDir, { recursive: true });
+
+    try {
+      assert.equal((await runGit(["init", "-b", "main"], sourceDir, env)).status, 0, "source repo init");
+      assert.equal((await runGit(["config", "user.name", "Test User"], sourceDir, env)).status, 0);
+      assert.equal((await runGit(["config", "user.email", "test@example.com"], sourceDir, env)).status, 0);
+      fs.writeFileSync(path.join(sourceDir, "log.jsonl"), "l0\n");
+      assert.equal((await runGit(["add", "log.jsonl"], sourceDir, env)).status, 0);
+      assert.equal((await runGit(["commit", "-m", "init"], sourceDir, env)).status, 0, "source repo commit");
+      assert.equal((await runGit(["init", "--bare", "-b", "main", remoteDir], root, env)).status, 0, "remote init");
+      assert.equal((await runGit(["remote", "add", "origin", remoteDir], sourceDir, env)).status, 0);
+      assert.equal((await runGit(["push", "origin", "HEAD:main"], sourceDir, env)).status, 0, "source push");
+
+      const clone = await runSd(["clone", remoteDir, cloneDir], root, env);
+      assert.equal(clone.status, 0, `sd clone failed: ${clone.stderr || clone.stdout}`);
+      assert.equal((await runGit(["config", "user.name", "Test User"], cloneDir, env)).status, 0);
+      assert.equal((await runGit(["config", "user.email", "test@example.com"], cloneDir, env)).status, 0);
+      const bind = await runSd(["push"], cloneDir, env);
+      assert.equal(bind.status, 0, `sd push failed: ${bind.stderr || bind.stdout}`);
+
+      fs.appendFileSync(path.join(cloneDir, "log.jsonl"), "lA\n");
+      assert.equal((await runGit(["add", "log.jsonl"], cloneDir, env)).status, 0);
+      assert.equal((await runGit(["commit", "-m", "append"], cloneDir, env)).status, 0);
+      const localTip = (await runGit(["rev-parse", "main"], cloneDir, env)).stdout.trim();
+
+      const sync = await runSd(["sync"], cloneDir, env);
+      assert.equal(sync.status, 0, `sd sync failed: ${sync.stderr || sync.stdout}`);
+      const syncResult = JSON.parse(sync.stdout);
+      const syncRecord = syncResult.data[0];
+      assert.equal(syncRecord.status, "already-ahead");
+      assert.equal(syncRecord.published, true);
+      assert.equal((await runGit(["--git-dir", remoteDir, "rev-parse", "main"], remoteDir, env)).stdout.trim(), localTip);
+
+      const eventId = syncRecord.eventId;
+      assert.equal(typeof eventId, "string");
+      const journal = await runSd(["journal", eventId], cloneDir, env);
+      assert.equal(journal.status, 0, `sd journal failed: ${journal.stderr || journal.stdout}`);
+      assert.equal(findNestedValue(JSON.parse(journal.stdout), "published"), true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(home, { recursive: true, force: true });
