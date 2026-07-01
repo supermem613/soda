@@ -1,4 +1,6 @@
 import { runCommand } from "../runtime.js";
+import { createProgressRenderer } from "../cli/progress.js";
+import { productionHost } from "../platform/host.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -22,8 +24,8 @@ import type { SdGlobalOpts } from "../domain/types.js";
  */
 export function registerPull(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean }) => {
-    return runCommand("pull", globals, async (ctx) =>
-      runReconcile(ctx, {
+    return runCommand("pull", globals, async (ctx) => {
+      const reconcileOpts = {
         publish: false,
         force: !!cmdOpts.f,
         preview: !!cmdOpts.n,
@@ -31,7 +33,31 @@ export function registerPull(globals: SdGlobalOpts) {
         remoteExplicit: !!cmdOpts.r,
         label: "pull",
         streamBranch: branch,
-      }),
-    );
+      };
+
+      if (cmdOpts.n) {
+        return runReconcile(ctx, reconcileOpts);
+      }
+
+      const io = ctx.globals.host ?? productionHost;
+      const renderer = createProgressRenderer({
+        err: {
+          write: (chunk: string) => {
+            io.err(chunk);
+            return true;
+          },
+        },
+        isTTY: process.stderr.isTTY,
+        columns: process.stderr.columns,
+      });
+      try {
+        return await runReconcile(ctx, {
+          ...reconcileOpts,
+          onProgress: renderer.emit,
+        });
+      } finally {
+        renderer.done();
+      }
+    });
   };
 }

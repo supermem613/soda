@@ -3,6 +3,8 @@ import { readHeadDirect } from "../git/head.js";
 import { SodaError } from "../errors.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
+import { createProgressRenderer } from "../cli/progress.js";
+import { productionHost } from "../platform/host.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor } from "../sidequest/active.js";
@@ -78,14 +80,38 @@ export function registerSync(globals: SdGlobalOpts) {
       // Bare `sd sync`: reconcile inbound and publish (pull + push). This is the
       // super-set form eidos and agents run to converge a shared append-only
       // branch without git's working-tree merge friction.
-      return runReconcile(ctx, {
+      const reconcileOpts = {
         publish: true,
         force: !!cmdOpts.f,
         preview: !!cmdOpts.n,
         remote: cmdOpts.r,
         remoteExplicit: !!cmdOpts.r,
         label: "sync",
+      };
+
+      if (cmdOpts.n) {
+        return runReconcile(ctx, reconcileOpts);
+      }
+
+      const io = ctx.globals.host ?? productionHost;
+      const renderer = createProgressRenderer({
+        err: {
+          write: (chunk: string) => {
+            io.err(chunk);
+            return true;
+          },
+        },
+        isTTY: process.stderr.isTTY,
+        columns: process.stderr.columns,
       });
+      try {
+        return await runReconcile(ctx, {
+          ...reconcileOpts,
+          onProgress: renderer.emit,
+        });
+      } finally {
+        renderer.done();
+      }
     });
   };
 }

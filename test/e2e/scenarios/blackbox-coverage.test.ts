@@ -7,8 +7,8 @@ import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../../fixtures/blackboxCoverag
 import { TestRepo } from "../harness.js";
 
 type BlackboxRecord =
-  | { type: "begin"; eventId: string; command: string }
-  | { type: "end"; eventId: string; command?: never };
+  | { type: "begin"; eventId: string; command: string; undo?: { eligible: boolean; reason?: string } }
+  | { type: "end"; eventId: string; command?: never; undo?: { eligible: boolean; reason?: string } };
 
 const SEED: Array<[string, string, string]> = [["README.md", "# seeded\n", "seed README"]];
 const EXEMPT_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
@@ -50,11 +50,22 @@ function readBlackboxRecords(repo: TestRepo): BlackboxRecord[] {
   }
 }
 
+function assertUndoMetadata(record: BlackboxRecord, command: string): void {
+  assert.ok(record.undo, `command '${command}' ${record.type} record missing undo metadata`);
+  assert.equal(typeof record.undo?.eligible, "boolean", `command '${command}' ${record.type} record should set undo.eligible`);
+  if (record.undo?.eligible === false) {
+    assert.equal(typeof record.undo.reason, "string", `command '${command}' ${record.type} record should explain non-undoable state`);
+    assert.ok(record.undo.reason!.length > 0, `command '${command}' ${record.type} record should include a non-empty undo reason`);
+  }
+}
+
 function assertCaptured(command: string, records: readonly BlackboxRecord[]): void {
   const begin = records.find((record) => record.type === "begin" && record.command === command);
   assert.ok(begin, `command '${command}' produced no blackbox begin record - is it routed through runCommand?`);
+  assertUndoMetadata(begin, command);
   const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
   assert.ok(end, `command '${command}' produced no matching blackbox end record - is it routed through runCommand?`);
+  assertUndoMetadata(end, command);
 }
 
 describe("blackbox command coverage", () => {

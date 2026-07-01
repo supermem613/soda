@@ -45,6 +45,31 @@ async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResul
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+function assertSingleJsonEnvelope(stdout: string): { ok?: boolean; data?: Array<Record<string, unknown>> } {
+  const trimmed = stdout.trim();
+  assert.equal(
+    trimmed.split("\n").filter(Boolean).length,
+    1,
+    `stdout should be exactly one JSON envelope, got: ${JSON.stringify(stdout)}`,
+  );
+  return JSON.parse(trimmed) as { ok?: boolean; data?: Array<Record<string, unknown>> };
+}
+
+function assertProgressStderr(stderr: string, phrases: RegExp[]): void {
+  assert.ok(stderr.length > 0, "expected progress output on stderr");
+  assert.equal(stderr.includes("\r"), false, "non-TTY progress should not include carriage returns");
+  assert.equal(stderr.includes("\u001b"), false, "non-TTY progress should not include ANSI escapes");
+  assert.ok(
+    stderr.split("\n").filter(Boolean).length >= 1,
+    "expected at least one newline-delimited progress line",
+  );
+  const combined = stderr.toLowerCase();
+  assert.ok(
+    phrases.some((phrase) => phrase.test(combined)),
+    `expected stderr progress to include one of ${phrases.map((phrase) => phrase.toString()).join(", ")}, got ${JSON.stringify(stderr)}`,
+  );
+}
+
 interface World {
   root: string;
   remote: string;
@@ -193,8 +218,30 @@ describe("interop sd sync reconcile", () => {
 
       const pull = await sd(["pull"], a.dir, a.repo);
       assert.equal(pull.status, 0, `pull must not block on opened files when ahead: ${pull.stderr}`);
-      assert.match(JSON.parse(pull.stdout).data[0].status, /ahead/i);
+      const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+      const pullRec = (pullEnvelope.data?.[0] as { status?: string }) ?? {};
+      assert.equal(pullEnvelope.ok, true);
+      assert.match(pullRec.status ?? "", /ahead/i);
+      assertProgressStderr(pull.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
       assert.equal(remoteLog(w.remote), "l0\n");
+    } finally {
+      cleanup(w, [a]);
+    }
+  });
+
+  it("sd push emits progress on stderr while stdout stays a single JSON envelope", { skip: skipMemory }, async () => {
+    const w = await newWorld("l0\n");
+    const a = await makeClone(w.root, w.remote, "a");
+    try {
+      appendCommit(a, "lA\n");
+
+      const push = await sd(["push"], a.dir, a.repo);
+      assert.equal(push.status, 0, `push failed: ${push.stderr}`);
+      const pushEnvelope = assertSingleJsonEnvelope(push.stdout);
+      assert.equal(pushEnvelope.ok, true);
+      assert.ok(Array.isArray(pushEnvelope.data), "push should return a data array");
+      assertProgressStderr(push.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+      assert.equal(remoteLog(w.remote), "l0\nlA\n");
     } finally {
       cleanup(w, [a]);
     }

@@ -1,8 +1,10 @@
+import { createProgressRenderer } from "../cli/progress.js";
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
 import { pushFf, pushForceWithLease, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
+import { productionHost } from "../platform/host.js";
 import { originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -81,37 +83,53 @@ export function registerPush(globals: SdGlobalOpts) {
         return previewPush(ctx, target, remote, ours);
       }
 
-      const pr = pushFf(remote, ours, target, ctx.repoRoot);
-      if (pr.kind === "retry") {
-        throw new SodaError({
-          sdMessage: `soda: push to ${remote}/${target} was rejected: the remote has advanced.`,
-          hint: "Run sd pull (to keep your commits) or sd sync (to reconcile and publish) first.",
-        });
-      }
-      if (pr.kind !== "ok") {
-        throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pr.stderr) });
-      }
-
-      await mutateStreams(ctx.workspaceDir, (s) => {
-        const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
-        st.remote = remote;
-        st.remoteBranch = target;
-        st.lastPushedTip = ours;
-        s.streams[DEFAULT_STREAM] = st;
+      const io = ctx.globals.host ?? productionHost;
+      const renderer = createProgressRenderer({
+        err: {
+          write: (chunk: string) => {
+            io.err(chunk);
+            return true;
+          },
+        },
+        isTTY: process.stderr.isTTY,
+        columns: process.stderr.columns,
       });
+      try {
+        renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
+        const pr = pushFf(remote, ours, target, ctx.repoRoot);
+        if (pr.kind === "retry") {
+          throw new SodaError({
+            sdMessage: `soda: push to ${remote}/${target} was rejected: the remote has advanced.`,
+            hint: "Run sd pull (to keep your commits) or sd sync (to reconcile and publish) first.",
+          });
+        }
+        if (pr.kind !== "ok") {
+          throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pr.stderr) });
+        }
 
-      const rs = new ResultSet("push");
-      rs.addRecord(
-        [
-          { tag: "status", value: "published" },
-          { tag: "branch", value: target },
-          { tag: "remote", value: remote },
-          { tag: "upstream", value: `${remote}/${target}` },
-          { tag: "commit", value: ours },
-        ],
-        `Pushed ${target} to ${remote}/${target} at ${ours}.`,
-      );
-      return rs;
+        await mutateStreams(ctx.workspaceDir, (s) => {
+          const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
+          st.remote = remote;
+          st.remoteBranch = target;
+          st.lastPushedTip = ours;
+          s.streams[DEFAULT_STREAM] = st;
+        });
+
+        const rs = new ResultSet("push");
+        rs.addRecord(
+          [
+            { tag: "status", value: "published" },
+            { tag: "branch", value: target },
+            { tag: "remote", value: remote },
+            { tag: "upstream", value: `${remote}/${target}` },
+            { tag: "commit", value: ours },
+          ],
+          `Pushed ${target} to ${remote}/${target} at ${ours}.`,
+        );
+        return rs;
+      } finally {
+        renderer.done();
+      }
     });
   };
 }
@@ -156,91 +174,139 @@ async function publishStream(
   // Learn the remote branch tip. Push never reconciles: it creates the branch,
   // fast-forwards, or force-with-leases a purely local rewrite. Any other
   // divergence is the remote moving under us, which only `sd pull` resolves.
-  const fr = fetchUpstream(remote, target, ctx.repoRoot);
-  if (fr.kind === "fatal") {
-    throw new SodaError({
-      sdMessage: `soda: sd push: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
-      hint: "Check the remote name and network connectivity.",
-    });
-  }
-  const remoteTip = fr.kind === "ok" ? fr.tip : null;
-
-  // The lease is only safe for the SAME bound target: a different remote/branch
-  // could coincidentally sit at the old anchor SHA. Retargets and first publishes
-  // to an existing branch never take the lease path.
-  const sameTarget = binding?.remote === remote && binding?.remoteBranch === target;
-
-  let action: StreamPushAction;
-  if (remoteTip === null) {
-    action = "create";
-  } else if (remoteTip === ours) {
-    action = "up-to-date";
-  } else if (isAncestor(remoteTip, ours, ctx.repoRoot)) {
-    action = "fast-forward";
-  } else if (sameTarget && binding?.lastPushedTip && remoteTip === binding.lastPushedTip) {
-    action = "lease";
-  } else {
-    // The remote has work our stream does not have: never clobber.
-    action = "refuse";
-  }
-
   if (cmdOpts.n) {
+    const fr = fetchUpstream(remote, target, ctx.repoRoot);
+    if (fr.kind === "fatal") {
+      throw new SodaError({
+        sdMessage: `soda: sd push: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+        hint: "Check the remote name and network connectivity.",
+      });
+    }
+    const remoteTip = fr.kind === "ok" ? fr.tip : null;
+
+    // The lease is only safe for the SAME bound target: a different remote/branch
+    // could coincidentally sit at the old anchor SHA. Retargets and first publishes
+    // to an existing branch never take the lease path.
+    const sameTarget = binding?.remote === remote && binding?.remoteBranch === target;
+
+    let action: StreamPushAction;
+    if (remoteTip === null) {
+      action = "create";
+    } else if (remoteTip === ours) {
+      action = "up-to-date";
+    } else if (isAncestor(remoteTip, ours, ctx.repoRoot)) {
+      action = "fast-forward";
+    } else if (sameTarget && binding?.lastPushedTip && remoteTip === binding.lastPushedTip) {
+      action = "lease";
+    } else {
+      // The remote has work our stream does not have: never clobber.
+      action = "refuse";
+    }
+
     return streamPreview(stream, remote, target, ours, action);
   }
 
-  if (action === "refuse") {
-    throw new SodaError({
-      sdMessage: `soda: ${remote}/${target} has work your stream does not have.`,
-      hint: `${pullCmd(remote, target)} to adopt/integrate it first, then push.`,
-    });
-  }
-
-  let pushed: { kind: "ok" | "retry" | "fatal"; stderr: string };
-  if (action === "up-to-date") {
-    pushed = { kind: "ok", stderr: "" };
-  } else if (action === "lease") {
-    pushed = pushForceWithLease(remote, ours, target, remoteTip as string, ctx.repoRoot);
-    if (pushed.kind === "retry") {
+  const io = ctx.globals.host ?? productionHost;
+  const renderer = createProgressRenderer({
+    err: {
+      write: (chunk: string) => {
+        io.err(chunk);
+        return true;
+      },
+    },
+    isTTY: process.stderr.isTTY,
+    columns: process.stderr.columns,
+  });
+  try {
+    renderer.emit({ command: "push", phase: "fetch", message: `fetching ${remote}/${target}`, attempt: 1 });
+    const fr = fetchUpstream(remote, target, ctx.repoRoot);
+    if (fr.kind === "fatal") {
       throw new SodaError({
-        sdMessage: `soda: ${remote}/${target} moved since you last pushed; the lease refused the force.`,
-        hint: `${pullCmd(remote, target)} to integrate the remote change first, then push.`,
+        sdMessage: `soda: sd push: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+        hint: "Check the remote name and network connectivity.",
       });
     }
-  } else {
-    pushed = pushFf(remote, ours, target, ctx.repoRoot);
-  }
+    const remoteTip = fr.kind === "ok" ? fr.tip : null;
 
-  if (pushed.kind === "retry") {
-    throw new SodaError({
-      sdMessage: `soda: push to ${remote}/${target} was rejected: the remote advanced.`,
-      hint: `${pullCmd(remote, target)} to integrate it first, then push.`,
+    renderer.emit({ command: "push", phase: "classify", message: `classifying ${remote}/${target}`, attempt: 1 });
+
+    // The lease is only safe for the SAME bound target: a different remote/branch
+    // could coincidentally sit at the old anchor SHA. Retargets and first publishes
+    // to an existing branch never take the lease path.
+    const sameTarget = binding?.remote === remote && binding?.remoteBranch === target;
+
+    let action: StreamPushAction;
+    if (remoteTip === null) {
+      action = "create";
+    } else if (remoteTip === ours) {
+      action = "up-to-date";
+    } else if (isAncestor(remoteTip, ours, ctx.repoRoot)) {
+      action = "fast-forward";
+    } else if (sameTarget && binding?.lastPushedTip && remoteTip === binding.lastPushedTip) {
+      action = "lease";
+    } else {
+      // The remote has work our stream does not have: never clobber.
+      action = "refuse";
+    }
+
+    if (action === "refuse") {
+      throw new SodaError({
+        sdMessage: `soda: ${remote}/${target} has work your stream does not have.`,
+        hint: `${pullCmd(remote, target)} to adopt/integrate it first, then push.`,
+      });
+    }
+
+    let pushed: { kind: "ok" | "retry" | "fatal"; stderr: string };
+    if (action === "up-to-date") {
+      pushed = { kind: "ok", stderr: "" };
+    } else if (action === "lease") {
+      renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
+      pushed = pushForceWithLease(remote, ours, target, remoteTip as string, ctx.repoRoot);
+      if (pushed.kind === "retry") {
+        throw new SodaError({
+          sdMessage: `soda: ${remote}/${target} moved since you last pushed; the lease refused the force.`,
+          hint: `${pullCmd(remote, target)} to integrate the remote change first, then push.`,
+        });
+      }
+    } else {
+      renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
+      pushed = pushFf(remote, ours, target, ctx.repoRoot);
+    }
+
+    if (pushed.kind === "retry") {
+      throw new SodaError({
+        sdMessage: `soda: push to ${remote}/${target} was rejected: the remote advanced.`,
+        hint: `${pullCmd(remote, target)} to integrate it first, then push.`,
+      });
+    }
+    if (pushed.kind !== "ok") {
+      throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pushed.stderr) });
+    }
+
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+      st.remote = remote;
+      st.remoteBranch = target;
+      st.lastPushedTip = ours;
+      s.streams[stream] = st;
     });
-  }
-  if (pushed.kind !== "ok") {
-    throw new SodaError({ sdMessage: pushFailedMessage("push", remote, target, pushed.stderr) });
-  }
 
-  await mutateStreams(ctx.workspaceDir, (s) => {
-    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
-    st.remote = remote;
-    st.remoteBranch = target;
-    st.lastPushedTip = ours;
-    s.streams[stream] = st;
-  });
-
-  const rs = new ResultSet("push");
-  rs.addRecord(
-    [
-      { tag: "status", value: "published" },
-      { tag: "stream", value: stream },
-      { tag: "branch", value: target },
-      { tag: "remote", value: remote },
-      { tag: "upstream", value: `${remote}/${target}` },
-      { tag: "commit", value: ours },
-    ],
-    `Published stream ${stream} to ${remote}/${target} at ${ours}.`,
-  );
-  return rs;
+    const rs = new ResultSet("push");
+    rs.addRecord(
+      [
+        { tag: "status", value: "published" },
+        { tag: "stream", value: stream },
+        { tag: "branch", value: target },
+        { tag: "remote", value: remote },
+        { tag: "upstream", value: `${remote}/${target}` },
+        { tag: "commit", value: ours },
+      ],
+      `Published stream ${stream} to ${remote}/${target} at ${ours}.`,
+    );
+    return rs;
+  } finally {
+    renderer.done();
+  }
 }
 
 /** Plan for a stream push, classified once and consumed by preview and execute. */

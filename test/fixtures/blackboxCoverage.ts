@@ -36,6 +36,8 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["sidequest", ["sidequest"]],
   ["stream", ["stream"]],
   ["submit", ["submit"]],
+  ["undo", ["undo"]],
+  ["redo", ["redo"]],
   ["sync", ["sync", "-n"]],
   ["unshelve", ["unshelve"]],
   ["vdiff", ["vdiff", "--html", "vdiff-coverage.html"]],

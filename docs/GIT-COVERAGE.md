@@ -161,7 +161,25 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
-No `sd undo` / `sd redo` surface exists today; undo/redo are reserved for a future operation-history layer.
+Phase 2 contract: `sd undo` and `sd redo` restore snapshot-backed sd operation
+state for captured local sd operations. The blackbox remains the forensic
+timeline, and the undo snapshots are local workspace recovery data, not remote
+backup. They cannot recover missing git objects, cannot undo external non-sd
+edits made after an operation, do not use `outputPreview` as state, and do not
+turn stack-management or read-only commands into undoable operations.
+
+## Undo/redo coverage classification
+
+`sd` commands also have an undo/redo coverage classification in
+`test/fixtures/undoRedoCoverage.ts`: `cycle-covered`,
+`read-preserves-redo`, `explicit-exception`, or `exempt`. The guard in
+`test/unit/undo-redo-coverage.test.ts` enforces that manifest. Commands that
+cannot or should not participate in an undo/redo cycle are named explicitly in
+that manifest (for example network `pull`/`push`/`sync`, bootstrap
+`init`/`connect`/`clone`, sidequest orchestration, merge-conflict
+`resolve`/`continue`/`abort`, recovery tooling, configuration edits, and
+artifact `pack`/`apply`) rather than being hidden behind a generic coverage-gap
+label.
 
 ## Tags
 

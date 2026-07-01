@@ -361,7 +361,8 @@ export type StreamIdentityDiagnosticKind =
   | "missing-stream-entry"
   | "missing-default-binding"
   | "detached-head"
-  | "branch-upstream-mismatch";
+  | "branch-upstream-mismatch"
+  | "remote-upstream-mismatch";
 
 export interface StreamIdentityDiagnostic {
   kind: StreamIdentityDiagnosticKind;
@@ -378,6 +379,11 @@ export interface StreamIdentityResolution {
   attachedBranchRef: string | null;
   attachedRef: string | null;
   diagnostics: StreamIdentityDiagnostic[];
+}
+
+export interface StreamsStateFile extends Omit<StreamsState, "schemaVersion"> {
+  version?: number;
+  schemaVersion?: number;
 }
 
 /**

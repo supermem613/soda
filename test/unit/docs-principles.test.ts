@@ -1,0 +1,62 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const docsFiles = [
+  "ROADMAP.md",
+  "docs/AGENTIC.md",
+  "docs/BLACKBOX.md",
+  "docs/CONFLICTS.md",
+  "docs/CONFIG.md",
+  "docs/DIFF.md",
+  "docs/GIT-COVERAGE.md",
+  "docs/MERGE.md",
+  "docs/OUTPUT.md",
+  "docs/PACK-FORMAT.md",
+  "docs/PRINCIPLES.md",
+  "docs/SCENARIOS.md",
+  "docs/SIDEQUEST.md",
+  "docs/STREAMS.md",
+];
+
+const stalePatterns = [
+  { pattern: /future operation history/i, reason: "stale undo/redo future-work wording" },
+  { pattern: /no current .*undo/i, reason: "stale no-current-undo wording" },
+  { pattern: /current .*sd undo surface/i, reason: "stale no-current-undo wording" },
+];
+
+function readDoc(relativePath: string): string {
+  return readFileSync(path.join(repoRoot, relativePath), "utf8");
+}
+
+describe("docs principles", () => {
+  it("rejects stale undo/redo/recovery wording in markdown docs", () => {
+    const hits: Array<{ file: string; reason: string; match: string }> = [];
+
+    for (const relativePath of docsFiles) {
+      const content = readDoc(relativePath);
+      for (const stale of stalePatterns) {
+        const match = content.match(stale.pattern);
+        if (match) {
+          hits.push({ file: relativePath, reason: stale.reason, match: match[0] });
+        }
+      }
+    }
+
+    assert.deepEqual(hits, [], `stale docs wording found: ${hits.map((hit) => `${hit.file}: ${hit.reason} (${hit.match})`).join("; ")}`);
+  });
+
+  it("keeps the current recovery principle in the core docs", () => {
+    const principles = readDoc("docs/PRINCIPLES.md");
+    const blackbox = readDoc("docs/BLACKBOX.md");
+    const diff = readDoc("docs/DIFF.md");
+
+    assert.match(principles, /blackbox evidence/i, "docs/PRINCIPLES.md should describe blackbox as evidence plus explicit state");
+    assert.match(principles, /current local snapshot recovery/i, "docs/PRINCIPLES.md should describe undo/redo as current local snapshot recovery");
+    assert.match(blackbox, /forensic timeline/i, "docs/BLACKBOX.md should describe blackbox as forensic evidence");
+    assert.match(diff, /local snapshot recovery/i, "docs/DIFF.md should describe current undo/redo recovery as local snapshot recovery");
+  });
+});

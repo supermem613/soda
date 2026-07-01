@@ -64,6 +64,38 @@ function remoteTip(r: TestRepo, branch: string): string {
   return ls.split(/\s+/)[0] ?? "";
 }
 
+it("reads a schemaVersion streams registry without failing", { skip: skipAll }, async () => {
+  const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+  try {
+    const workspaceDir = path.join(r.cwd, ".sd");
+    fs.mkdirSync(workspaceDir, { recursive: true });
+
+    const streamsPath = path.join(workspaceDir, "streams.json");
+    fs.writeFileSync(
+      streamsPath,
+      JSON.stringify(
+        {
+          schemaVersion: 3,
+          streams: {
+            default: { name: "default", createdAt: new Date(0).toISOString() },
+            feature: { name: "feature", createdAt: new Date(0).toISOString(), tip: "deadbeef" },
+          },
+          current: { main: "feature" },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    const res = await r.runSdRaw(["status"]);
+    assert.equal(res.status, 0, `schemaVersion streams file should be read without failing: ${res.stderr || res.stdout}`);
+    assert.match(res.stdout, /"status"/i, "status output should still be produced");
+  } finally {
+    r.destroy();
+  }
+});
+
 describe("stream binding display (Phase C)", () => {
   it("sd stream lists the remote branch each stream is bound to", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });

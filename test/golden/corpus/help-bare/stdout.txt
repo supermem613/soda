@@ -111,6 +111,12 @@ Commands:
   - print [options] <files...>
     Print contents of file(s) at a given revision (#have by default)
 
+  - redo [options]
+    Redo the last operation undone by sd undo
+
+  - undo [options]
+    Undo the last undoable sd operation in this workspace
+
   == Artifacts ==
   - apply [options] <file>
     Apply a .dpk archive into a new pending changelist

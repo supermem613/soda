@@ -45,6 +45,7 @@ import {
   ReconcileError,
   type ReconcileOutcome,
 } from "../git/divergence.js";
+import type { ProgressEvent } from "../cli/progress.js";
 
 /**
  * Shared reconcile driver for `sd pull` (publish=false) and `sd sync`
@@ -64,6 +65,7 @@ export interface ReconcileRunOpts {
   label: string;
   /** `sd pull <branch>`: the remote branch to adopt/integrate + bind a stream to. */
   streamBranch?: string;
+  onProgress?: (event: ProgressEvent) => void;
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
@@ -196,6 +198,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
         force: opts.force,
         commandLabel: label,
         worktreeGuard,
+        onProgress: opts.onProgress,
       });
     } catch (err) {
       throw mapReconcileError(err, label);

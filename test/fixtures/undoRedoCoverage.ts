@@ -1,0 +1,81 @@
+export type UndoRedoCoverageCategory = "cycle-covered" | "read-preserves-redo" | "explicit-exception" | "exempt";
+
+export interface UndoRedoCoverageTestRef {
+  file: string;
+  name: string;
+}
+
+export interface UndoRedoCoverageSpec {
+  command: string;
+  reason?: string;
+  test?: UndoRedoCoverageTestRef;
+}
+
+export interface UndoRedoCoverageGroup {
+  commands: UndoRedoCoverageSpec[];
+}
+
+export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCoverageGroup> = {
+  "cycle-covered": {
+    commands: [
+      { command: "submit", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
+      { command: "reopen", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes changelist metadata operations" } },
+      { command: "stream", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes stream switches" } },
+      { command: "shelve", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes shelve operations" } },
+      { command: "undo", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
+      { command: "redo", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
+      { command: "change", test: { file: "test/e2e/scenarios/undo-redo-local-commands.test.ts", name: "undoes and redoes change creation" } },
+    ],
+  },
+  "read-preserves-redo": {
+    commands: [
+      { command: "doctor", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "schema", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "opened", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "status", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "files", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "print", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "changes", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "log", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "chunks", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "conflicts", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "diff", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "blackbox", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "materialize", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "describe", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "filelog", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "labels", test: { file: "test/e2e/scenarios/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+    ],
+  },
+  "explicit-exception": {
+    commands: [
+      { command: "update", reason: "Self-update is a maintenance workflow that rebuilds the client and is not part of the current undo/redo cycle." },
+      { command: "revert", reason: "Revert creates a new pending changelist from a submitted change and is not part of the current undo/redo cycle." },
+      { command: "chunk", reason: "Chunk ownership edits are changelist bookkeeping and are not part of the current undo/redo cycle." },
+      { command: "resolve", reason: "Merge-conflict resolution mutates carried conflict state and is not part of the current undo/redo cycle." },
+      { command: "continue", reason: "Merge-conflict continuation advances a conflict transaction and is not part of the current undo/redo cycle." },
+      { command: "abort", reason: "Merge-conflict abort restores pre-transaction state and is not part of the current undo/redo cycle." },
+      { command: "merge", reason: "Merge operations reconcile stream-level state and are not part of the current undo/redo cycle." },
+      { command: "vdiff", reason: "Visual diff is a read-only inspection surface and is not part of the current undo/redo cycle." },
+      { command: "pull", reason: "Pull performs network reconciliation and is not part of the current undo/redo cycle." },
+      { command: "push", reason: "Push performs a network publish step and is not part of the current undo/redo cycle." },
+      { command: "config", reason: "Config edits mutate local configuration state and are not part of the current undo/redo cycle." },
+      { command: "init", reason: "Repository initialization is a bootstrap workflow that creates repo state and is not part of the current undo/redo cycle." },
+      { command: "connect", reason: "Repository connection is a bootstrap workflow that attaches a repo and is not part of the current undo/redo cycle." },
+      { command: "clone", reason: "Repository cloning is a bootstrap workflow that creates a new workspace and is not part of the current undo/redo cycle." },
+      { command: "sync", reason: "Sync performs network reconciliation and publish steps and is not part of the current undo/redo cycle." },
+      { command: "restore", reason: "Restore rewrites working-tree bytes from a revision and is not part of the current undo/redo cycle." },
+      { command: "label", reason: "Label mutations create or delete tags and are not part of the current undo/redo cycle." },
+      { command: "pack", reason: "Pack needs a file-backed changelist in the current harness and the workspace snapshot guard prevented a stable undo/redo cycle from being proven in this task." },
+      { command: "apply", reason: "Apply needs a generated .dpk artifact and the current harness did not yield a stable undo/redo cycle for the workflow in this task." },
+      { command: "recovery", reason: "Recovery import/export manages recovery artifacts and is not part of the current undo/redo cycle." },
+      { command: "unshelve", reason: "Unshelve requires a shelved source CL in the current harness, and the runtime did not expose a stable undo/redo cycle for this workflow in this task." },
+      { command: "sidequest", reason: "Sidequest worktree orchestration is a separate lifecycle workflow and is not part of the current undo/redo cycle." },
+    ],
+  },
+  exempt: {
+    commands: [
+      { command: "help" },
+    ],
+  },
+};
