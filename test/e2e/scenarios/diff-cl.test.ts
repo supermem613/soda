@@ -296,4 +296,22 @@ describe("sd diff changelist scope", () => {
       r.destroy();
     }
   });
+
+  it("sd diff refuses a stale opened file with staged index changes", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "base"]] });
+    try {
+      r.writeFile("f.txt", "worktree\n");
+      assert.equal((await r.runSd(["opened"])).status, 0);
+      r.writeFile("f.txt", "staged\n");
+      assert.equal(r.runGit(["add", "f.txt"]).status, 0);
+      r.writeFile("f.txt", "base\n");
+
+      const out = await r.runSd(["diff", "f.txt"]);
+
+      assert.notEqual(out.status, 0, "sd diff must not report success with an empty diff");
+      assert.match(out.stdout, /has staged changes in the git index/);
+    } finally {
+      r.destroy();
+    }
+  });
 });
