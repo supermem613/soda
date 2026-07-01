@@ -8,13 +8,16 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 
 describe("package scripts", () => {
-  it("builds dist before npm test runs e2e scenarios", () => {
+  it("builds dist before CI runs e2e scenarios", () => {
     // Guards the GitHub Actions failure where CI ran `npm test` from a clean
-    // checkout without dist/cli.js. Local runs had stale dist, hiding the bug.
+    // checkout without dist/cli.js. Local runs may intentionally skip pretest
+    // so targeted tests start quickly, but CI must build before running tests.
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
-    assert.match(pkg.scripts?.pretest ?? "", /\bnpm run build\b/);
+    assert.match(pkg.scripts?.ci ?? "", /\bnpm run build\b/);
+    assert.match(pkg.scripts?.ci ?? "", /\bnpm run test:ci\b/);
+    assert.match(pkg.scripts?.["test:ci"] ?? "", /\btest\/run\.mjs\b/);
   });
 });
