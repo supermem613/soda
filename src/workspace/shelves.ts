@@ -60,11 +60,17 @@ export interface ShelfView {
   files: ShelfFile[];
 }
 
+export interface ShelfSummary {
+  description: string;
+  fileCount: number;
+}
+
 /**
- * Decode a shelf DPK into the per-file view unshelve needs: action, type, and
- * the shelved content bytes (the `changed` facet). Returns null when no shelf
- * exists for the CL. The content buffer is the same WIP snapshot the old
- * plain-copy store kept, so unshelve's three-way overwrite guard is unchanged.
+ * Decode a shelf DPK into the per-file view needed for later restoration:
+ * action, type, and the shelved content bytes (the `changed` facet). Returns
+ * null when no shelf exists for the CL. The content buffer is the same WIP
+ * snapshot the old plain-copy store kept, so the restore path's three-way
+ * overwrite guard is unchanged.
  */
 export async function readShelf(workspaceDir: string, cl: string): Promise<ShelfView | null> {
   const p = shelfPath(workspaceDir, cl);
@@ -84,6 +90,14 @@ export async function readShelf(workspaceDir: string, cl: string): Promise<Shelf
     content: r.action === "delete" ? null : changedFacet(r, entries),
   }));
   return { description: decoded.meta.description, files };
+}
+
+export async function summarizeShelf(workspaceDir: string, cl: string): Promise<ShelfSummary | null> {
+  const shelf = await readShelf(workspaceDir, cl);
+  if (!shelf) {
+    return null;
+  }
+  return { description: shelf.description, fileCount: shelf.files.length };
 }
 
 function changedFacet(r: PackRecord, entries: Map<string, Buffer>): Buffer | null {

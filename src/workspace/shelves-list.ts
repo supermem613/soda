@@ -1,8 +1,14 @@
 import fs from "node:fs";
+import path from "node:path";
 
 import { shelvesRoot } from "./paths.js";
 
-export function listShelves(workspaceDir: string): string[] {
+export interface ShelfEntry {
+  cl: string;
+  path: string;
+}
+
+export function listShelfEntries(workspaceDir: string): ShelfEntry[] {
   const root = shelvesRoot(workspaceDir);
   if (!fs.existsSync(root)) {
     return [];
@@ -10,5 +16,9 @@ export function listShelves(workspaceDir: string): string[] {
   return fs
     .readdirSync(root, { withFileTypes: true })
     .filter((d) => d.isFile() && d.name.endsWith(".dpk"))
-    .map((d) => d.name.slice(0, -".dpk".length));
+    .map((d) => ({ cl: d.name.slice(0, -".dpk".length), path: path.join(root, d.name) }));
+}
+
+export function listShelves(workspaceDir: string): string[] {
+  return listShelfEntries(workspaceDir).map((entry) => entry.cl);
 }
