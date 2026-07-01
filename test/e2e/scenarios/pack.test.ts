@@ -420,87 +420,73 @@ describe("sd apply -c <cl>", () => {
     return { dpk: stash, cleanup: () => src.destroy() };
   }
 
-  it("applies into default CL and reports 'updated'", { skip: skipAll }, async () => {
+  it("applies into default, fresh named, and existing pending CL targets", { skip: skipAll }, async () => {
     const src = await makeSourceDpk();
-    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
-      const out = await dst.runSd(["apply", "-c", "default", src.dpk]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(json(out).data[0].cl, "default");
-      assert.equal(json(out).data[0].fileCount, 1);
-      const opened = await dst.runSd(["opened", "-c", "default"]);
-      assert.equal(opened.status, 0);
-      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
+      const defaultTarget = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+      try {
+        const out = await defaultTarget.runSd(["apply", "-c", "default", src.dpk]);
+        assert.equal(out.status, 0, out.stderr);
+        assert.equal(json(out).data[0].cl, "default");
+        assert.equal(json(out).data[0].fileCount, 1);
+        const opened = await defaultTarget.runSd(["opened", "-c", "default"]);
+        assert.equal(opened.status, 0);
+        assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
+      } finally {
+        defaultTarget.destroy();
+      }
+
+      const freshNumericTarget = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+      try {
+        const probe = await freshNumericTarget.newCl("probe");
+        const prefix = probe.split(".")[0];
+        const cl = `${prefix}.999`;
+        const out = await freshNumericTarget.runSd(["apply", "-c", cl, src.dpk]);
+        assert.equal(out.status, 0, out.stderr);
+        assert.equal(json(out).data[0].cl, cl);
+        assert.equal(json(out).data[0].fileCount, 1);
+        const opened = await freshNumericTarget.runSd(["opened", "-c", cl]);
+        assert.equal(opened.status, 0);
+        assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
+      } finally {
+        freshNumericTarget.destroy();
+      }
+
+      const freshNamedTarget = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+      try {
+        const out = await freshNamedTarget.runSd(["apply", "-c", "fix-auth", src.dpk]);
+        assert.equal(out.status, 0, out.stderr);
+        assert.equal(json(out).data[0].cl, "fix-auth");
+        assert.equal(json(out).data[0].fileCount, 1);
+        const opened = await freshNamedTarget.runSd(["opened", "-c", "fix-auth"]);
+        assert.equal(opened.status, 0);
+        assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
+      } finally {
+        freshNamedTarget.destroy();
+      }
+
+      const existingTarget = new TestRepo({
+        seed: [
+          ["payload.txt", "v1\n", "init"],
+          ["other.txt", "o\n", "init"],
+        ],
+      });
+      try {
+        const cl = await existingTarget.newCl("handcrafted CL");
+        await existingTarget.open("edit", ["other.txt"], { cl });
+        const out = await existingTarget.runSd(["apply", "-c", cl, src.dpk]);
+        assert.equal(out.status, 0, out.stderr);
+        assert.equal(json(out).data[0].cl, cl);
+        assert.equal(json(out).data[0].fileCount, 1);
+        const opened = await existingTarget.runSd(["opened", "-c", cl]);
+        assert.equal(opened.status, 0);
+        const paths = openedFiles(opened).map((f) => f.path);
+        assert.ok(paths.includes("payload.txt"));
+        assert.ok(paths.includes("other.txt"));
+      } finally {
+        existingTarget.destroy();
+      }
     } finally {
-      dst.destroy();
-      src.cleanup();
-    }
-  });
-
-  it("applies into a named pending CL, minting it if absent", { skip: skipAll }, async () => {
-    const src = await makeSourceDpk();
-    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
-    try {
-      // Mint a throwaway CL just to discover this repo's clonePrefix,
-      // then target a fresh number that has not yet been allocated.
-      const probe = await dst.newCl("probe");
-      const prefix = probe.split(".")[0];
-      const cl = `${prefix}.999`;
-      const out = await dst.runSd(["apply", "-c", cl, src.dpk]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(json(out).data[0].cl, cl);
-      assert.equal(json(out).data[0].fileCount, 1);
-      const opened = await dst.runSd(["opened", "-c", cl]);
-      assert.equal(opened.status, 0);
-      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
-    } finally {
-      dst.destroy();
-      src.cleanup();
-    }
-  });
-
-  it("applies into a named (non-numeric) CL", { skip: skipAll }, async () => {
-    const src = await makeSourceDpk();
-    const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
-    try {
-      const out = await dst.runSd(["apply", "-c", "fix-auth", src.dpk]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(json(out).data[0].cl, "fix-auth");
-      assert.equal(json(out).data[0].fileCount, 1);
-      const opened = await dst.runSd(["opened", "-c", "fix-auth"]);
-      assert.equal(opened.status, 0);
-      assert.equal(openedFiles(opened).find((f) => f.path === "payload.txt")?.action, "edit");
-    } finally {
-      dst.destroy();
-      src.cleanup();
-    }
-  });
-
-  it("appends into an already-existing pending CL alongside its prior files", { skip: skipAll }, async () => {
-    const src = await makeSourceDpk();
-    const dst = new TestRepo({
-      seed: [
-        ["payload.txt", "v1\n", "init"],
-        ["other.txt", "o\n", "init"],
-      ],
-    });
-    try {
-      const cl = await dst.newCl("handcrafted CL");
-
-      await dst.open("edit", ["other.txt"], { cl });
-
-      const out = await dst.runSd(["apply", "-c", cl, src.dpk]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(json(out).data[0].cl, cl);
-      assert.equal(json(out).data[0].fileCount, 1);
-
-      const opened = await dst.runSd(["opened", "-c", cl]);
-      assert.equal(opened.status, 0);
-      const paths = openedFiles(opened).map((f) => f.path);
-      assert.ok(paths.includes("payload.txt"));
-      assert.ok(paths.includes("other.txt"));
-    } finally {
-      dst.destroy();
       src.cleanup();
     }
   });
