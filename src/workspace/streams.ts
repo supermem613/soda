@@ -3,6 +3,7 @@ import path from "node:path";
 import { readHeadDirect } from "../git/head.js";
 import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
+import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { Stream, StreamsState } from "../domain/types.js";
 
@@ -75,7 +76,10 @@ function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | n
     return null;
   }
   if (typeof state.schemaVersion === "number") {
-    return state.schemaVersion === STREAMS_SCHEMA_VERSION ? null : state.schemaVersion;
+    if (state.schemaVersion !== STREAMS_SCHEMA_VERSION) {
+      return state.schemaVersion;
+    }
+    return Object.prototype.hasOwnProperty.call(state, "version") ? 2 : null;
   }
   if (typeof state.version === "number") {
     return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
@@ -268,13 +272,13 @@ export function repairStreamsState(state: StreamsState, options: RepairStreamsSt
  * fresh repo whose `streams.json` does not yet exist. Stream state is user-owned
  * intent, so a corrupt file fails loud rather than silently resetting.
  *
- * Older stores are migrated forward to schemaVersion 3 in place. The migration
- * preserves stream entries and repairs current bindings for the caller's worktree
- * when a worktree name is supplied, while leaving unknown future versions fail-loud.
+ * Older stores fail loudly and point at `sd doctor streams --fix`. The doctor
+ * owns explicit migration to schemaVersion 3 so old and new stream formats never
+ * coexist silently during normal command execution.
  */
 export function readStreams(workspaceDir: string, options: ReadStreamsOptions = {}): StreamsState {
   const ensureDefaultStream = options.ensureDefaultStream ?? true;
-  const migrate = options.migrate ?? true;
+  const migrate = options.migrate ?? false;
   const p = streamsPath(workspaceDir);
   if (!fs.existsSync(p)) {
     return repairStreamsState(emptyStreams(options.wtName, ensureDefaultStream), {
@@ -302,6 +306,12 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
     return state;
   }
   if (loadedSchemaVersion === 1 || loadedSchemaVersion === 2) {
+    if (!migrate) {
+      throw new SodaError({
+        sdMessage: `soda: workspace streams.json uses legacy schema version ${loadedSchemaVersion}.`,
+        hint: "Run `sd doctor streams --fix` to migrate the stream store before running other commands.",
+      });
+    }
     const next = migrateLegacyStreamsState(parsed, {
       wtName: options.wtName,
       ensureDefaultStream,
@@ -317,10 +327,10 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
     }
     return next;
   }
-  throw new Error(
-    `workspace file ${p} is version ${loadedSchemaVersion ?? "unknown"}, but this soda speaks version ${STREAMS_SCHEMA_VERSION}. ` +
-      `Upgrade soda; it will not silently drop stream bindings it cannot read.`,
-  );
+  throw new SodaError({
+    sdMessage: `soda: workspace streams.json is schema version ${loadedSchemaVersion ?? "unknown"}, but this soda speaks version ${STREAMS_SCHEMA_VERSION}.`,
+    hint: "Upgrade soda; it will not silently drop stream bindings it cannot read.",
+  });
 }
 
 /** The active stream for a worktree; an explicit current binding is required. */

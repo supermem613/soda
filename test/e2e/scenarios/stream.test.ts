@@ -225,6 +225,71 @@ describe("stream / status awareness", () => {
       r.destroy();
     }
   });
+
+  it("sd status refuses a legacy stream schema and points to doctor repair", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const p = path.join(r.cwd, ".sd", "streams.json");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(
+        p,
+        JSON.stringify(
+          {
+            version: 2,
+            streams: {
+              default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
+            },
+            bindings: {
+              main: "default",
+            },
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+
+      const raw = await r.runSdRaw(["status"]);
+      assert.notEqual(raw.status, 0, "status must fail until doctor migrates legacy stream state");
+      const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
+      assert.match(payload.error, /legacy schema version 2/);
+      assert.match(payload.hint ?? "", /sd doctor streams --fix/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd status refuses mixed stream schema markers and points to doctor repair", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const p = path.join(r.cwd, ".sd", "streams.json");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(
+        p,
+        JSON.stringify(
+          {
+            schemaVersion: 3,
+            version: 2,
+            streams: {
+              default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
+            },
+            current: {
+              main: "default",
+            },
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+
+      const raw = await r.runSdRaw(["status"]);
+      assert.notEqual(raw.status, 0, "status must fail until doctor removes mixed stream state markers");
+      const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
+      assert.match(payload.error, /legacy schema version 2/);
+      assert.match(payload.hint ?? "", /sd doctor streams --fix/);
+    } finally {
+      r.destroy();
+    }
+  });
 });
 
 describe("stream / delete", () => {

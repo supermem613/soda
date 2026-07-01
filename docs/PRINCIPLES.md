@@ -46,13 +46,18 @@ change:
    commands themselves undoable operations. Do not parse `outputPreview` to
    rebuild state.
 
+9. **State schemas never coexist silently.** Durable soda state has exactly one
+   current schema at a time. Normal commands must fail loudly on legacy, future,
+   or mixed-format state and point at the explicit doctor repair command. Only
+   `sd doctor ... --fix` may migrate old state or remove obsolete schema markers.
+
 ## Engineering discipline
 
-9. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
+10. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
 
-10. **No env-var reads in product code; lean deps.** `process.env` reads are  restricted to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing). Use explicit config files, CLI args, or constructor params for everything else. Adding a runtime dependency needs a clear, stated reason.
+11. **No env-var reads in product code; lean deps.** `process.env` reads are  restricted to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing). Use explicit config files, CLI args, or constructor params for everything else. Adding a runtime dependency needs a clear, stated reason.
 
-11. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
+12. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
 
 ---
 

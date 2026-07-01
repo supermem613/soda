@@ -205,8 +205,9 @@ describe("sd doctor streams", () => {
       assert.ok(fixedSchema, "doctor streams reports the repaired schema state");
       assert.equal(fixedSchema!.ok, true);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number };
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 3);
+      assert.equal("version" in persisted, false);
     } finally {
       repo.destroy();
     }
@@ -242,8 +243,39 @@ describe("sd doctor streams", () => {
       assert.ok(fixedSchema, "doctor streams reports the repaired missing-schemaVersion state");
       assert.equal(fixedSchema!.ok, true);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number };
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 3);
+      assert.equal("version" in persisted, false);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("reports and repairs mixed old and current stream schema markers", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      writeStreamsState(repo, {
+        ...streamsStateFixture(),
+        version: 2,
+      });
+
+      const read = await repo.runSd(["doctor", "streams"]);
+      assert.equal(read.status, 1, read.stdout);
+      const records = parseDoctorStreamData(read.stdout);
+      const schemaRecord = findRecord(records, "streams-schema");
+      assert.ok(schemaRecord, "doctor streams reports the mixed-schema issue");
+      assert.equal(schemaRecord!.ok, false);
+
+      const fixed = await repo.runSd(["doctor", "streams", "--fix"]);
+      assert.equal(fixed.status, 0, fixed.stdout);
+      const fixedRecords = parseDoctorStreamData(fixed.stdout);
+      const fixedSchema = findRecord(fixedRecords, "streams-schema");
+      assert.ok(fixedSchema, "doctor streams reports the repaired mixed-schema state");
+      assert.equal(fixedSchema!.ok, true);
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      assert.equal(persisted.schemaVersion, 3);
+      assert.equal("version" in persisted, false);
     } finally {
       repo.destroy();
     }

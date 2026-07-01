@@ -10,11 +10,12 @@ import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { normalizePath, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
-import { readStreams, currentStream } from "../workspace/streams.js";
+import { readStreams } from "../workspace/streams.js";
+import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { CarryConflict } from "../domain/types.js";
-import type { PendingState, SdGlobalOpts } from "../domain/types.js";
+import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
 /**
  * sd status — soda's canonical local snapshot. It is deliberately not routed
@@ -66,6 +67,7 @@ interface StatusStreamIdentity {
   identity: string;
   attachedRef: string | null;
   branch: string | null;
+  diagnostics: StreamIdentityDiagnostic[];
 }
 
 interface StatusFile {
@@ -82,9 +84,10 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
   const head = readHeadDirect(repoRoot);
-  const streamsState = readStreams(workspaceDir);
-  const stream = currentStream(streamsState, wtName);
-  const identity = resolveStatusStreamIdentity(streamsState, stream, head);
+  const streamsState = readStreams(workspaceDir, { wtName });
+  const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });
+  const stream = streamIdentity.currentStreamName;
+  const identity = resolveStatusStreamIdentity(streamsState, stream, head, streamIdentity.diagnostics);
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = readPending(workspaceDir, wtName);
   const gitState = readStatusGitState(repoRoot, pending);
@@ -118,6 +121,7 @@ function buildStatus(globals: SdGlobalOpts): StructuredResult {
     stream,
     identity: identity.identity,
     streamIdentity: identity.identity,
+    streamDiagnostics: identity.diagnostics,
     attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
@@ -157,6 +161,7 @@ function resolveStatusStreamIdentity(
   streamsState: ReturnType<typeof readStreams>,
   stream: string,
   head: ReturnType<typeof readHeadDirect>,
+  diagnostics: StreamIdentityDiagnostic[],
 ): StatusStreamIdentity {
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
@@ -166,6 +171,7 @@ function resolveStatusStreamIdentity(
     identity: stream,
     attachedRef: normalizedRef,
     branch: normalizedRef,
+    diagnostics,
   };
 }
 

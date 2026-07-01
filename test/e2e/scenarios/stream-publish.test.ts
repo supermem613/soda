@@ -2,7 +2,7 @@
 //
 // A named stream is a detached HEAD at refs/sd/streams/<name>. Publishing binds
 // the stream to a remote branch and pushes the stream tip there. The binding
-// {remote, remoteBranch, lastPushedTip} is remembered in streams.json (v2) so a
+// {remote, remoteBranch, lastPushedTip} is remembered in streams.json schema 3 so a
 // later bare `sd push` updates the same branch.
 
 import { describe, it } from "node:test";
@@ -488,19 +488,26 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("streams.json is version 2 and migrates a v1 file; an unknown version fails loud", { skip: skipAll }, async () => {
+  it("streams.json is schema 3, legacy files require doctor repair, and unknown versions fail loud", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
       await r.runSd(["stream", "feature-x"]);
       assert.equal(readStreams(r).schemaVersion, 3, "streams.json written at schema version 3");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0);
 
-      // Hand-write a legacy v1 file; the next WRITE migrates it to schema version 3
-      // losslessly (a read-only command migrates in memory; persistence happens on write).
+      // Hand-write a legacy v1 file. Normal commands must fail until the explicit
+      // doctor repair path migrates it to schema version 3.
       const p = path.join(r.workspaceRepoDir(), "streams.json");
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
+      const blocked = await r.runSdRaw(["stream", "mig-x"]);
+      assert.notEqual(blocked.status, 0, "legacy stream state must block normal commands");
+      assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor streams --fix/);
+
+      const fixed = await r.runSd(["doctor", "streams", "--fix"]);
+      assert.equal(fixed.status, 0, fixed.stdout);
+      assert.equal(readStreams(r).schemaVersion, 3, "doctor migrated v1 to schema version 3");
       assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);
-      assert.equal(readStreams(r).schemaVersion, 3, "v1 migrated to schema version 3 on the next write");
 
       // An unknown future version must fail loud on read, not silently reset.
       fs.writeFileSync(p, JSON.stringify({ version: 99, streams: {}, current: {} }));

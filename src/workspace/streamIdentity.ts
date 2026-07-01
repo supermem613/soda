@@ -24,6 +24,7 @@ function makeDiagnostic(kind: StreamIdentityDiagnosticKind, message: string): St
 export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wtName?: string, options: ResolveStreamIdentityOptions = {}): StreamIdentityResolution {
   const worktreeName = wtName ?? "main";
   const state = readStreams(workspaceDir, {
+    wtName: worktreeName,
     ensureDefaultStream: options.ensureDefaultStream ?? false,
     migrate: options.migrate ?? true,
   });

@@ -21,8 +21,15 @@ function cleanup(root: string): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+function isDoctorRepairError(err: unknown): boolean {
+  return err instanceof Error
+    && /legacy schema version/.test(err.message)
+    && "hint" in err
+    && /sd doctor streams --fix/.test(String((err as { hint?: unknown }).hint));
+}
+
 describe("workspace stream migrations", () => {
-  it("migrates a v1 store to schemaVersion 3 and adds current bindings for the caller", () => {
+  it("rejects a v1 store unless explicit migration is requested", () => {
     const fixture = makeWorkspaceFixture();
     try {
       writeStreamsState(fixture.workspaceDir, {
@@ -34,7 +41,9 @@ describe("workspace stream migrations", () => {
         bindings: { main: "default" },
       });
 
-      const state = readStreams(fixture.workspaceDir, { wtName: "main" });
+      assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "main" }), isDoctorRepairError);
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
       assert.equal(state.schemaVersion, 3);
       assert.ok(state.streams[DEFAULT_STREAM]);
       assert.equal(state.streams.feature?.name, "feature");
@@ -45,7 +54,7 @@ describe("workspace stream migrations", () => {
     }
   });
 
-  it("preserves explicit current pointers when migrating a v2 store", () => {
+  it("rejects a v2 store unless explicit migration is requested", () => {
     const fixture = makeWorkspaceFixture();
     try {
       writeStreamsState(fixture.workspaceDir, {
@@ -57,7 +66,9 @@ describe("workspace stream migrations", () => {
         current: { main: DEFAULT_STREAM, feature: "feature" },
       });
 
-      const state = readStreams(fixture.workspaceDir, { wtName: "other" });
+      assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "other" }), isDoctorRepairError);
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "other", migrate: true });
       assert.equal(state.schemaVersion, 3);
       assert.equal(state.current.main, DEFAULT_STREAM);
       assert.equal(state.current.feature, "feature");
@@ -78,7 +89,7 @@ describe("workspace stream migrations", () => {
         current: { main: "feature" },
       });
 
-      const migrated = readStreams(fixture.workspaceDir, { wtName: "main" });
+      const migrated = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
       assert.ok(migrated.streams[DEFAULT_STREAM], "the default stream is created");
       assert.equal(migrated.current.main, "feature", "an existing current binding is preserved");
 
@@ -101,6 +112,29 @@ describe("workspace stream migrations", () => {
       });
 
       assert.throws(() => readStreams(fixture.workspaceDir), /version 99/);
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+
+  it("rejects mixed old and current stream schema markers unless explicit migration is requested", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        schemaVersion: 3,
+        version: 2,
+        streams: {
+          [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
+        },
+        current: { main: DEFAULT_STREAM },
+      });
+
+      assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "main" }), isDoctorRepairError);
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
+      assert.equal(state.schemaVersion, 3);
+      assert.equal("version" in state, false);
+      assert.equal(state.current.main, DEFAULT_STREAM);
     } finally {
       cleanup(fixture.root);
     }

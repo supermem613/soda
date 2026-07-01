@@ -242,7 +242,9 @@ function writeStreamsFile(filePath: string, state: unknown): void {
 
 async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, resolution: ReturnType<typeof resolveStreamIdentity>): Promise<boolean> {
   const currentStreamName = resolution.currentStreamName;
-  const initialState = readStreams(workspaceDir, { ensureDefaultStream: true, wtName });
+  const schemaInfo = inspectStreamsFile(workspaceDir);
+  const hadLegacySchema = schemaInfo.legacySchemaVersion !== null;
+  const initialState = readStreams(workspaceDir, { ensureDefaultStream: true, wtName, migrate: true });
   const beforeCurrentPointer = initialState.current[wtName];
   const beforeDefaultStreamEntry = initialState.streams[DEFAULT_STREAM];
   const beforeCurrentStreamEntry = initialState.streams[currentStreamName];
@@ -252,7 +254,7 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
     repairCurrent: true,
   });
 
-  let changed = false;
+  let changed = hadLegacySchema;
   if (state.current[wtName] !== beforeCurrentPointer) {
     changed = true;
   }
@@ -318,8 +320,8 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
 
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
-  let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: false });
   let schemaInfo = inspectStreamsFile(workspaceDir);
+  let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: schemaInfo.legacySchemaVersion !== null });
 
   if (fix) {
     await repairStreamIdentityDrift(workspaceDir, wtName, resolution);
