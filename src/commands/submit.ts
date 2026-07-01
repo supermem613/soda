@@ -15,8 +15,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { materializeWithOwnership } from "../chunks/ownership.js";
-import { dropAssignments } from "../chunks/ownership.js";
+import { materializeWithOwnership, dropAssignments, dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
@@ -316,6 +315,11 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // identical change.
     for (const depotPath of submittedSet) {
       dropAssignments(state.chunkOwnership, depotPath, cl);
+    }
+    const source = state.changelists[cl];
+    if (cl !== DEFAULT_CL && source && source.files.length === 0) {
+      delete state.changelists[cl];
+      dropAllAssignmentsForCl(state.chunkOwnership, cl);
     }
   });
   // Update lastKnownHEAD so the next sd invocation doesn't flag our own

@@ -44,6 +44,10 @@ function openedFiles(stdout: string): Array<JsonRecord & { cl: string }> {
   return openedData(stdout).changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }
 
+function hasChangelist(stdout: string, cl: string): boolean {
+  return openedData(stdout).changelists.some((record) => record.cl === cl);
+}
+
 function errorMessage(stdout: string, command: string): string {
   const json = parseJson(stdout);
   assert.equal(json.ok, false);
@@ -165,6 +169,24 @@ describe("submit", () => {
       const submit = await r.runSd(["submit", "-d", "nothing"]);
       assert.notEqual(submit.status, 0, "empty submit should fail");
       assert.match(errorMessage(submit.stdout, "submit"), /nothing to submit|no files|empty/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("submitting a named CL deletes the submitted CL", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const cl = await r.newCl("submit target");
+      await r.open("edit", ["a.txt"], { cl, content: "submitted\n" });
+      const before = await r.runSd(["opened", "-a"]);
+      assert.equal(hasChangelist(before.stdout, cl), true, "CL should exist before submit");
+
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "submit named"]);
+      assert.equal(submit.status, 0, submit.stderr);
+
+      const after = await r.runSd(["opened", "-a"]);
+      assert.equal(hasChangelist(after.stdout, cl), false, "submitted CL should be deleted");
     } finally {
       r.destroy();
     }
