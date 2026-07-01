@@ -61,6 +61,28 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     });
   }
 
+  it("status summary carries blockedSubmit at the summary level for protected changelists", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const cl = "feature-x";
+      assert.equal((await r.runSd(["change", cl])).status, 0);
+      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
+      assert.equal((await r.runSd(["change", "--block-submit", cl, "-m", "protect"])).status, 0);
+
+      const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
+      assert.ok("summary" in data, "status data missing summary");
+      const summary = data.summary as Record<string, unknown>;
+      assert.ok(summary && typeof summary === "object", "status summary should be an object");
+      assert.ok(Array.isArray(summary.blockedSubmit), "status summary should expose blockedSubmit");
+      assert.ok((summary.blockedSubmit as string[]).includes(cl), "status summary should list the blocked CL");
+      const files = data.files as Array<Record<string, unknown>>;
+      assert.ok(Array.isArray(files), "status data should keep files as an array");
+      assert.ok(files.some((file) => file.path === "a.txt"), "status files should still report file entries");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("status uses summary and null branch on named streams", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {

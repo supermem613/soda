@@ -172,15 +172,15 @@ change auto-tracks into the `default` changelist.
 
 | Command | What it does |
 | --- | --- |
-| `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files). |
-| `sd change [<name>] [-d <cl>]` | Create a named pending CL (`sd change <name>`) or delete one (`-d`). The name is the CL's identity; its description is the commit message, set at submit. |
+| `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. |
+| `sd change [<name>] [--block-submit <cl>] [--allow-submit <cl>] [-m <reason>] [-d <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`-d`), or protect/unprotect a CL from submit with `--block-submit` / `--allow-submit`. The optional reason is recorded with the block. |
 | `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd chunks [<file>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. |
 | `sd vdiff` | Open, serve, or write the standalone visual diff surface. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
-| `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS. |
+| `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
 ### Streams & the daily loop
 
@@ -188,7 +188,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
-| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, and opened files grouped by CL. |
+| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
 | `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |

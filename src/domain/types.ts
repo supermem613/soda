@@ -77,11 +77,17 @@ export interface OpenedFile {
   auto?: boolean;
 }
 
+export interface PendingChangelistBlock {
+  op: "submit";
+  reason?: string | null;
+}
+
 export interface PendingChangelist {
   description: string;
   files: OpenedFile[];
   createdAt: string;
   updatedAt: string;
+  blocks?: PendingChangelistBlock[];
 }
 
 /**

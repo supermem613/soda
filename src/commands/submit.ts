@@ -125,6 +125,29 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       });
     }
 
+    const lockedSubmitBlocked = Array.isArray(lockedCh.blocks)
+      ? lockedCh.blocks.some((block) => block?.op === "submit")
+      : false;
+    if (lockedSubmitBlocked) {
+      throw new SodaError({
+        sdMessage: `soda: changelist ${cl} is blocked from submitting.`,
+        hint: `Run 'sd change --allow-submit ${cl}' to unmark submit blocking for this changelist.`,
+      });
+    }
+
+    const isNotSubmittable =
+      (lockedCh as { protected?: boolean }).protected === true ||
+      (lockedCh as { allowSubmit?: boolean }).allowSubmit === false ||
+      (lockedCh as { submitAllowed?: boolean }).submitAllowed === false ||
+      (lockedCh as { notSubmittable?: boolean }).notSubmittable === true ||
+      (lockedCh as { submittable?: boolean }).submittable === false;
+    if (isNotSubmittable) {
+      throw new SodaError({
+        sdMessage: `soda: changelist ${cl} is marked not submittable.`,
+        hint: `Run 'sd change --allow-submit ${cl}' to allow submit for this changelist.`,
+      });
+    }
+
     // Re-check the carry journal INSIDE the lock. The pre-lock check above is a
     // fast refusal, but a concurrent same-worktree pull could have written the
     // journal in the gap before we took this lock. The journal is written and

@@ -76,8 +76,11 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
 
   program
     .command("change [cl]")
-    .description("Create or delete a named pending changelist")
+    .description("Create, delete, or protect/unprotect a named pending changelist")
     .option("-d <cl>", "delete the specified pending changelist")
+    .option("--block-submit <cl>", "mark the specified pending changelist as protected from submit")
+    .option("--allow-submit <cl>", "remove submit protection from the specified pending changelist")
+    .option("-m, --message <reason>", "optional reason to record when blocking submit")
     .action(lazyAction(async () => {
       const { registerChange } = await import("../commands/change.js");
       return registerChange(globals) as CommandAction;

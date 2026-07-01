@@ -15,10 +15,19 @@ interface OpenedFile {
   chunks?: string;
 }
 
+interface OpenedBlockMetadata {
+  blockedOperations: string[];
+  reason?: string;
+  markedAt?: string;
+}
+
 interface OpenedChangelist {
   cl: string;
   description: string;
   files: OpenedFile[];
+  blockedOperations: string[];
+  reason?: string;
+  markedAt?: string;
 }
 
 interface OpenedConflict {
@@ -42,6 +51,18 @@ interface OpenedConflict {
  * (a conflict can be owned by more than one changelist, so it is not nested
  * under a single CL).
  */
+function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: string | null }> | undefined }): OpenedBlockMetadata {
+  const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
+  const submitBlocks = blocks.filter((block) => block?.op === "submit");
+  const reason = submitBlocks
+    .map((block) => block.reason)
+    .find((value): value is string => typeof value === "string" && value.length > 0);
+  return {
+    blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
 export function registerOpened(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; a?: boolean }) => {
     return runCommand("opened", globals, async (ctx) => {
@@ -69,6 +90,7 @@ export function registerOpened(globals: SdGlobalOpts) {
         }
 
         const description = (ch.description ?? "").split(/\r?\n/)[0] || "";
+        const blockMetadata = readOpenedBlockMetadata(ch);
         const files: OpenedFile[] = ch.files.map((f) => {
           const rev = f.haveRev === "0" ? "1" : "head";
           const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl);
@@ -84,7 +106,19 @@ export function registerOpened(globals: SdGlobalOpts) {
           return file;
         });
 
-        changelists.push({ cl, description, files });
+        const blockRecord: OpenedChangelist = {
+          cl,
+          description,
+          files,
+          blockedOperations: blockMetadata.blockedOperations,
+        };
+        if (blockMetadata.reason !== undefined) {
+          blockRecord.reason = blockMetadata.reason;
+        }
+        if (blockMetadata.markedAt !== undefined) {
+          blockRecord.markedAt = blockMetadata.markedAt;
+        }
+        changelists.push(blockRecord);
       }
 
       for (const w of unresolvedChunkWarnings(pending.chunkOwnership, ctx.repoRoot)) {
