@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { withLock } from "./locks.js";
 import { ensureDir, shelvesRoot } from "./paths.js";
 import { SodaError } from "../errors.js";
@@ -32,9 +33,40 @@ export async function writeShelfArchive(
   entries: DpkEntry[],
 ): Promise<void> {
   return withLock(shelvesRoot(workspaceDir), async () => {
-    ensureDir(shelvesRoot(workspaceDir));
+    const root = shelvesRoot(workspaceDir);
+    ensureDir(root);
     const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-    await writeArchive(shelfPath(workspaceDir, cl), [manifestEntry, ...entries]);
+    const finalPath = shelfPath(workspaceDir, cl);
+    const tempPath = path.join(root, `${path.basename(finalPath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+    let backupPath: string | null = null;
+
+    try {
+      await writeArchive(tempPath, [manifestEntry, ...entries]);
+
+      if (fs.existsSync(finalPath)) {
+        backupPath = path.join(root, `${path.basename(finalPath)}.${process.pid}.${crypto.randomUUID()}.bak`);
+        fs.renameSync(finalPath, backupPath);
+      }
+
+      fs.renameSync(tempPath, finalPath);
+      if (backupPath) {
+        fs.rmSync(backupPath, { force: true });
+      }
+    } catch (err) {
+      if (fs.existsSync(tempPath)) {
+        fs.rmSync(tempPath, { force: true });
+      }
+      if (backupPath && fs.existsSync(backupPath)) {
+        try {
+          fs.renameSync(backupPath, finalPath);
+        } catch (restoreErr) {
+          throw new SodaError({
+            sdMessage: `soda: shelf replacement for ${finalPath} failed and could not restore the previous archive: ${err instanceof Error ? err.message : String(err)}; restore failed: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+          });
+        }
+      }
+      throw err instanceof Error ? err : new SodaError({ sdMessage: `soda: shelf replacement for ${finalPath} failed: ${String(err)}` });
+    }
   });
 }
 
