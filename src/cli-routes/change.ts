@@ -83,24 +83,40 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerChange(globals) as CommandAction;
     }));
 
-  program
+  const shelve = program
     .command("shelve")
-    .description("Shelve files in a pending changelist")
-    .option("-c <cl>", "shelve a specific changelist (default: 'default')")
-    .option("-d", "delete shelf instead of creating")
+    .description("Shelve files in a pending changelist");
+
+  shelve
+    .command("save <cl>")
+    .description("Save the opened files in a pending changelist as a shelf")
     .action(lazyAction(async () => {
-      const { registerShelve } = await import("../commands/shelve.js");
-      return registerShelve(globals) as CommandAction;
+      const { registerShelveSave } = await import("../commands/shelve.js");
+      return registerShelveSave(globals) as CommandAction;
     }));
 
-  program
-    .command("unshelve")
-    .description("Restore shelved changes into a pending changelist")
-    .option("-s <cl>", "shelf changelist source")
-    .option("-c <cl>", "target changelist (default: 'default')")
+  shelve
+    .command("list")
+    .description("List existing shelves")
     .action(lazyAction(async () => {
-      const { registerUnshelve } = await import("../commands/unshelve.js");
-      return registerUnshelve(globals) as CommandAction;
+      const { registerShelveList } = await import("../commands/shelve.js");
+      return registerShelveList(globals) as CommandAction;
+    }));
+
+  shelve
+    .command("show <cl>")
+    .description("Show the files in a shelf")
+    .action(lazyAction(async () => {
+      const { registerShelveShow } = await import("../commands/shelve.js");
+      return registerShelveShow(globals) as CommandAction;
+    }));
+
+  shelve
+    .command("delete <cl>")
+    .description("Delete a shelf")
+    .action(lazyAction(async () => {
+      const { registerShelveDelete } = await import("../commands/shelve.js");
+      return registerShelveDelete(globals) as CommandAction;
     }));
 
   await parseRouteProgram(program, remaining, globals);
