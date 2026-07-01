@@ -2,6 +2,10 @@
 
 Finish is refresh-first. The origin should only be touched after the sidequest has absorbed current origin changes.
 
+Do not finish a sidequest while the repo has known failing tests. Fix or
+explicitly isolate the failures first, then rerun the smallest relevant test
+command before finishing.
+
 ## Standard path
 
 ```text

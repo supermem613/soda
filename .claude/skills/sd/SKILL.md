@@ -14,6 +14,13 @@ bypass when `sd` has no command for the job.
 Output is **JSON by default** — parse the `data` field. Pass `--text` for the
 human form, `-ztag` for tagged.
 
+## Failing-test stop rule
+
+Do not finish a sidequest, submit a changelist, or otherwise land work while the
+repo has known failing tests. Treat existing failures as the first task: reproduce
+the failing test slice, fix or explicitly isolate the failure, and rerun the
+smallest relevant test command before finishing or submitting unrelated work.
+
 ## When you'd reach for git, use sd
 
 | You'd reach for | Use instead |
@@ -60,6 +67,18 @@ sd reopen -c step-2 src/b.ts   # group step 2's files
 sd revert -c step-2 -a         # drop just step 2
 sd pack step-1 -o step-1.dpk   # snapshot just step 1
 sd submit -c step-1 -d "…"     # land just step 1
+```
+
+When a new request arrives while other work is already in progress, move the new
+request's files into their own changelist before continuing. Keep unrelated
+fixes, instruction updates, and generated artifacts out of the active test-fix
+or feature changelist so phase commits and rollbacks stay clean:
+
+```bash
+sd status
+sd reopen -c skill-instructions .claude/skills/sd/SKILL.md
+sd reopen -c test-fix src/runtime.ts
+sd submit -c test-fix -d "Fix failing tests"
 ```
 
 ## Discover the surface

@@ -14,6 +14,9 @@ Use `sd abort` to restore the pre-transaction worktree and keep the source of th
 ## Sidequest finish
 
 Sidequest finish is refresh-first. Do not use raw git replay or cherry-pick.
+Do not finish a sidequest while the repo has known failing tests. Fix or
+explicitly isolate the failures first, then rerun the smallest relevant test
+command before finishing.
 
 ```text
 sd sidequest finish <name> --dry-run
