@@ -1,5 +1,5 @@
 // E2E scenarios for files, print,
-// describe, history, filelog, shelve, unshelve, sync, help.
+// describe, history, filelog, shelf save, shelf restore, sync, help.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -142,8 +142,8 @@ describe("filelog", () => {
   });
 });
 
-describe("shelve + unshelve", () => {
-  it("round-trips a pending CL through shelve/unshelve", { skip: skipAll }, async () => {
+describe("shelf save + restore", () => {
+  it("round-trips a pending CL through shelf save/restore", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const cl = await r.newCl("to shelve");
@@ -151,14 +151,14 @@ describe("shelve + unshelve", () => {
       const ed = await r.open("edit", ["a.txt"], { cl, content: "shelved version\n" });
       assert.equal(ed.status, 0, ed.stderr);
 
-      const shelve = await r.runSd(["shelve", "-c", cl]);
+      const shelve = await r.runSd(["shelf", "save", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
       // revert local changes
       await r.runSd(["revert", "a.txt"]);
       r.writeFile("a.txt", "hello\n");
 
-      const unshelve = await r.runSd(["unshelve", "-s", cl]);
-      assert.equal(unshelve.status, 0, unshelve.stderr);
+      const restore = await r.runSd(["shelf", "restore", cl]);
+      assert.equal(restore.status, 0, restore.stderr);
       assert.match(r.readFile("a.txt"), /shelved version/);
     } finally {
       r.destroy();

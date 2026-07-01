@@ -21,7 +21,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "submit", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
       { command: "reopen", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes changelist metadata operations" } },
       { command: "stream", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes stream switches" } },
-      { command: "shelve", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes shelve operations" } },
+      { command: "shelf", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes shelf operations" } },
       { command: "undo", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
       { command: "redo", test: { file: "test/e2e/scenarios/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
       { command: "change", test: { file: "test/e2e/scenarios/undo-redo-local-commands.test.ts", name: "undoes and redoes change creation" } },

@@ -239,8 +239,8 @@ describe("sd submit refuses carried conflicts", () => {
   });
 });
 
-describe("sd pack / sd shelve refuse carried conflicts", () => {
-  it("sd pack and sd shelve refuse a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
+describe("sd pack / sd shelf save refuse carried conflicts", () => {
+  it("sd pack and sd shelf save refuse a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -252,12 +252,12 @@ describe("sd pack / sd shelve refuse carried conflicts", () => {
       assert.match(`${packEnv.error} ${packEnv.hint ?? ""}`, /sd resolve/, "pack next step points at sd resolve");
       assert.equal(fs.existsSync(path.join(r.cwd, "out.dpk")), false, "no artifact was written");
 
-      const shelve = await r.runSdRaw(["shelve"]);
-      assert.notEqual(shelve.status, 0, "shelve must refuse while a carried conflict is unresolved");
-      const shelveEnv = JSON.parse(shelve.stdout) as { error: string; hint?: string };
-      assert.match(shelveEnv.error, /cannot shelve/i, "error names the shelve operation the user ran, not pack");
-      assert.doesNotMatch(shelveEnv.error, /cannot pack/i, "shelve error must not say pack");
-      assert.match(`${shelveEnv.error} ${shelveEnv.hint ?? ""}`, /sd resolve/, "shelve next step points at sd resolve");
+      const shelf = await r.runSdRaw(["shelf", "save", "default"]);
+      assert.notEqual(shelf.status, 0, "shelf save must refuse while a carried conflict is unresolved");
+      const shelfEnv = JSON.parse(shelf.stdout) as { error: string; hint?: string };
+      assert.match(shelfEnv.error, /cannot shelf save/i, "error names the shelf operation the user ran, not pack");
+      assert.doesNotMatch(shelfEnv.error, /cannot pack/i, "shelf error must not say pack");
+      assert.match(`${shelfEnv.error} ${shelfEnv.hint ?? ""}`, /sd resolve/, "shelf next step points at sd resolve");
     } finally {
       r.destroy();
     }

@@ -1,10 +1,12 @@
 // Thorough e2e exercising chunk ownership across EVERY sd operation in real
-// %TEMP% repos: assign, submit, pack/apply, shelve/unshelve, diff, revert,
+// %TEMP% repos: assign, submit, pack/apply, shelf save/restore, diff, revert,
 // opened, reassign, and multi-changelist splits.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { readShelf } from "../../../src/workspace/shelves.js";
 
 const skipAll = !distAvailable();
 
@@ -68,18 +70,27 @@ describe("chunk-full / pack and apply round-trip", () => {
   });
 });
 
-describe("chunk-full / shelve and unshelve", () => {
-  it("shelves a chunk-split CL and unshelves only its chunk into a fresh CL", { skip: skipAll }, async () => {
+describe("chunk-full / shelve", () => {
+  it("shelve save captures and restores only a chunk-split CL's owned content", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      assert.equal((await r.runSd(["shelve", "-c", a])).status, 0);
+      assert.equal((await r.runSd(["shelf", "save", a])).status, 0);
 
-      // Reset the worktree, then unshelve: only cl-a's chunk (line 2) returns.
+      const show = await r.runSd(["shelf", "show", a]);
+      assert.equal(show.status, 0, show.stderr);
+      const shown = JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
+      assert.deepEqual(shown.data.map((file) => [file.path, file.action, file.type]), [["f.txt", "edit", "text"]]);
+
+      const shelf = await readShelf(repoWorkspaceDir(r.cwd), a);
+      assert.equal(shelf?.files.length, 1);
+      assert.equal(shelf.files[0].content?.toString("utf8"), "1\nB\n3\n4\n5\n6\n7\n");
+
       r.runGit(["checkout", "--", "f.txt"]);
       const dst = await r.newCl("cl-restore");
-      assert.equal((await r.runSd(["unshelve", "-s", a, "-c", dst])).status, 0);
+      const restore = await r.runSd(["shelf", "restore", a, "-c", dst]);
+      assert.equal(restore.status, 0, restore.stderr);
       assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
@@ -135,6 +146,50 @@ describe("chunk-full / reassign a chunk between changelists", () => {
       // cl-b now owns line 2; cl-a no longer contributes it.
       assert.equal((await r.runSd(["submit", "-c", b])).status, 0);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\nB\n3\n4\n5\n6\n7\n");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("chunk-full / stale ownership after a chunk moves away", () => {
+  it("diff, submit, and opened stop reporting stale ownership after the last chunk leaves a CL", { skip: skipAll }, async () => {
+    const r = makeRepo();
+    try {
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
+
+      const diffOut = await r.runSd(["diff", "-c", a]);
+      assert.equal(diffOut.status, 0, diffOut.stderr);
+      const payload = JSON.parse(diffOut.stdout) as { data: DiffRecord[] };
+      const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
+      assert.ok(file, "f.txt file diff is present");
+      assert.doesNotMatch(file.diff!, /\+B/, "cl-a should no longer report the chunk after it moved away");
+
+      const openedOut = await r.runSd(["opened", "-c", a]);
+      assert.equal(openedOut.status, 0, openedOut.stderr);
+      assert.doesNotMatch(openedOut.stdout, /f\.txt/, "cl-a should not report f.txt after its chunk moved away");
+
+      assert.equal((await r.runSd(["submit", "-c", a])).status, 0, "submit -c a should succeed");
+      assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\n2\n3\n4\n5\n6\n7\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert -c on an emptied CL does not touch sibling chunks", { skip: skipAll }, async () => {
+    const r = makeRepo();
+    try {
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
+
+      const rev = await r.runSd(["revert", "-c", a, "f.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
     }

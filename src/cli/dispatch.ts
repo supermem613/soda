@@ -30,7 +30,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["reopen", "change"],
   ["resolve", "change"],
   ["revert", "change"],
-  ["shelve", "change"],
+  ["shelf", "change"],
   ["submit", "change"],
   ["describe", "history"],
   ["filelog", "history"],

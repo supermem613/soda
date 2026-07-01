@@ -1,0 +1,154 @@
+Usage:
+  sd [options] [command]
+  sd help [command]
+
+Agent-first version control for ordinary git repos
+
+Options:
+  -V, --version   output the version number
+  -h, --help      display help for command
+
+Commands:
+
+  == Workspace ==
+  - chunks [options] [file]
+    List the per-chunk ownership of opened text files
+
+  - conflicts [options]
+    List carried conflicts recorded by a stream pull
+
+  - diff [options] [files...]
+    Diff opened files against have-revision
+
+  - opened [options]
+    List opened files grouped by pending changelist
+
+  - status [options]
+    Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens
+
+  == Changelists ==
+  - abort [options]
+    Abort the active conflict transaction
+
+  - change [options] [cl]
+    Create or delete a named pending changelist
+
+  - chunk [options] <spec>
+    Assign changed lines of a file to a changelist (file:start-end)
+
+  - continue [options]
+    Continue the active conflict transaction after resolution
+
+  - reopen [options] <files...>
+    Move opened files between pending changelists
+
+  - resolve [options] <file>
+    Clear a carried conflict after reconciling the file
+
+  - revert [options] [files...]
+    Discard pending changes for file(s)
+
+  - shelf [options] [command]
+    Manage shelf archives for pending changelists
+
+  - submit [options]
+    Submit a pending changelist as a git commit
+
+  == Branches and sync ==
+  - clone [options] <remote> <path>
+    Clone a local or bare remote into a new working repository
+
+  - connect [options] <remote> [path]
+    Connect an existing repository to a local or bare remote
+
+  - init [options] [path]
+    Initialize a git repository in the target directory
+
+  - merge [options] [stream]
+    Merge a local stream into the current stream, or --abort / --continue an in-flight merge
+
+  - pull [options] [branch]
+    Reconcile inbound: the current branch, or adopt/integrate a remote branch into the current
+    stream
+
+  - push [options] [branch]
+    Publish the current branch, or publish/bind the current stream to a remote branch
+
+  - restore [options] <path@rev>
+    Rewind a single file to a past revision (HEAD unmoved)
+
+  - stream [options] [name]
+    List streams, or create/switch to a named stream (hidden line of work)
+
+  - sync [options]
+    Reconcile inbound and publish the current branch (pull + push)
+
+  == History and files ==
+  - describe [options] <cls...>
+    Describe one or more changelists (submitted = commit)
+
+  - filelog [options] <files...>
+    Show revision history for file(s)
+
+  - files [options] <pattern...>
+    List files in the depot matching pattern(s)
+
+  - history [options]
+    Consolidated code history: your streams and a bounded submitted tail
+
+  - label [options] <name>
+    Create, annotate, or delete a label (git tag)
+
+  - labels [options] [pattern]
+    List labels (git tags) matching optional substring pattern
+
+  - print [options] <files...>
+    Print contents of file(s) at a given revision (#have by default)
+
+  - redo [options] <eventId>
+    Redo a specific operation undone by sd undo by event ID
+
+  - undo [options] <eventId>
+    Undo a specific undoable sd operation in this workspace by event ID
+
+  == Artifacts ==
+  - apply [options] <file>
+    Apply a .dpk archive into a new pending changelist
+
+  - materialize [options] <path>
+    Return base (HEAD) and changelist-owned post-image content for one file
+
+  - pack [options] <change>
+    Pack a changelist into a portable .dpk archive
+
+  - vdiff [options]
+    Serve or write the standalone visual diff surface
+
+  == Sidequests ==
+  - sidequest [options] [op] [name]
+    Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree
+    bound to a stream; remote pull/push/sync are blocked while active)
+
+  == Setup and help ==
+  - config [options] [op] [args...]
+    Get, set, list, and import soda configuration
+
+  - doctor [options] [command]
+    Health check: verify environment and configuration
+
+  - help [options] [topic]
+    Show help for a command or topic
+
+  - journal [options] [op]
+    Inspect, export, or import the local journal operation history
+
+  - recovery [options] [op]
+    Inspect, export, or import soda recovery state
+
+  - schema [options] [path...]
+    Emit the machine-readable command catalog
+
+  - update [options]
+    Self-update: git pull, npm install, and rebuild sd
+
+Run 'sd help <command>' for details on a command.

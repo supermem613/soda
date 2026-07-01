@@ -8,7 +8,7 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { normalizePath, readPending } from "../workspace/pending.js";
+import { fileVisibleForChangelist, normalizePath, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
@@ -207,6 +207,9 @@ function currentStatusFiles(
   const files: StatusFile[] = [];
   for (const [cl, ch] of Object.entries(pending.changelists)) {
     for (const file of ch.files) {
+      if (!fileVisibleForChangelist(pending, repoRoot, cl, file)) {
+        continue;
+      }
       const key = normalizePath(file.workspacePath);
       if (changedPaths && cl === DEFAULT_CL && file.auto && !changedPaths.has(key)) {
         continue;

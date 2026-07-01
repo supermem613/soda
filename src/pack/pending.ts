@@ -23,7 +23,7 @@ import type { ChunkAssignment, OpenAction, OpenedFile, PendingState } from "../d
 
 /**
  * Shared pending-changelist -> DPK engine. Both `sd pack` (pending branch) and
- * `sd shelve` serialize an opened CL into the same archive format here so there
+ * `sd shelf save` serializes an opened CL into the same archive format here so there
  * is one encoder, one facet layout, and one round-trip contract across the two
  * front doors. The submitted-CL branch of pack stays in pack.ts because it
  * reads from git history rather than the pending workspace.
@@ -53,7 +53,7 @@ export async function buildPendingArchive(
   // An interrupted pull may have left a durable carry journal with carried work
   // not yet recorded; serializing now would ship the rebased base over the
   // user's in-flight edit. Fail closed until `sd pull` recovers it.
-  assertNoCarryJournal(workspaceDir, wtName, opLabel === "shelve" ? "shelving" : "packing");
+  assertNoCarryJournal(workspaceDir, wtName, opLabel.startsWith("shelf") ? "saving shelf" : "packing");
   // Read pending ONCE and use the same snapshot for the conflict gate, the
   // record collection, and the description. buildPendingArchive runs under the
   // WORKSPACE lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE
@@ -68,7 +68,7 @@ export async function buildPendingArchive(
   // base/ours/theirs sides, so the receiver could never reconstruct the conflict.
   // Refuse until the conflict is resolved. By design soda never packs or shelves
   // an unresolved conflict; resolve it where it arose. This is the single
-  // chokepoint both `sd pack` (pending branch) and `sd shelve` funnel through.
+  // chokepoint both `sd pack` (pending branch) and `sd shelf save` funnel through.
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   if (carried.length > 0) {
     const conflictedPaths = new Set(carried.map((c) => c.path));

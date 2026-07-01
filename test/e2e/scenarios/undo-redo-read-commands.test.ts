@@ -47,14 +47,14 @@ describe("undo/redo read-only command matrix", () => {
       { name: "describe", args: ["describe", "HEAD"] },
       { name: "filelog", args: ["filelog", "a.txt"] },
       { name: "labels", args: ["labels"] },
-      { name: "shelve list", args: ["shelve", "list"] },
-      { name: "shelve show", args: ["shelve", "show", "default"] },
+      { name: "shelve list", args: ["shelf", "list"] },
+      { name: "shelve show", args: ["shelf", "show", "default"] },
     ];
 
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
-      const shelved = await repo.runSd(["shelve", "save", "default"]);
+      const shelved = await repo.runSd(["shelf", "save", "default"]);
       assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
       const submitted = await repo.runSd(["submit", "-d", "edit read-preserves-redo"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);

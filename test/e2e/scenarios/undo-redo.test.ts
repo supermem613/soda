@@ -156,15 +156,15 @@ describe("undo/redo operation history", () => {
     }
   });
 
-  it("undoes and redoes shelve operations", async () => {
+  it("undoes and redoes shelf operations", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
 
-      const shelved = await repo.runSd(["shelve", "save", "default"]);
+      const shelved = await repo.runSd(["shelf", "save", "default"]);
       assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
 
-      const listAfterSave = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelve", "list"])).stdout);
+      const listAfterSave = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
       assert.ok(listAfterSave.data.some((entry) => entry.cl === "default" && entry.fileCount > 0));
 
       const undoEventId = latestUndoEventId(repo);
@@ -172,12 +172,12 @@ describe("undo/redo operation history", () => {
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
       const undoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(undo.stdout);
       assert.equal(undoEnvelope.command, "undo");
-      assert.equal(undoEnvelope.data.command, "shelve");
+      assert.equal(undoEnvelope.data.command, "shelf");
       assert.equal(undoEnvelope.data.eventId, undoEventId);
       assert.equal(undoEnvelope.data.dryRun, false);
-      const listAfterUndo = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelve", "list"])).stdout);
+      const listAfterUndo = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
       assert.equal(listAfterUndo.data.some((entry) => entry.cl === "default"), false, "expected shelve list to be empty after undo");
-      const showAfterUndo = await repo.runSd(["shelve", "show", "default"]);
+      const showAfterUndo = await repo.runSd(["shelf", "show", "default"]);
       assert.equal(showAfterUndo.status, 1, showAfterUndo.stderr || showAfterUndo.stdout);
 
       const redoEventId = latestRedoEventId(repo);
@@ -185,31 +185,31 @@ describe("undo/redo operation history", () => {
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
       const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
       assert.equal(redoEnvelope.command, "redo");
-      assert.equal(redoEnvelope.data.command, "shelve");
+      assert.equal(redoEnvelope.data.command, "shelf");
       assert.equal(redoEnvelope.data.eventId, redoEventId);
       assert.equal(redoEnvelope.data.dryRun, false);
-      const listAfterRedo = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelve", "list"])).stdout);
-      assert.ok(listAfterRedo.data.some((entry) => entry.cl === "default" && entry.fileCount > 0), "expected shelve to be recreated after redo");
-      const showAfterRedo = parseEnvelope<Array<{ cl: string; path: string; action: string; type: string }>>((await repo.runSd(["shelve", "show", "default"])).stdout);
+      const listAfterRedo = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
+      assert.ok(listAfterRedo.data.some((entry) => entry.cl === "default" && entry.fileCount > 0), "expected shelf to be recreated after redo");
+      const showAfterRedo = parseEnvelope<Array<{ cl: string; path: string; action: string; type: string }>>((await repo.runSd(["shelf", "show", "default"])).stdout);
       assert.ok(showAfterRedo.data.some((entry) => entry.path === "a.txt"));
 
-      const deleted = await repo.runSd(["shelve", "delete", "default"]);
+      const deleted = await repo.runSd(["shelf", "delete", "default"]);
       assert.equal(deleted.status, 0, deleted.stderr || deleted.stdout);
 
       const undoDeleteEventId = latestUndoEventId(repo);
       const undoDelete = await repo.runSd(["undo", undoDeleteEventId]);
       assert.equal(undoDelete.status, 0, undoDelete.stderr || undoDelete.stdout);
-      const listAfterUndoDelete = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelve", "list"])).stdout);
+      const listAfterUndoDelete = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
       assert.ok(listAfterUndoDelete.data.some((entry) => entry.cl === "default" && entry.fileCount > 0), "expected shelve to reappear after undoing delete");
-      const showAfterUndoDelete = parseEnvelope<Array<{ cl: string; path: string; action: string; type: string }>>((await repo.runSd(["shelve", "show", "default"])).stdout);
+      const showAfterUndoDelete = parseEnvelope<Array<{ cl: string; path: string; action: string; type: string }>>((await repo.runSd(["shelf", "show", "default"])).stdout);
       assert.ok(showAfterUndoDelete.data.some((entry) => entry.path === "a.txt"));
 
       const redoDeleteEventId = latestRedoEventId(repo);
       const redoDelete = await repo.runSd(["redo", redoDeleteEventId]);
       assert.equal(redoDelete.status, 0, redoDelete.stderr || redoDelete.stdout);
-      const listAfterRedoDelete = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelve", "list"])).stdout);
+      const listAfterRedoDelete = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
       assert.equal(listAfterRedoDelete.data.some((entry) => entry.cl === "default"), false, "expected shelf to be removed again after redo");
-      const showAfterRedoDelete = await repo.runSd(["shelve", "show", "default"]);
+      const showAfterRedoDelete = await repo.runSd(["shelf", "show", "default"]);
       assert.equal(showAfterRedoDelete.status, 1, showAfterRedoDelete.stderr || showAfterRedoDelete.stdout);
     } finally {
       repo.destroy();

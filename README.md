@@ -242,8 +242,8 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | --- | --- |
 | `sd pack <cl> -o <out.dpk>` | Builds a portable `.dpk` archive of a pending or submitted CL. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
-| `sd shelve [-c <cl>] [-d]` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash). `-d` deletes the shelf. |
-| `sd unshelve -s <cl>` | Restores a previously shelved CL into the workspace. |
+| `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash), lists shelves, inspects shelf contents, or deletes a shelf. |
+| `sd shelf restore <cl> [-c <target>]` | Restores a previously saved shelf into the workspace. |
 
 The DPK format is validated against 5598 real archives (100% parse rate,
 edit/add/delete actions interop end-to-end). See

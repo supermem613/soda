@@ -4,6 +4,7 @@ import { ensureChangelist, findOpenedFile, mutatePending, normalizePath } from "
 import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
+import { dropAssignments } from "../chunks/ownership.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -81,6 +82,7 @@ export function registerReopen(globals: SdGlobalOpts) {
           const src = state.changelists[opened.cl];
           src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
           src.updatedAt = new Date().toISOString();
+          dropAssignments(state.chunkOwnership, opened.file.depotPath, opened.cl);
 
           // Clear auto flag on promotion. The user is explicitly placing
           // this entry in a CL, so it's now user-promised intent and must

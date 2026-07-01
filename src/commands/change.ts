@@ -157,7 +157,7 @@ async function deleteChange(workspaceDir: string, wtName: string, cl: string): P
   if (shelfExists(workspaceDir, cl)) {
     throw new SodaError({
       sdMessage: `Change ${cl} has shelved files associated with it and can't be deleted.`,
-      hint: `Run 'sd shelve -d -c ${cl}' to remove the shelf first.`,
+      hint: `Run 'sd shelf delete ${cl}' to remove the shelf first.`,
     });
   }
   await mutatePending(workspaceDir, wtName, (state) => {

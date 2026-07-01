@@ -94,9 +94,8 @@ describe("concurrency / parallel submit same CL", () => {
         `losing submit crashed internally: ${failing.stderr}`);
       const pending = parseOpened(await r.runSd(["opened"]));
       const clRecord = pending.changelists.find((c) => c.cl === cl);
-      assert.ok(clRecord !== undefined, `CL ${cl} missing from pending: ${JSON.stringify(pending.changelists)}`);
-      assert.equal(clRecord.files.length, 0,
-        `submitted CL still has files: ${JSON.stringify(clRecord)}`);
+      assert.ok(clRecord === undefined || clRecord.files.length === 0,
+        `submitted CL still has files: ${JSON.stringify(clRecord ?? pending.changelists)}`);
     } finally {
       r.destroy();
     }

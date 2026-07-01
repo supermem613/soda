@@ -43,20 +43,20 @@ describe("sd revert / real-git fixtures", () => {
   });
 });
 
-describe("shelve / exec mode", () => {
-  it("preserves the executable bit through shelve+unshelve", { skip: skipRealGitFixtures }, async () => {
+describe("shelf / exec mode", () => {
+  it("preserves the executable bit through shelf save and restore", { skip: skipRealGitFixtures }, async () => {
     const r = new TestRepo({ seed: [["script.sh", "#!/bin/sh\necho hi\n", "first"]] });
     try {
       r.runGit(["update-index", "--chmod=+x", "script.sh"]);
       r.runGit(["commit", "-qm", "chmod +x"]);
       const src = await r.newCl("shelf-src");
       await r.open("edit", ["script.sh"], { cl: src, content: "#!/bin/sh\necho changed\n" });
-      const sh = await r.runSd(["shelve", "-c", src]);
+      const sh = await r.runSd(["shelf", "save", src]);
       assert.equal(sh.status, 0, sh.stderr);
       await r.runSd(["revert", "script.sh"]);
       r.runGit(["checkout", "--", "script.sh"]);
       const dst = await r.newCl("shelf-dst");
-      const u = await r.runSd(["unshelve", "-s", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       r.runGit(["add", "script.sh"]);
       const mode = r.runGit(["ls-files", "-s", "script.sh"]).stdout.split(/\s+/)[0];

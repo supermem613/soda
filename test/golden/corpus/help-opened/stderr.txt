@@ -1,0 +1,8 @@
+Usage: sd opened [options]
+
+List opened files grouped by pending changelist
+
+Options:
+  -c <cl>     filter by changelist
+  -a          list all changelists
+  -h, --help  display help for command

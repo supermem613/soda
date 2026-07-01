@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { findOpenedFile, readPending } from "../workspace/pending.js";
+import { fileVisibleForChangelist, findOpenedFile, readPending } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
@@ -47,7 +47,7 @@ export async function buildDiffResultSet(
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const rs = new ResultSet("diff");
 
-  const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string }[] = [];
+  const targets: { abs: string; depot: string; haveRev: string; action: string; type: string; change?: string; header?: string; ownsCurrentChunks: boolean }[] = [];
 
   if (cmdOpts.stream) {
     const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
@@ -152,6 +152,7 @@ export async function buildDiffResultSet(
         type: f.type,
         change: cmdOpts.c,
         header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
+        ownsCurrentChunks: fileVisibleForChangelist(pending, ctx.repoRoot, cmdOpts.c, f),
       });
     }
   } else if (files.length === 0) {
@@ -165,6 +166,7 @@ export async function buildDiffResultSet(
           type: f.type,
           change: cl,
           header: index === 0 ? changeHeader(cl, ch) : undefined,
+          ownsCurrentChunks: fileVisibleForChangelist(pending, ctx.repoRoot, cl, f),
         });
       }
     }
@@ -181,11 +183,13 @@ export async function buildDiffResultSet(
         haveRev: found.file.haveRev,
         action: found.file.action,
         type: found.file.type,
+        ownsCurrentChunks: true,
       });
     }
   }
 
   const diffTargets = targets.map((t): ClDiffTarget => {
+    assertNoStagedIndexChange(ctx, t);
     const baseBlob = baseBlobForTarget(ctx, t);
     const dt: ClDiffTarget = {
       depotPath: t.depot,
@@ -198,10 +202,13 @@ export async function buildDiffResultSet(
       baseBlob,
       targetWorkspacePath: t.action === "delete" ? undefined : t.abs,
     };
-    // Chunk-scoped diff: when a changelist is named and the file is split
-    // across changelists, diff against that CL's reconstructed blob so the
-    // output shows only its chunks, not sibling chunks.
-    if (t.change && t.action === "edit") {
+    if (!t.ownsCurrentChunks) {
+      dt.targetBlob = baseBlob;
+      dt.targetWorkspacePath = undefined;
+    } else if (t.change && t.action === "edit") {
+      // Chunk-scoped diff: when a changelist is named and the file is split
+      // across changelists, diff against that CL's reconstructed blob so the
+      // output shows only its chunks, not sibling chunks.
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
         const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlob ?? null;
@@ -323,6 +330,17 @@ function baseBlobForTarget(
     return readHeadBlob(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
   }
   throw new SodaError({ sdMessage: `soda: invalid have-revision ${target.haveRev}.` });
+}
+
+function assertNoStagedIndexChange(ctx: SdContext, target: { abs: string; depot: string }): void {
+  const rel = repoRelPath(ctx, target);
+  const staged = pal.diff.cachedQuiet(rel, ctx.repoRoot);
+  if (staged.status === 1) {
+    throw new SodaError({
+      sdMessage: `${target.depot} - has staged changes in the git index.`,
+      hint: `git reset HEAD ${rel} first.`,
+    });
+  }
 }
 
 function repoRelPath(ctx: SdContext, target: { abs: string }): string {

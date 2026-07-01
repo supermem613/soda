@@ -1,7 +1,0 @@
-Usage: sd redo [options] <eventId>
-
-Redo a specific operation undone by sd undo by event ID
-
-Options:
-  --dry-run   preview the targeted redo event without restoring state
-  -h, --help  display help for command

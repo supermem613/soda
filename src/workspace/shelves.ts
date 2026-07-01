@@ -11,8 +11,8 @@ export { listShelves } from "./shelves-list.js";
 
 /**
  * Shelves are DPK archives under <repo>/.sd/shelves/<cl>.dpk. soda uses
- * the same archive format for pack/apply and shelve/unshelve so there is one
- * encoder and one round-trip contract. shelve is a local, workspace-backed
+ * the same archive format for pack/apply and shelf save/restore so there is one
+ * encoder and one round-trip contract. shelf save is a local, workspace-backed
  * backup that never touches git stash: refs/stash collides with the user's own
  * stash stack, and git GC can silently drop orphaned stash commits. A workspace
  * DPK side-steps both and survives any repo wipe.
