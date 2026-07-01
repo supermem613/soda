@@ -37,6 +37,8 @@ type JournalOperation = {
   undoable: boolean;
   undoReason?: string;
   redoable: boolean;
+  detail?: Record<string, unknown>;
+  published?: boolean;
 };
 
 type JournalOperationGroup = {
@@ -172,6 +174,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
   const recordedAt = end?.ts ?? begin?.ts ?? sentinel?.ts ?? new Date(0).toISOString();
   const undoable = begin?.undo?.eligible === true;
   const undoReason = begin?.undo?.reason;
+  const detail = parseOutputPreviewDetail(end?.outputPreview);
   return {
     eventId: begin?.eventId ?? end?.eventId ?? sentinel?.eventId ?? "",
     command,
@@ -188,7 +191,37 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     undoable,
     undoReason,
     redoable: false,
+    detail,
+    published: typeof detail?.published === "boolean" ? detail.published : undefined,
   };
+}
+
+function parseOutputPreviewDetail(outputPreview: string | undefined): Record<string, unknown> | undefined {
+  if (!outputPreview) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(outputPreview);
+    if (typeof parsed !== "object" || parsed === null) {
+      return undefined;
+    }
+    const payload = parsed as { data?: unknown };
+    if (Array.isArray(payload.data) && payload.data.length > 0) {
+      const item = payload.data[0];
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        return item as Record<string, unknown>;
+      }
+    }
+    if (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
+      return payload.data as Record<string, unknown>;
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) {
+      throw err;
+    }
+    return undefined;
+  }
 }
 
 function applyFilters(operations: JournalOperation[], opts: JournalOptions): JournalOperation[] {

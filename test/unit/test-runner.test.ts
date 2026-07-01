@@ -39,6 +39,10 @@ function createOutputCapture() {
       stdout += String(chunk);
       return true;
     },
+    writeStderr(chunk: string | Uint8Array) {
+      stderr += String(chunk);
+      return true;
+    },
   };
 }
 
@@ -113,6 +117,34 @@ describe("test runner", () => {
       assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
       assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
       assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prints file progress for serial runs", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
+    const firstFile = writeTestFile(tempDir, "first.test.ts", [
+      'import { test } from "node:test";',
+      'test("first", () => {});',
+      "",
+    ]);
+    const secondFile = writeTestFile(tempDir, "second.test.ts", [
+      'import { test } from "node:test";',
+      'test("second", () => {});',
+      "",
+    ]);
+
+    try {
+      const firstRel = path.relative(REPO_ROOT, firstFile).split(path.sep).join("/");
+      const secondRel = path.relative(REPO_ROOT, secondFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", "--concurrency", "1", firstRel, secondRel]);
+      const stderrPlain = stripAnsi(run.stderr);
+
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.doesNotMatch(stripAnsi(run.stdout), /^# running /m);
+      assert.match(stderrPlain, new RegExp(`# running 1/2 ${escapeRegex(firstRel)}`));
+      assert.match(stderrPlain, new RegExp(`# running 2/2 ${escapeRegex(secondRel)}`));
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

@@ -588,6 +588,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
   const log = options.log ?? console.log;
   const error = options.error ?? console.error;
   const writeStdout = options.writeStdout ?? ((chunk) => process.stdout.write(chunk));
+  const writeStderr = options.writeStderr ?? ((chunk) => process.stderr.write(chunk));
   const exit = options.exit ?? ((code) => {
     throw new RunnerExit(code);
   });
@@ -645,14 +646,19 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       const queue = [...allFiles];
       let running = 0;
       let stopScheduling = false;
+      let startedFiles = 0;
 
       await new Promise((resolveAll) => {
         const tryStart = () => {
           while (!stopScheduling && running < fileConcurrency && queue.length > 0) {
             const file = queue.shift();
+            startedFiles++;
             running++;
             const pal = routing.palFor(file);
             palCounts[pal] += 1;
+            if (fileConcurrency === 1) {
+              writeStderr(`\r\x1b[2K# running ${startedFiles}/${allFiles.length} ${normalizeOutputPath(file)}`);
+            }
             runFileImpl(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
               results.push(r);
               const relPath = normalizeOutputPath(r.file);
@@ -712,6 +718,9 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
       if (failedFiles.length) {
         log("");
+      }
+      if (fileConcurrency === 1) {
+        writeStderr("\r\x1b[2K");
       }
       log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs, totalTests, results, totalPass, totalFail, totalSkip));
       log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
