@@ -90,6 +90,8 @@ async function inProcessRun(
     exitCode: () => exitCode,
   };
   const origErr = process.stderr.write.bind(process.stderr);
+  const stderrIsTtyDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  const stderrColumnsDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "columns");
   process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
     stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = typeof enc === "function" ? enc : cb;
@@ -98,6 +100,8 @@ async function inProcessRun(
     }
     return true;
   }) as typeof process.stderr.write;
+  Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: false });
+  Object.defineProperty(process.stderr, "columns", { configurable: true, value: undefined });
   const keys = new Set(Object.keys(env));
   const previousValues = new Map<string, string | undefined>();
   for (const key of keys) {
@@ -119,6 +123,16 @@ async function inProcessRun(
     status = 2;
   } finally {
     process.stderr.write = origErr;
+    if (stderrIsTtyDescriptor) {
+      Object.defineProperty(process.stderr, "isTTY", stderrIsTtyDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stderr, "isTTY");
+    }
+    if (stderrColumnsDescriptor) {
+      Object.defineProperty(process.stderr, "columns", stderrColumnsDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stderr, "columns");
+    }
     for (const [key, value] of previousValues) {
       if (value === undefined) {
         delete process.env[key];
