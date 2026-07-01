@@ -189,6 +189,20 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerSubmit(globals) as CommandAction;
     }));
   program
+    .command("undo")
+    .description("Undo the last undoable sd operation in this workspace")
+    .action(lazyAction(async () => {
+      const { registerUndo } = await import("./commands/undoRedo.js");
+      return registerUndo(globals) as CommandAction;
+    }));
+  program
+    .command("redo")
+    .description("Redo the last operation undone by sd undo")
+    .action(lazyAction(async () => {
+      const { registerRedo } = await import("./commands/undoRedo.js");
+      return registerRedo(globals) as CommandAction;
+    }));
+  program
     .command("init [path]")
     .description("Initialize a git repository in the target directory")
     .action(lazyAction(async () => {
@@ -440,11 +454,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
-
-  if (remaining[0] === "help" && remaining[1] && ["undo", "redo"].includes(remaining[1])) {
-    host.out(formatRawError("sd", `soda: unknown topic: ${remaining[1]}`, "Run 'sd help' for usage."));
-    host.exit(1);
-  }
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented

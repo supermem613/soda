@@ -10,6 +10,10 @@ The model has one rule:
 
 > **Snapshot every step as a portable pack. Submit once, at the end.**
 
+Packs and recovery exports are explicit recovery artifacts. The blackbox is
+forensic evidence; use it to diagnose a failure, then use the pack or recovery
+export to restore the state you need.
+
 A "step" is whatever unit you want to be able to rewind to — usually one
 agent turn or one self-contained approach.
 

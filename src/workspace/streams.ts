@@ -3,7 +3,7 @@ import path from "node:path";
 import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { Stream, StreamsState } from "../domain/types.js";
+import type { Stream, StreamsState, StreamsStateFile } from "../domain/types.js";
 
 const STREAMS_VERSION = 2 as const;
 
@@ -36,14 +36,17 @@ export function readStreams(workspaceDir: string): StreamsState {
   if (!fs.existsSync(p)) {
     return emptyStreams();
   }
-  let parsed: Omit<StreamsState, "version"> & { version: number };
+  let parsed: StreamsStateFile;
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Omit<StreamsState, "version"> & { version: number };
+    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as StreamsStateFile;
   } catch (err) {
     throw new Error(
       `workspace file ${p} is corrupt (${(err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
+  }
+  if (parsed.version === undefined && typeof parsed.schemaVersion === "number") {
+    parsed.version = STREAMS_VERSION;
   }
   // v1 had no bindings; the fields are additive, so migration is a version bump.
   if (parsed.version === 1) {
@@ -51,7 +54,7 @@ export function readStreams(workspaceDir: string): StreamsState {
   }
   if (parsed.version !== STREAMS_VERSION) {
     throw new Error(
-      `workspace file ${p} is version ${parsed.version}, but this soda speaks version ${STREAMS_VERSION}. ` +
+      `workspace file ${p} is version ${parsed.version ?? "undefined"}, but this soda speaks version ${STREAMS_VERSION}. ` +
         `Upgrade soda; it will not silently drop stream bindings it cannot read.`,
     );
   }

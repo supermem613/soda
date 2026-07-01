@@ -1,0 +1,6 @@
+Usage: sd redo [options]
+
+Redo the last operation undone by sd undo
+
+Options:
+  -h, --help  display help for command

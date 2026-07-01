@@ -348,6 +348,11 @@ export interface StreamsState {
   defaultBranch?: string;
 }
 
+export interface StreamsStateFile extends Omit<StreamsState, "version"> {
+  version?: number;
+  schemaVersion?: number;
+}
+
 /**
  * One sidequest: a named, disposable git linked worktree bound 1:1 to a stream.
  * `path`/`wtName` are git's worktree dir and soda's per-worktree state key (both

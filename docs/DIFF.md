@@ -11,8 +11,7 @@ soda is **agent-first** and **JSON-only**: every command here emits a JSON
 envelope. The visualizer never parses human text and never reads
 `pending.json` directly. Everything it needs is projected onto **worktree line
 numbers** by these commands, so the visualizer never reimplements soda's
-alignment engine. The current locked model uses `sd restore` and `sd revert` for
-rewinds and reversions; it does not expose a current `sd goto`, `sd branch`, `sd switch`, or `sd undo` surface.
+alignment engine. The current model uses `sd restore` and `sd revert` for path-level rewinds and submitted-change reversions, and it also supports local snapshot recovery for captured sd operations when that mode is enabled. It does not present a general undo stack for arbitrary edits.
 
 This document is the contract for core scenario 1 (multi-changelist editing) in
 [`SCENARIOS.md`](./SCENARIOS.md), soda's north-star scenario set.

@@ -75,6 +75,22 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       const { registerLabels } = await import("../commands/label.js");
       return registerLabels(globals) as CommandAction;
     }));
-
+ 
+  program
+    .command("undo")
+    .description("Undo the last undoable sd operation in this workspace")
+    .action(lazyAction(async () => {
+      const { registerUndo } = await import("../commands/undoRedo.js");
+      return registerUndo(globals) as CommandAction;
+    }));
+ 
+  program
+    .command("redo")
+    .description("Redo the last operation undone by sd undo")
+    .action(lazyAction(async () => {
+      const { registerRedo } = await import("../commands/undoRedo.js");
+      return registerRedo(globals) as CommandAction;
+    }));
+ 
   await parseRouteProgram(program, remaining, globals);
 }
