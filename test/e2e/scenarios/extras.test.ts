@@ -1,5 +1,5 @@
 // E2E scenarios for files, print,
-// describe, changes, filelog, shelve, unshelve, sync, help.
+// describe, history, filelog, shelve, unshelve, sync, help.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -19,6 +19,14 @@ function successData(stdout: string, command: string): JsonRecord[] {
   assert.equal(json.command, command);
   assert.ok(Array.isArray(json.data));
   return json.data;
+}
+
+function historySubmitted(stdout: string): JsonRecord[] {
+  const json = JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
+  assert.equal(json.ok, true);
+  assert.equal(json.command, "history");
+  assert.ok(Array.isArray(json.data?.submitted));
+  return json.data.submitted;
 }
 
 describe("files", () => {
@@ -74,7 +82,7 @@ describe("describe", () => {
   });
 });
 
-describe("changes", () => {
+describe("history", () => {
   it("lists historical CLs with -m N limit", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
@@ -84,9 +92,9 @@ describe("changes", () => {
       ],
     });
     try {
-      const out = await r.runSd(["changes", "-m", "2"]);
+      const out = await r.runSd(["history", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
-      assert.equal(successData(out.stdout, "changes").length, 2, "expected 2 changes");
+      assert.equal(historySubmitted(out.stdout).length, 2, "expected 2 submitted commits");
     } finally {
       r.destroy();
     }

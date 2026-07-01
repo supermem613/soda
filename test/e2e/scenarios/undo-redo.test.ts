@@ -193,8 +193,7 @@ describe("undo/redo operation history", () => {
         { args: ["doctor"], expectedStatus: 1 },
         { args: ["files", "a.txt"], expectedStatus: 0 },
         { args: ["print", "a.txt"], expectedStatus: 0 },
-        { args: ["changes"], expectedStatus: 0 },
-        { args: ["log"], expectedStatus: 0 },
+        { args: ["history"], expectedStatus: 0 },
       ] as const;
 
       for (const { args, expectedStatus } of readCommands) {

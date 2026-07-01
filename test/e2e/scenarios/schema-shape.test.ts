@@ -35,7 +35,7 @@ function dataOf(res: { status: number; stdout: string; stderr: string }, command
 const objectCases: Array<{ command: string; args: string[]; keys: string[]; setup?: (r: TestRepo) => void; schemaKeys?: string[] }> = [
   { command: "opened", args: ["opened"], keys: ["changelists", "conflicts"] },
   { command: "status", args: ["status"], keys: ["summary", "files", "conflicts"], schemaKeys: [] },
-  { command: "log", args: ["log"], keys: ["streams"] },
+  { command: "history", args: ["history"], keys: ["streams", "submitted"] },
   { command: "filelog", args: ["filelog", "a.txt"], keys: ["files"] },
 ];
 

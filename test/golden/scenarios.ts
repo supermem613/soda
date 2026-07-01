@@ -153,6 +153,14 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
+    name: "help-journal",
+    description: "sd help journal",
+    run: async () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      return { repo, result: await repo.runSd(["help", "journal"]) };
+    },
+  },
+  {
     name: "help-undo",
     description: "sd help undo",
     run: async () => {

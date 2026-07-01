@@ -64,7 +64,7 @@ Measured against the four north-star scenarios:
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
 | 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (workspace) conflict storage shipped (versioned `conflicts.json`, single-level re-merge), plus the full merge experience on top: `sd merge <stream>`, branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff 3-pane resolver, and a `tripleHash` rerere cache | **shipped** |
-| 3 | **Stream-first daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
+| 3 | **Stream-first daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd history` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
 **The honest read.** soda's foundation is real and tested, and scenarios 1–3
@@ -92,11 +92,12 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   backed by an attached branch binding. **Shipped**, plus stream-aware `sd submit`
   (advances the stream ref, base branch untouched) and an opened-files guard on
   worktree-moving switches.
-- **`sd log` = smartlog** ✅ — your streams and each stream's unpushed stack as
+  - **`sd history` = smartlog** ✅ — your streams and each stream's unpushed stack as
   a `kind`-tagged graph: a `stream` record per stream (name, current, ahead) then
   a `commit` record per commit in its stack (sha, subject, newest first).
-  Repurposed from the old `sd changes` alias; `sd changes` keeps the linear list.
-  Richer multi-stream graph art and PR status are later polish.
+    The old linear-history alias is gone; `sd history` is the stream-first history view
+    and `sd journal` exposes the underlying journal. Richer multi-stream graph art
+    and PR status are later polish.
 - `sd status` stream-awareness ✅ (shows the current stream, not a raw detached
   HEAD) and `sd stream -d <name>` (delete) ✅ — shipped.
 - Branch nouns leave the daily loop; explicit branches stay an interop concern
@@ -205,8 +206,8 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
 | `sd materialize <path> [-c <cl>]` | ✅ | Base (HEAD) and changelist-owned post-image content for one file, split-file ownership reconstructed, so a native diff editor renders both sides without reading `.sd`. |
 | `sd describe [-s] <cl>` | ✅ | Resolves any git rev to its full commit sha. |
-| `sd changes [-m <n>] [-u <user>]` | ✅ | Submitted CLs from `git log` (linear list). |
-| `sd log` | ✅ | Smartlog: your streams and each stream's unpushed stack. Repurposed from the old `sd changes` alias. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
+| `sd history [-m <n>] [-u <user>]` | ✅ | Stream-first history view for submitted CLs. |
+| `sd journal` | ✅ | Inspect the local event journal and recovery metadata. |
 | `sd filelog [-m <n>] <path>` | ✅ | Per-path history. |
 | `sd revert <pathspec|change>` | ✅ | Revert an open file or a submitted change; pathspecs target files while a change id reverses a prior change. |
 | `sd label [-o] [-t <msg>] <name>` / `sd labels [<pattern>]` | ✅ | git tags. |

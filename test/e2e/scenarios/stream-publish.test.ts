@@ -130,7 +130,7 @@ describe("stream binding display (Phase C)", () => {
       r.destroy();
     }
   });
-  it("sd log smartlog shows the bound remote branch and unpushed depth vs it", { skip: skipAll }, async () => {
+  it("sd history smartlog shows the bound remote branch and unpushed depth vs it", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -140,7 +140,7 @@ describe("stream binding display (Phase C)", () => {
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Fully published: the stream is 0 ahead of its remote branch.
-      const recPublished = (JSON.parse((await r.runSdRaw(["log"])).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
+      const recPublished = (JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recPublished?.remoteBranch, "feature-x", "smartlog shows the bound remote branch");
       assert.equal(recPublished?.ahead, 0, "0 unpushed commits after a full publish");
@@ -148,7 +148,7 @@ describe("stream binding display (Phase C)", () => {
       // A new local commit is 1 unpushed relative to the bound branch.
       await r.open("edit", ["a.txt"], { content: "more\n" });
       await r.runSd(["submit", "-d", "next"]);
-      const recAhead = (JSON.parse((await r.runSdRaw(["log"])).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
+      const recAhead = (JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recAhead?.ahead, 1, "1 unpushed commit relative to the bound branch");
     } finally {

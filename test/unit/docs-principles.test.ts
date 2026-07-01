@@ -9,6 +9,7 @@ const docsFiles = [
   "ROADMAP.md",
   "docs/AGENTIC.md",
   "docs/BLACKBOX.md",
+  "docs/JOURNAL.md",
   "docs/CONFLICTS.md",
   "docs/CONFIG.md",
   "docs/DIFF.md",
@@ -51,12 +52,12 @@ describe("docs principles", () => {
 
   it("keeps the current recovery principle in the core docs", () => {
     const principles = readDoc("docs/PRINCIPLES.md");
-    const blackbox = readDoc("docs/BLACKBOX.md");
+    const journal = readDoc("docs/JOURNAL.md");
     const diff = readDoc("docs/DIFF.md");
 
-    assert.match(principles, /blackbox evidence/i, "docs/PRINCIPLES.md should describe blackbox as evidence plus explicit state");
+    assert.match(principles, /journal evidence/i, "docs/PRINCIPLES.md should describe the journal as evidence plus explicit state");
     assert.match(principles, /current local snapshot recovery/i, "docs/PRINCIPLES.md should describe undo/redo as current local snapshot recovery");
-    assert.match(blackbox, /forensic timeline/i, "docs/BLACKBOX.md should describe blackbox as forensic evidence");
+    assert.match(journal, /forensic evidence/i, "docs/JOURNAL.md should describe the journal as forensic evidence");
     assert.match(diff, /local snapshot recovery/i, "docs/DIFF.md should describe current undo/redo recovery as local snapshot recovery");
   });
 });

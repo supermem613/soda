@@ -1,6 +1,4 @@
-// E2E scenarios for `sd log` — the smartlog (Phase A). `sd log` is repurposed
-// from its old `sd changes` alias into a Sapling-style view of your streams and
-// their unpushed stacks. `sd changes` keeps the linear submitted-CL list.
+// E2E scenarios for `sd history` — Smartlog plus submitted tail.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -23,14 +21,14 @@ interface LogStream {
 }
 
 async function smartlog(r: TestRepo): Promise<LogStream[]> {
-  const out = await r.runSdRaw(["log"]);
+  const out = await r.runSdRaw(["history"]);
   assert.equal(out.status, 0, out.stderr);
   const payload = JSON.parse(out.stdout) as { command: string; data: { streams: LogStream[] } };
-  assert.equal(payload.command, "log");
+  assert.equal(payload.command, "history");
   return payload.data.streams;
 }
 
-describe("log / smartlog", () => {
+describe("history / smartlog", () => {
   it("reports each stream's commits ahead of its base, marking the current one", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
@@ -75,15 +73,16 @@ describe("log / smartlog", () => {
     }
   });
 
-  it("does not change sd changes (the linear submitted-CL list is intact)", { skip: skipAll }, async () => {
+  it("includes the linear submitted tail", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "b\n" });
       await r.runSd(["submit", "-d", "one"]);
-      const changes = await r.runSdRaw(["changes"]);
-      assert.equal(changes.status, 0, changes.stderr);
-      const payload = JSON.parse(changes.stdout) as { command: string };
-      assert.equal(payload.command, "changes", "sd changes still lists submitted changelists");
+      const history = await r.runSdRaw(["history"]);
+      assert.equal(history.status, 0, history.stderr);
+      const payload = JSON.parse(history.stdout) as { command: string; data: { submitted: Array<{ description: string }> } };
+      assert.equal(payload.command, "history");
+      assert.ok(payload.data.submitted.some((entry) => entry.description === "one"));
     } finally {
       r.destroy();
     }
