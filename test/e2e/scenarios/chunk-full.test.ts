@@ -140,3 +140,47 @@ describe("chunk-full / reassign a chunk between changelists", () => {
     }
   });
 });
+
+describe("chunk-full / stale ownership after a chunk moves away", () => {
+  it("diff, submit, and opened stop reporting stale ownership after the last chunk leaves a CL", { skip: skipAll }, async () => {
+    const r = makeRepo();
+    try {
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
+
+      const diffOut = await r.runSd(["diff", "-c", a]);
+      assert.equal(diffOut.status, 0, diffOut.stderr);
+      const payload = JSON.parse(diffOut.stdout) as { data: DiffRecord[] };
+      const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
+      assert.ok(file, "f.txt file diff is present");
+      assert.doesNotMatch(file.diff!, /\+B/, "cl-a should no longer report the chunk after it moved away");
+
+      const openedOut = await r.runSd(["opened", "-c", a]);
+      assert.equal(openedOut.status, 0, openedOut.stderr);
+      assert.doesNotMatch(openedOut.stdout, /f\.txt/, "cl-a should not report f.txt after its chunk moved away");
+
+      assert.equal((await r.runSd(["submit", "-c", a])).status, 0, "submit -c a should succeed");
+      assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\n2\n3\n4\n5\n6\n7\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert -c on an emptied CL does not touch sibling chunks", { skip: skipAll }, async () => {
+    const r = makeRepo();
+    try {
+      const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
+
+      const rev = await r.runSd(["revert", "-c", a, "f.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
+    } finally {
+      r.destroy();
+    }
+  });
+});
