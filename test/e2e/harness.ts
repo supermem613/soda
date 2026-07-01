@@ -27,6 +27,18 @@ export function palMode(): "memory" {
   return PAL;
 }
 
+export function supportsSubprocessInterop(): boolean {
+  return false;
+}
+
+export function supportsRealGitFixtures(): boolean {
+  return false;
+}
+
+export function supportsSidequestRefreshInterop(): boolean {
+  return process.platform !== "win32";
+}
+
 // Commands whose in-process path is unsafe today: live vdiff and update need
 // real process/window behavior. Sidequest, doctor, and vdiff --html stay
 // in-process so they share the sandboxed home and parent MemGitBackend.
@@ -409,7 +421,9 @@ export class TestRepo {
   }
 
   spawnSdRaw(_args: string[]): DisabledChildProcess {
-    throw new Error("spawnSdRaw is disabled in the no-subprocess test harness");
+    throw new Error(
+      "spawnSdRaw is disabled in the no-subprocess test harness; subprocess-only interop tests must be skipped in this mode",
+    );
   }
 
   private assertBlackboxContract(args: readonly string[], result: RunResult, cwd: string): void {

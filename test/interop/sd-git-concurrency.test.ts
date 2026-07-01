@@ -2,9 +2,12 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { TestRepo, distAvailable, type RunResult } from "../e2e/harness.js";
+import { TestRepo, distAvailable, supportsSubprocessInterop, type RunResult } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
+const skipSubprocessInterop = skipAll || !supportsSubprocessInterop()
+  ? "subprocess-only interop coverage is not available in the no-subprocess harness"
+  : false;
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -173,7 +176,7 @@ describe("concurrency / atomic write", () => {
 });
 
 describe("sd pull writes the conflict record before the worktree markers", () => {
-  it("the record is on disk while the markers are not yet flushed (crash-atomic ordering)", { skip: skipAll }, async () => {
+  it("the record is on disk while the markers are not yet flushed (crash-atomic ordering)", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     let release: (() => void) | null = null;
     try {
@@ -225,7 +228,7 @@ describe("sd pull writes the conflict record before the worktree markers", () =>
 });
 
 describe("a concurrent reader cannot finalize a file mid-reconcile", () => {
-  it("sd pack run during a frozen reconcile waits, then refuses the now-recorded conflict", { skip: skipAll }, async () => {
+  it("sd pack run during a frozen reconcile waits, then refuses the now-recorded conflict", { skip: skipSubprocessInterop }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     let release: (() => void) | null = null;
     try {

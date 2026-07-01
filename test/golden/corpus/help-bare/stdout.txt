@@ -136,7 +136,7 @@ Commands:
   - config [options] [op] [args...]
     Get, set, list, and import soda configuration
 
-  - doctor [options]
+  - doctor [options] [command]
     Health check: verify environment and configuration
 
   - help [options] [topic]

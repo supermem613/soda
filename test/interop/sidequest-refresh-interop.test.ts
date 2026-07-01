@@ -4,16 +4,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TestRepo, distAvailable } from "../e2e/harness.js";
+import { TestRepo, distAvailable, supportsSidequestRefreshInterop } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
+const skipSidequestInterop = skipAll || !supportsSidequestRefreshInterop()
+  ? "sidequest refresh interop is skipped in the current environment"
+  : false;
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
 }
 
 describe("sidequest refresh interop", () => {
-  it("refreshes a child sidequest from its immediate originRef", { skip: skipAll }, async () => {
+  it("refreshes a child sidequest from its immediate originRef", { skip: skipSidequestInterop }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {

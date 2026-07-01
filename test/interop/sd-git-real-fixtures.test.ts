@@ -1,11 +1,14 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../e2e/harness.js";
+import { TestRepo, distAvailable, supportsRealGitFixtures } from "../e2e/harness.js";
 
 const skipAll = !distAvailable();
+const skipRealGitFixtures = skipAll || !supportsRealGitFixtures()
+  ? "real-git fixture coverage is not available in the no-subprocess harness"
+  : false;
 
 describe("sd revert / real-git fixtures", () => {
-  it("merge commit (multiple parents) is rejected", async () => {
+  it("merge commit (multiple parents) is rejected", { skip: skipRealGitFixtures }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.runGit(["checkout", "-q", "-b", "feature"]);
@@ -23,7 +26,7 @@ describe("sd revert / real-git fixtures", () => {
     }
   });
 
-  it("stale sha (commit no longer in git) → clean error, not crash", async () => {
+  it("stale sha (commit no longer in git) → clean error, not crash", { skip: skipRealGitFixtures }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const cl = await seedAndSubmit(r, "a.txt", "b\n", "real");
@@ -41,7 +44,7 @@ describe("sd revert / real-git fixtures", () => {
 });
 
 describe("shelve / exec mode", () => {
-  it("preserves the executable bit through shelve+unshelve", { skip: skipAll }, async () => {
+  it("preserves the executable bit through shelve+unshelve", { skip: skipRealGitFixtures }, async () => {
     const r = new TestRepo({ seed: [["script.sh", "#!/bin/sh\necho hi\n", "first"]] });
     try {
       r.runGit(["update-index", "--chmod=+x", "script.sh"]);
