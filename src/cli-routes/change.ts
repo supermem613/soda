@@ -83,11 +83,11 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerChange(globals) as CommandAction;
     }));
 
-  const shelve = program
-    .command("shelve")
-    .description("Shelve files in a pending changelist");
+  const shelf = program
+    .command("shelf")
+    .description("Manage shelf archives for pending changelists");
 
-  shelve
+  shelf
     .command("save <cl>")
     .description("Save the opened files in a pending changelist as a shelf")
     .action(lazyAction(async () => {
@@ -95,7 +95,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerShelveSave(globals) as CommandAction;
     }));
 
-  shelve
+  shelf
     .command("list")
     .description("List existing shelves")
     .action(lazyAction(async () => {
@@ -103,7 +103,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerShelveList(globals) as CommandAction;
     }));
 
-  shelve
+  shelf
     .command("show <cl>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
@@ -111,7 +111,16 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerShelveShow(globals) as CommandAction;
     }));
 
-  shelve
+  shelf
+    .command("restore <cl>")
+    .description("Restore a shelf into a pending changelist")
+    .option("-c <cl>", "target changelist (default: default)")
+    .action(lazyAction(async () => {
+      const { registerShelfRestore } = await import("../commands/shelfRestore.js");
+      return registerShelfRestore(globals) as CommandAction;
+    }));
+
+  shelf
     .command("delete <cl>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {

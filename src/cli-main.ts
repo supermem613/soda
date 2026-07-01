@@ -406,31 +406,39 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerFilelog } = await import("./commands/filelog.js");
       return registerFilelog(globals) as CommandAction;
     }));
-  const shelve = program
-    .command("shelve")
-    .description("Shelve files in a pending changelist");
-  shelve
+  const shelf = program
+    .command("shelf")
+    .description("Manage shelf archives for pending changelists");
+  shelf
     .command("save <cl>")
     .description("Save the opened files in a pending changelist as a shelf")
     .action(lazyAction(async () => {
       const { registerShelveSave } = await import("./commands/shelve.js");
       return registerShelveSave(globals) as CommandAction;
     }));
-  shelve
+  shelf
     .command("list")
     .description("List existing shelves")
     .action(lazyAction(async () => {
       const { registerShelveList } = await import("./commands/shelve.js");
       return registerShelveList(globals) as CommandAction;
     }));
-  shelve
+  shelf
     .command("show <cl>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("./commands/shelve.js");
       return registerShelveShow(globals) as CommandAction;
     }));
-  shelve
+  shelf
+    .command("restore <cl>")
+    .description("Restore a shelf into a pending changelist")
+    .option("-c <cl>", "target changelist (default: default)")
+    .action(lazyAction(async () => {
+      const { registerShelfRestore } = await import("./commands/shelfRestore.js");
+      return registerShelfRestore(globals) as CommandAction;
+    }));
+  shelf
     .command("delete <cl>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {

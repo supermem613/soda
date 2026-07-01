@@ -32,7 +32,7 @@ describe("workspace location / in-repo .sd", () => {
     try {
       const cl = await r.newCl("side");
       await r.open("edit", ["a.txt"], { cl, content: "a changed\n" });
-      const shelve = await r.runSd(["shelve", "-c", cl]);
+      const shelve = await r.runSd(["shelf", "save", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
 
       const shelfDir = path.join(r.cwd, ".sd", "shelves");

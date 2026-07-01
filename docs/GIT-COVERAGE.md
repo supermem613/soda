@@ -20,7 +20,7 @@ know and tells you the `sd` way, how complete it is, and where the seams are.
   here; this is why `sd` exists.
 
 Some rows are conceptual workflow mappings, not exact git-semantic equivalents.
-Where the semantics differ (for example `sd shelve` leaves the workspace intact,
+Where the semantics differ (for example `sd shelf save` leaves the workspace intact,
 unlike `git stash`), the row is marked 🟡 and the gap is spelled out.
 
 Output is JSON only — there is no human or tagged format. The single exception
@@ -156,8 +156,8 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
 | `git restore <f>` / `git checkout -- <f>` | `sd restore <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
-| `git stash` | `sd shelve` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact. For git-stash semantics (snapshot then clean the workspace) run `sd shelve -c <cl>` then `sd revert -c <cl> -a` (`sd shelve` then `sd revert -a` for the default changelist). |
-| `git stash pop` | `sd unshelve -s <cl>` | 🟡 Restores the shelved files but keeps the shelf, so it matches `git stash apply`, not `pop`. To drop the shelf afterward run `sd shelve -c <cl> -d`. |
+| `git stash` | `sd shelf save <cl>` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact. For git-stash semantics (snapshot then clean the workspace) run `sd shelf save <cl>` then `sd revert -c <cl> -a`. |
+| `git stash pop` | `sd shelf restore <cl> -c <target>` | 🟡 Restores the shelved files but keeps the shelf, so it matches `git stash apply`, not `pop`. To drop the shelf afterward run `sd shelf delete <cl>`. |
 | `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
@@ -246,4 +246,3 @@ That overload is gone. Each verb now means exactly one thing:
 `sd restore` accepts any git rev (sha, short sha, branch, tag, `HEAD~N`) and the
 `YYYY/MM/DD` date form, and supports `-n` (preview) and `-f` (act with opened
 files).
-

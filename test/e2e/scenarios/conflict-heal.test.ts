@@ -249,7 +249,7 @@ describe("durable carry journal recovery (case 1)", () => {
       const cmds: string[][] = [
         ["stream", "other"],
         ["stream", "default"],
-        ["unshelve", "-s", "x"],
+        ["shelf", "restore", "x"],
         ["restore", "conf.txt@HEAD"],
         ["revert", "conf.txt"],
         ["apply", "x.dpk"],

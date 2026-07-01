@@ -261,7 +261,7 @@ clear refusal:
 - `branch` / `integrate` actions and their `+<intno>:` adjunct records.
 - `apple` / `symlink` file types.
 - Apple resource fork side files (legacy version-3 layout).
-- Shelve / unshelve pack variants.
+- Shelf save / restore pack variants.
 - Format versions 4 and 5 on read (write supports version 6 only;
   read supports versions 1, 2, 3, and 6).
 - Type-change records (edit where post-type differs from pre-type).

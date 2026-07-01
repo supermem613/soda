@@ -27,5 +27,6 @@ test("journal missing export output routes a JSON error envelope through the hos
 test("help output is captured by the host", async () => {
   const cap = mk();
   await runCli(["help"], cap.host);
-  assert.ok(cap.stdout().length > 0);
+  assert.equal(cap.stdout(), "");
+  assert.ok(cap.stderr().length > 0);
 });

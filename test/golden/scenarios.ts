@@ -369,26 +369,26 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "shelve-cl",
-    description: "sd shelve shelves a named changelist",
+    name: "shelf-save-cl",
+    description: "sd shelf saves a named changelist",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       const cl = await repo.newCl("to-shelve");
       await repo.open("edit", ["a.txt"], { cl, content: "shelved\n" });
-      return { repo, result: await repo.runSd(["shelve", "-c", cl]) };
+      return { repo, result: await repo.runSd(["shelf", "save", cl]) };
     },
   },
   {
-    name: "unshelve-cl",
-    description: "sd unshelve restores a shelved changelist",
+    name: "shelf-restore-cl",
+    description: "sd shelf restore restores a shelf",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       const cl = await repo.newCl("to-shelve");
       await repo.open("edit", ["a.txt"], { cl, content: "shelved\n" });
-      await repo.runSd(["shelve", "-c", cl]);
+      await repo.runSd(["shelf", "save", cl]);
       await repo.runSd(["revert", "a.txt"]);
       repo.runGit(["checkout", "--", "a.txt"]);
-      return { repo, result: await repo.runSd(["unshelve", "-s", cl]) };
+      return { repo, result: await repo.runSd(["shelf", "restore", cl]) };
     },
   },
 

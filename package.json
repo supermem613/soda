@@ -10,7 +10,7 @@
     "prebuild": "eslint src/ test/ scripts/ && tsc --noEmit -p test/tsconfig.json",
     "build": "tsc",
     "pretest": "npm run build",
-    "test": "node test/run.mjs --mode default --concurrency 1",
+    "test": "node test/run.mjs --mode default --concurrency 4",
     "test:ci": "node test/run.mjs --mode ci",
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",

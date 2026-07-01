@@ -13,7 +13,7 @@ describe("sd orphan scan", () => {
       const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       await repo.open("edit", ["README.md"], { content: "edited\n" });
-      const shelve = await repo.runSd(["shelve"]);
+      const shelve = await repo.runSd(["shelf", "save", "default"]);
       assert.equal(shelve.status, 0, shelve.stderr || shelve.stdout);
 
       const scan = await repo.runSd(["recovery", "scan"]);

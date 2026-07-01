@@ -1,5 +1,5 @@
 // Thorough e2e exercising chunk ownership across EVERY sd operation in real
-// %TEMP% repos: assign, submit, pack/apply, shelve/unshelve, diff, revert,
+// %TEMP% repos: assign, submit, pack/apply, shelf save/restore, diff, revert,
 // opened, reassign, and multi-changelist splits.
 
 import { describe, it } from "node:test";
@@ -71,14 +71,14 @@ describe("chunk-full / pack and apply round-trip", () => {
 });
 
 describe("chunk-full / shelve", () => {
-  it("shelve save captures only a chunk-split CL's owned content", { skip: skipAll }, async () => {
+  it("shelve save captures and restores only a chunk-split CL's owned content", { skip: skipAll }, async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      assert.equal((await r.runSd(["shelve", "save", a])).status, 0);
+      assert.equal((await r.runSd(["shelf", "save", a])).status, 0);
 
-      const show = await r.runSd(["shelve", "show", a]);
+      const show = await r.runSd(["shelf", "show", a]);
       assert.equal(show.status, 0, show.stderr);
       const shown = JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
       assert.deepEqual(shown.data.map((file) => [file.path, file.action, file.type]), [["f.txt", "edit", "text"]]);
@@ -86,6 +86,12 @@ describe("chunk-full / shelve", () => {
       const shelf = await readShelf(repoWorkspaceDir(r.cwd), a);
       assert.equal(shelf?.files.length, 1);
       assert.equal(shelf.files[0].content?.toString("utf8"), "1\nB\n3\n4\n5\n6\n7\n");
+
+      r.runGit(["checkout", "--", "f.txt"]);
+      const dst = await r.newCl("cl-restore");
+      const restore = await r.runSd(["shelf", "restore", a, "-c", dst]);
+      assert.equal(restore.status, 0, restore.stderr);
+      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
     }

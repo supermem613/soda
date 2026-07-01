@@ -9,26 +9,26 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
 
 /**
- * `sd shelve save <cl>` — back a pending CL up to a workspace DPK.
+ * `sd shelf save <cl>` — back a pending CL up to a workspace DPK.
  *
  * Pack all opened files in the CL into <repo>/.sd/shelves/<cl>.dpk.
- * Non-destructive: the working tree and the pending CL are untouched, so shelve
- * is a safety snapshot the user can inspect or remove later with the shelve
+ * Non-destructive: the working tree and the pending CL are untouched, so shelf
+ * is a safety snapshot the user can inspect or remove later with the shelf
  * subcommands.
  * soda never writes to git stash.
  */
 export function registerShelveSave(globals: SdGlobalOpts) {
   return async (cl: string) => {
-    return runCommand("shelve", globals, async (ctx) => {
+    return runCommand("shelf", globals, async (ctx) => {
       const target = cl ?? DEFAULT_CL;
-      const rs = new ResultSet("shelve save");
+      const rs = new ResultSet("shelf save");
       // Hold the WORKSPACE lock across the conflict read (inside buildPendingArchive)
       // AND the archive write, which streams file-backed entry bytes. Dropping it
       // between would let a concurrent pull materialize markers mid-stream.
       // writeShelfArchive locks the shelves dir (a different target), so this does
       // not re-enter the WORKSPACE lock.
       const built = await withLock(ctx.workspaceDir, async () => {
-        const b = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, target, "shelve");
+        const b = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, target, "shelf save");
         if (b.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: no opened files in change ${target}.` });
         }
@@ -50,8 +50,8 @@ export function registerShelveSave(globals: SdGlobalOpts) {
 
 export function registerShelveList(globals: SdGlobalOpts) {
   return async () => {
-    return runCommand("shelve", globals, async (ctx) => {
-      const rs = new ResultSet("shelve list");
+    return runCommand("shelf", globals, async (ctx) => {
+      const rs = new ResultSet("shelf list");
       for (const entry of listShelfEntries(ctx.workspaceDir)) {
         const summary = await summarizeShelf(ctx.workspaceDir, entry.cl);
         rs.addRecord(
@@ -70,12 +70,12 @@ export function registerShelveList(globals: SdGlobalOpts) {
 
 export function registerShelveShow(globals: SdGlobalOpts) {
   return async (cl: string) => {
-    return runCommand("shelve", globals, async (ctx) => {
+    return runCommand("shelf", globals, async (ctx) => {
       const shelf = await readShelf(ctx.workspaceDir, cl);
       if (!shelf) {
         throw new SodaError({ sdMessage: `soda: no shelf for change ${cl}.` });
       }
-      const rs = new ResultSet("shelve show");
+      const rs = new ResultSet("shelf show");
       for (const file of shelf.files) {
         rs.addRecord(
           [
@@ -94,8 +94,8 @@ export function registerShelveShow(globals: SdGlobalOpts) {
 
 export function registerShelveDelete(globals: SdGlobalOpts) {
   return async (cl: string) => {
-    return runCommand("shelve", globals, async (ctx) => {
-      const rs = new ResultSet("shelve delete");
+    return runCommand("shelf", globals, async (ctx) => {
+      const rs = new ResultSet("shelf delete");
       const exists = await readShelf(ctx.workspaceDir, cl);
       if (!exists) {
         throw new SodaError({ sdMessage: `soda: no shelf for change ${cl}.` });

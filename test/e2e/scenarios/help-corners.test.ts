@@ -10,9 +10,10 @@ describe("help", () => {
     try {
       const out = await r.runSd(["help", "update"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
-      assert.match(out.stdout, /Usage:/);
-      assert.match(out.stdout, /Self-update: git pull, npm install, and rebuild sd/);
-      assert.match(out.stdout, /update/);
+      assert.equal(out.stdout, "");
+      assert.match(out.stderr, /Usage:/);
+      assert.match(out.stderr, /Self-update: git pull, npm install, and rebuild sd/);
+      assert.match(out.stderr, /update/);
     } finally {
       r.destroy();
     }

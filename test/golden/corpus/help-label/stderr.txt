@@ -1,0 +1,8 @@
+Usage: sd label [options] <name>
+
+Create, annotate, or delete a label (git tag)
+
+Options:
+  -o          delete the label instead of creating
+  -t <msg>    create an annotated label with this message
+  -h, --help  display help for command

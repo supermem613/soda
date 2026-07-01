@@ -34,7 +34,7 @@ smallest relevant test command before finishing or submitting unrelated work.
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
-| `git stash` / `stash pop` | `sd shelve` / `sd unshelve` |
+| `git stash` / `stash pop` | `sd shelf save <cl>` / `sd shelf restore <cl> -c <cl>` |
 | `git log` | `sd changes` (alias: `sd log`) |
 | `git show <commit>` | `sd describe <cl>` |
 | `git revert <commit>` | `sd undo <cl>` |
@@ -80,6 +80,25 @@ sd reopen -c skill-instructions .claude/skills/sd/SKILL.md
 sd reopen -c test-fix src/runtime.ts
 sd submit -c test-fix -d "Fix failing tests"
 ```
+
+## Shelve changes to switch context
+
+Use shelves when you need to put pending work aside, do something else, and come
+back later. A shelf is a local DPK snapshot under `.sd/shelves/<cl>.dpk`.
+
+```bash
+sd opened
+sd shelf save local-serial-runner
+sd revert -c local-serial-runner -a
+
+# Do the interruption work, then restore the shelved CL when ready.
+sd shelf restore local-serial-runner -c local-serial-runner
+sd shelf delete local-serial-runner
+```
+
+For all pending work, repeat `sd shelf save <cl>` and `sd revert -c <cl> -a`
+for each changelist shown by `sd opened`. Use `sd shelf list` and
+`sd shelf show <cl>` to inspect saved shelves before restoring or deleting them.
 
 ## Discover the surface
 

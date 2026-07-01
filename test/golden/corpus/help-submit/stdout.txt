@@ -1,8 +1,0 @@
-Usage: sd submit [options]
-
-Submit a pending changelist as a git commit
-
-Options:
-  -c <cl>           changelist to submit (default: 'default')
-  -d <description>  override changelist description
-  -h, --help        display help for command
