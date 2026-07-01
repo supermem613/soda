@@ -94,6 +94,10 @@ The complete set of emit sites (keep this list whole when adding fields):
   version must move so consumers can gate on it.
 - When you bump it, update every lockstep consumer (§11) and the catalog (§9).
 
+Workspace stream state is separate from the output envelope. `.sd/streams.json`
+uses `schemaVersion: 3` and records the current stream plus the explicit current
+bindings for the default stream and any other bound streams.
+
 ## 5. The three `data` shapes
 
 `data` is **command-shaped**, not universally an array. Pick the optimal one of
@@ -116,6 +120,12 @@ A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**
 or **Object** shape. Build flat commands with `ResultSet`; build hierarchical or
 single-object commands with `StructuredResult` (`src/domain/StructuredResult.ts`).
+
+Status and prompt consumers should treat the `status` payload as stream-first. The
+current stream identity is the primary location, `default` is the reserved base
+stream, and any branch field is only the backing implementation detail for that
+stream. Prompt integrations and shell prompts should read the status summary's
+stream/prompt identity instead of assuming a no-stream or branch-only state.
 
 ## 6. Nest hierarchical data; keep render streams flat
 

@@ -2,22 +2,26 @@
 
 > **Agentic-first version control for ordinary git repos.** One binary, `sd`,
 > drives the whole day-to-day loop — with **chunk-level changelists**,
-> **branchless streams**, **first-class conflicts**, and **JSON-first output** —
+> **stream-first defaults**, **first-class conflicts**, and **JSON-first output** —
 > while the workspace stays a plain git repo you can still open in `git`, VS
 > Code, or any git client.
 
 `soda` is built for how coding agents actually work: a long series of small,
 revisable steps, often across machines, often appending to shared files. git's
 single index, branch ceremony, and abort-on-conflict reconcile all fight that
-workflow. `soda` replaces the daily surface with primitives that fit it, and
-keeps git underneath as the storage and interop boundary (commits, branches,
-PRs on the remote).
+workflow. `soda` replaces the daily surface with a stream-first default model
+that fits it, and keeps git underneath as the storage and interop boundary
+(commits, branches, PRs on the remote).
 
 `soda` is an independent, clean-room project written from scratch in TypeScript
 and released under MIT. It is **not** derived from, built on, or distributing
 any Microsoft-owned source. The working tree is a normal git repo: `soda` adds
 exactly one ignored `.sd/` workspace directory and writes no commits, trailers, or
 hooks of its own.
+
+## 0.7.0 release notes and migration
+
+This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 3`.
 
 ## What makes it different
 
@@ -46,11 +50,13 @@ every CL's content for a file reconstructs the working-tree bytes exactly.
 
 ### Streams, not branches
 
-A **stream** is a hidden line of work. It lives at `refs/sd/streams/<name>` with
-a detached HEAD, so it never appears as a git branch and never clutters
-`git branch` or your editor's branch list. The `default` stream *is* the real
-git branch; switching to it re-attaches HEAD. `sd log` is a smartlog of your
-streams and their unpushed commit stacks.
+Every worktree is always on a stream. The reserved `default` stream is the base
+stream; it is not a no-stream state. `default` is the only stream that may be
+backed by a git branch, with HEAD attached, and that branch is an implementation
+detail of the default stream's binding. Named streams remain detached and never
+appear as git branches. `sd status` and `sd log` are stream-first views;
+`sd push`, `sd pull`, and `sd sync` all operate from the current stream context,
+and `sd stream default` returns to the base stream.
 
 ```bash
 sd stream feature-x        # fork a hidden stream and switch to it
@@ -104,7 +110,7 @@ exactly as it always has.
 ---
 
 The **core scenarios** `soda` exists to serve — multi-changelist editing,
-reconcile under pending work, the branchless daily loop, and stream → PR
+reconcile under pending work, the stream-first daily loop, and stream → PR
 iteration — are enshrined as the project's north star in
 [`docs/SCENARIOS.md`](./docs/SCENARIOS.md). What is built today versus the north
 star is tracked honestly in [`ROADMAP.md`](./ROADMAP.md).
@@ -180,17 +186,17 @@ change auto-tracks into the `default` changelist.
 
 | Command | What it does |
 | --- | --- |
-| `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete a hidden branchless line of work (see [`docs/STREAMS.md`](./docs/STREAMS.md)). |
-| `sd log` | Smartlog: your streams and their unpushed commit stacks. |
-| `sd status` | Unified working-tree view: current stream/branch, upstream ahead/behind, and opened files grouped by CL. |
-| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound. On a stream it fetches, advances the local default, then rebases the stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->remote-branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
+| `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
+| `sd log` | Smartlog: the current stream and the other streams, with their unpushed stacks. |
+| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, and opened files grouped by CL. |
+| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
 | `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
 | `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
-| `sd push [-r <remote>] [-n]` | Publish the current branch with a plain fast-forward push. Fails loudly when the upstream advanced. |
-| `sd sync` | Reconcile inbound and publish the current branch (pull + push) in one step. Takes no path/rev args. |
+| `sd push [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams it publishes the stream's bound branch. |
+| `sd sync` | Reconcile inbound and publish the current stream (pull + push) in one step. Takes no path/rev args. |
 | `sd restore <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
@@ -252,10 +258,11 @@ commands you still run with raw `git`.
 
 ## Workspace storage
 
-Shell prompts consume the fast local `sd status` snapshot: streams, changelists,
-opened add/change/delete counts, conflicts, shelves, and sync divergence. The
-reusable oh-my-posh integration that projects it into prompt environment
-variables lives in
+Shell prompts and other status consumers should treat the status snapshot as
+stream-first: current stream identity, the reserved `default` base stream,
+prompt identity, changelists, opened add/change/delete counts, conflicts,
+shelves, and sync divergence. The reusable oh-my-posh integration that projects
+it into prompt environment variables lives in
 [`extensions/oh-my-posh`](./extensions/oh-my-posh/).
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
@@ -265,6 +272,7 @@ the repo root, a sibling of `.git`:
 <repo>/.sd/
   config.json            # workspace config: repo-local soda settings
   meta.json              # clonePrefix, originUrl, firstCommitSha, timestamps
+  streams.json           # schemaVersion 3: current stream + explicit current bindings
   cl-counter             # monotonically incrementing pending CL number
   shelves/<cl>.dpk      # DPK archive per shelved CL (no git stash, no refs)
   worktrees/<wt>/
@@ -273,10 +281,13 @@ the repo root, a sibling of `.git`:
     scratch.idx          # GIT_INDEX_FILE used during submit; never reused
 ```
 
-`.sd/` lives next to the **common** `.git`, so every linked worktree shares one
-`.sd` while keeping its own per-worktree state under `worktrees/<wt>/`. soda
-adds `/.sd/` to `.git/info/exclude` on first run — per-clone and uncommitted, so
-it never shows up as untracked and never touches the shared `.gitignore`.
+The stream registry at `.sd/streams.json` uses `schemaVersion: 3` and records the
+current stream plus the explicit current bindings (including the default stream's
+branch binding). `.sd/` lives next to the **common** `.git`, so every linked
+worktree shares one `.sd` while keeping its own per-worktree state under
+`worktrees/<wt>/`. soda adds `/.sd/` to `.git/info/exclude` on first run —
+per-clone and uncommitted, so it never shows up as untracked and never touches
+the shared `.gitignore`.
 
 The git history itself is untouched: soda adds exactly one ignored `.sd/`
 directory and writes no commits, trailers, or hooks. Run `git` against the repo

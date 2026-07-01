@@ -3,7 +3,9 @@
 soda is **agent-first version control for ordinary git repos.** Today it ships a
 solid **foundation**; its **north star** is the four core scenarios in
 [`docs/SCENARIOS.md`](./docs/SCENARIOS.md). This roadmap is the honest gap
-between the two, and the build arc that closes it.
+between the two, and the build arc that closes it. Every worktree is always on
+a stream; `default` is the reserved base stream, not a no-stream state, and
+branches are the binding/implementation detail for that default stream.
 
 **The foundation (shipped).** soda wraps git with four primitives git lacks:
 
@@ -62,14 +64,14 @@ Measured against the four north-star scenarios:
 | --- | --- | --- | --- | --- |
 | 1 | **Multi-changelist editing** (chunk-level) | `sd chunk` / `sd chunks`, `sd diff` bundle, submit / pack / shelve all chunk-aware, content-anchored ownership | None material; this is the differentiator that already works end-to-end | **shipped** |
 | 2 | **Reconcile under pending work** | `sd pull` / `sd push` / `sd sync` with append-only / disjoint-path union; auto-discovery; D8 lazy reconcile; **stream rebase-on-pull (fetch + advance default + rebase); pull carries uncommitted chunk-owned CLs across the rebase and materializes overlapping edits as first-class worktree conflict markers so pull never hard-aborts** | Structured (workspace) conflict storage shipped (versioned `conflicts.json`, single-level re-merge), plus the full merge experience on top: `sd merge <stream>`, branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff 3-pane resolver, and a `tripleHash` rerere cache | **shipped** |
-| 3 | **Branchless daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
+| 3 | **Stream-first daily loop** | `sd stream` (list/create/switch/delete), `refs/sd/streams/*` anchoring, stream-aware `sd submit` + `sd status`, opened-files switch guard, `sd log` smartlog with per-stream commit stacks ([`STREAMS.md`](./docs/STREAMS.md)) | richer multi-stream graph art, PR status (Phase C) | **mostly shipped** |
 | 4 | **Stream → PR → iterate** | Fast-forward `sd push`; divergence-union `sd pull` | Stream↔PR mapping, `gh` PR creation, auto fast-forward vs `--force-with-lease`, stacked PRs | **north star** |
 
 **The honest read.** soda's foundation is real and tested, and scenarios 1–3
 now work end-to-end: chunk-level changelists, reconcile-as-rebase with a
 first-class merge/conflict experience (`sd merge`, branch-divergence union merge,
 by-ref / by-chunk `sd resolve`, the vdiff 3-pane resolver, rerere), and the
-branchless stream daily loop with smartlog. The one north-star scenario still
+stream-first daily loop with smartlog. The one north-star scenario still
 unbuilt is **scenario 4 — stream → PR → iterate** (host PR creation, auto
 fast-forward vs `--force-with-lease`, stacked PRs). That delta is the work below.
 
@@ -86,9 +88,10 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 - **`sd stream`** ✅ — hidden lines of work. List / create / switch without
   touching git branches. A named stream is `refs/sd/streams/<name>` with a
-  detached HEAD; the `default` stream is the real git branch. **Shipped**, plus
-  stream-aware `sd submit` (advances the stream ref, base branch untouched) and
-  an opened-files guard on worktree-moving switches.
+  detached HEAD; the reserved `default` stream is the base stream and may be
+  backed by an attached branch binding. **Shipped**, plus stream-aware `sd submit`
+  (advances the stream ref, base branch untouched) and an opened-files guard on
+  worktree-moving switches.
 - **`sd log` = smartlog** ✅ — your streams and each stream's unpushed stack as
   a `kind`-tagged graph: a `stream` record per stream (name, current, ahead) then
   a `commit` record per commit in its stack (sha, subject, newest first).
@@ -197,7 +200,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd status` | ✅ | Branch, upstream ahead/behind, opened files by CL. (Smartlog reframe is Phase A.) |
 | `sd restore <pathspec>[@<rev>]` | ✅ | Restore one or more paths from HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
 | raw git branch / switch | ✅ | Branch creation and checkout remain raw-git interop when you explicitly need a branch. |
-| `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` = the real branch. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
+| `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` is the reserved base stream backed by a branch binding when attached. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
 | `sd materialize <path> [-c <cl>]` | ✅ | Base (HEAD) and changelist-owned post-image content for one file, split-file ownership reconstructed, so a native diff editor renders both sides without reading `.sd`. |

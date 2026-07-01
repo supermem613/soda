@@ -1,4 +1,4 @@
-# Streams: branchless lines of work
+# Streams: stream-first lines of work
 
 This document explains **streams** — soda's answer to "branches suck" — in
 detail, and how the planned **`sd log` smartlog** fits. It is the companion to
@@ -7,18 +7,29 @@ Scenario 4 (stream → PR).
 
 Status is marked inline: ✅ shipped today · 🎯 planned (designed, not built).
 
+> 0.7.0 release note: this release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 3`.
+
 ---
 
 ## The one-paragraph mental model
 
-A **stream** is a hidden, named line of work — a chain of commits you build up
-without ever naming, creating, or switching a git *branch*. You start a stream,
-make changelists, submit them (they land *on the stream*, not on `main`), and
-move between streams freely. Branches only reappear when you publish (push → PR,
-Scenario 4) or explicitly ask for one. This is the jj/Sapling model: the line of
-work is first-class; the branch is publish-time metadata.
+A worktree is always on a stream. The reserved `default` stream is the base
+stream; it is not a no-stream state. `default` is the only stream that may be
+backed by a git branch, with HEAD attached, and that branch is an implementation
+detail of the default stream's binding. Named streams remain detached lines of
+work. `sd status`, `sd log`, `sd pull`, `sd push`, and `sd sync` all operate from
+the current stream context; `sd stream default` returns to the base stream.
 
 ---
+
+## Stream-first command behavior
+
+- `sd status` and `sd log` always report the current stream identity first.
+- `sd push`, `sd pull`, and `sd sync` operate from the current stream context.
+  On the reserved `default` stream, that means the default stream's branch
+  binding.
+- `sd stream default` switches the workspace back to the base stream and
+  re-attaches HEAD to that stream's backing branch.
 
 ## Why streams exist
 
@@ -38,8 +49,8 @@ soda has three distinct concepts. Keeping them straight is the whole game:
 
 | Layer | What it is | Committed? | Visible in `git branch`? |
 | --- | --- | --- | --- |
-| **Branch** | A normal git branch (`refs/heads/*`) | yes | yes |
-| **Stream** | A hidden line of commits (`refs/sd/streams/*`) | yes | **no** |
+| **Branch (default-stream binding)** | The git branch that backs the reserved `default` stream; HEAD stays attached here | yes | yes |
+| **Stream** | The current work context. `default` is the reserved base stream; named streams are detached lines of work | yes | **no** |
 | **Changelist (CL)** | An *uncommitted* grouping of working-tree changes | **no** | n/a |
 
 - A **changelist** lives *inside whatever stream you're currently on*. It's the
@@ -48,35 +59,36 @@ soda has three distinct concepts. Keeping them straight is the whole game:
 - A **stream** is the chain of those commits. It is anchored by a git ref under
   `refs/sd/streams/`, which is **not** a branch, so it never shows up in
   `git branch`, VS Code's branch picker, or an explicit raw-git branch checkout.
-- A **branch** is ordinary git. The special `default` stream *is* your real
-  branch; named streams are not branches at all.
+- A **branch** is the implementation detail for the default stream's binding,
+  not a separate work state. The special `default` stream is the base stream;
+  named streams are not branches at all.
 
 So: **CLs are what you're editing now; the stream is where your commits go;
-branches are for publishing.**
+branches are a backing detail for the default stream.**
 
 ---
 
 ## How streams map to git (the honest mechanics) ✅
 
 soda is a thin layer over git, so a stream is a real git construct — just not a
-branch.
+  separate branch state.
 
 - **A named stream is `refs/sd/streams/<name>` with a detached HEAD.** When you
   switch to `feature-x`, soda points `refs/sd/streams/feature-x` at the current
   commit (the fork point) and checks it out with a **detached HEAD**. Because the
   ref lives under `refs/sd/` and not `refs/heads/`, git never lists it as a
   branch. That invisibility *is* the branch-hiding mechanism.
-- **The `default` stream is your real git branch.** Switching to `default`
-  re-attaches HEAD to the branch you started on (recorded as `defaultBranch` in
-  `.sd/streams.json`). On `default`, soda behaves exactly like plain git — no
-  detached HEAD, full git-native compatibility.
+- **The `default` stream is the reserved base stream.** It may be backed by a
+  git branch binding, and soda keeps HEAD attached there. The backing branch is
+  the implementation detail of that default-stream binding.
 - **`sd submit` advances the stream's ref.** On a named stream it CAS-advances
   `refs/sd/streams/<name>` and moves the detached HEAD to the new commit; the
-  base branch (`main`) is **untouched**. On `default` it advances the branch as
-  it always has.
-- **Storage.** The registry, the per-worktree current pointer, and the recorded
-  base branch live in `.sd/streams.json` (workspace; git-excluded). The refs are
-  the source of truth for commits; `streams.json` caches each tip.
+  base branch is **untouched**. On `default` it advances the bound branch as it
+  always has.
+- **Storage.** `.sd/streams.json` uses `schemaVersion: 3` and stores the current
+  stream plus the explicit current bindings for the default stream and any bound
+  streams. The refs are the source of truth for commits; `streams.json` caches
+  each tip.
 
 > **Why detached HEAD is fine here.** Detached HEAD normally scares git/VS Code
 > users. soda's planned VS Code extension renders streams and ignores git's
@@ -89,21 +101,22 @@ branch.
 ## Lifecycle walkthrough ✅
 
 ```bash
-# You're on main (the default stream). Plain git, HEAD attached.
+# You're on the reserved default stream, attached to your base branch.
 sd stream                 # lists streams; "* default" is current
 
 sd stream feature-x       # create + switch:
                           #   refs/sd/streams/feature-x = <current commit>
                           #   HEAD detached at that commit
-                          #   (main is untouched)
+                          #   (the base branch is untouched)
 
 # edit files, group them into changelists, then:
 sd submit -d "first step" # advances refs/sd/streams/feature-x to a new commit;
-                          # HEAD follows; main still untouched
+                          # HEAD follows; the base branch remains untouched
 
 sd submit -d "second step"  # the stream now has a 2-commit stack
 
-sd stream default         # re-attach HEAD to main; your feature-x stack waits
+sd stream default         # re-attach HEAD to the default stream's backing branch;
+                          # your feature-x stack waits
 
 sd stream feature-x       # come back; HEAD detaches at the feature-x tip again
 ```
@@ -300,9 +313,9 @@ flowchart LR
   S -.->|"unbound: no remoteBranch yet"| origin
 ```
 
-The `default` stream is permanently the real branch. A named stream is unbound
-until its first `sd push <branch>` / `sd pull <branch>`; the binding then links it
-to one remote branch (names may differ).
+The `default` stream is permanently the reserved base stream. A named stream is
+unbound until its first `sd push <branch>` / `sd pull <branch>`; the binding then
+links it to one remote branch (names may differ).
 
 ### Worked examples
 
@@ -430,5 +443,5 @@ branch pushes; the parent/base wiring is deferred until a PR base needs it.
 Streams are the mechanism behind **Scenario 3 (branchless daily loop)** and the
 foundation for **Scenario 4 (stream → PR)** in [`SCENARIOS.md`](./SCENARIOS.md).
 The invariant that the working tree stays a valid git repo (Global Invariant 5)
-holds: `default` is plain git, and named streams are real git refs plus a
-detached HEAD — nothing git can't represent.
+holds: `default` is a stream with a backing branch binding, and named streams are
+real git refs plus a detached HEAD — nothing git can't represent.
