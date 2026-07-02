@@ -33,6 +33,7 @@ export interface SidequestIntegrityIssue extends AuditIssue {
 }
 
 export interface SidequestIntegrityAudit {
+  homeDir?: string;
   issues: SidequestIntegrityIssue[];
 }
 
@@ -210,7 +211,7 @@ export function auditBrokenSidequests(homeDir?: string): SidequestIntegrityAudit
   try {
     registry = readGlobalSidequests(homeDir);
   } catch {
-    return { issues: [] };
+    return { homeDir, issues: [] };
   }
   const issues: SidequestIntegrityIssue[] = [];
   const entries = Object.values(registry.sidequests).filter((entry) => entry.state === "active" || entry.state === "finishing");
@@ -240,7 +241,7 @@ export function auditBrokenSidequests(homeDir?: string): SidequestIntegrityAudit
       );
     }
   }
-  return { issues: sortIssues(issues) as SidequestIntegrityIssue[] };
+  return { homeDir, issues: sortIssues(issues) as SidequestIntegrityIssue[] };
 }
 
 export async function auditBrokenSidequestsAsync(homeDir?: string): Promise<SidequestIntegrityAudit> {

@@ -85,7 +85,7 @@ export async function repairRepoSd(input?: string | RepoSdAudit): Promise<Repair
 }
 
 export async function repairBrokenSidequests(input?: string | SidequestIntegrityAudit): Promise<RepairResult> {
-  const homeDir = typeof input === "string" ? input : undefined;
+  const homeDir = typeof input === "string" ? input : input?.homeDir;
   const audit = typeof input === "string" || input === undefined ? auditBrokenSidequests(homeDir) : input;
   const skipped: string[] = [];
   const safeIssues = audit.issues.filter((issue) => issue.safeToFix);

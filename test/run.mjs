@@ -17,14 +17,12 @@ import { tmpdir, cpus } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
-import { spawn } from "node:child_process";
 import { Worker } from "node:worker_threads";
 
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
 const PAL_MANIFEST = "test/pal-manifest.json";
-const SUBPROCESS_GUARD = pathToFileURL(join(process.cwd(), "test", "no-subprocess-guard.mjs")).href;
 
 class RunnerExit extends Error {
   constructor(code) {
@@ -111,7 +109,6 @@ Options:
 --concurrency <n>           Override file-level concurrency
 --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
 --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
---runner <name>             Runner mode: worker (default) or spawn
 --verbose                   Show slowest files, slowest tests, threshold tests,
                             and skipped tests sections
 --help                      Show this help
@@ -130,7 +127,6 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
     pal: null,
     patterns: [],
     reportPath: DEFAULT_REPORT,
-    runner: "worker",
     slowThresholdMs: null,
     verbose: false,
   };
@@ -161,19 +157,6 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
       opts.reportPath = valueAfterEquals ?? argv[++i];
     } else if (key === "--budgets") {
       opts.budgetsPath = valueAfterEquals ?? argv[++i];
-    } else if (key === "--runner") {
-      const value = valueAfterEquals ?? argv[++i];
-      if (value === undefined || value === "") {
-        error("Missing value for --runner");
-        usage(log);
-        exit(2);
-      }
-      if (value !== "worker" && value !== "spawn") {
-        error(`Invalid value for --runner: ${value}`);
-        usage(log);
-        exit(2);
-      }
-      opts.runner = value;
     } else if (arg.startsWith("--")) {
       error(`Unknown option: ${arg}`);
       usage(log);
@@ -389,6 +372,7 @@ const concurrencyFlag = workerData.concurrencyFlag;
 if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
  process.execArgv.push(concurrencyFlag);
 }
+globalThis.__SODA_TEST_WORKER = true;
 delete process.env.NODE_TEST_CONTEXT;
 delete process.env.NODE_TEST_WORKER_ID;
 if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA_TEST_PAL")) {
@@ -534,42 +518,6 @@ reporter.on("end", () => {
   });
 }
 
-/** Run one file as a child process; resolve with parsed totals. */
-function runFile(file, opts, env) {
-  return new Promise((resolve) => {
-    const startedAt = Date.now();
-    const args = ["--import", "tsx", "--import", SUBPROCESS_GUARD, "--test-reporter=tap", nodeTestConcurrencyFlag(file)];
-    if (opts.namePattern) {
-      args.push("--test-name-pattern", opts.namePattern);
-    }
-    args.push(file);
-
-    const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "inherit"] });
-    let stdout = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.on("close", (code) => {
-      const tests = parseInt((stdout.match(/^# tests (\d+)/m) ?? [])[1] ?? "0", 10);
-      const pass = parseInt((stdout.match(/^# pass (\d+)/m) ?? [])[1] ?? "0", 10);
-      const fail = parseInt((stdout.match(/^# fail (\d+)/m) ?? [])[1] ?? "0", 10);
-      const skipped = parseInt((stdout.match(/^# skipped (\d+)/m) ?? [])[1] ?? "0", 10);
-      resolve({
-        file,
-        stdout,
-        code,
-        tests,
-        pass,
-        fail,
-        skipped,
-        testTimings: parseTapTestTimings(stdout, file),
-        durationMs: Date.now() - startedAt,
-      });
-    });
-  });
-}
-
 function nodeTestConcurrencyFlag(file) {
   const normalized = file.split("\\").join("/");
   return normalized.startsWith("test/e2e/") ? "--test-concurrency=false" : "--test-concurrency=true";
@@ -641,10 +589,8 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     }
 
     const palCounts = { memory: 0, production: 0 };
-
     const fileConcurrency = opts.concurrency ?? defaultConcurrency(opts.patterns, env);
     const slowThresholdMs = opts.slowThresholdMs ?? budgets.slowThresholdMs;
-    const runFileImpl = opts.runner === "spawn" ? runFile : runFileInProcess;
 
     let exitCode = 0;
     let totalTests = 0;
@@ -674,7 +620,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
             if (fileConcurrency === 1) {
               writeStderr(`\r\x1b[2K# running ${startedFiles}/${allFiles.length} ${normalizeOutputPath(file)}`);
             }
-            runFileImpl(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
+            runFileInProcess(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
               results.push(r);
               const relPath = normalizeOutputPath(r.file);
               if (r.code !== 0) {
