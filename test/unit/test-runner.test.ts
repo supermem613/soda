@@ -4,19 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { nodeTestConcurrencyFlag, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function writeTestFile(testDir: string, name: string, body: readonly string[]): string {
-  const filePath = path.join(testDir, name);
-  fs.writeFileSync(filePath, body.join(os.EOL));
-  return filePath;
 }
 
 function createOutputCapture() {
@@ -46,16 +40,103 @@ function createOutputCapture() {
   };
 }
 
-async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}) {
+type SyntheticStatus = "pass" | "fail" | "skip";
+
+type SyntheticTestTiming = {
+  file: string;
+  name: string;
+  durationMs: number;
+  status: SyntheticStatus;
+};
+
+type SyntheticRunResult = {
+  file: string;
+  stdout: string;
+  code: number;
+  tests: number;
+  pass: number;
+  fail: number;
+  skipped: number;
+  testTimings: SyntheticTestTiming[];
+  durationMs: number;
+};
+
+type RunnerOptions = {
+  discoverFiles?: (patterns: readonly string[]) => readonly string[];
+  runFileInProcess?: (file: string) => Promise<SyntheticRunResult>;
+};
+
+async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}, runnerOptions: RunnerOptions = {}) {
   const output = createOutputCapture();
   const result = await runRunnerEntry(args, {
     envOverrides: { ...process.env, SODA_TEST_PAL: "production", ...envOverrides },
     ...output,
+    ...runnerOptions,
   });
   return {
     status: result.status,
     stdout: output.stdout,
     stderr: output.stderr,
+  };
+}
+
+function passResult(file: string, name: string, durationMs = 12): SyntheticRunResult {
+  return {
+    file,
+    stdout: `TAP version 13\nok 1 - ${name}\n  ---\n  duration_ms: ${durationMs}\n  type: 'test'\n# tests 1\n# pass 1\n# fail 0\n# skipped 0`,
+    code: 0,
+    tests: 1,
+    pass: 1,
+    fail: 0,
+    skipped: 0,
+    testTimings: [{ file, name, durationMs, status: "pass" }],
+    durationMs,
+  };
+}
+
+function timedPassResult(file: string): SyntheticRunResult {
+  const timings = Array.from({ length: 12 }, (_, index): SyntheticTestTiming => ({
+    file,
+    name: `timed pass ${String(index + 1).padStart(2, "0")}`,
+    durationMs: 120 - index,
+    status: "pass",
+  }));
+  return {
+    file,
+    stdout: "TAP version 13\n# tests 12\n# pass 12\n# fail 0\n# skipped 0",
+    code: 0,
+    tests: 12,
+    pass: 12,
+    fail: 0,
+    skipped: 0,
+    testTimings: timings,
+    durationMs: 121,
+  };
+}
+
+function failResult(file: string): SyntheticRunResult {
+  return {
+    file,
+    stdout: `TAP version 13\nnot ok 1 - fails\n  ---\n  duration_ms: 15\n  location: '${file}:7:3'\n  message: 'boom'\n  type: 'test'\n# tests 1\n# pass 0\n# fail 1\n# skipped 0`,
+    code: 1,
+    tests: 1,
+    pass: 0,
+    fail: 1,
+    skipped: 0,
+    testTimings: [{ file, name: "fails", durationMs: 15, status: "fail" }],
+    durationMs: 16,
+  };
+}
+
+function syntheticRunnerOptions(results: readonly SyntheticRunResult[]): RunnerOptions {
+  const byFile = new Map(results.map((result) => [result.file, result]));
+  return {
+    discoverFiles: () => results.map((result) => result.file),
+    runFileInProcess: async (file: string) => {
+      const result = byFile.get(file);
+      assert.ok(result, `missing synthetic result for ${file}`);
+      return result;
+    },
   };
 }
 
@@ -69,7 +150,15 @@ function stripAnsi(value: string): string {
 }
 
 describe("test runner", () => {
-  it("runs e2e files without in-file node:test concurrency", async () => {
+  it("can exercise reporting without spawning worker fixtures", async () => {
+    const syntheticFile = "test/unit/synthetic-runner.test.ts";
+    const run = await runRunner(["--mode", "default", syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
+
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
+  });
+
+  it("runs e2e files in a worker without in-file node:test concurrency", async () => {
     const testDir = path.join(REPO_ROOT, "test", "e2e", `.runner-concurrency-${process.pid}`);
     const testFile = path.join(testDir, "concurrency-flag.test.ts");
     fs.mkdirSync(testDir, { recursive: true });
@@ -79,6 +168,7 @@ describe("test runner", () => {
         'import { test } from "node:test";',
         'import { strict as assert } from "node:assert";',
         'test("runner passes the e2e concurrency flag", () => {',
+        "  assert.equal(globalThis.__SODA_TEST_WORKER, true);",
         '  assert.ok(process.execArgv.includes("--test-concurrency=false"));',
         '});',
         "",
@@ -95,69 +185,35 @@ describe("test runner", () => {
     }
   });
 
-  it("runs default mode CLI tests in worker threads", async () => {
-    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-worker-"));
-    const testFile = writeTestFile(tempDir, "worker-thread.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("default mode executes in a worker thread", () => {',
-      "  assert.equal(globalThis.__SODA_TEST_WORKER, true);",
-      "});",
-      "",
-    ]);
-
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", rel]);
-
-      assert.equal(run.status, 0, run.stderr || run.stdout);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+  it("chooses node:test concurrency flags by file family", () => {
+    assert.equal(nodeTestConcurrencyFlag("test/e2e/scenarios/sample.test.ts"), "--test-concurrency=false");
+    assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
 
   it("emits a quiet colored pass summary without raw TAP on success", async () => {
-    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
-    const testFile = writeTestFile(tempDir, "pass.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("passes", () => {',
-      "  assert.equal(1 + 1, 2);",
-      "});",
-      "",
-    ]);
+    const rel = "test/unit/synthetic-pass.test.ts";
+    const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
+    const plain = stripAnsi(run.stdout);
 
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", rel]);
-      const plain = stripAnsi(run.stdout);
-
-      assert.equal(run.status, 0, run.stderr || run.stdout);
-      assert.match(run.stdout, coloredPassRegex);
-      assert.match(plain, /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
-      assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
-      assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
-      assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.match(run.stdout, coloredPassRegex);
+    assert.match(plain, /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
+    assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
+    assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
+    assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
   });
 
   it("writes report JSON with totals and per-file details for default runs", async () => {
     const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-report-"));
-    const testFile = writeTestFile(tempDir, "report.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("records report data", () => {',
-      "  assert.equal(1 + 1, 2);",
-      "});",
-      "",
-    ]);
     const reportFile = path.join(tempDir, "report.json");
 
     try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", "--report", reportFile, rel]);
+      const rel = "test/unit/synthetic-report.test.ts";
+      const run = await runRunner(
+        ["--mode", "default", "--report", reportFile, rel],
+        {},
+        syntheticRunnerOptions([passResult(rel, "records report data")]),
+      );
       const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -183,101 +239,57 @@ describe("test runner", () => {
   });
 
   it("prints file progress for serial runs", async () => {
-    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
-    const firstFile = writeTestFile(tempDir, "first.test.ts", [
-      'import { test } from "node:test";',
-      'test("first", () => {});',
-      "",
-    ]);
-    const secondFile = writeTestFile(tempDir, "second.test.ts", [
-      'import { test } from "node:test";',
-      'test("second", () => {});',
-      "",
-    ]);
+    const firstRel = "test/unit/synthetic-first.test.ts";
+    const secondRel = "test/unit/synthetic-second.test.ts";
+    const run = await runRunner(
+      ["--mode", "default", "--concurrency", "1", firstRel, secondRel],
+      {},
+      syntheticRunnerOptions([passResult(firstRel, "first"), passResult(secondRel, "second")]),
+    );
+    const stderrPlain = stripAnsi(run.stderr);
 
-    try {
-      const firstRel = path.relative(REPO_ROOT, firstFile).split(path.sep).join("/");
-      const secondRel = path.relative(REPO_ROOT, secondFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", "--concurrency", "1", firstRel, secondRel]);
-      const stderrPlain = stripAnsi(run.stderr);
-
-      assert.equal(run.status, 0, run.stderr || run.stdout);
-      assert.doesNotMatch(stripAnsi(run.stdout), /^# running /m);
-      assert.match(stderrPlain, new RegExp(`# running 1/2 ${escapeRegex(firstRel)}`));
-      assert.match(stderrPlain, new RegExp(`# running 2/2 ${escapeRegex(secondRel)}`));
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.doesNotMatch(stripAnsi(run.stdout), /^# running /m);
+    assert.match(stderrPlain, new RegExp(`# running 1/2 ${escapeRegex(firstRel)}`));
+    assert.match(stderrPlain, new RegExp(`# running 2/2 ${escapeRegex(secondRel)}`));
   });
 
   it("colors slow verbose entries and replays failure detail with annotations", async () => {
-    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
-    const passingFile = writeTestFile(tempDir, "verbose-pass.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("passes", () => {',
-      "  assert.equal(1 + 1, 2);",
-      "});",
-      "",
-    ]);
-    const timedFile = writeTestFile(tempDir, "timed-pass.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      ...Array.from({ length: 12 }, (_, index) => [
-        `test("timed pass ${String(index + 1).padStart(2, "0")}", () => {`,
-        "  assert.equal(1 + 1, 2);",
-        "});",
-      ]).flat(),
-      "",
-    ]);
-    const failingFile = writeTestFile(tempDir, "verbose-fail.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("fails", () => {',
-      '  assert.fail("boom");',
-      "});",
-      "",
-    ]);
+    const passRel = "test/unit/synthetic-verbose-pass.test.ts";
+    const timedRel = "test/unit/synthetic-timed-pass.test.ts";
+    const failRel = "test/unit/synthetic-verbose-fail.test.ts";
+    const quietRun = await runRunner(["--mode", "default", passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
+    const quietPlain = stripAnsi(quietRun.stdout);
+    assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
+    assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
 
-    try {
-      const passRel = path.relative(REPO_ROOT, passingFile).split(path.sep).join("/");
-      const timedRel = path.relative(REPO_ROOT, timedFile).split(path.sep).join("/");
-      const failRel = path.relative(REPO_ROOT, failingFile).split(path.sep).join("/");
-      const quietRun = await runRunner(["--mode", "default", passRel]);
-      const quietPlain = stripAnsi(quietRun.stdout);
-      assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
-      assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
+    const timedRun = await runRunner(["--mode", "default", timedRel], {}, syntheticRunnerOptions([timedPassResult(timedRel)]));
+    const timedPlain = stripAnsi(timedRun.stdout);
+    assert.equal(timedRun.status, 0, timedRun.stderr || timedRun.stdout);
+    assert.match(timedPlain, /^# Slowest tests$/m);
+    const slowRows = timedPlain
+      .split(/\r?\n/)
+      .slice(timedPlain.split(/\r?\n/).findIndex((line) => line === "# Slowest tests") + 1)
+      .filter((line) => /^#\s+\d+\.\d+s\s+/.test(line));
+    assert.equal(slowRows.length, 10);
+    const durations = slowRows.map((line) => Number(line.match(/^#\s+(\d+\.\d+)s\s+/)?.[1]));
+    assert.deepEqual(durations, [...durations].sort((a, b) => b - a));
 
-      const timedRun = await runRunner(["--mode", "default", timedRel]);
-      const timedPlain = stripAnsi(timedRun.stdout);
-      assert.equal(timedRun.status, 0, timedRun.stderr || timedRun.stdout);
-      assert.match(timedPlain, /^# Slowest tests$/m);
-      const slowRows = timedPlain
-        .split(/\r?\n/)
-        .slice(timedPlain.split(/\r?\n/).findIndex((line) => line === "# Slowest tests") + 1)
-        .filter((line) => /^#\s+\d+\.\d+s\s+/.test(line));
-      assert.equal(slowRows.length, 10);
-      const durations = slowRows.map((line) => Number(line.match(/^#\s+(\d+\.\d+)s\s+/)?.[1]));
-      assert.deepEqual(durations, [...durations].sort((a, b) => b - a));
+    const verboseRun = await runRunner(["--mode", "default", "--verbose", passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
+    const verbosePlain = stripAnsi(verboseRun.stdout);
+    assert.equal(verboseRun.status, 0, verboseRun.stderr || verboseRun.stdout);
+    assert.match(verbosePlain, /^# Slowest files$/m);
+    assert.match(verbosePlain, /^# Slowest tests$/m);
+    assert.match(verboseRun.stdout, new RegExp(`${ansi}#\\s+\\d+\\.\\d+s\\s+${escapeRegex(passRel)}`));
 
-      const verboseRun = await runRunner(["--mode", "default", "--verbose", passRel]);
-      const verbosePlain = stripAnsi(verboseRun.stdout);
-      assert.equal(verboseRun.status, 0, verboseRun.stderr || verboseRun.stdout);
-      assert.match(verbosePlain, /^# Slowest files$/m);
-      assert.match(verbosePlain, /^# Slowest tests$/m);
-      assert.match(verboseRun.stdout, new RegExp(`${ansi}#\\s+\\d+\\.\\d+s\\s+test/unit/\\.runner-output-.*verbose-pass\\.test\\.ts`));
-
-      const failRun = await runRunner(["--mode", "default", failRel]);
-      const failPlain = stripAnsi(failRun.stdout);
-      assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
-      assert.match(failRun.stdout, coloredFailRegex);
-      assert.match(failPlain, new RegExp(`^FAIL ${escapeRegex(failRel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-      assert.match(failPlain, /not ok\s+\d+\s+-\s+fails/m);
-      assert.match(failPlain, /::error file=/m);
-      assert.match(failPlain, new RegExp(`::error file=${escapeRegex(failRel)},line=\\d+,col=\\d+,title=fails::`));
-      assert.match(failPlain, /boom/);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    const failRun = await runRunner(["--mode", "default", failRel], {}, syntheticRunnerOptions([failResult(failRel)]));
+    const failPlain = stripAnsi(failRun.stdout);
+    assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
+    assert.match(failRun.stdout, coloredFailRegex);
+    assert.match(failPlain, new RegExp(`^FAIL ${escapeRegex(failRel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+    assert.match(failPlain, /not ok\s+\d+\s+-\s+fails/m);
+    assert.match(failPlain, /::error file=/m);
+    assert.match(failPlain, new RegExp(`::error file=${escapeRegex(failRel)},line=7,col=3,title=fails::`));
+    assert.match(failPlain, /boom/);
   });
 });

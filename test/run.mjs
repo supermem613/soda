@@ -415,7 +415,7 @@ reporter.on("data", (event) => {
    stdoutLines.push('ok ' + testNumber + ' - ' + name);
    stdoutLines.push("  ---");
    stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
-   stdoutLines.push("  type: 'test'");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:fail") {
    const { details, file: locationFile, line, name, testNumber, column } = event.data;
    const error = details?.error;
@@ -438,17 +438,17 @@ reporter.on("data", (event) => {
    } else {
      stdoutLines.push("  message: 'test failed'");
    }
-   stdoutLines.push("  type: 'test'");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:skip") {
-   const { name, testNumber } = event.data;
+   const { details, name, testNumber } = event.data;
    stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # SKIP');
    stdoutLines.push("  ---");
-   stdoutLines.push("  type: 'test'");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:todo") {
-   const { name, testNumber } = event.data;
+   const { details, name, testNumber } = event.data;
    stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # TODO');
    stdoutLines.push("  ---");
-   stdoutLines.push("  type: 'test'");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:summary") {
    summary = event.data;
  }
@@ -539,7 +539,7 @@ reporter.on("end", () => {
   });
 }
 
-function nodeTestConcurrencyFlag(file) {
+export function nodeTestConcurrencyFlag(file) {
   const normalized = file.split("\\").join("/");
   return normalized.startsWith("test/e2e/") ? "--test-concurrency=false" : "--test-concurrency=true";
 }
@@ -586,7 +586,9 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const budgets = loadBudgets(opts.budgetsPath);
     const routing = resolveRouting(opts, { ...process.env, ...envOverrides });
     const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
-    const discoveredFiles = discoverFiles(filePatterns);
+    const discover = options.discoverFiles ?? discoverFiles;
+    const runFile = options.runFileInProcess ?? runFileInProcess;
+    const discoveredFiles = discover(filePatterns);
     let allFiles = discoveredFiles;
     if (opts.mode === "default") {
       const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
@@ -646,7 +648,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
             if (fileConcurrency === 1) {
               writeStderr(`\r\x1b[2K# running ${startedFiles}/${allFiles.length} ${normalizeOutputPath(file)}`);
             }
-            runFileInProcess(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
+            runFile(file, opts, { ...env, SODA_TEST_PAL: pal }).then((r) => {
               results.push(r);
               const relPath = normalizeOutputPath(r.file);
               if (r.code !== 0) {
