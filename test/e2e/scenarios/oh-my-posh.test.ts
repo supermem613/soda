@@ -87,13 +87,13 @@ function applyPromptView(view: PromptView, previousState: PromptExtensionRecord 
     syncStatus = "behind";
   }
 
-  state.syncStatus = syncStatus;
   if (view.conflicts > 0) {
     state.colorStatus = "conflicts";
   } else if (hasLocalChanges) {
     state.hasLocalChanges = "1";
     state.colorStatus = "changes";
   } else if (syncStatus) {
+    state.syncStatus = syncStatus;
     state.colorStatus = syncStatus;
   }
 
@@ -119,7 +119,7 @@ describe("oh-my-posh status extension", () => {
     assert.equal(rec.text, "default +2 ~1 ↑6 ↓4");
     assert.equal(rec.hasLocalChanges, "1");
     assert.equal(rec.colorStatus, "changes");
-    assert.equal(rec.syncStatus, "diverged");
+    assert.equal(rec.syncStatus, "");
   });
 
   it("keeps sync color state for clean branches with upstream work", () => {
@@ -176,7 +176,7 @@ describe("oh-my-posh status extension", () => {
     }, dirty);
 
     assert.equal(dirty.colorStatus, "changes");
-    assert.equal(dirty.syncStatus, "ahead");
+    assert.equal(dirty.syncStatus, "");
     assert.equal(clean.text, "default");
     assert.equal(clean.hasLocalChanges, "");
     assert.equal(clean.colorStatus, "");

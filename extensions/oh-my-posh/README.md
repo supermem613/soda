@@ -34,8 +34,9 @@ Rules:
 - Use `SD_PROMPT_COLOR_STATUS` for color. Conflicts and local changes take
   precedence over sync state, so pending push or pull counts do not hide the
   local-change color.
-- `SD_PROMPT_SYNC_STATUS` still reports `diverged`, `ahead`, or `behind` for
-  themes that need sync-specific templates.
+- `SD_PROMPT_SYNC_STATUS` reports `diverged`, `ahead`, or `behind` only when
+  the repo is otherwise clean. Dirty or conflicted repos keep the local state
+  color authoritative while the text still shows pending push and pull counts.
 
 ## PowerShell usage
 
