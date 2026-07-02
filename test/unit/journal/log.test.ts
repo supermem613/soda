@@ -39,33 +39,35 @@ describe("journal log", () => {
     });
   });
 
-  it("reads end records newest first", () => {
-    withJournalDir((dir) => {
-      const begin: JournalBeginRecord = {
-        v: JOURNAL_SCHEMA_VERSION,
-        type: "begin",
-        eventId: "event-1",
-        ts: "2026-06-26T13:00:00.000Z",
-        command: "sync",
-        argv: ["sync"],
-        cwd: dir,
-        worktree: null,
-        pid: 123,
-      };
-      const end: JournalEndRecord = {
-        v: JOURNAL_SCHEMA_VERSION,
-        type: "end",
-        eventId: "event-1",
-        ts: "2026-06-26T13:00:01.000Z",
-        status: "ok",
-        exitCode: 0,
-        durationMs: 10,
-      };
+  describe("reads end records newest first", () => {
+    it("returns newer end records before earlier begin records", () => {
+      withJournalDir((dir) => {
+        const begin: JournalBeginRecord = {
+          v: JOURNAL_SCHEMA_VERSION,
+          type: "begin",
+          eventId: "event-1",
+          ts: "2026-06-26T13:00:00.000Z",
+          command: "sync",
+          argv: ["sync"],
+          cwd: dir,
+          worktree: null,
+          pid: 123,
+        };
+        const end: JournalEndRecord = {
+          v: JOURNAL_SCHEMA_VERSION,
+          type: "end",
+          eventId: "event-1",
+          ts: "2026-06-26T13:00:01.000Z",
+          status: "ok",
+          exitCode: 0,
+          durationMs: 10,
+        };
 
-      appendRecord(dir, begin);
-      appendRecord(dir, end);
+        appendRecord(dir, begin);
+        appendRecord(dir, end);
 
-      assert.deepEqual(readRecords(dir), [end, begin]);
+        assert.deepEqual(readRecords(dir), [end, begin]);
+      });
     });
 
     it("rotates before an append would exceed the segment byte limit", () => {
