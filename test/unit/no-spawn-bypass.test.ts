@@ -13,6 +13,7 @@ const ALLOW = new Set([
   "src/platform/proc.ts",
   "test/run.mjs",
   "test/no-subprocess-guard.mjs",
+  "test/interop/support/real-interop.ts",
   "test/interop/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
   "test/interop/vdiff-blame.test.ts",
