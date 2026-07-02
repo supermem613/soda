@@ -87,7 +87,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner([rel]);
+      const run = await runRunner(["--mode", "default", rel]);
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
     } finally {
@@ -183,6 +183,45 @@ describe("test runner", () => {
       assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
       assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
       assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes report JSON with totals and per-file details for default runs", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-report-"));
+    const testFile = writeTestFile(tempDir, "report.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'test("records report data", () => {',
+      "  assert.equal(1 + 1, 2);",
+      "});",
+      "",
+    ]);
+    const reportFile = path.join(tempDir, "report.json");
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", "--report", reportFile, rel]);
+      const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.equal(report.totals.tests, 1);
+      assert.equal(report.totals.pass, 1);
+      assert.equal(report.totals.fail, 0);
+      assert.equal(report.totals.skipped, 0);
+      assert.deepEqual(report.patterns, [rel]);
+      assert.equal(report.files[0].file, rel);
+      assert.equal(report.files[0].code, 0);
+      assert.equal(report.files[0].tests, 1);
+      assert.equal(report.files[0].pass, 1);
+      assert.equal(report.files[0].fail, 0);
+      assert.equal(report.files[0].skipped, 0);
+      assert.equal(report.files[0].testTimings[0].name, "records report data");
+      assert.equal(report.files[0].testTimings[0].status, "pass");
+      assert.equal(report.slowFiles[0].file, rel);
+      assert.equal(report.slowTests[0].name, "records report data");
+      assert.equal(report.slowTests[0].status, "pass");
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
