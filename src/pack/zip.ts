@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import yauzl from "yauzl";
 import yazl from "yazl";
 import { SodaError } from "../errors.js";

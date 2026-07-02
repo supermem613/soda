@@ -10,7 +10,12 @@ test("default routes to real node:fs", () => {
 
 test("setHostFs swaps backend and null restores", () => {
   let called = false;
-  const fake = { existsSync: () => { called = true; return true; } } as unknown as typeof nodeFs;
+  const fake = {
+    existsSync: () => {
+      called = true;
+      return true;
+    },
+  } as unknown as typeof nodeFs;
   setHostFs(fake);
   assert.equal(fs.existsSync("anything"), true);
   assert.equal(called, true);

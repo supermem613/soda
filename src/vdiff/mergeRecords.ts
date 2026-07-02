@@ -3,7 +3,7 @@ import { readPending } from "../workspace/pending.js";
 import { conflictOwners } from "../commands/conflictView.js";
 import { chunksOf } from "../merge/conflictRegions.js";
 import { joinLines } from "../chunks/lines.js";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import type { Chunk, ChunkSide } from "../chunks/materialize3.js";
 import type { CarryConflict } from "../domain/types.js";

@@ -1,5 +1,5 @@
 import path from "node:path";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, toDepotPath } from "../runtime.js";
 import { SodaError } from "../errors.js";

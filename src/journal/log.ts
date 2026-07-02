@@ -1,5 +1,5 @@
 import type { JournalRecord } from "./types.js";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { join } from "node:path";
 import { RING_MAX_BYTES, SEGMENT_MAX_BYTES, OUTPUT_PREVIEW_CAP_BYTES } from "./limits.js";
 
@@ -19,7 +19,7 @@ type Segment = {
 
 export function appendRecord(dir: string, record: JournalRecord, limits?: Partial<JournalLimits>): void {
   try {
-    mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
     const resolvedLimits = resolveLimits(limits);
     const line = `${JSON.stringify(capForPersist(record, resolvedLimits))}\n`;
     const lineBytes = Buffer.byteLength(line, "utf8");
@@ -31,7 +31,7 @@ export function appendRecord(dir: string, record: JournalRecord, limits?: Partia
 
     // One complete line write keeps this recorder cheap. Concurrent processes may
     // still interleave lines, which is acceptable for this best-effort forensic tier.
-    appendFileSync(join(dir, activeName), line, "utf8");
+    fs.appendFileSync(join(dir, activeName), line, "utf8");
     evictOldSegments(dir, resolvedLimits);
   } catch {
     // Fail-open: recording must never affect or slow the command. Drop the
@@ -75,7 +75,7 @@ export function readRecords(dir: string, limit?: number): JournalRecord[] {
   try {
     const records: JournalRecord[] = [];
     for (const segment of listSegments(dir).reverse()) {
-      const lines = readFileSync(segment.path, "utf8").split(/\r?\n/).filter(Boolean);
+      const lines = fs.readFileSync(segment.path, "utf8").split(/\r?\n/).filter(Boolean);
       for (const line of lines.reverse()) {
         try {
           records.push(JSON.parse(line) as JournalRecord);
@@ -108,13 +108,13 @@ function resolveLimits(limits?: Partial<JournalLimits>): JournalLimits {
 
 function listSegments(dir: string): Segment[] {
   try {
-    return readdirSync(dir)
+    return fs.readdirSync(dir)
       .filter((name) => name.endsWith(".ndjson"))
       .sort()
       .flatMap((name): Segment[] => {
         try {
           const path = join(dir, name);
-          const stat = statSync(path);
+          const stat = fs.statSync(path);
           return stat.isFile() ? [{ name, path, bytes: stat.size }] : [];
         } catch {
           return [];
@@ -145,7 +145,7 @@ function evictOldSegments(dir: string, limits: JournalLimits): void {
         continue;
       }
       try {
-        unlinkSync(segment.path);
+        fs.unlinkSync(segment.path);
         totalBytes -= segment.bytes;
       } catch {
         // A segment we cannot delete right now is retried on the next append.

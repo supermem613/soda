@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 
 /**
  * Apply a git file mode ("100644" / "100755") to a worktree file. Only the

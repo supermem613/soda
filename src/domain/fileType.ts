@@ -1,5 +1,5 @@
 import path from "node:path";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 
 /**
  * Classify a file as "text" or "binary" by sniffing its on-disk bytes, falling

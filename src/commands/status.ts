@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import crypto from "node:crypto";
 import path from "node:path";
 

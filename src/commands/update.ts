@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { successEnvelope, formatRawError } from "../formatters/index.js";
@@ -26,7 +26,7 @@ export type UpdateResult = {
 };
 
 function defaultIsGitRepo(dir: string): boolean {
-  return existsSync(join(dir, ".git"));
+  return fs.existsSync(join(dir, ".git"));
 }
 
 function repoRootFromModule(): string {

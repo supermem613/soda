@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { carryJournalPath, carryGuardDir } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
 import { withLock } from "./locks.js";

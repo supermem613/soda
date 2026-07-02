@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { mergeFile } from "../git/mergefile.js";

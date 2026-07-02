@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { lookupBlobsAtBatch } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
