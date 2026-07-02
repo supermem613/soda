@@ -7,6 +7,7 @@ import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "..
 import { pal } from "../git/pal.js";
 import { lookupBlobAt, resolveCommit } from "../git/plumbing.js";
 import { nextCl } from "../workspace/counter.js";
+import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { detectFileType } from "../domain/fileType.js";
 import type { OpenAction } from "../domain/types.js";
 import type { SdContext } from "../context.js";
@@ -104,13 +105,7 @@ export async function revertSubmittedChange(
     const parentBlob = lookupBlobAt(parent, rel, ctx.repoRoot);
     const headBlob = headSha ? lookupBlobAt(headSha, rel, ctx.repoRoot) : null;
 
-    const stagedDiff = pal.diff.cachedQuiet(rel, ctx.repoRoot);
-    if (stagedDiff.status === 1) {
-      throw new SodaError({
-        sdMessage: `${depot} - has staged changes in the git index.`,
-        hint: `'git reset HEAD ${rel}' first.`,
-      });
-    }
+    assertNoStagedIndexChange(depot, rel, ctx.repoRoot);
 
     if (!cmdOpts.f && headBlob !== targetBlob) {
       throw new SodaError({
