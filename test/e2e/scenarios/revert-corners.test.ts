@@ -161,6 +161,28 @@ describe("revert / submitted changes", () => {
     }
   });
 
+  it("refuses submitted-change revert when same-path content is staged in the git index", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
+      assert.equal(r.readFile("a.txt"), "v2\n", "precondition: worktree should reflect submitted content");
+
+      r.writeFile("a.txt", "staged\n");
+      assert.equal(r.runGit(["add", "a.txt"]).status, 0, "failed to stage conflicting content");
+      r.writeFile("a.txt", "v2\n");
+      assert.equal(r.readFile("a.txt"), "v2\n");
+
+      const rev = await r.runSd(["revert", change]);
+      assert.notEqual(rev.status, 0, rev.stderr);
+      assert.match(json(rev).error ?? "", /has staged changes in the git index|already opened/i);
+      assert.equal(r.readFile("a.txt"), "v2\n", "worktree should remain at submitted HEAD content");
+      const stagedStillPresent = r.runGit(["diff", "--cached", "--quiet", "--", "a.txt"]);
+      assert.notEqual(stagedStillPresent.status, 0, "staged content should remain in the index after refusal");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("reverting an edit restores parent content and opens for edit in a new CL", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {

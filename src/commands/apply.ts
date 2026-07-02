@@ -7,6 +7,7 @@ import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "..
 import { pal } from "../git/pal.js";
 import { nextCl } from "../workspace/counter.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
+import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
 import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
@@ -193,13 +194,7 @@ function preflightAll(
     }
 
     const rel = path.relative(repoRoot, absPath).split(path.sep).join("/");
-    const stagedCheck = pal.diff.cachedQuiet(rel, repoRoot);
-    if (stagedCheck.status === 1) {
-      throw new SodaError({
-        sdMessage: `${r.depotSpec} - has staged changes in the git index.`,
-        hint: `git reset HEAD ${path.relative(repoRoot, absPath)} first.`,
-      });
-    }
+    assertNoStagedIndexChange(r.depotSpec, rel, repoRoot);
 
     const presence = r.ocd.length === 3 ? ocdPresent(r.ocd) : presenceFromEntries(r, entries);
 
