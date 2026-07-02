@@ -49,7 +49,7 @@ describe("workspace location / in-repo .sd", () => {
   it("adds /.sd/ to .git/info/exclude so it is never untracked", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["opened"]); // any command bootstraps the workspace
+      await r.runSd(["change", "bootstrap"]); // mutating commands bootstrap the workspace
 
       const excludePath = path.join(r.cwd, ".git", "info", "exclude");
       assert.ok(fs.existsSync(excludePath), "git info/exclude exists");

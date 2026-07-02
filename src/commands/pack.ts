@@ -95,7 +95,7 @@ export function registerPack(globals: SdGlobalOpts) {
           }
           const description = await loadSubmittedDescription(submittedSha, ctx.repoRoot);
           const meta = await buildMeta(ctx.repoRoot, description, ctx.workspaceDir);
-          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId ?? ctx.globals.blackboxEventId);
+          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);
           manifestText = encodeManifest(meta, records);
         } else {
           const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cl);
@@ -105,7 +105,7 @@ export function registerPack(globals: SdGlobalOpts) {
           records.push(...built.records);
           entries.push(...built.entries);
           const meta = await buildMeta(ctx.repoRoot, pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`, ctx.workspaceDir);
-          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId ?? ctx.globals.blackboxEventId);
+          meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);
           manifestText = encodeManifest(meta, built.records);
         }
 

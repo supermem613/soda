@@ -1,9 +1,6 @@
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
 
-import { journalDir } from "../../../src/journal/paths.js";
 import { readUndoHistory } from "../../../src/journal/undo.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { TestRepo } from "../harness.js";
@@ -260,7 +257,7 @@ describe("undo/redo operation history", () => {
         { args: ["opened"], expectedStatus: 0 },
         { args: ["status"], expectedStatus: 0 },
         { args: ["schema"], expectedStatus: 0 },
-        { args: ["doctor"], expectedStatus: 1 },
+        { args: ["doctor"], expectedStatus: 0 },
         { args: ["files", "a.txt"], expectedStatus: 0 },
         { args: ["print", "a.txt"], expectedStatus: 0 },
         { args: ["history"], expectedStatus: 0 },
@@ -305,41 +302,4 @@ describe("undo/redo operation history", () => {
     }
   });
 
-  it("migrates legacy blackbox undo history into journal storage", () => {
-    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
-    try {
-      const workspaceDir = repoWorkspaceDir(repo.cwd);
-      const legacyHistoryPath = path.join(workspaceDir, "blackbox", "undo", "history.json");
-      fs.mkdirSync(path.dirname(legacyHistoryPath), { recursive: true });
-      fs.writeFileSync(
-        legacyHistoryPath,
-        JSON.stringify({
-          version: 1,
-          undo: [{
-            eventId: "evt-1",
-            command: "submit",
-            argv: ["submit"],
-            worktree: null,
-            status: "ok",
-            recordedAt: "2026-01-01T00:00:00.000Z",
-            before: { file: "before", rel: "undo/snapshots/evt-before", stateHash: "abc" },
-            after: { file: "after", rel: "undo/snapshots/evt-after", stateHash: "def" },
-          }],
-          redo: [],
-        }, null, 2),
-        "utf8",
-      );
-
-      const journalRoot = journalDir(workspaceDir);
-      const history = readUndoHistory(workspaceDir);
-
-      assert.equal(journalRoot, path.join(workspaceDir, "journal"));
-      assert.ok(fs.existsSync(path.join(journalRoot, "undo", "history.json")));
-      assert.ok(fs.existsSync(path.join(workspaceDir, "blackbox")));
-      assert.equal(history.undo.length, 1);
-      assert.equal(history.undo[0].command, "submit");
-    } finally {
-      repo.destroy();
-    }
-  });
 });

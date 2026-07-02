@@ -10,10 +10,10 @@ import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
 import { MemGitBackend } from "../support/memorypal/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
-import { readRecords } from "../../src/blackbox/log.js";
-import { blackboxDir } from "../../src/blackbox/paths.js";
+import { readRecords } from "../../src/journal/log.js";
+import { journalDir } from "../../src/journal/paths.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
-import type { BlackboxRecord } from "../../src/blackbox/types.js";
+import type { JournalRecord } from "../../src/journal/types.js";
 import type { SdGlobalOpts } from "../../src/domain/types.js";
 
 const memBackend = new MemGitBackend();
@@ -30,7 +30,7 @@ function tmpDir(prefix: string): string {
 }
 
 function tmpRepo(): string {
-  const repo = tmpDir("sd-blackbox-capture-");
+  const repo = tmpDir("sd-journal-capture-");
   memBackend.run(["init"], { cwd: repo });
   fs.writeFileSync(path.join(repo, "README.md"), "seed\n");
   memBackend.run(["add", "README.md"], { cwd: repo });
@@ -38,8 +38,8 @@ function tmpRepo(): string {
   return repo;
 }
 
-function blackboxRecords(repo: string): BlackboxRecord[] {
-  return readRecords(blackboxDir(repoWorkspaceDir(repo))).reverse();
+function journalRecords(repo: string): JournalRecord[] {
+  return readRecords(journalDir(repoWorkspaceDir(repo))).reverse();
 }
 
 async function withProcessHarness<T>(
@@ -119,7 +119,7 @@ async function withExitIntercept<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-describe("blackbox capture in the command funnel", { concurrency: false }, () => {
+describe("journal capture in the command funnel", { concurrency: false }, () => {
   it("records begin then ok end for a successful command with verbatim argv", async () => {
     const repo = tmpRepo();
     try {
@@ -131,7 +131,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
         },
       );
 
-      const records = blackboxRecords(repo);
+      const records = journalRecords(repo);
       assert.equal(records.length, 2);
       assert.equal(records[0]?.type, "begin");
       assert.equal(records[1]?.type, "end");
@@ -165,7 +165,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
       });
 
       assert.ok(written.startsWith("{"));
-      const records = blackboxRecords(repo);
+      const records = journalRecords(repo);
       const end = records[1];
       assert.ok(end.type === "end");
       assert.equal(end.outputPreview, written);
@@ -188,7 +188,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
         );
       });
 
-      const records = blackboxRecords(repo);
+      const records = journalRecords(repo);
       assert.equal(records.length, 2);
       assert.equal(records[0]?.type, "begin");
       assert.equal(records[1]?.type, "end");
@@ -208,7 +208,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
       await withProcessHarness(repo, ["node", "sd", "slow"], async (writes) => {
         await withExitIntercept(() =>
           runCommand("slow", writes.globals, async () => {
-            const records = blackboxRecords(repo);
+            const records = journalRecords(repo);
             assert.equal(records.length, 1);
             assert.equal(records[0]?.type, "begin");
             assert.equal(records[0]?.command, "slow");
@@ -217,7 +217,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
         );
       });
 
-      const records = blackboxRecords(repo);
+      const records = journalRecords(repo);
       assert.equal(records.length, 2);
       assert.equal(records[1]?.type, "end");
     } finally {
@@ -232,11 +232,11 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
         await withExitIntercept(() => registerConfig(writes.globals)("list", [], {}));
       });
 
-      const records = blackboxRecords(repo);
+      const records = journalRecords(repo);
       const begin = records.find((record) => record.type === "begin" && record.command === "config");
-      assert.ok(begin, "config list produced no blackbox begin record");
+      assert.ok(begin, "config list produced no journal begin record");
       const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
-      assert.ok(end, "config list produced no matching blackbox end record");
+      assert.ok(end, "config list produced no matching journal end record");
       assert.equal(end.type, "end");
       assert.equal(end.status, "ok");
       assert.equal(end.exitCode, 0);
@@ -246,7 +246,7 @@ describe("blackbox capture in the command funnel", { concurrency: false }, () =>
   });
 
   it("skips capture without changing the existing not-in-repo failure", async () => {
-    const dir = tmpDir("sd-blackbox-not-repo-");
+    const dir = tmpDir("sd-journal-not-repo-");
     try {
       await withProcessHarness(dir, ["node", "sd", "outside"], async (writes) => {
         await assert.rejects(

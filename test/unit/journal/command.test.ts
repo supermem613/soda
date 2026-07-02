@@ -82,9 +82,9 @@ function globalsFor(workspaceDir: string): SdGlobalOpts {
 }
 
 describe("journal undo command helpers", () => {
-  it("reads a migrated legacy undo history from the journal dir", () => {
+  it("reads undo history from the journal dir", () => {
     withWorkspaceDir(async (workspaceDir) => {
-      const historyPath = path.join(workspaceDir, "blackbox", "undo", "history.json");
+      const historyPath = path.join(workspaceDir, "journal", "undo", "history.json");
       mkdirSync(path.dirname(historyPath), { recursive: true });
       const historyBody = JSON.stringify({ version: 1, undo: [{ eventId: "evt-1", command: "submit", argv: ["submit"], worktree: null, status: "ok", recordedAt: "2026-01-01T00:00:00.000Z", before: { file: "before", rel: "undo/snapshots/evt-before", stateHash: "abc" }, after: { file: "after", rel: "undo/snapshots/evt-after", stateHash: "def" } }], redo: [] }, null, 2);
       writeFileSync(historyPath, historyBody, "utf8");

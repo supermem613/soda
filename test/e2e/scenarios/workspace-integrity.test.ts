@@ -141,7 +141,7 @@ describe("workspace / pending corruption", () => {
   it("preserves meta.json across many sd invocations", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      await r.runSd(["opened"]);
+      await r.runSd(["change", "bootstrap"]);
       const repoDir = r.workspaceRepoDir();
       const metaPath = path.join(repoDir, "meta.json");
       assert.ok(fs.existsSync(metaPath), `meta.json missing at ${metaPath}`);

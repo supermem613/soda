@@ -151,7 +151,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "user", "pack", "sidequest", "journal", "blackbox"]);
+  const allowedRoot = new Set(["version", "user", "pack", "sidequest", "journal"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
@@ -232,40 +232,6 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
         sourcePath,
         "journal.outputPreviewCapBytes",
       );
-    }
-  }
-  if (raw.blackbox !== undefined) {
-    if (!isRecord(raw.blackbox)) {
-      throw new Error(`config file ${sourcePath} field "blackbox" must be an object.`);
-    }
-    const allowedBlackbox = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes"]);
-    for (const key of Object.keys(raw.blackbox)) {
-      if (!allowedBlackbox.has(key)) {
-        throw new Error(`config file ${sourcePath} has unknown blackbox key "${key}".`);
-      }
-    }
-    const valueMatches = {
-      ringMaxBytes: raw.blackbox.ringMaxBytes !== undefined
-        ? parseString(raw.blackbox.ringMaxBytes, sourcePath, "blackbox.ringMaxBytes")
-        : undefined,
-      segmentMaxBytes: raw.blackbox.segmentMaxBytes !== undefined
-        ? parseString(raw.blackbox.segmentMaxBytes, sourcePath, "blackbox.segmentMaxBytes")
-        : undefined,
-      outputPreviewCapBytes: raw.blackbox.outputPreviewCapBytes !== undefined
-        ? parseString(raw.blackbox.outputPreviewCapBytes, sourcePath, "blackbox.outputPreviewCapBytes")
-        : undefined,
-    };
-    if (out.journal === undefined) {
-      out.journal = {};
-    }
-    if (out.journal.ringMaxBytes === undefined && valueMatches.ringMaxBytes !== undefined) {
-      out.journal.ringMaxBytes = valueMatches.ringMaxBytes;
-    }
-    if (out.journal.segmentMaxBytes === undefined && valueMatches.segmentMaxBytes !== undefined) {
-      out.journal.segmentMaxBytes = valueMatches.segmentMaxBytes;
-    }
-    if (out.journal.outputPreviewCapBytes === undefined && valueMatches.outputPreviewCapBytes !== undefined) {
-      out.journal.outputPreviewCapBytes = valueMatches.outputPreviewCapBytes;
     }
   }
   return pruneConfig(out);

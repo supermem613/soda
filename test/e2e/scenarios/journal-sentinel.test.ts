@@ -5,18 +5,18 @@ import { describe, it } from "node:test";
 
 import { TestRepo } from "../harness.js";
 
-describe("blackbox sentinel fallback", () => {
-  it("warns and leaves a fallback forensic record when a non-exempt command finishes without blackboxEventId", async () => {
+describe("journal sentinel fallback", () => {
+  it("warns and leaves a fallback forensic record when a non-exempt command finishes without journalEventId", async () => {
     const repo = new TestRepo();
     try {
       const result = await repo.runCliHarness(["config"], {
-        skipBlackboxContract: true,
-        cliOverrides: { blackboxEventId: undefined },
+        skipJournalContract: true,
+        cliOverrides: { journalEventId: undefined },
       });
 
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
-      const sinkDir = repo.blackboxSinkDir();
+      const sinkDir = repo.journalSinkDir();
       const sinkText = fs.existsSync(sinkDir)
         ? fs
           .readdirSync(sinkDir)
@@ -25,11 +25,11 @@ describe("blackbox sentinel fallback", () => {
           .join("\n")
         : "";
 
-      assert.match(result.stderr, /missing blackbox begin|sentinel forensics/i, `expected sentinel warning in stderr, got: ${result.stderr}`);
+      assert.match(result.stderr, /missing journal begin|sentinel forensics/i, `expected sentinel warning in stderr, got: ${result.stderr}`);
       assert.match(result.stderr, /config/i, `expected stderr to mention command 'config', got: ${result.stderr}`);
       assert.match(result.stderr, /event/i, `expected stderr to mention event evidence, got: ${result.stderr}`);
-      assert.ok(sinkText.length > 0, "expected a blackbox sink to be populated");
-      assert.match(sinkText, /missing blackbox begin|sentinel|forensic/i, `expected fallback forensic marker in blackbox sink, got: ${sinkText}`);
+      assert.ok(sinkText.length > 0, "expected a journal sink to be populated");
+      assert.match(sinkText, /missing journal begin|sentinel|forensic/i, `expected fallback forensic marker in journal sink, got: ${sinkText}`);
     } finally {
       repo.destroy();
     }

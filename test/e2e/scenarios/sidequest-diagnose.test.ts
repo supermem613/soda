@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { TestRepo } from "../harness.js";
 
 describe("sd sidequest diagnose", () => {
-  it("reports sidequest invariants and blackbox pull evidence", async () => {
+  it("reports sidequest invariants and journal pull evidence", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-diagnose-"));
     try {

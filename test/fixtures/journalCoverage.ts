@@ -6,8 +6,7 @@ function normalizeCaptureExempt(value: string | readonly [string, string]): stri
 
 export const CAPTURE_EXEMPT = new Set<string>(
   [...JOURNAL_CAPTURE_EXEMPT]
-    .map((value) => normalizeCaptureExempt(value))
-    .filter((command) => command !== "blackbox"),
+    .map((value) => normalizeCaptureExempt(value)),
 );
 
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
@@ -24,7 +23,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["describe", ["describe", "999"]],
   ["filelog", ["filelog", "README.md"]],
   ["files", ["files", "*"]],
-  ["init", ["init", "blackbox-init-sample"]],
+  ["init", ["init", "journal-init-sample"]],
   ["label", ["label", "tmp-label"]],
   ["labels", ["labels"]],
   ["history", ["history"]],

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
 import { commandSpecs } from "../../src/registry.js";
-import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../fixtures/blackboxCoverage.js";
+import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../fixtures/journalCoverage.js";
 
 const registryCommands = new Set(commandSpecs.filter((command) => command.path.length === 1).map((command) => command.path[0]));
 
@@ -22,7 +22,7 @@ describe("journal command coverage accounting", () => {
       unclassified
         .map(
           (command) =>
-            `Command '${command}' is in the registry but not classified for journal coverage. Route it through runCommand/runMutatingCommand and add a sample to test/fixtures/blackboxCoverage.ts, or add it to CAPTURE_EXEMPT with a reason.`,
+            `Command '${command}' is in the registry but not classified for journal coverage. Route it through runCommand/runMutatingCommand and add a sample to test/fixtures/journalCoverage.ts, or add it to CAPTURE_EXEMPT with a reason.`,
         )
         .join("\n"),
     );

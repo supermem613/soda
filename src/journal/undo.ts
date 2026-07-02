@@ -341,7 +341,7 @@ async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<
 function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void {
   if (fs.existsSync(workspaceDir)) {
     for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
-      if (entry.name === "blackbox" || entry.name === "journal") {
+      if (entry.name === "journal") {
         continue;
       }
       fs.rmSync(path.join(workspaceDir, entry.name), { recursive: true, force: true });
@@ -478,7 +478,7 @@ function workspaceFiles(workspaceDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === "blackbox" || entry.name === "journal" || entry.name === "carry-guard") {
+      if (entry.name === "journal" || entry.name === "carry-guard") {
         continue;
       }
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;

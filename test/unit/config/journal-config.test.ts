@@ -54,29 +54,6 @@ describe("journal config schema", () => {
     );
   });
 
-  it("migrates legacy blackbox values into journal values", () => {
-    const parsed = parseConfigFile(
-      {
-        version: 1,
-        blackbox: {
-          ringMaxBytes: "123",
-          segmentMaxBytes: "456",
-          outputPreviewCapBytes: "789",
-        },
-      },
-      "config.json",
-    );
-
-    assert.deepEqual(parsed, {
-      version: 1,
-      journal: {
-        ringMaxBytes: "123",
-        segmentMaxBytes: "456",
-        outputPreviewCapBytes: "789",
-      },
-    });
-  });
-
   it("rejects non-string journal values", () => {
     assert.throws(
       () => parseConfigFile({ version: 1, journal: { ringMaxBytes: 123 } }, "config.json"),

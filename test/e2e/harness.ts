@@ -174,7 +174,7 @@ export interface RunOptions {
 
 export interface CliHarnessOptions extends RunOptions {
   cwd?: string;
-  skipBlackboxContract?: boolean;
+  skipJournalContract?: boolean;
   cliOverrides?: Record<string, unknown>;
 }
 
@@ -304,12 +304,12 @@ export class TestRepo {
     return this.runInProcIn(this.cwd, args, opts);
   }
 
-  /** Run the CLI in-process with optional test-only overrides and blackbox-contract bypass. */
+  /** Run the CLI in-process with optional test-only overrides and journal-contract bypass. */
   async runCliHarness(args: string[], opts: CliHarnessOptions = {}): Promise<RunResult> {
     const cwd = opts.cwd ?? this.cwd;
     const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv), opts.cliOverrides ?? {});
-    if (!opts.skipBlackboxContract) {
-      this.assertBlackboxContract(args, result, cwd);
+    if (!opts.skipJournalContract) {
+      this.assertJournalContract(args, result, cwd);
     }
     return result;
   }
@@ -343,7 +343,7 @@ export class TestRepo {
     }
 
     const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv));
-    this.assertBlackboxContract(args, result, cwd);
+    this.assertJournalContract(args, result, cwd);
     return result;
   }
 
@@ -407,9 +407,8 @@ export class TestRepo {
     if (opts.cl && opts.cl !== "default") {
       return this.runSd(["reopen", "-c", opts.cl, ...rels]);
     }
-    // Force auto-discovery to persist the open now, matching the eager
-    // behavior the removed sd edit/add/delete verbs had.
-    return this.runSd(["opened"]);
+    // Use a mutating command so auto-discovery persists the default entry.
+    return this.runSd(["reopen", "-c", "default", ...rels]);
   }
 
   /** Helper: stage + commit a file via git directly (simulates external git). */
@@ -530,7 +529,7 @@ export class TestRepo {
     );
   }
 
-  private assertBlackboxContract(args: readonly string[], result: RunResult, cwd: string): void {
+  private assertJournalContract(args: readonly string[], result: RunResult, cwd: string): void {
     const command = args.find((arg) => !arg.startsWith("-"));
     if (command === undefined || JOURNAL_CAPTURE_EXEMPT.has(command) || result.status !== 0) {
       return;
@@ -563,10 +562,6 @@ export class TestRepo {
       // cwd is not inside a repo; the home profile dir above already covers it.
     }
     return candidateDirs.find((dir) => fs.existsSync(dir)) ?? candidateDirs[0];
-  }
-
-  blackboxSinkDir(): string {
-    return this.journalSinkDir();
   }
 
   destroy(): void {

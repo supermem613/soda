@@ -34,6 +34,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
 
       // The edit lands in HEAD via a raw git commit (no sd cleanup runs).
       r.externalCommit("a.txt", "v2\n", "land the edit");
+      assert.equal((await r.runSd(["change", "reconcile-edit"])).status, 0);
 
       assert.equal(
         await openedFile(r, "a.txt"),
@@ -55,6 +56,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       assert.equal((await openedFile(r, "new.txt"))?.action ?? "add", "add");
 
       r.externalCommit("new.txt", "n\n", "land the add");
+      assert.equal((await r.runSd(["change", "reconcile-add"])).status, 0);
 
       assert.equal(
         await openedFile(r, "new.txt"),
@@ -78,6 +80,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       // Commit the deletion via raw git.
       r.runGit(["rm", "a.txt"]);
       r.runGit(["commit", "-qm", "land the delete"]);
+      assert.equal((await r.runSd(["change", "reconcile-delete"])).status, 0);
 
       assert.equal(
         await openedFile(r, "a.txt"),

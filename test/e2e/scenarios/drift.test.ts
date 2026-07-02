@@ -104,9 +104,9 @@ describe("drift / ff-rewound (warns)", () => {
     try {
       const firstSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       r.externalCommit("b.txt", "b\n", "second");
-      await r.runSd(["opened"]); // prime lastKnownHEAD at the new tip
+      await r.runSd(["change", "bootstrap"]); // prime lastKnownHEAD at the new tip
       r.runGit(["reset", "--hard", firstSha]);
-      const after = await r.runSd(["opened"]);
+      const after = await r.runSd(["change", "after-rewind"]);
       assert.equal(after.status, 0, after.stderr);
       assert.match(after.stderr, /rewound|drift/i, "ff-rewound must warn");
       assert.doesNotMatch(after.stderr, /sd sync/i, "rewound message must not suggest sd sync");
@@ -128,9 +128,9 @@ describe("drift / branch switch with divergence (warns)", () => {
       r.externalCommit("f.txt", "f\n", "feature only");
       r.runGit(["checkout", "-q", "main"]);
       r.externalCommit("m.txt", "m\n", "main only");
-      await r.runSd(["opened"]); // prime lastKnownHEAD at main tip
+      await r.runSd(["change", "bootstrap"]); // prime lastKnownHEAD at main tip
       r.runGit(["checkout", "-q", "feature"]);
-      const out = await r.runSd(["opened"]);
+      const out = await r.runSd(["change", "after-divergence"]);
       assert.equal(out.status, 0, out.stderr);
       assert.match(out.stderr, /diverged|rewrite|drift/i, "divergent branch switch must warn");
       assert.doesNotMatch(out.stderr, /sd sync/i, "divergence message must not suggest sd sync");

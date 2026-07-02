@@ -426,7 +426,7 @@ export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGloba
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
   const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
-  // Plain `doctor` is read-only and blackbox-exempt. `doctor --fix` mutates the
+  // Plain `doctor` is read-only and journal-exempt. `doctor --fix` mutates the
   // sidequest root, so it is captured like any other write command.
   const capture = fix ? beginJournalCapture("doctor", globals, { force: true }) : null;
 

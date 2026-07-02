@@ -106,7 +106,7 @@ describe("concurrency / stale lock", () => {
   it("recovers from a lock left over by a crashed prior sd process", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      await r.runSd(["opened"]);
+      await r.runSd(["change", "bootstrap"]);
       const repoDir = r.workspaceRepoDir();
       const wtDir = path.join(repoDir, "worktrees", "main");
       fs.mkdirSync(wtDir, { recursive: true });

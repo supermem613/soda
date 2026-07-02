@@ -148,7 +148,7 @@ function workspaceFiles(workspaceDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === "blackbox") {
+      if (entry.name === "journal") {
         continue;
       }
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;

@@ -39,9 +39,7 @@ export interface JournalCapture {
   undoWarningIssued?: boolean;
 }
 
-export type BlackboxCapture = JournalCapture;
-
-const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "blackbox", "opened", "diff"]);
+const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "opened", "diff", "journal"]);
 
 /**
  * Standardized command runner. Builds context, runs the command, formats
@@ -73,7 +71,6 @@ async function runCommandWithContextMode(
   const io = globals.host ?? productionHost;
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
-  globals.blackboxEventId = capture?.eventId;
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   let ctx: SdContext;
   try {
@@ -118,7 +115,7 @@ export async function runMutatingCommand(
 
 /**
  * Command runner for sidequest verbs that must NOT require a repo
- * (`list`/`path`/`abandon`). Mirrors runCommand's blackbox + formatting + error
+ * (`list`/`path`/`abandon`). Mirrors runCommand's journal + formatting + error
  * funnel, but builds a GlobalCtx (optional repo) instead of a full SdContext, so
  * the verb runs off the global registry from anywhere.
  */
@@ -130,7 +127,6 @@ export async function runGlobalCommand(
   const io = globals.host ?? productionHost;
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
-  globals.blackboxEventId = capture?.eventId;
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
@@ -144,7 +140,7 @@ export async function runGlobalCommand(
 }
 
 export function maybeWriteJournalSentinel(command: string | null | undefined, globals: SdGlobalOpts, io?: PlatformHost): void {
-  if (!command || globals.journalEventId || globals.blackboxEventId || isJournalCaptureExempt(command)) {
+  if (!command || globals.journalEventId || isJournalCaptureExempt(command)) {
     return;
   }
 
@@ -158,14 +154,12 @@ export function maybeWriteJournalSentinel(command: string | null | undefined, gl
     cwd: globals.workingDir ?? process.cwd(),
     pid: process.pid,
     eventId: sentinelEventId,
-    reason: "missing blackbox begin",
+    reason: "missing journal begin",
   };
 
   appendRecord(resolveJournalSinkDir(globals), record);
-  io?.err(`soda: warning: missing blackbox begin/sentinel forensics for command=${command} event evidence=${sentinelEventId}\n`);
+  io?.err(`soda: warning: missing journal begin/sentinel forensics for command=${command} event evidence=${sentinelEventId}\n`);
 }
-
-export const maybeWriteBlackboxSentinel = maybeWriteJournalSentinel;
 
 function isJournalCaptureExempt(command: string): boolean {
   return JOURNAL_CAPTURE_EXEMPT.has(command);
@@ -247,8 +241,7 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
         undo,
       };
     } else {
-      // No repo to anchor to (a global sidequest verb run from outside any repo):
-      // record into the profile blackbox so principle 7 still holds.
+      // No repo to anchor to. Global verbs record into the profile journal.
       dir = profileJournalDir((globals.host ?? productionHost).homeDir());
     }
     const eventId = newJournalEventId();

@@ -32,12 +32,12 @@ describe("drift / ff-rewound", () => {
     });
     try {
       // Prime workspace with current HEAD.
-      await r.runSd(["opened"]);
+      await r.runSd(["change", "bootstrap"]);
       // Reset hard back to c1.
       const firstSha = r.runGit(["rev-list", "--max-parents=0", "HEAD"]).stdout.trim();
       r.runGit(["reset", "--hard", firstSha]);
       // Next sd call should warn on stderr (without failing).
-      const next = await r.runSd(["opened"]);
+      const next = await r.runSd(["change", "after-rewind"]);
       assert.equal(next.status, 0, next.stderr);
       assert.match(next.stderr, /rewound|rewind/i,
         `expected ff-rewound warning, got stderr=${JSON.stringify(next.stderr)}`);
@@ -56,11 +56,11 @@ describe("drift / rewrite (amend)", () => {
       ],
     });
     try {
-      await r.runSd(["opened"]);
+      await r.runSd(["change", "bootstrap"]);
       r.writeFile("b.txt", "b-amended\n");
       r.runGit(["add", "b.txt"]);
       r.runGit(["commit", "-q", "--amend", "--no-edit"]);
-      const next = await r.runSd(["opened"]);
+      const next = await r.runSd(["change", "after-rewrite"]);
       assert.equal(next.status, 0, next.stderr);
       assert.match(next.stderr, /rewrite|diverged|rewound/i,
         `expected rewrite warning, got stderr=${JSON.stringify(next.stderr)}`);
@@ -171,7 +171,7 @@ describe("drift / corrupt state.json", () => {
   it("recovers from a corrupt state.json rather than crashing", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      await r.runSd(["opened"]); // creates state.json
+      await r.runSd(["change", "bootstrap"]); // creates state.json
       const statePath = r.workspaceStatePath();
       // Inject corruption.
       fs.writeFileSync(statePath, "{this is not json", "utf8");

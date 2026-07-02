@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../../fixtures/blackboxCoverage.js";
+import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../../fixtures/journalCoverage.js";
 import { TestRepo } from "../harness.js";
 
 type JournalRecord =
@@ -13,8 +13,10 @@ type JournalRecord =
 const SEED: Array<[string, string, string]> = [["README.md", "# seeded\n", "seed README"]];
 const EXEMPT_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["doctor", ["doctor"]],
+  ["diff", ["diff"]],
   ["help", ["help"]],
   ["journal", ["journal"]],
+  ["opened", ["opened"]],
   ["schema", ["schema"]],
   ["status", ["status"]],
 ]);

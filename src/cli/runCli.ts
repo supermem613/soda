@@ -1,7 +1,7 @@
 import { classifyCliDispatch, loadCliRoute } from "./dispatch.js";
 import { ExitSignal, type PlatformHost } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { maybeWriteBlackboxSentinel } from "../runtime.js";
+import { maybeWriteJournalSentinel } from "../runtime.js";
 
 /**
  * In-process entry that never calls process.exit so a test harness can run many
@@ -37,7 +37,7 @@ export async function runCli(
       const { runMainCli } = await import("../cli-main.js");
       await runMainCli(globals, dispatch.remaining);
     }
-    maybeWriteBlackboxSentinel(command, globals, host);
+    maybeWriteJournalSentinel(command, globals, host);
     return host.exitCode();
   } catch (err) {
     if (err instanceof ExitSignal) {
