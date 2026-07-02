@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
+import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";

@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { mergeTransactionPath } from "./paths.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
 import type { MergeTransaction } from "../domain/types.js";

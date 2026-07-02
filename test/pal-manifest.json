@@ -1,4 +1,6 @@
 {
-  "comment": "The current no-subprocess e2e harness skips subprocess-only interop coverage, so CI mode leaves these files on memory and the suites skip explicitly.",
-  "interop": []
+  "comment": "The current no-subprocess e2e harness skips subprocess-only interop coverage, so CI mode leaves these files on memory and the suites skip explicitly. Files listed here are also skipped by the default memory run because they require real-filesystem semantics the in-memory PAL cannot provide.",
+  "interop": [
+    "test/interop/sidequest-orphan.test.ts"
+  ]
 }

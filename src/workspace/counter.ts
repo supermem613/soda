@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { withLock } from "./locks.js";
 import { counterPath, ensureDir } from "./paths.js";

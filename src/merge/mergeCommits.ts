@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { git, catBlob, hashObjectStdin } from "../git/plumbing.js";
 import { mergeTips } from "./mergeTips.js";
 

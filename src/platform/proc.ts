@@ -5,7 +5,7 @@
 // backend here so the same calls are served without spawning git.
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
-import fs from "node:fs";
+import { fs } from "./hostFs.js";
 import path from "node:path";
 
 export interface ProcResult {

@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";

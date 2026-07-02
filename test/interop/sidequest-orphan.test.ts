@@ -9,7 +9,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo, distAvailable } from "../e2e/harness.js";
 
 // The husk is only unremovable where a process cwd pins its directory: that is
 // Windows semantics. On POSIX a cwd does not block rmdir, so the dir would be

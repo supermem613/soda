@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";

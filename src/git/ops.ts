@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git, gitBuf, type GitResult } from "./plumbing.js";
@@ -24,16 +24,16 @@ export interface BlamePorcelainParams {
 }
 
 export function blamePorcelain(params: BlamePorcelainParams): GitResult {
-  const tempDir = mkdtempSync(join(tmpdir(), "sd-blame-"));
+  const tempDir = fs.mkdtempSync(join(tmpdir(), "sd-blame-"));
   const tempPath = join(tempDir, "content.txt");
   try {
-    writeFileSync(tempPath, params.content, "utf8");
+    fs.writeFileSync(tempPath, params.content, "utf8");
     return git(["blame", "--line-porcelain", "--contents", tempPath, "--", params.repoRelPath], {
       cwd: params.cwd,
       env: params.env,
     });
   } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 

@@ -1,5 +1,5 @@
 import path from "node:path";
-import fs from "node:fs";
+import { fs } from "./platform/hostFs.js";
 import type { SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
 import { StructuredResult } from "./domain/StructuredResult.js";
@@ -470,7 +470,7 @@ export function fileExists(p: string): boolean {
 }
 
 export function assertNotSymlink(p: string, displayPath: string): void {
-  let stat: fs.Stats;
+  let stat: import("node:fs").Stats;
   try {
     stat = fs.lstatSync(p);
   } catch {

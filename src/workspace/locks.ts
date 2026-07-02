@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs, getHostFs } from "../platform/hostFs.js";
 import path from "node:path";
 
 import { ensureDir } from "./paths.js";
@@ -16,10 +16,17 @@ export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T>
   if (!fs.existsSync(lockTarget)) {
     fs.writeFileSync(lockTarget, "");
   }
-  const release = await lockfile.lock(lockTarget, {
+  const lockOptions = {
     retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
     stale: 30_000,
-  });
+    // Route lock IO through the active hostFs backend so lock files under a
+    // memory-backed sandbox stay in memory. getHostFs() returns the concrete
+    // backend (real node:fs in production, the in-memory overlay in e2e) rather
+    // than the seam proxy, whose empty target breaks proper-lockfile's
+    // non-configurable mtime-precision cache symbol.
+    fs: getHostFs(),
+  } as unknown as Parameters<typeof lockfile.lock>[1];
+  const release = await lockfile.lock(lockTarget, lockOptions);
   try {
     return await fn();
   } finally {
@@ -41,7 +48,8 @@ export async function isLockHeld(dir: string): Promise<boolean> {
   }
   try {
     const { default: lockfile } = await import("proper-lockfile");
-    return await lockfile.check(lockTarget, { stale: 30_000 });
+    const checkOptions = { stale: 30_000, fs: getHostFs() } as unknown as Parameters<typeof lockfile.check>[1];
+    return await lockfile.check(lockTarget, checkOptions);
   } catch {
     return false;
   }

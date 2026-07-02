@@ -15,7 +15,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
+import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { distAvailable, normalize } from "../e2e/harness.js";

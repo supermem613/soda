@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { structured } from "../domain/StructuredResult.js";

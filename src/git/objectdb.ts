@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import zlib from "node:zlib";
 import type { GitObjectType } from "./objects.js";

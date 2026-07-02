@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 
 import { buildContext, type SdContext } from "../context.js";
 import { ResultSet } from "../domain/ResultSet.js";

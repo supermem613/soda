@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";

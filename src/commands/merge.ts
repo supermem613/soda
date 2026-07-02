@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";

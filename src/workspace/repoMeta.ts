@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { withLock } from "./locks.js";
 import {
   metaPath,

@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { pal } from "../git/pal.js";
 import { mainGitDir } from "../git/head.js";
@@ -116,7 +116,7 @@ export async function auditSidequestRoot(
       candidates.set(path.resolve(e.path), e.path);
     }
   }
-  let dirents: fs.Dirent[] = [];
+  let dirents: import("node:fs").Dirent[] = [];
   try {
     dirents = fs.readdirSync(root, { withFileTypes: true });
   } catch {

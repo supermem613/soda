@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { readHeadDirect, mainGitDir } from "../git/head.js";
 import { pal } from "../git/pal.js";

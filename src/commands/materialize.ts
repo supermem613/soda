@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import { fs } from "../platform/hostFs.js";
 import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runCommand, depotToRepoRel } from "../runtime.js";
 import { findOpenedFile, normalizePath, readPending } from "../workspace/pending.js";

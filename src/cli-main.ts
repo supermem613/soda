@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { readFileSync } from "node:fs";
+import { fs } from "./platform/hostFs.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
@@ -8,7 +8,7 @@ import { formatTopLevelHelp } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
-const VERSION = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
+const VERSION = (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string }).version;
 
 type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
