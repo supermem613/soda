@@ -9,12 +9,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
-import { buildCommit, type ObjectFormat } from "../../../src/git/memory/objects.js";
-import { mergeFile } from "../../../src/git/memory/mergefile.js";
-import { diffNoIndex, diffHunks } from "../../../src/git/memory/diff.js";
-import { rebaseOnto } from "../../../src/git/memory/rebase.js";
-import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src/git/memory/remotes.js";
-import { readRef } from "../../../src/git/memory/objectdb.js";
+import { buildCommit, type ObjectFormat } from "../../../src/git/objects.js";
+import { mergeFile } from "../../../src/git/mergefile.js";
+import { diffNoIndex, diffHunks } from "../../../src/git/diff.js";
+import { rebaseOnto } from "../../../src/git/rebase.js";
+import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src/git/remotes.js";
+import { readRef } from "../../../src/git/objectdb.js";
 import type { CommandResult } from "../../../src/platform/proc.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

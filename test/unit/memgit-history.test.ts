@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { buildCommit } from "../../src/git/memory/objects.js";
+import { buildCommit } from "../../src/git/objects.js";
 import { MemGitRepo } from "../support/memorypal/repo.js";
 
 describe("MemGitRepo history reads", () => {

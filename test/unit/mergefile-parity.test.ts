@@ -7,7 +7,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { mergeBlobs } from "../../src/git/memory/mergefile.js";
+import { mergeBlobs } from "../../src/git/mergefile.js";
 
 function assertMerge(
   ours: string,

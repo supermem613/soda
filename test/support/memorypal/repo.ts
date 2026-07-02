@@ -1,6 +1,6 @@
 // In-memory git repository model for MemoryPal.
 
-import { buildTree, hashObject, type GitObjectType, type ObjectFormat, type TreeEntry } from "../../../src/git/memory/objects.js";
+import { buildTree, hashObject, type GitObjectType, type ObjectFormat, type TreeEntry } from "../../../src/git/objects.js";
 
 export interface StoredObject {
   type: GitObjectType;

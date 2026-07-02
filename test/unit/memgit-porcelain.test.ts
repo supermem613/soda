@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MemGitBackend } from "../support/memorypal/backend.js";
-import { buildTree, hashObject } from "../../src/git/memory/objects.js";
+import { buildTree, hashObject } from "../../src/git/objects.js";
 
 function tempDir(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));

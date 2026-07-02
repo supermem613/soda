@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { mergeFile } from "../git/memory/mergefile.js";
+import { mergeFile } from "../git/mergefile.js";
 
 /** The characters a git conflict marker is built from: the ours/base/theirs
  *  fences (`<`, `|`, `>`) and the separator (`=`). */

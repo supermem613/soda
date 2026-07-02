@@ -10,7 +10,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { diffNoIndex } from "../../src/git/memory/diff.js";
+import { diffNoIndex } from "../../src/git/diff.js";
 
 /** Everything from the first `@@` line onward -- the part soda emits. */
 function chunkOnly(s: string): string {
