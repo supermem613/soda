@@ -161,6 +161,31 @@ describe("doctor", () => {
     });
   });
 
+  it("audits the default sidequest root under the command host home", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const strayPath = path.join(home, ".sd", "sidequests", "stray");
+        fs.mkdirSync(strayPath, { recursive: true });
+        fs.writeFileSync(path.join(strayPath, "leftover.txt"), "junk", "utf8");
+
+        const { doctorCommand } = await import("../../src/commands/doctor.js");
+        const capture = createHost(home);
+        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        const out = capture.readJson();
+
+        const sidequestIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === strayPath);
+        assert.ok(sidequestIssue, "sidequest-root issue is reported from the command host home");
+        assert.equal(sidequestIssue!.recordType, "issue");
+        assert.equal(sidequestIssue!.ok, false);
+        assert.equal(sidequestIssue!.issueKind, "reclaimable-directory");
+        assert.equal(capture.exitCode(), 1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   it("repairs structural issues without taking undo snapshots of the broken tree", async () => {
     const { dir, repo, home } = createDoctorFixture();
     await withMockGitBackend(async () => {

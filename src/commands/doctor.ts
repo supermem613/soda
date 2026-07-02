@@ -293,6 +293,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
  * the command is not run inside a repo.
  */
 async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  const homeDir = globals.host?.homeDir?.();
   let repoRoot: string;
   try {
     repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
@@ -300,8 +301,8 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
     return { name: "sidequest-root", ok: true, detail: "not in a repo; skipped" };
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
-  const root = resolveSidequestRoot(repoRoot, workspaceDir);
-  const audit = await auditSidequestRoot(repoRoot, root, { fix });
+  const root = resolveSidequestRoot(repoRoot, workspaceDir, undefined, homeDir);
+  const audit = await auditSidequestRoot(repoRoot, root, { fix, homeDir });
 
   if (fix) {
     const ok = audit.retained.length === 0;
