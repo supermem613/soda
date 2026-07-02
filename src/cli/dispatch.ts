@@ -53,7 +53,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["merge", "repo"],
   ["pull", "repo"],
   ["push", "repo"],
-  ["restore", "repo"],
+  ["rewind", "repo"],
   ["stream", "repo"],
   ["sync", "repo"],
   ["sidequest", "sidequest"],

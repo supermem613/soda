@@ -7,16 +7,16 @@ const skipAll = !distAvailable();
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 
-interface RestoreRecord {
+interface RewindRecord {
   path?: string;
   status?: string;
   rev?: string;
   commit?: string;
 }
 
-function parseRecords(res: SdResult): RestoreRecord[] {
+function parseRecords(res: SdResult): RewindRecord[] {
   assert.equal(res.status, 0, res.stderr);
-  const parsed = JSON.parse(res.stdout) as { ok: boolean; data?: RestoreRecord[] };
+  const parsed = JSON.parse(res.stdout) as { ok: boolean; data?: RewindRecord[] };
   assert.equal(parsed.ok, true, res.stdout);
   return parsed.data ?? [];
 }
@@ -28,18 +28,18 @@ function errorOf(res: SdResult): string {
   return `${parsed.error ?? ""}${parsed.hint ? ` (${parsed.hint})` : ""}`;
 }
 
-describe("sd restore", () => {
-  it("defaults a single-file restore to HEAD when no rev is supplied", { skip: skipAll }, async () => {
+describe("sd rewind", () => {
+  it("defaults a single-file rewind to HEAD when no rev is supplied", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       r.writeFile("a.txt", "work\n");
       const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const out = await r.runSd(["restore", "-f", "a.txt"]);
+      const out = await r.runSd(["rewind", "-f", "a.txt"]);
       const records = parseRecords(out);
       assert.equal(records.length, 1);
       assert.equal(records[0]?.path, "a.txt");
-      assert.equal(records[0]?.status, "restored");
+      assert.equal(records[0]?.status, "rewound");
       assert.equal(records[0]?.rev, "HEAD");
       assert.equal(r.readFile("a.txt"), "base\n");
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "HEAD should not move");
@@ -65,7 +65,7 @@ describe("sd restore", () => {
         r.writeFile("a.txt", "work-a\n");
         r.writeFile("b.txt", "work-b\n");
 
-        const defaultOut = await r.runSd(["restore", "-f", spec]);
+        const defaultOut = await r.runSd(["rewind", "-f", spec]);
         const defaultRecords = parseRecords(defaultOut);
         assert.equal(defaultRecords.length, 2);
         assert.deepEqual(defaultRecords.map((record) => record.path), ["a.txt", "b.txt"]);
@@ -75,7 +75,7 @@ describe("sd restore", () => {
         r.writeFile("a.txt", "new-a\n");
         r.writeFile("b.txt", "new-b\n");
 
-        const oldOut = await r.runSd(["restore", "-f", `${spec}@HEAD~1`]);
+        const oldOut = await r.runSd(["rewind", "-f", `${spec}@HEAD~1`]);
         const oldRecords = parseRecords(oldOut);
         assert.equal(oldRecords.length, 2);
         assert.deepEqual(oldRecords.map((record) => record.path), ["a.txt", "b.txt"]);
@@ -113,7 +113,7 @@ describe("sd restore", () => {
         r.writeFile("a.ts", "work-root-a\n");
         r.writeFile("b.ts", "work-root-b\n");
 
-        const defaultOut = await r.runSd(["restore", "-f", spec]);
+        const defaultOut = await r.runSd(["rewind", "-f", spec]);
         const defaultRecords = parseRecords(defaultOut);
         assert.equal(defaultRecords.length, expected.length);
         assert.deepEqual(defaultRecords.map((record) => record.path), expected);
@@ -134,7 +134,7 @@ describe("sd restore", () => {
         r.writeFile("a.ts", "new-root-a\n");
         r.writeFile("b.ts", "new-root-b\n");
 
-        const oldOut = await r.runSd(["restore", "-f", `${spec}@HEAD~1`]);
+        const oldOut = await r.runSd(["rewind", "-f", `${spec}@HEAD~1`]);
         const oldRecords = parseRecords(oldOut);
         assert.equal(oldRecords.length, expected.length);
         assert.deepEqual(oldRecords.map((record) => record.path), expected);
@@ -157,7 +157,7 @@ describe("sd restore", () => {
       ],
     });
     try {
-      const out = await r.runSd(["restore", "-n", "src/"]);
+      const out = await r.runSd(["rewind", "-n", "src/"]);
       const records = parseRecords(out);
       assert.equal(records.length, 2);
       assert.deepEqual(records.map((record) => record.path), ["src/a.ts", "src/b.ts"]);
@@ -169,14 +169,14 @@ describe("sd restore", () => {
     }
   });
 
-  it("refuses a multi-file restore when any matched file is opened without -f and leaves all matches unchanged", { skip: skipAll }, async () => {
+  it("refuses a multi-file rewind when any matched file is opened without -f and leaves all matches unchanged", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base-a\n", "c1"], ["b.txt", "base-b\n", "c2"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "work-a\n" });
       r.writeFile("b.txt", "work-b\n");
 
-      const out = await r.runSd(["restore", "."]);
-      assert.notEqual(out.status, 0, "restore must fail if any matched file is opened without -f");
+      const out = await r.runSd(["rewind", "."]);
+      assert.notEqual(out.status, 0, "rewind must fail if any matched file is opened without -f");
       assert.match(errorOf(out), /opened|revert|-f/i);
       assert.equal(r.readFile("a.txt"), "work-a\n");
       assert.equal(r.readFile("b.txt"), "work-b\n");
@@ -201,7 +201,7 @@ describe("sd restore", () => {
       r.writeFile("src/a.ts", "work-a\n");
       r.writeFile("src/b.ts", "work-b\n");
 
-      const out = await r.runSd(["restore", "-f", "src@HEAD~1"]);
+      const out = await r.runSd(["rewind", "-f", "src@HEAD~1"]);
       assert.equal(out.status, 0, out.stderr);
       assert.equal(r.readFile("src/a.ts"), "base-a\n");
       assert.equal(r.readFile("src/b.ts"), "base-b\n");
@@ -225,7 +225,7 @@ describe("sd restore", () => {
       r.writeFile("sub/alpha.txt", "work-a\n");
       r.writeFile("sub/beta.txt", "work-b\n");
 
-      const fileOut = await r.runSdIn(subdir, ["restore", "-f", "alpha.txt"]);
+      const fileOut = await r.runSdIn(subdir, ["rewind", "-f", "alpha.txt"]);
       assert.equal(fileOut.status, 0, fileOut.stderr);
       assert.equal(r.readFile("sub/alpha.txt"), "base-a\n");
       assert.equal(r.readFile("sub/beta.txt"), "work-b\n");
@@ -233,7 +233,7 @@ describe("sd restore", () => {
       r.writeFile("sub/alpha.txt", "work-a-2\n");
       r.writeFile("sub/beta.txt", "work-b-2\n");
 
-      const dotOut = await r.runSdIn(subdir, ["restore", "-f", "."]);
+      const dotOut = await r.runSdIn(subdir, ["rewind", "-f", "."]);
       assert.equal(dotOut.status, 0, dotOut.stderr);
       assert.equal(r.readFile("sub/alpha.txt"), "base-a\n");
       assert.equal(r.readFile("sub/beta.txt"), "base-b\n");
@@ -243,7 +243,7 @@ describe("sd restore", () => {
     }
   });
 
-  it("restores only the named file after a prior mass restore", { skip: skipAll }, async () => {
+  it("rewinds only the named file after a prior mass rewind", { skip: skipAll }, async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "base-a\n", "c1"],
@@ -259,13 +259,13 @@ describe("sd restore", () => {
       r.writeFile("a.txt", "work-a\n");
       r.writeFile("b.txt", "work-b\n");
 
-      const massOut = await r.runSd(["restore", "-f", "*.txt"]);
+      const massOut = await r.runSd(["rewind", "-f", "*.txt"]);
       assert.equal(parseRecords(massOut).length, 2);
       assert.equal(r.readFile("a.txt"), "later-a\n");
       assert.equal(r.readFile("b.txt"), "later-b\n");
 
       r.writeFile("a.txt", "again-a\n");
-      const singleOut = await r.runSd(["restore", "-f", "a.txt"]);
+      const singleOut = await r.runSd(["rewind", "-f", "a.txt"]);
       assert.equal(parseRecords(singleOut).length, 1);
       assert.equal(r.readFile("a.txt"), "later-a\n");
       assert.equal(r.readFile("b.txt"), "later-b\n");
@@ -274,12 +274,12 @@ describe("sd restore", () => {
     }
   });
 
-  it("refuses a per-file restore when the file is opened without -f", { skip: skipAll }, async () => {
+  it("refuses a per-file rewind when the file is opened without -f", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "work\n" });
-      const out = await r.runSd(["restore", "a.txt"]);
-      assert.notEqual(out.status, 0, "restore must fail without -f when the file is opened");
+      const out = await r.runSd(["rewind", "a.txt"]);
+      assert.notEqual(out.status, 0, "rewind must fail without -f when the file is opened");
       assert.match(errorOf(out), /opened|revert|-f/i);
       assert.equal(r.readFile("a.txt"), "work\n");
     } finally {

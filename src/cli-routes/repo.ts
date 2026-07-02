@@ -65,13 +65,13 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("restore <path@rev>")
+    .command("rewind <path@rev>")
     .description("Rewind a single file to a past revision (HEAD unmoved)")
-    .option("-n", "preview without restoring")
-    .option("-f", "restore even when the file is opened")
+    .option("-n", "preview without rewinding")
+    .option("-f", "rewind even when the file is opened")
     .action(lazyAction(async () => {
-      const { registerRestore } = await import("../commands/restore.js");
-      return registerRestore(globals) as CommandAction;
+      const { registerRewind } = await import("../commands/rewind.js");
+      return registerRewind(globals) as CommandAction;
     }));
 
   program

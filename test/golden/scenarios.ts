@@ -436,8 +436,8 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "restore-preview",
-    description: "sd restore -n previews rewinding a single file",
+    name: "rewind-preview",
+    description: "sd rewind -n previews rewinding a single file",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "target\n" });
@@ -445,7 +445,7 @@ export const scenarios: GoldenScenario[] = [
       const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
       await repo.open("edit", ["a.txt"], { content: "tip\n" });
       await repo.runSd(["submit", "-d", "tip"]);
-      return { repo, result: await repo.runSd(["restore", `a.txt@${sha}`, "-n"]) };
+      return { repo, result: await repo.runSd(["rewind", `a.txt@${sha}`, "-n"]) };
     },
   },
 
