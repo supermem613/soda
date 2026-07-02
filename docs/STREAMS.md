@@ -38,7 +38,7 @@ you must create and switch branches; a wrong checkout strands your edits; and
 every parallel effort forces branch ceremony into the daily loop. soda's goal
 (Scenario 3) is that **a normal day names zero branches.** Streams deliver that:
 you see streams and changelists; branches stay out of sight, and the current
-model uses `sd restore` / `sd revert` for path-level and submitted-change rewinds
+model uses `sd rewind` / `sd revert` for path-level and submitted-change rewinds
 instead of a branch-navigation surface.
 
 ---

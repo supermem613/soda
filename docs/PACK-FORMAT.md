@@ -17,9 +17,9 @@ recovery export is the state artifact that restores recoverable work.
 - `sd pack` writes the portable `DPK` archive form for transport and archival.
 - `sd diff` emits the inspectable lossless change-bundle form for tooling and
   rendering.
-- `--dpk`, `--diff`, and `--stream` select the representation to emit for a
-  change. The DPK <-> diff transform is the canonical round-trip target; `sd apply`
-  is a separate execution path and is not required for a record to be
+- `sd diff --stream <name>` emits the aggregate stream bundle as a read-only
+  preview. The DPK <-> diff transform is the canonical round-trip target; `sd
+  apply` is a separate execution path and is not required for a record to be
   representable losslessly.
 
 Unified patch text remains a derived projection over that change bundle, not the
