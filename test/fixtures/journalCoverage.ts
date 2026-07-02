@@ -36,7 +36,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["push", ["push", "-n"]],
   ["reopen", ["reopen", "README.md"]],
   ["resolve", ["resolve", "README.md"]],
-  ["restore", ["restore", "README.md@HEAD"]],
+  ["rewind", ["rewind", "README.md@HEAD"]],
   ["revert", ["revert", "README.md"]],
   ["shelf", ["shelf", "list"]],
   ["sidequest", ["sidequest"]],
