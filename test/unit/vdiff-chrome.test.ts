@@ -213,6 +213,8 @@ describe("vdiff / lazy file loading", () => {
     assert.match(html, /liveFileUrl/, "the client computes a per-file URL");
     assert.match(html, /'\/file'/, "the client targets the /file route");
     assert.match(html, /loadFileBody/, "the client lazily loads a file body on selection");
+    assert.match(html, /function ensureFileLoaded\(f\)[\s\S]*?var key=fileKey\(f\)[\s\S]*?\(liveFileUrl\|\|'\/file'\)[\s\S]*?path=/, "the per-file loader fetches /file with the selected file path");
+    assert.match(html, /if\(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody\(activeFile\)&&!loadedFiles\[fileKey\(activeFile\)\]\)/, "unchanged refresh preserves a cached active file body");
   });
 
   it("projects pending changelists to lightweight file rows with no content", () => {

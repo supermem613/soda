@@ -170,21 +170,35 @@ export async function buildDiffResultSet(
       }
       return rs;
     }
-    for (const [index, f] of ch.files.entries()) {
-      const stale = staleDiagnosticsByKey.get(`${cmdOpts.c}:${f.depotPath}`);
+    const requestedFiles =
+      files.length > 0
+        ? files
+          .map((fileArg) => {
+            const abs = resolveFileArg(fileArg, ctx);
+            const found = findOpenedFile(pending, abs);
+            if (!found) {
+              throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
+            }
+            const matchedFile = ch.files.find((candidate) => candidate.depotPath === found.file.depotPath);
+            return matchedFile ? { abs, file: matchedFile } : null;
+          })
+          .filter((entry): entry is { abs: string; file: (typeof ch.files)[number] } => entry !== null)
+        : ch.files.map((file) => ({ abs: file.workspacePath, file }));
+    for (const [index, entry] of requestedFiles.entries()) {
+      const stale = staleDiagnosticsByKey.get(`${cmdOpts.c}:${entry.file.depotPath}`);
       if (stale) {
         emitStaleDiagnostic(stale);
         continue;
       }
       targets.push({
-        abs: f.workspacePath,
-        depot: f.depotPath,
-        haveRev: f.haveRev,
-        action: f.action,
-        type: f.type,
+        abs: entry.abs,
+        depot: entry.file.depotPath,
+        haveRev: entry.file.haveRev,
+        action: entry.file.action,
+        type: entry.file.type,
         change: cmdOpts.c,
         header: index === 0 ? changeHeader(cmdOpts.c, ch) : undefined,
-        ownsCurrentChunks: fileVisibleForChangelist(pending, ctx.repoRoot, cmdOpts.c, f),
+        ownsCurrentChunks: fileVisibleForChangelist(pending, ctx.repoRoot, cmdOpts.c, entry.file),
       });
     }
   } else if (files.length === 0) {

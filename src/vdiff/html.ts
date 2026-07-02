@@ -242,7 +242,7 @@ var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.searc
 var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
 var liveBlameUrl=location.protocol.indexOf('http')===0?'/blame'+location.search:'';
 var loadedFiles={};
-var inflightCls={};
+var inflightFiles={};
 var prefetchGen=0;
 var displayedFileKey='';
 var displayedFileSig='';
@@ -273,7 +273,7 @@ function setData(nextData,opts){
   // in-flight loads; a newer generation supersedes background prefetches so they
   // never write stale content. The active file re-fetches fresh.
   loadedFiles={};
-  inflightCls={};
+  inflightFiles={};
   prefetchGen++;
   files=data.filter(function(r){return r.kind==='file';});
   merges=data.filter(function(r){return r.kind==='merge';});
@@ -539,60 +539,49 @@ function recordBodySig(f){
   return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
 }
 
-// Load an entire changelist's file bodies in one request and cache them all.
-// Deduped per cl so the active-file load and the background prefetch never fetch
-// the same cl twice. Stores are guarded by the prefetch generation so a stale
-// response from a superseded bundle is dropped.
-function ensureClLoaded(cl){
+// Load one file body per request. Stores are guarded by the prefetch generation
+// so a stale response from a superseded bundle is dropped.
+function ensureFileLoaded(f){
   if(!liveFileUrl)return Promise.resolve();
-  if(inflightCls[cl])return inflightCls[cl];
-  var sample=files.find(function(f){return String(f.cl||'default')===cl;});
-  if(!sample)return Promise.resolve();
-  if(loadedFiles[fileKey(sample)])return Promise.resolve();
+  var key=fileKey(f);
+  if(recordHasBody(f)||loadedFiles[key])return Promise.resolve();
+  if(inflightFiles[key])return inflightFiles[key];
   var gen=prefetchGen;
-  var url=liveFileUrl+'&path='+encodeURIComponent(String(sample.path||''))+'&cl='+encodeURIComponent(cl);
+  var url=(liveFileUrl||'/file')+'&path='+encodeURIComponent(String(f.path||''))+'&cl='+encodeURIComponent(String(f.cl||'default'));
   var p=fetch(url,{cache:'no-store'})
     .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
     .then(function(payload){
       var recs=payload&&Array.isArray(payload.data)?payload.data:[];
-      if(gen===prefetchGen){
-        for(var i=0;i<recs.length;i++){
-          if(recs[i].kind==='file')loadedFiles[fileKey(recs[i])]=recs[i];
+      var record=null;
+      for(var i=0;i<recs.length;i++){
+        if(recs[i]&&recs[i].kind==='file'){
+          record=recs[i];
+          break;
         }
       }
+      if(gen===prefetchGen&&record)loadedFiles[key]=record;
     });
-  p['catch'](function(){}).then(function(){if(inflightCls[cl]===p)delete inflightCls[cl];});
-  inflightCls[cl]=p;
+  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];});
+  inflightFiles[key]=p;
   return p;
 }
 
-// Warm the cache for every changelist in the background so a click on any file
-// is instant. One fetch per cl (not per file), low concurrency, generation
-// guarded so a refresh that changes the bundle abandons the old prefetch.
+// Warm the cache for every file in the background so a click on any file is
+// instant. Low concurrency, generation guarded so a refresh that changes the
+// bundle abandons the old prefetch.
 function prefetchFiles(){
   if(!liveFileUrl)return;
-  var seen={},cls=[];
+  var queue=[];
   for(var i=0;i<files.length;i++){
-    var cl=String(files[i].cl||'default');
-    if(seen[cl])continue;
     if(recordHasBody(files[i])||loadedFiles[fileKey(files[i])])continue;
-    seen[cl]=true;cls.push(cl);
+    queue.push(files[i]);
   }
   var gen=prefetchGen,idx=0,conc=2;
   function next(){
-    if(gen!==prefetchGen||idx>=cls.length)return;
-    ensureClLoaded(cls[idx++])['catch'](function(){}).then(function(){if(gen===prefetchGen)next();});
+    if(gen!==prefetchGen||idx>=queue.length)return;
+    ensureFileLoaded(queue[idx++])['catch'](function(){}).then(function(){if(gen===prefetchGen)next();});
   }
   for(var c=0;c<conc;c++)next();
-}
-
-// Forget one changelist's cached bodies so its files refetch fresh, while leaving
-// other prefetched changelists warm.
-function dropClCache(cl){
-  for(var i=0;i<files.length;i++){
-    if(String(files[i].cl||'default')===cl)delete loadedFiles[fileKey(files[i])];
-  }
-  delete inflightCls[cl];
 }
 
 function loadFileBody(f){
@@ -601,7 +590,7 @@ function loadFileBody(f){
   // Only flash a loading state when switching files; a same-file refresh keeps
   // the current body until the fresh one arrives.
   if(displayedFileKey!==key)content.innerHTML='<div id="empty">Loading '+esc(String(f.path||''))+'\u2026</div>';
-  ensureClLoaded(String(f.cl||'default'))
+  ensureFileLoaded(f)
     .then(function(){
       var rec=loadedFiles[key]||f;
       // Render only if this file is still the active selection, and only when the
@@ -1344,11 +1333,9 @@ function refreshData(silent){
         setData(next,{preserveActive:true});
         toast('Updated');
       }else{
-        // The file list is unchanged, but the active file's content may have
-        // changed on disk. Drop just its changelist so it re-pulls fresh while
-        // the other prefetched changelists stay warm.
-        if(liveFileUrl&&activeFile&&!activeMergePath){
-          dropClCache(String(activeFile.cl||'default'));
+        // Unchanged refresh preserves any cached active file body. It only
+        // lazily fetches the active file if it was never loaded.
+        if(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody(activeFile)&&!loadedFiles[fileKey(activeFile)]){
           loadFileBody(activeFile);
         }
         if(!silent)toast('No changes');
