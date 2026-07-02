@@ -1,20 +1,21 @@
 {
   "name": "soda",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
     "sd": "./dist/cli.js"
   },
   "scripts": {
-    "prebuild": "eslint src/ test/ scripts/ && tsc --noEmit -p test/tsconfig.json",
-    "build": "tsc",
-    "pretest": "npm run build",
-    "test": "node test/run.mjs --mode default --concurrency 4",
-    "test:ci": "node test/run.mjs --mode ci",
+    "build": "npm run lint && npm run build:src",
+    "build:src": "tsc",
+    "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
+    "pretest": "npm run build:src && npm run prepare-tests",
+    "test": "node test-results/compiled/test/run.mjs --mode default --concurrency 4 --precompiled",
+    "test:ci": "node test-results/compiled/test/run.mjs --mode ci --precompiled",
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
-    "ci": "npm run lint && npm run build && npm run test:ci",
+    "ci": "npm run build && npm run prepare-tests && npm run test:ci",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",

@@ -47,14 +47,12 @@ async function withProcessHarness<T>(
   argv: string[],
   fn: (writes: { stdout: string; stderr: string; globals: SdGlobalOpts }) => Promise<T>,
 ): Promise<T> {
-  const originalCwd = process.cwd();
   const originalArgv = [...process.argv];
   const originalStdoutWrite = process.stdout.write;
   const originalStderrWrite = process.stderr.write;
   let stdout = "";
   let stderr = "";
 
-  process.chdir(cwd);
   process.argv.splice(0, process.argv.length, ...argv);
   process.stdout.write = ((chunk: string | Uint8Array): boolean => {
     const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
@@ -103,7 +101,6 @@ async function withProcessHarness<T>(
     process.stdout.write = originalStdoutWrite;
     process.stderr.write = originalStderrWrite;
     process.argv.splice(0, process.argv.length, ...originalArgv);
-    process.chdir(originalCwd);
   }
 }
 
