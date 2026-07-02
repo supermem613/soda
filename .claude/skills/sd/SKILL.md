@@ -41,6 +41,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd reopen -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
+| `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
 | `git switch` / `checkout <b>` | `sd switch <b>` (`-c` to create) |
 | `git branch` | `sd branch` |
