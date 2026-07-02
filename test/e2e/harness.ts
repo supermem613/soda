@@ -186,6 +186,65 @@ export interface TestRepoOptions {
   objectFormat?: "sha1" | "sha256";
 }
 
+function copyDirectoryContents(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectoryContents(srcPath, destPath);
+    } else if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+export class TestRepoSnapshot {
+  private readonly snapshotCwdDir: string;
+  private readonly snapshotHomeDir: string;
+  private readonly snapshotWorkspaceId: string;
+
+  private constructor(snapshotCwdDir: string, snapshotHomeDir: string, snapshotWorkspaceId: string) {
+    this.snapshotCwdDir = snapshotCwdDir;
+    this.snapshotHomeDir = snapshotHomeDir;
+    this.snapshotWorkspaceId = snapshotWorkspaceId;
+  }
+
+  static capture(source: TestRepo): TestRepoSnapshot {
+    const snapshotCwdDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-snapshot-cwd-")));
+    const snapshotHomeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-snapshot-home-")));
+    copyDirectoryContents(source.cwd, snapshotCwdDir);
+    copyDirectoryContents(source.home, snapshotHomeDir);
+    const snapshotWorkspaceId = memBackend.cloneWorkspace(source.memoryWorkspaceId);
+    memBackend.cloneRepoState(source.cwd, snapshotCwdDir);
+    return new TestRepoSnapshot(snapshotCwdDir, snapshotHomeDir, snapshotWorkspaceId);
+  }
+
+  create(): TestRepo {
+    const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-home-")));
+    copyDirectoryContents(this.snapshotCwdDir, cwd);
+    copyDirectoryContents(this.snapshotHomeDir, home);
+
+    const repo = Object.create(TestRepo.prototype) as TestRepo;
+    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).cwd = cwd;
+    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).home = home;
+    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).memoryWorkspaceId = memBackend.cloneWorkspace(this.snapshotWorkspaceId);
+    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).clSeq = 0;
+
+    memBackend.cloneRepoState(this.snapshotCwdDir, cwd);
+    return repo;
+  }
+
+  destroy(): void {
+    rmrf(this.snapshotCwdDir);
+    rmrf(this.snapshotHomeDir);
+    memBackend.deleteWorkspace(this.snapshotWorkspaceId);
+  }
+}
+
 /**
  * Owns a temp git repo and a temp HOME for one e2e scenario. Destroy when
  * the scenario is done to reclaim disk.
@@ -511,6 +570,7 @@ export class TestRepo {
   }
 
   destroy(): void {
+    memBackend.deleteWorkspace(this.memoryWorkspaceId);
     rmrf(this.cwd);
     rmrf(this.home);
   }

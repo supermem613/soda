@@ -73,6 +73,13 @@ export class MemGitRepo {
     return new MemGitRepo({ objects: this.objects, refs: this.refs }, this.objectFormat);
   }
 
+  clonedRepo(): MemGitRepo {
+    const repo = new MemGitRepo({ objects: this.objects, refs: new Map(this.refs) }, this.objectFormat);
+    repo.head = this.head;
+    repo.index = new Map([...this.index].map(([key, entry]) => [key, { ...entry }]));
+    return repo;
+  }
+
   getObjectFormat(): ObjectFormat {
     return this.objectFormat;
   }

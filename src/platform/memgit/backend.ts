@@ -157,6 +157,19 @@ export class MemGitBackend {
     return this.repos.has(this.repoKey(repoRoot));
   }
 
+  cloneRepoState(sourceRoot: string, targetRoot: string): void {
+    const sourceKey = this.repoKey(sourceRoot);
+    const targetKey = this.repoKey(targetRoot);
+    this.repos.set(targetKey, this.repoFor(sourceRoot).clonedRepo());
+    this.configs.set(targetKey, new Map(this.configFor(sourceRoot)));
+    const sourceConflict = this.conflictStates.get(sourceKey);
+    if (sourceConflict) {
+      this.conflictStates.set(targetKey, { conflictPaths: [...sourceConflict.conflictPaths] });
+    } else {
+      this.conflictStates.delete(targetKey);
+    }
+  }
+
   /** Resolve a repo's HEAD for head.ts (sha + symref name), without disk. */
   readHead(repoRoot: string): { sha: string | null; ref: string | null } {
     const repo = this.repos.get(this.repoKey(repoRoot));
