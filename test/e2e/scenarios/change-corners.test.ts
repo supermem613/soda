@@ -39,6 +39,27 @@ function hasChangelist(stdout: string, cl: string): boolean {
   return (data.changelists ?? []).some((record) => record.cl === cl);
 }
 
+describe("submit / description requirements", () => {
+  it("refuses the default changelist without a real description", { skip: skipAll }, async () => {
+    for (const args of [
+      ["submit", "-c", "default"],
+      ["submit", "-d", "default"],
+      ["submit", "-c", "default", "-d", "default"],
+    ]) {
+      const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      try {
+        await r.open("edit", ["a.txt"], { content: "a2\n" });
+
+        const submit = await r.runSd(args);
+        assert.notEqual(submit.status, 0, `${args.join(" ")} must fail`);
+        assert.match(errorMessage(submit.stdout, "submit"), /description/i);
+      } finally {
+        r.destroy();
+      }
+    }
+  });
+});
+
 describe("change / -d delete", () => {
   it("deletes an empty pending CL and prints 'Change <cl> deleted.'", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });

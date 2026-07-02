@@ -109,7 +109,9 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     });
   }
 
-  const description = cmdOpts.d ?? ch.description ?? `Submitted from soda CL ${cl}`;
+  assertDefaultSubmitDescription(cmdOpts, cl);
+  const candidateDescription = cmdOpts.d ?? ch.description;
+  const description = candidateDescription ?? `Submitted from soda CL ${cl}`;
 
   const result = await withLock(ctx.workspaceDir, async () => {
     // Re-read pending INSIDE the lock and derive the submit fileset from this
@@ -387,6 +389,22 @@ function relRepoPath(absPath: string, repoRoot: string): string {
   return path.relative(repoRoot, absPath).split("\\").join("/");
 }
 
+function isRealDefaultSubmitDescription(description: string | undefined): boolean {
+  const trimmed = description?.trim();
+  return trimmed !== undefined && trimmed.length > 0 && trimmed.toLowerCase() !== DEFAULT_CL;
+}
+
+function assertDefaultSubmitDescription(cmdOpts: { c?: string; d?: string }, cl: string): void {
+  const rejectsDefaultDescription = cmdOpts.d !== undefined && !isRealDefaultSubmitDescription(cmdOpts.d);
+  const rejectsMissingExplicitDefaultDescription = cmdOpts.c === DEFAULT_CL && cmdOpts.d === undefined;
+  if (cl === DEFAULT_CL && (rejectsDefaultDescription || rejectsMissingExplicitDefaultDescription)) {
+    throw new SodaError({
+      sdMessage: "soda: submitting the default changelist requires a real description.",
+      hint: "Run 'sd submit -d <description>'.",
+    });
+  }
+}
+
 /**
  * True when a submitted path is now fully reflected in HEAD: its worktree
  * content equals HEAD (or both are absent for a delete). Such a pending entry is
@@ -571,6 +589,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     const tree = wt.stdout.trim();
 
     const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
+    assertDefaultSubmitDescription(cmdOpts, DEFAULT_CL);
     const description = cmdOpts.d ?? mergeDescription(t);
     const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, [t.currentCommit, t.incomingCommit], { cwd: ctx.repoRoot });
     if (ct.status !== 0) {
