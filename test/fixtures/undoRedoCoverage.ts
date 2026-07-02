@@ -63,7 +63,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "connect", reason: "Repository connection is a bootstrap workflow that attaches a repo and is not part of the current undo/redo cycle." },
       { command: "clone", reason: "Repository cloning is a bootstrap workflow that creates a new workspace and is not part of the current undo/redo cycle." },
       { command: "sync", reason: "Sync performs network reconciliation and publish steps and is not part of the current undo/redo cycle." },
-      { command: "restore", reason: "Restore rewrites working-tree bytes from a revision and is not part of the current undo/redo cycle." },
+      { command: "rewind", reason: "Rewind rewrites working-tree bytes from a revision and is not part of the current undo/redo cycle." },
       { command: "label", reason: "Label mutations create or delete tags and are not part of the current undo/redo cycle." },
       { command: "pack", reason: "Pack needs a file-backed changelist in the current harness and the workspace snapshot guard prevented a stable undo/redo cycle from being proven in this task." },
       { command: "apply", reason: "Apply needs a generated .dpk artifact and the current harness did not yield a stable undo/redo cycle for the workflow in this task." },

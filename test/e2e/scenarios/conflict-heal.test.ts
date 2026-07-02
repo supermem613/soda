@@ -252,7 +252,7 @@ describe("durable carry journal recovery (case 1)", () => {
         ["stream", "other"],
         ["stream", "default"],
         ["shelf", "restore", "x"],
-        ["restore", "conf.txt@HEAD"],
+        ["rewind", "conf.txt@HEAD"],
         ["revert", "conf.txt"],
         ["apply", "x.dpk"],
       ];

@@ -1,1 +1,0 @@
-{"ok":true,"command":"restore","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"preview","path":"a.txt","rev":"<SHA40>","commit":"<SHA40>"}]}

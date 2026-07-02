@@ -74,7 +74,7 @@ Commands:
   - push [options] [branch]
     Publish the current branch, or publish/bind the current stream to a remote branch
 
-  - restore [options] <path@rev>
+  - rewind [options] <path@rev>
     Rewind a single file to a past revision (HEAD unmoved)
 
   - stream [options] [name]

@@ -5,7 +5,7 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
-import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
+import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob, resolveCommit } from "../git/plumbing.js";
 import { revertSubmittedChange } from "./revertChange.js";
@@ -127,7 +127,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
           opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
         }
       }
-      const { expanded, unmatched } = expandWildcardArgs(files, opened);
+      const { expanded, unmatched } = expandPathArgs(files, opened, ctx.globals.workingDir ?? process.cwd());
       if (unmatched.length > 0) {
         throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
       }
@@ -178,6 +178,9 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       if (outcome.error) {
         warnings.push(`${t.file.depotPath}: ${outcome.error}`);
       }
+      if (outcome.staleHead) {
+        warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be reopened by auto-discovery`);
+      }
     }
 
     for (const [cl, ch] of Object.entries(state.changelists)) {
@@ -223,6 +226,7 @@ interface RestoreOutcome {
   removeFromPending: boolean;
   warning?: string;
   error?: string;
+  staleHead?: boolean;
 }
 
 /**
@@ -272,6 +276,21 @@ function applyChunkRestore(
   } catch (err) {
     return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
   }
+  const restoredRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+  const restoredHeadBytes = readHeadBlob(repoRoot, restoredRel);
+  if (restoredHeadBytes !== null) {
+    try {
+      const written = fs.readFileSync(file.workspacePath);
+      if (!restoredHeadBytes.equals(written)) {
+        return { removeFromPending: true, staleHead: true };
+      }
+    } catch (err) {
+      return {
+        removeFromPending: true,
+        warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+      };
+    }
+  }
   return { removeFromPending: true };
 }
 
@@ -316,13 +335,28 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       try {
         fs.mkdirSync(path.dirname(file.workspacePath), { recursive: true });
         fs.writeFileSync(file.workspacePath, content);
-        return { removeFromPending: true };
       } catch (err) {
         return {
           removeFromPending: true,
           warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
         };
       }
+      const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+      const editHeadBytes = readHeadBlob(repoRoot, editRel);
+      if (editHeadBytes !== null) {
+        try {
+          const restored = fs.readFileSync(file.workspacePath);
+          if (!editHeadBytes.equals(restored)) {
+            return { removeFromPending: true, staleHead: true };
+          }
+        } catch (err) {
+          return {
+            removeFromPending: true,
+            warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+          };
+        }
+      }
+      return { removeFromPending: true };
     }
     case "delete": {
       if (!file.haveRev || file.haveRev === "0") {
@@ -343,13 +377,28 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       try {
         fs.mkdirSync(path.dirname(file.workspacePath), { recursive: true });
         fs.writeFileSync(file.workspacePath, content);
-        return { removeFromPending: true };
       } catch (err) {
         return {
           removeFromPending: true,
           warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
         };
       }
+      const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+      const deleteHeadBytes = readHeadBlob(repoRoot, deleteRel);
+      if (deleteHeadBytes !== null) {
+        try {
+          const restored = fs.readFileSync(file.workspacePath);
+          if (!deleteHeadBytes.equals(restored)) {
+            return { removeFromPending: true, staleHead: true };
+          }
+        } catch (err) {
+          return {
+            removeFromPending: true,
+            warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+          };
+        }
+      }
+      return { removeFromPending: true };
     }
     case "add": {
       try {

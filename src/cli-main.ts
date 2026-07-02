@@ -344,13 +344,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
         registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
     }));
   program
-    .command("restore <path@rev>")
+    .command("rewind <path@rev>")
     .description("Rewind a single file to a past revision (HEAD unmoved)")
-    .option("-n", "preview without restoring")
-    .option("-f", "restore even when the file is opened")
+    .option("-n", "preview without rewinding")
+    .option("-f", "rewind even when the file is opened")
     .action(lazyAction(async () => {
-      const { registerRestore } = await import("./commands/restore.js");
-      return registerRestore(globals) as CommandAction;
+      const { registerRewind } = await import("./commands/rewind.js");
+      return registerRewind(globals) as CommandAction;
     }));
   program
     .command("change [cl]")

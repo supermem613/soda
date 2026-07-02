@@ -11,17 +11,17 @@ import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd restore <pathspec>[@<rev>] — rewind one or more tracked files to a past
+ * sd rewind <pathspec>[@<rev>] — rewind one or more tracked files to a past
  * revision in the worktree without moving HEAD. The source revision defaults to
  * HEAD, and pathspecs are expanded in product code by matching the commit's
  * tracked filenames via ls-tree + glob-style regexes.
  */
-export function registerRestore(globals: SdGlobalOpts) {
+export function registerRewind(globals: SdGlobalOpts) {
   return async (spec: string, cmdOpts: { n?: boolean; f?: boolean }) => {
-    return runCommand("restore", globals, async (ctx) => {
+    return runCommand("rewind", globals, async (ctx) => {
       const { path: rawPath, rev } = splitPathRev(spec);
       if (!rawPath) {
-        throw new SodaError({ sdMessage: `soda: restore needs a path: <pathspec>[@<rev>].` });
+        throw new SodaError({ sdMessage: `soda: rewind needs a path: <pathspec>[@<rev>].` });
       }
 
       const revToken = rev ?? "HEAD";
@@ -35,12 +35,12 @@ export function registerRestore(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `soda: no tracked paths matched ${rawPath}.` });
       }
 
-      const rs = new ResultSet("restore");
+      const rs = new ResultSet("rewind");
       if (cmdOpts.n) {
         for (const repoRel of matches) {
           rs.addRecord(
             [{ tag: "status", value: "preview" }, { tag: "path", value: repoRel }, { tag: "rev", value: revToken }, { tag: "commit", value: sha }],
-            `would restore ${repoRel} to ${sha} (@${revToken}).`,
+            `would rewind ${repoRel} to ${sha} (@${revToken}).`,
           );
         }
         return rs;
@@ -59,19 +59,19 @@ export function registerRestore(globals: SdGlobalOpts) {
         }
       }
 
-      await guardedMutation(ctx.workspaceDir, ctx.wtName, "restoring files", async () => {
+      await guardedMutation(ctx.workspaceDir, ctx.wtName, "rewinding files", async () => {
         for (const repoRel of matches) {
           const co = pal.worktree.checkoutPath(sha, repoRel, ctx.repoRoot);
           if (co.status !== 0) {
-            throw new SodaError({ sdMessage: `soda: failed to restore ${repoRel}@${revToken}: ${co.stderr.trim()}` });
+            throw new SodaError({ sdMessage: `soda: failed to rewind ${repoRel}@${revToken}: ${co.stderr.trim()}` });
           }
         }
       });
 
       for (const repoRel of matches) {
         rs.addRecord(
-          [{ tag: "status", value: "restored" }, { tag: "path", value: repoRel }, { tag: "rev", value: revToken }, { tag: "commit", value: sha }],
-          `Restored ${repoRel} to ${sha} (@${revToken}).`,
+          [{ tag: "status", value: "rewound" }, { tag: "path", value: repoRel }, { tag: "rev", value: revToken }, { tag: "commit", value: sha }],
+          `Rewound ${repoRel} to ${sha} (@${revToken}).`,
         );
       }
       return rs;

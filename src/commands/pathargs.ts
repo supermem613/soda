@@ -1,3 +1,4 @@
+import path from "node:path";
 import { globToRegex } from "./files.js";
 
 /**
@@ -31,9 +32,28 @@ export function expandWildcardArgs(
   args: string[],
   opened: OpenedRef[],
 ): { expanded: string[]; unmatched: string[] } {
+  return expandPathArgs(args, opened, process.cwd());
+}
+
+export function expandPathArgs(
+  args: string[],
+  opened: OpenedRef[],
+  cwdAbs: string,
+): { expanded: string[]; unmatched: string[] } {
   const expanded: string[] = [];
   const unmatched: string[] = [];
   for (const arg of args) {
+    if (arg === ".") {
+      const matches = opened.filter((o) => isPathWithin(o.abs, cwdAbs));
+      if (matches.length === 0) {
+        unmatched.push(arg);
+        continue;
+      }
+      for (const m of matches) {
+        expanded.push(m.abs);
+      }
+      continue;
+    }
     if (!hasWildcard(arg)) {
       expanded.push(arg);
       continue;
@@ -50,4 +70,9 @@ export function expandWildcardArgs(
     }
   }
   return { expanded, unmatched };
+}
+
+function isPathWithin(abs: string, cwdAbs: string): boolean {
+  const rel = path.relative(cwdAbs, abs);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }

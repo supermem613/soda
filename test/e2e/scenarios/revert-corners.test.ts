@@ -1,6 +1,7 @@
 // E2E scenarios for revert. These pin the SD semantics so we notice if
 // revert ever silently regresses.
 
+import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo, distAvailable } from "../harness.js";
@@ -66,6 +67,39 @@ describe("revert / content restore", () => {
       const rev = await r.runSd(["revert", "new.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
       assert.equal(r.exists("new.txt"), false, "revert of add must remove the file");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert . at repo root targets opened files under cwd", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"], ["sub/b.txt", "world\n", "second"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "A\n" });
+      await r.open("edit", ["sub/b.txt"], { content: "B\n" });
+      const rev = await r.runSd(["revert", "."]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("a.txt"), "hello\n", "repo-root dot revert should restore root file");
+      assert.equal(r.readFile("sub/b.txt"), "world\n", "repo-root dot revert should restore nested file");
+      const opened = openedFiles(await r.runSd(["opened", "-a"]));
+      assert.equal(opened.length, 0, `expected no opened files after repo-root dot revert, got ${JSON.stringify(opened)}`);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert . from a subdirectory only targets opened files under that cwd", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"], ["sub/b.txt", "world\n", "second"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "A\n" });
+      await r.open("edit", ["sub/b.txt"], { content: "B\n" });
+      const rev = await r.runSdIn(path.join(r.cwd, "sub"), ["revert", "."]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(r.readFile("a.txt"), "A\n", "root file should stay dirty when subdir dot revert is used");
+      assert.equal(r.readFile("sub/b.txt"), "world\n", "subdir dot revert should restore subdir file");
+      const opened = openedFiles(await r.runSd(["opened", "-a"]));
+      assert.ok(opened.some((f) => f.path === "a.txt"), "root file should still be opened");
+      assert.equal(opened.some((f) => f.path === "sub/b.txt"), false, "subdir file should no longer be opened");
     } finally {
       r.destroy();
     }
@@ -345,11 +379,10 @@ describe("revert / external mod", () => {
       // would see "external-mod\n". Either behavior is defensible but we
       // lock down ONE behavior so we notice if it ever changes.
       assert.equal(rev.status, 0, rev.stderr);
-      const after = r.readFile("a.txt");
-      assert.ok(
-        after === "hello\n" || after === "external-mod\n",
-        `revert produced unexpected content: ${JSON.stringify(after)}`,
-      );
+      assert.equal(r.readFile("a.txt"), "hello\n", "revert should restore the recorded have-revision for external-mod scenarios");
+      assert.match(rev.stdout, /warning|stale|HEAD|reopen/i, "stale-head revert should explain the mismatch");
+      const opened = openedFiles(await r.runSd(["opened", "-a"]));
+      assert.ok(opened.some((f) => f.path === "a.txt"), "stale-head revert should be rediscovered by opened -a");
     } finally {
       r.destroy();
     }
