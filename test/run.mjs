@@ -98,7 +98,7 @@ function resolveRouting(opts, env = process.env) {
 
 function usage(log = console.log) {
   log(`Usage: node test/run.mjs [options] [glob...]
-
+ 
 Options:
 --fail-fast                 Stop scheduling new files after the first failing file
 --mode <name>               PAL routing: prod (all files on production), ci
@@ -111,6 +111,7 @@ Options:
 --concurrency <n>           Override file-level concurrency
 --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
 --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
+--runner <name>             Runner mode: worker (default) or spawn
 --verbose                   Show slowest files, slowest tests, threshold tests,
                             and skipped tests sections
 --help                      Show this help
@@ -129,6 +130,7 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
     pal: null,
     patterns: [],
     reportPath: DEFAULT_REPORT,
+    runner: "worker",
     slowThresholdMs: null,
     verbose: false,
   };
@@ -159,6 +161,19 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
       opts.reportPath = valueAfterEquals ?? argv[++i];
     } else if (key === "--budgets") {
       opts.budgetsPath = valueAfterEquals ?? argv[++i];
+    } else if (key === "--runner") {
+      const value = valueAfterEquals ?? argv[++i];
+      if (value === undefined || value === "") {
+        error("Missing value for --runner");
+        usage(log);
+        exit(2);
+      }
+      if (value !== "worker" && value !== "spawn") {
+        error(`Invalid value for --runner: ${value}`);
+        usage(log);
+        exit(2);
+      }
+      opts.runner = value;
     } else if (arg.startsWith("--")) {
       error(`Unknown option: ${arg}`);
       usage(log);
@@ -364,11 +379,11 @@ function runFileInProcess(file, opts, env) {
       String.raw`
 import { parentPort, workerData } from "node:worker_threads";
 import { run as nodeTestRun } from "node:test";
-
+ 
 function escapeTapString(value) {
  return String(value).replace(/'/g, "''");
 }
-
+ 
 const stdoutLines = ["TAP version 13"];
 const concurrencyFlag = workerData.concurrencyFlag;
 if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
@@ -379,7 +394,7 @@ delete process.env.NODE_TEST_WORKER_ID;
 if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA_TEST_PAL")) {
  process.env.SODA_TEST_PAL = workerData.env.SODA_TEST_PAL;
 }
-
+ 
 let summary = { counts: {} };
 const reporter = nodeTestRun({
  cwd: workerData.cwd,
@@ -629,7 +644,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
     const fileConcurrency = opts.concurrency ?? defaultConcurrency(opts.patterns, env);
     const slowThresholdMs = opts.slowThresholdMs ?? budgets.slowThresholdMs;
-    const runFileImpl = options.inProcess ? runFileInProcess : runFile;
+    const runFileImpl = opts.runner === "spawn" ? runFile : runFileInProcess;
 
     let exitCode = 0;
     let totalTests = 0;

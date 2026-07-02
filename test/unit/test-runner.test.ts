@@ -95,6 +95,72 @@ describe("test runner", () => {
     }
   });
 
+  it("runs default mode CLI tests in worker threads", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-worker-"));
+    const testFile = writeTestFile(tempDir, "worker-thread.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'import { isMainThread } from "node:worker_threads";',
+      'test("default mode executes in a worker thread", () => {',
+      "  assert.equal(isMainThread, false);",
+      "});",
+      "",
+    ]);
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", rel]);
+
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid --runner values with exit status 2", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-invalid-"));
+    const testFile = writeTestFile(tempDir, "invalid-runner.test.ts", [
+      'import { test } from "node:test";',
+      'test("noop", () => {});',
+      "",
+    ]);
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", "--runner", "bogus", rel]);
+      const combined = `${run.stdout}${run.stderr}`;
+
+      assert.equal(run.status, 2, combined);
+      assert.match(combined, /Usage:/);
+      assert.match(combined, /--runner/);
+      assert.match(combined, /Invalid value for --runner/);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the child-process runner when explicitly requested", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-spawn-"));
+    const testFile = writeTestFile(tempDir, "spawn-runner.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'import { isMainThread } from "node:worker_threads";',
+      'test("explicit spawn fallback runs on the main thread", () => {',
+      "  assert.equal(isMainThread, true);",
+      "});",
+      "",
+    ]);
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", "--runner", "spawn", rel]);
+
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("emits a quiet colored pass summary without raw TAP on success", async () => {
     const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-output-"));
     const testFile = writeTestFile(tempDir, "pass.test.ts", [
