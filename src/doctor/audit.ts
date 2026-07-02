@@ -46,6 +46,25 @@ function sortIssues(issues: AuditIssue[]): AuditIssue[] {
   });
 }
 
+function describeStructuralIssue(absPath: string, direntName: string, childNames: string[]): { detail: string; safeToFix: boolean } {
+  const hasContent = childNames.length > 0;
+  const isLegacyBlackbox = direntName === "blackbox";
+  if (isLegacyBlackbox) {
+    return {
+      detail: hasContent
+        ? `legacy retired journal directory at ${absPath} contains content and can be removed by doctor --fix`
+        : `legacy retired journal directory at ${absPath} is empty and can be removed`,
+      safeToFix: true,
+    };
+  }
+  return {
+    detail: hasContent
+      ? `unknown noncanonical directory ${direntName} contains content and can be removed by doctor --fix`
+      : `unknown noncanonical directory ${direntName} is empty and can be removed`,
+    safeToFix: true,
+  };
+}
+
 function collectStructuralIssues(root: string, canonicalDirs: string[]): AuditIssue[] {
   if (!fs.existsSync(root)) {
     return [];
@@ -71,11 +90,12 @@ function collectStructuralIssues(root: string, canonicalDirs: string[]): AuditIs
     } catch {
       childNames = [];
     }
+    const { detail, safeToFix } = describeStructuralIssue(absPath, dirent.name, childNames);
     issues.push({
       kind: "unknown-directory",
       path: absPath,
-      detail: `unknown noncanonical directory ${dirent.name}`,
-      safeToFix: childNames.length === 0,
+      detail,
+      safeToFix,
     });
   }
   return sortIssues(issues);

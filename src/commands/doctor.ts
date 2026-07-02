@@ -4,8 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { formatResult } from "../formatters/index.js";
 import { beginJournalCapture, writeJournalEnd } from "../runtime.js";
-import { auditBrokenSidequests, auditProfileSd, auditRepoSd } from "../doctor/audit.js";
-import { repairBrokenSidequests, repairProfileSd, repairRepoSd } from "../doctor/repair.js";
+import { auditBrokenSidequests, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
+import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
@@ -22,10 +22,107 @@ export interface CheckResult {
   ok: boolean;
   detail: string;
   hint?: string;
+  records?: DoctorRecord[];
+}
+
+interface DoctorRecord {
+  recordType?: string;
+  name: string;
+  ok: boolean;
+  detail: string;
+  hint?: string;
+  issueKind?: string;
+  path?: string;
+  action?: string;
+  fixStatus?: string;
+  error?: string;
 }
 
 export interface DoctorOptions {
   fix?: boolean;
+}
+
+function describeStructureIssues(issues: AuditIssue[]): string {
+  if (issues.length === 0) {
+    return "";
+  }
+  return issues.map((issue) => `${issue.path} (${issue.detail})`).join("; ");
+}
+
+function summarizeStructureIssues(label: string, issues: AuditIssue[]): string {
+  if (issues.length === 0) {
+    return `${label} layout is healthy`;
+  }
+  return `${issues.length} ${label} issue(s): ${describeStructureIssues(issues)}`;
+}
+
+function summarizeStructureRepair(label: string, issues: AuditIssue[], repair: RepairResult): { detail: string; hint?: string } {
+  const detailParts = [`${label}: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`];
+  const issueByPath = new Map(issues.map((issue) => [issue.path, issue]));
+  const removedDetails = repair.removed.map((issuePath) => {
+    const issue = issueByPath.get(issuePath);
+    return `${issuePath}: ${issue?.detail ?? "removed"}`;
+  });
+  if (removedDetails.length > 0) {
+    detailParts.push(`removed ${removedDetails.join("; ")}`);
+  }
+  const retainedDetails = repair.retained.map((issuePath) => {
+    const issue = issueByPath.get(issuePath);
+    return `${issuePath}: ${issue?.detail ?? "retained"}`;
+  });
+  if (retainedDetails.length > 0) {
+    detailParts.push(`retained ${retainedDetails.join("; ")}`);
+  }
+  const skippedDetails = repair.skipped.map((issuePath) => `${issuePath}: could not be removed`);
+  if (skippedDetails.length > 0) {
+    detailParts.push(`skipped ${skippedDetails.join("; ")}`);
+  }
+  const detail = detailParts.join(" | ");
+  const hint = retainedDetails.length > 0
+    ? `manual action required: ${retainedDetails.join("; ")}. Remove the retained path after emptying it or move it to a supported location, then re-run \`sd doctor --fix\`.`
+    : undefined;
+  return { detail, hint };
+}
+
+function structureIssueRecords(name: string, issues: AuditIssue[]): DoctorRecord[] {
+  return issues.map((issue) => ({
+    recordType: "issue",
+    name,
+    ok: false,
+    issueKind: issue.kind,
+    path: issue.path,
+    detail: issue.detail,
+    action: "run sd doctor --fix",
+  }));
+}
+
+function structureRepairRecords(name: string, issues: AuditIssue[], repair: RepairResult): DoctorRecord[] {
+  return issues.map((issue) => {
+    let fixStatus = "retained";
+    let ok = false;
+    let action = "manual action required";
+    let error: string | undefined;
+    if (repair.removed.includes(issue.path)) {
+      fixStatus = "removed";
+      ok = true;
+      action = "removed";
+    } else if (repair.skipped.includes(issue.path)) {
+      fixStatus = "failed";
+      action = "retry after clearing filesystem blocker";
+      error = "could not remove directory";
+    }
+    return {
+      recordType: "issue",
+      name,
+      ok,
+      issueKind: issue.kind,
+      path: issue.path,
+      detail: issue.detail,
+      action,
+      fixStatus,
+      error,
+    };
+  });
 }
 
 function checkNode(): CheckResult {
@@ -42,32 +139,35 @@ function checkNode(): CheckResult {
 }
 
 async function checkProfileSdStructure(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
-  void globals;
-  const audit = auditProfileSd();
+  const homeDir = globals.host?.homeDir?.();
+  const audit = auditProfileSd(homeDir);
   if (!audit.available) {
-    return { name: "profile-.sd-structure", ok: true, detail: "profile ~/.sd layout not present; skipped" };
+    return { name: "profile-sd-structure", ok: true, detail: "profile sd layout not present; skipped" };
   }
   if (!fix) {
     if (audit.issues.length === 0) {
-      return { name: "profile-.sd-structure", ok: true, detail: "profile ~/.sd layout is healthy" };
+      return { name: "profile-sd-structure", ok: true, detail: "profile sd layout is healthy" };
     }
     return {
-      name: "profile-.sd-structure",
+      name: "profile-sd-structure",
       ok: false,
-      detail: `${audit.issues.length} profile ~/.sd structure issue(s)`,
-      hint: "run `sd doctor --fix` to remove safe stray directories",
+      detail: summarizeStructureIssues("profile sd structure", audit.issues),
+      hint: "run `sd doctor --fix` to remove safe stray directories; retained paths may need manual action",
+      records: structureIssueRecords("profile-sd-structure", audit.issues),
     };
   }
   const repair = await repairProfileSd(audit);
   const ok = repair.retained.length === 0 && repair.skipped.length === 0;
+  const summary = summarizeStructureRepair("profile sd structure", audit.issues, repair);
   const result: CheckResult = {
-    name: "profile-.sd-structure",
+    name: "profile-sd-structure",
     ok,
-    detail: `profile ~/.sd structure: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`,
+    detail: summary.detail,
   };
   if (!ok) {
-    result.hint = "some profile ~/.sd structure issues could not be removed safely";
+    result.hint = summary.hint ?? "some profile ~/.sd structure issues could not be removed safely";
   }
+  result.records = structureRepairRecords("profile-sd-structure", audit.issues, repair);
   return result;
 }
 
@@ -76,41 +176,44 @@ async function checkRepoSdStructure(globals: SdGlobalOpts, fix: boolean): Promis
   try {
     repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
   } catch {
-    return { name: "repo-.sd-structure", ok: true, detail: "not in a repo; skipped" };
+    return { name: "repo-sd-structure", ok: true, detail: "not in a repo; skipped" };
   }
   const audit = auditRepoSd(repoRoot);
   if (!audit.available) {
-    return { name: "repo-.sd-structure", ok: true, detail: "repo .sd workspace not present; skipped" };
+    return { name: "repo-sd-structure", ok: true, detail: "repo sd workspace not present; skipped" };
   }
   const issues = audit.issues.filter((issue) => path.basename(issue.path) !== "journal");
   const filteredAudit = { ...audit, issues };
   if (!fix) {
     if (issues.length === 0) {
-      return { name: "repo-.sd-structure", ok: true, detail: "repo .sd layout is healthy" };
+      return { name: "repo-sd-structure", ok: true, detail: "repo sd layout is healthy" };
     }
     return {
-      name: "repo-.sd-structure",
+      name: "repo-sd-structure",
       ok: false,
-      detail: `${issues.length} repo .sd structure issue(s)`,
-      hint: "run `sd doctor --fix` to remove safe stray directories",
+      detail: summarizeStructureIssues("repo sd structure", issues),
+      hint: "run `sd doctor --fix` to remove safe stray directories; retained paths may need manual action",
+      records: structureIssueRecords("repo-sd-structure", issues),
     };
   }
   const repair = await repairRepoSd(filteredAudit);
   const ok = repair.retained.length === 0 && repair.skipped.length === 0;
+  const summary = summarizeStructureRepair("repo sd structure", issues, repair);
   const result: CheckResult = {
-    name: "repo-.sd-structure",
+    name: "repo-sd-structure",
     ok,
-    detail: `repo .sd structure: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`,
+    detail: summary.detail,
   };
   if (!ok) {
-    result.hint = "some repo .sd structure issues could not be removed safely";
+    result.hint = summary.hint ?? "some repo .sd structure issues could not be removed safely";
   }
+  result.records = structureRepairRecords("repo-sd-structure", issues, repair);
   return result;
 }
 
 async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
-  void globals;
-  const audit = auditBrokenSidequests();
+  const homeDir = globals.host?.homeDir?.();
+  const audit = auditBrokenSidequests(homeDir);
   if (!fix) {
     if (audit.issues.length === 0) {
       return { name: "sidequest-integrity", ok: true, detail: "no broken active sidequest worktree bookkeeping" };
@@ -426,27 +529,44 @@ export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGloba
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
   const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
-  // Plain `doctor` is read-only and journal-exempt. `doctor --fix` mutates the
-  // sidequest root, so it is captured like any other write command.
-  const capture = fix ? beginJournalCapture("doctor", globals, { force: true }) : null;
+  void fix;
+  // Doctor is recovery tooling. `doctor --fix` must not snapshot the broken
+  // state it is removing, especially retired journal trees that caused bloat.
+  const capture = null;
 
   const results = await runChecks(globals, fix);
-  const allOk = results.every((r) => r.ok);
 
   // JSON-only, on the shared { ok, command, data } envelope. One record per
   // check so a generic agent consumer parses doctor like any other command.
   const rs = new ResultSet("doctor");
+  let allOk = true;
   for (const r of results) {
-    const fields = [
-      { tag: "name", value: r.name },
-      { tag: "ok", value: r.ok },
-      { tag: "detail", value: r.detail },
-    ];
-    if (r.hint) {
-      fields.push({ tag: "hint", value: r.hint });
+    const records: DoctorRecord[] = r.records ?? (r.ok ? [] : [{
+      recordType: "issue",
+      name: r.name,
+      ok: r.ok,
+      detail: r.detail,
+      hint: r.hint,
+      action: r.hint ?? "inspect and repair manually",
+    }]);
+    for (const record of records) {
+      allOk = allOk && record.ok;
+      const fields = [
+        ...(record.recordType ? [{ tag: "recordType", value: record.recordType }] : []),
+        { tag: "name", value: record.name },
+        { tag: "ok", value: record.ok },
+        ...(record.issueKind ? [{ tag: "issueKind", value: record.issueKind }] : []),
+        ...(record.path ? [{ tag: "path", value: record.path }] : []),
+        { tag: "detail", value: record.detail },
+        ...(record.action ? [{ tag: "action", value: record.action }] : []),
+        ...(record.fixStatus ? [{ tag: "fixStatus", value: record.fixStatus }] : []),
+        ...(record.error ? [{ tag: "error", value: record.error }] : []),
+      ];
+      if (record.hint) {
+        fields.push({ tag: "hint", value: record.hint });
+      }
+      rs.addRecord(fields);
     }
-
-    rs.addRecord(fields);
   }
   const out = formatResult(rs);
   io.out(out);

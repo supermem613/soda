@@ -13,25 +13,22 @@ export interface RepairResult {
   removed: string[];
   retained: string[];
   skipped: string[];
+  errors: Record<string, string>;
 }
 
-function removeEmptyDirectory(absPath: string): boolean {
+function removeDirectory(absPath: string): { ok: boolean; error?: string } {
   if (!fs.existsSync(absPath)) {
-    return true;
+    return { ok: true };
   }
   try {
     const stat = fs.statSync(absPath);
     if (!stat.isDirectory()) {
-      return false;
+      return { ok: false, error: "path is not a directory" };
     }
-    const entries = fs.readdirSync(absPath);
-    if (entries.length > 0) {
-      return false;
-    }
-    fs.rmdirSync(absPath);
-    return true;
-  } catch {
-    return false;
+    fs.rmSync(absPath, { recursive: true, force: true });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `directory removal failed: ${(err as Error).message}` };
   }
 }
 
@@ -41,6 +38,7 @@ export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
+  const errors: Record<string, string> = {};
   for (const issue of audit.issues) {
     if (issue.kind !== "unknown-directory") {
       continue;
@@ -49,13 +47,15 @@ export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<
       retained.push(issue.path);
       continue;
     }
-    if (removeEmptyDirectory(issue.path)) {
+    const removal = removeDirectory(issue.path);
+    if (removal.ok) {
       removed.push(issue.path);
     } else {
       skipped.push(issue.path);
+      errors[issue.path] = removal.error ?? "directory removal failed";
     }
   }
-  return { removed, retained, skipped };
+  return { removed, retained, skipped, errors };
 }
 
 export async function repairRepoSd(input?: string | RepoSdAudit): Promise<RepairResult> {
@@ -64,6 +64,7 @@ export async function repairRepoSd(input?: string | RepoSdAudit): Promise<Repair
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
+  const errors: Record<string, string> = {};
   for (const issue of audit.issues) {
     if (issue.kind !== "unknown-directory") {
       continue;
@@ -72,13 +73,15 @@ export async function repairRepoSd(input?: string | RepoSdAudit): Promise<Repair
       retained.push(issue.path);
       continue;
     }
-    if (removeEmptyDirectory(issue.path)) {
+    const removal = removeDirectory(issue.path);
+    if (removal.ok) {
       removed.push(issue.path);
     } else {
       skipped.push(issue.path);
+      errors[issue.path] = removal.error ?? "directory removal failed";
     }
   }
-  return { removed, retained, skipped };
+  return { removed, retained, skipped, errors };
 }
 
 export async function repairBrokenSidequests(input?: string | SidequestIntegrityAudit): Promise<RepairResult> {
@@ -87,7 +90,7 @@ export async function repairBrokenSidequests(input?: string | SidequestIntegrity
   const skipped: string[] = [];
   const safeIssues = audit.issues.filter((issue) => issue.safeToFix);
   if (safeIssues.length === 0) {
-    return { removed: [], retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName), skipped: [] };
+    return { removed: [], retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName), skipped: [], errors: {} };
   }
   let registry;
   try {
@@ -97,6 +100,7 @@ export async function repairBrokenSidequests(input?: string | SidequestIntegrity
       removed: [],
       retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName),
       skipped: safeIssues.map((issue) => issue.entryName),
+      errors: Object.fromEntries(safeIssues.map((issue) => [issue.entryName, "sidequest registry could not be read"])),
     };
   }
   const namesToDelete = Array.from(new Set(safeIssues.map((issue) => issue.entryName)));
@@ -106,6 +110,7 @@ export async function repairBrokenSidequests(input?: string | SidequestIntegrity
       removed: [],
       retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName),
       skipped: namesToDelete,
+      errors: Object.fromEntries(namesToDelete.map((name) => [name, "sidequest registry entry was not present"])),
     };
   }
   try {
@@ -119,12 +124,14 @@ export async function repairBrokenSidequests(input?: string | SidequestIntegrity
       removed: [],
       retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName),
       skipped: [...skipped, ...existingNames],
+      errors: Object.fromEntries(existingNames.map((name) => [name, "sidequest registry update failed"])),
     };
   }
   return {
     removed: existingNames,
     retained: audit.issues.filter((issue) => !issue.safeToFix).map((issue) => issue.entryName),
     skipped: namesToDelete.filter((name) => !existingNames.includes(name)),
+    errors: Object.fromEntries(namesToDelete.filter((name) => !existingNames.includes(name)).map((name) => [name, "sidequest registry entry was not present"])),
   };
 }
 
