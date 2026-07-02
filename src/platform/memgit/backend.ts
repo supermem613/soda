@@ -60,9 +60,15 @@ const OUT_OF_SUBSET = new Set([
   "blame",
 ]);
 
+type WorkspaceNamespace = "worktree" | "sidecar" | "home" | "temp";
+
 interface WorkspaceEntry {
   name?: string;
   files: Map<string, Buffer>;
+  worktree: Map<string, Buffer>;
+  sidecar: Map<string, Buffer>;
+  home: Map<string, Buffer>;
+  temp: Map<string, Buffer>;
 }
 
 export class MemGitBackend {
@@ -191,7 +197,15 @@ export class MemGitBackend {
 
   createWorkspace(opts?: { name?: string }): string {
     const id = `workspace-${++this.workspaceCounter}`;
-    this.workspaces.set(id, { name: opts?.name, files: new Map<string, Buffer>() });
+    const worktree = new Map<string, Buffer>();
+    this.workspaces.set(id, {
+      name: opts?.name,
+      files: worktree,
+      worktree,
+      sidecar: new Map<string, Buffer>(),
+      home: new Map<string, Buffer>(),
+      temp: new Map<string, Buffer>(),
+    });
     return id;
   }
 
@@ -199,44 +213,46 @@ export class MemGitBackend {
     this.workspaces.delete(id);
   }
 
-  writeFile(id: string, relPath: string, data: string | Buffer): void {
-    const workspace = this.workspaces.get(id);
-    if (!workspace) {
-      return;
+  private getWorkspaceNamespaceFiles(workspace: WorkspaceEntry, namespace: WorkspaceNamespace): Map<string, Buffer> {
+    switch (namespace) {
+      case "sidecar":
+        return workspace.sidecar;
+      case "home":
+        return workspace.home;
+      case "temp":
+        return workspace.temp;
+      case "worktree":
+      default:
+        return workspace.worktree;
     }
+  }
+
+  private writeWorkspaceFile(workspace: WorkspaceEntry, namespace: WorkspaceNamespace, relPath: string, data: string | Buffer): void {
     const normalizedPath = this.normalizeWorkspacePath(relPath);
     if (!normalizedPath) {
       return;
     }
-    workspace.files.set(normalizedPath, Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data, "utf8"));
+    const files = this.getWorkspaceNamespaceFiles(workspace, namespace);
+    files.set(normalizedPath, Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data, "utf8"));
   }
 
-  readFile(id: string, relPath: string): string | undefined {
-    const workspace = this.workspaces.get(id);
-    if (!workspace) {
-      return undefined;
-    }
+  private readWorkspaceFile(workspace: WorkspaceEntry, namespace: WorkspaceNamespace, relPath: string): string | undefined {
     const normalizedPath = this.normalizeWorkspacePath(relPath);
-    const entry = workspace.files.get(normalizedPath);
+    const files = this.getWorkspaceNamespaceFiles(workspace, namespace);
+    const entry = files.get(normalizedPath);
     return entry ? entry.toString("utf8") : undefined;
   }
 
-  exists(id: string, relPath: string): boolean {
-    const workspace = this.workspaces.get(id);
-    if (!workspace) {
-      return false;
-    }
+  private existsWorkspaceFile(workspace: WorkspaceEntry, namespace: WorkspaceNamespace, relPath: string): boolean {
     const normalizedPath = this.normalizeWorkspacePath(relPath);
-    return !!normalizedPath && workspace.files.has(normalizedPath);
+    const files = this.getWorkspaceNamespaceFiles(workspace, namespace);
+    return !!normalizedPath && files.has(normalizedPath);
   }
 
-  listFiles(id: string, rootRelPath = "."): string[] {
-    const workspace = this.workspaces.get(id);
-    if (!workspace) {
-      return [];
-    }
+  private listWorkspaceFiles(workspace: WorkspaceEntry, namespace: WorkspaceNamespace, rootRelPath = "."): string[] {
     const root = this.normalizeWorkspacePath(rootRelPath);
-    const files = Array.from(workspace.files.keys())
+    const files = this.getWorkspaceNamespaceFiles(workspace, namespace);
+    const entries = Array.from(files.keys())
       .filter((filePath) => {
         if (!root) {
           return true;
@@ -249,7 +265,171 @@ export class MemGitBackend {
         }
         return filePath.slice(root.length + 1);
       });
-    return files.sort();
+    return entries.sort();
+  }
+
+  private cloneWorkspaceFiles(files: Map<string, Buffer>): Map<string, Buffer> {
+    return new Map(Array.from(files.entries(), ([filePath, data]) => [filePath, Buffer.from(data)]));
+  }
+
+  writeFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    this.writeWorkspaceFile(workspace, "worktree", relPath, data);
+  }
+
+  readFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    return this.readWorkspaceFile(workspace, "worktree", relPath);
+  }
+
+  exists(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    return this.existsWorkspaceFile(workspace, "worktree", relPath);
+  }
+
+  listFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    return this.listWorkspaceFiles(workspace, "worktree", rootRelPath);
+  }
+
+  writeWorktreeFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    this.writeWorkspaceFile(workspace, "worktree", relPath, data);
+  }
+
+  readWorktreeFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    return this.readWorkspaceFile(workspace, "worktree", relPath);
+  }
+
+  existsWorktreeFile(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    return this.existsWorkspaceFile(workspace, "worktree", relPath);
+  }
+
+  listWorktreeFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    return this.listWorkspaceFiles(workspace, "worktree", rootRelPath);
+  }
+
+  writeSidecarFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    this.writeWorkspaceFile(workspace, "sidecar", relPath, data);
+  }
+
+  readSidecarFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    return this.readWorkspaceFile(workspace, "sidecar", relPath);
+  }
+
+  existsSidecarFile(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    return this.existsWorkspaceFile(workspace, "sidecar", relPath);
+  }
+
+  listSidecarFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    return this.listWorkspaceFiles(workspace, "sidecar", rootRelPath);
+  }
+
+  writeHomeFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    this.writeWorkspaceFile(workspace, "home", relPath, data);
+  }
+
+  readHomeFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    return this.readWorkspaceFile(workspace, "home", relPath);
+  }
+
+  existsHomeFile(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    return this.existsWorkspaceFile(workspace, "home", relPath);
+  }
+
+  listHomeFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    return this.listWorkspaceFiles(workspace, "home", rootRelPath);
+  }
+
+  writeTempFile(id: string, relPath: string, data: string | Buffer): void {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return;
+    }
+    this.writeWorkspaceFile(workspace, "temp", relPath, data);
+  }
+
+  readTempFile(id: string, relPath: string): string | undefined {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return undefined;
+    }
+    return this.readWorkspaceFile(workspace, "temp", relPath);
+  }
+
+  existsTempFile(id: string, relPath: string): boolean {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return false;
+    }
+    return this.existsWorkspaceFile(workspace, "temp", relPath);
+  }
+
+  listTempFiles(id: string, rootRelPath = "."): string[] {
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      return [];
+    }
+    return this.listWorkspaceFiles(workspace, "temp", rootRelPath);
   }
 
   cloneWorkspace(id: string): string {
@@ -262,7 +442,11 @@ export class MemGitBackend {
     if (!workspace) {
       return cloneId;
     }
-    cloneWorkspace.files = new Map(Array.from(workspace.files.entries(), ([filePath, data]) => [filePath, Buffer.from(data)]));
+    cloneWorkspace.worktree = this.cloneWorkspaceFiles(workspace.worktree);
+    cloneWorkspace.sidecar = this.cloneWorkspaceFiles(workspace.sidecar);
+    cloneWorkspace.home = this.cloneWorkspaceFiles(workspace.home);
+    cloneWorkspace.temp = this.cloneWorkspaceFiles(workspace.temp);
+    cloneWorkspace.files = cloneWorkspace.worktree;
     return cloneId;
   }
 
