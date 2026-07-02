@@ -109,6 +109,7 @@ Options:
 --concurrency <n>           Override file-level concurrency
 --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
 --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
+--precompiled               Run already-emitted JavaScript tests without tsx
 --verbose                   Show slowest files, slowest tests, threshold tests,
                             and skipped tests sections
 --help                      Show this help
@@ -126,6 +127,7 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
     namePattern: null,
     pal: null,
     patterns: [],
+    precompiled: false,
     reportPath: DEFAULT_REPORT,
     slowThresholdMs: null,
     verbose: false,
@@ -157,6 +159,8 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
       opts.reportPath = valueAfterEquals ?? argv[++i];
     } else if (key === "--budgets") {
       opts.budgetsPath = valueAfterEquals ?? argv[++i];
+    } else if (key === "--precompiled") {
+      opts.precompiled = true;
     } else if (arg.startsWith("--")) {
       error(`Unknown option: ${arg}`);
       usage(log);
@@ -187,6 +191,23 @@ function discoverFiles(patterns) {
     }
   }
   return [...files].sort();
+}
+
+function precompiledPatterns(patterns) {
+  return patterns.map((pattern) => pattern.endsWith(".ts") ? `${pattern.slice(0, -3)}.js` : pattern.replace(/\.ts\b/g, ".js"));
+}
+
+function enterPrecompiledRoot() {
+  const compiledRoot = join(process.cwd(), "test-results", "compiled");
+  try {
+    if (process.cwd() !== compiledRoot && readdirSync(compiledRoot, { withFileTypes: true }).some((entry) => entry.name === "test")) {
+      process.chdir(compiledRoot);
+    }
+  } catch (err) {
+    if (!(err && err.code === "ENOENT")) {
+      throw err;
+    }
+  }
 }
 
 function loadBudgets(path) {
@@ -356,7 +377,7 @@ function runFileInProcess(file, opts, env) {
     const workerEnv = {
       ...process.env,
       ...env,
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", "tsx"].filter(Boolean).join(" "),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, opts.precompiled ? null : "--import", opts.precompiled ? null : "tsx"].filter(Boolean).join(" "),
     };
     const worker = new Worker(
       String.raw`
@@ -559,13 +580,18 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
   try {
     const opts = parseArgs(args, { log, error, exit });
+    if (opts.precompiled) {
+      enterPrecompiledRoot();
+    }
     const budgets = loadBudgets(opts.budgetsPath);
     const routing = resolveRouting(opts, { ...process.env, ...envOverrides });
-    const discoveredFiles = discoverFiles(opts.patterns);
+    const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
+    const discoveredFiles = discoverFiles(filePatterns);
     let allFiles = discoveredFiles;
     if (opts.mode === "default") {
       const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-      const interop = new Set(manifest.interop ?? []);
+      const interopEntries = opts.precompiled ? precompiledPatterns(manifest.interop ?? []) : manifest.interop ?? [];
+      const interop = new Set(interopEntries);
       allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
     }
 
