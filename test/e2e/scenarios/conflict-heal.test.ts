@@ -197,7 +197,9 @@ describe("durable carry journal recovery (case 1)", () => {
     try {
       // Bootstrap the workspace, then plant a pre-record crash journal for a
       // default-CL edit the upstream never touched (no conflict on re-apply).
-      await r.runSd(["opened"]);
+      await r.open("edit", ["conf.txt"], { content: "bootstrap\n" });
+      await r.runSd(["revert", "conf.txt"]);
+      r.runGit(["checkout", "--", "conf.txt"]);
       fs.writeFileSync(
         path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
         JSON.stringify({
