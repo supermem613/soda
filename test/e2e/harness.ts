@@ -193,9 +193,11 @@ export interface TestRepoOptions {
 export class TestRepo {
   readonly cwd: string;
   readonly home: string;
+  readonly memoryWorkspaceId: string;
   private clSeq = 0;
-
+ 
   constructor(opts: TestRepoOptions = {}) {
+    this.memoryWorkspaceId = memBackend.createWorkspace();
     const branch = opts.branch ?? "main";
     const template = ensureTemplate(branch, opts.objectFormat ?? "sha1");
     this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
@@ -290,13 +292,15 @@ export class TestRepo {
     const full = path.join(this.cwd, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, content);
+    memBackend.writeFile(this.memoryWorkspaceId, rel, content);
   }
-
+ 
   /** Binary writer for round-trip and NUL-byte tests. */
   writeBytes(rel: string, bytes: Buffer): void {
     const full = path.join(this.cwd, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, bytes);
+    memBackend.writeFile(this.memoryWorkspaceId, rel, bytes);
   }
 
   readFile(rel: string): string {
