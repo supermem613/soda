@@ -216,6 +216,23 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
+  it("refuses the default placeholder description when finalizing a pending merge", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-desc-")));
+    try {
+      await makeDivergence(r, tmp);
+      assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence pull records the conflict");
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+
+      const submit = await r.runSdRaw(["submit", "-d", "default"]);
+      assert.notEqual(submit.status, 0, "merge finalize must reject the placeholder description");
+      assert.match(JSON.parse(submit.stdout).error, /description/i);
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-crash-")));
