@@ -92,13 +92,12 @@ command, flag, and output shape.
 - `sd pack` writes the portable `.dpk` archive form for transport and archival.
 - `sd diff` emits the inspectable lossless change-bundle form for tooling and
   rendering.
-- The `--dpk`, `--diff`, and `--stream` flags select the representation to emit
-  for a change, and the DPK <-> diff transform is a round-trip concern distinct
-  from `sd apply` support.
+- `sd diff --stream <name>` emits the aggregate stream bundle as a read-only
+  preview; DPK <-> diff transforms are separate from `sd apply` support.
 
 Use a pack to back a step up, rewind to it, ship it to another machine, or
 replay it later — without ever rewriting git history. The `.dpk` format is
-ocumented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
+documented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
 contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
 ### Your repo stays plain git
@@ -197,7 +196,7 @@ change auto-tracks into the `default` changelist.
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd push [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams it publishes the stream's bound branch. |
 | `sd sync` | Reconcile inbound and publish the current stream (pull + push) in one step. Takes no path/rev args. |
-| `sd restore <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
+| `sd rewind <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
 ### Sidequests
@@ -228,7 +227,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
 | `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
-| `sd history [-m <n>] [-u <user>]` | Stream-first history view for submitted changes and the current stream state. |
+| `sd history [-m <n>]` | Stream-first history view for submitted changes and the current stream state. |
 | `sd journal [<query>]` | Inspect the local event journal and recovery metadata. |
 | `sd filelog <path>` | Per-file revision history. |
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |

@@ -29,8 +29,8 @@ const VALUE_FLAGS = new Set(["-u", "-P", "-M"]);
 // Removed: -d (working dir), -i (ini file). These collide with per-command
 // flag usage (-d <cl> deletes a CL on change, -d <description> on submit).
 // soda doesn't connect to a server, so these globals were ceremony.
-// Removed: -p (port). Same rationale, and the short is now used by commands
-// (e.g. `sd opened -p` → pretty).
+// Removed: -p (port). Same rationale. Command-local short flags own their
+// command-specific meanings.
 
 export function preprocessArgv(argv: string[]): ParseResult {
   // Agent-first and JSON-only: there is no human output format. Every command

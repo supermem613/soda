@@ -14,9 +14,9 @@ now closed:
   `origin/<remoteBranch>` have diverging commits. ✅ shipped.
 
 Both gaps are the **same primitive**: a merge of two arbitrary tips that
-**records** conflicts instead of aborting. Still **deferred** (the structured
-sides are the contract they will drive): `sd resolve --tool` (external
-mergetool) and `sd resolve --ai`.
+**records** conflicts instead of aborting. External mergetool and AI-assisted
+resolution remain deferred; the structured sides are the contract they will
+drive.
 
 ---
 
@@ -202,7 +202,7 @@ type MergeResult =
 - The engine **never writes the worktree**. It returns records + deferred marker
   bytes so the caller preserves the `viewFlushed` ordering (record first, markers
   second, flip flag third, under the SIDECAR lock).
-- `partialTree` lets `sd merge --preview` and vdiff show the cleanly-merged shape
+- `partialTree` lets vdiff show the cleanly-merged shape
   immediately, even while some paths conflict.
 
 ---
@@ -394,7 +394,7 @@ resolution is the cache amplifier, not UX garnish.
 ```mermaid
 flowchart LR
   P0["Phase 0\nRefactor only\nextract+export mergeTips\n+ applyResolution\nzero behavior change"]
-  P1["Phase 1\nv2 store + MergeTransaction\nrecord-instead-of-throw\nwire #2 branch-divergence first\n+ sd resolve --accept-current/-incoming"]
+  P1["Phase 1\nv2 store + MergeTransaction\nrecord-instead-of-throw\nwire #2 branch-divergence first\n+ sd resolve --current/--incoming"]
   P2["Phase 2\nsd merge <stream> (#1)\nfalls out of the same engine"]
   P3["Phase 3\njj-grade UX + moat\nper-hunk + dynamic markers\n3-way vdiff + mergetool\ntripleHash cache + sd resolve --ai"]
   P0 --> P1 --> P2 --> P3
@@ -404,7 +404,7 @@ flowchart LR
   proven plumbing; #1 is the same engine with a different pair of tips.
 - The gating first step is a **RED integration test for the pending-merge
   finalize path** (records one conflict + a transaction, markers materialize,
-  submit refuses, `sd resolve --accept-current` clears, submit produces a correct
+  submit refuses, `sd resolve --current` clears, submit produces a correct
   2-parent merge commit, crash-safe). It stays red until Phase 1 lands and is the
   executable spec.
 
