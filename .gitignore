@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 test-results/
+.sd/
 .soda/
 *.tgz
 *.log
