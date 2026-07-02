@@ -73,8 +73,6 @@ export interface GoldenScenario {
   name: string;
   description: string;
   run: () => Promise<ScenarioResult>;
-  /** If set, the runner will skip this scenario with this reason. */
-  skip?: string;
 }
 
 export const scenarios: GoldenScenario[] = [
@@ -514,16 +512,6 @@ export const scenarios: GoldenScenario[] = [
       return { repo, result: await repo.runSd(["schema", "doctor"]) };
     },
   },
-  {
-    name: "doctor",
-    description: "sd doctor verifies the environment",
-    skip: "doctor requires real environment access and is not available in the no-subprocess harness",
-    run: async () => {
-      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      return { repo, result: await repo.runSd(["doctor"]) };
-    },
-  },
-
   // --- Network (deterministic -n previews against a local bare remote) --------
   // The real success output of push/pull/sync narrates remote ref motion that
   // is not reducible to stable tokens even after scrubbing, so the previews are
