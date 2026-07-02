@@ -54,6 +54,10 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git revert <commit>` | `sd undo <cl>` |
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
 
+Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
+Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>` from
+the origin worktree first; push, if wanted, happens later from origin.
+
 For read-only archaeology on any commit by SHA, see
 [Inspecting history](references/history-inspection.md). Never fall back to raw
 `git log`/`git show`/`git diff <sha>`.
