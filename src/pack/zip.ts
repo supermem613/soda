@@ -5,9 +5,11 @@ import { SodaError } from "../errors.js";
 
 /**
  * Thin async wrappers around yauzl (read) and yazl (write) for .dpk
- * archives. Buffer-backed entries are held in memory (small/synthesized
- * facets); file-backed entries stream from disk via yazl's addFile so a
- * large facet never materializes as a full Buffer in this process.
+ * archives. All archive and source-file IO goes through the hostFs seam:
+ * reads load the archive bytes via the seam and decode with yauzl.fromBuffer,
+ * and file-backed entries are read via the seam and added with addBuffer. This
+ * keeps yauzl/yazl from doing their own node:fs IO so packing works against the
+ * in-memory overlay used by the e2e harness as well as real disk.
  *
  * Invariants:
  *  - Entry names are returned exactly as stored. No path resolution,
@@ -20,16 +22,17 @@ import { SodaError } from "../errors.js";
 
 /**
  * A DPK entry to write. Either buffer-backed (synthesized or small facets held
- * in memory) or file-backed (`sourcePath` streamed from disk so a large facet
- * never materializes as a full Buffer in memory).
+ * in memory) or file-backed (`sourcePath` is read through the seam and added as
+ * a buffer).
  */
 export type DpkEntry =
   | { name: string; data: Buffer }
   | { name: string; sourcePath: string };
 
 export async function readArchive(path: string): Promise<Map<string, Buffer>> {
+  const archive = fs.readFileSync(path);
   return new Promise((resolve, reject) => {
-    yauzl.open(path, { lazyEntries: true, autoClose: true }, (err, zip) => {
+    yauzl.fromBuffer(archive, { lazyEntries: true }, (err, zip) => {
       if (err || !zip) {
         reject(new SodaError({ sdMessage: `soda: cannot open ${path}: ${(err ?? new Error("zip open returned null")).message}` }));
         return;
@@ -72,10 +75,6 @@ export async function writeArchive(path: string, entries: DpkEntry[]): Promise<v
     out.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: cannot write ${path}: ${err.message}` })));
     out.on("close", () => resolve());
     zip.outputStream.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: zip write error: ${err.message}` })));
-    // addFile failures (a streamed source file that is missing or unreadable)
-    // surface on the ZipFile itself, not the output stream, so reject through
-    // the same wrapper rather than letting them escape unhandled.
-    zip.on("error", (err: Error) => reject(new SodaError({ sdMessage: `soda: cannot pack a streamed file into ${path}: ${err.message}` })));
     zip.outputStream.pipe(out);
 
     for (const e of entries) {
@@ -86,10 +85,16 @@ export async function writeArchive(path: string, entries: DpkEntry[]): Promise<v
         const compress = e.data.length > 64;
         zip.addBuffer(e.data, e.name, { compress });
       } else {
-        // File-backed: yazl streams the file from disk and computes the CRC
-        // incrementally, so a large facet never materializes as a full Buffer
-        // in this process. A larger-than-trivial file is always worth deflating.
-        zip.addFile(e.sourcePath, e.name, { compress: true });
+        // File-backed: read the source through the seam and add it as a buffer
+        // so the packer never bypasses the hostFs indirection.
+        let data: Buffer;
+        try {
+          data = fs.readFileSync(e.sourcePath);
+        } catch (err) {
+          reject(new SodaError({ sdMessage: `soda: cannot pack a streamed file into ${path}: ${(err as Error).message}` }));
+          return;
+        }
+        zip.addBuffer(data, e.name, { compress: true });
       }
     }
     zip.end();

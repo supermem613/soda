@@ -9,19 +9,13 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 // Direct `from "node:fs"` imports are confined to these sanctioned modules.
 // Every other source file must reach the filesystem through the hostFs seam
-// (src/platform/hostFs.ts) so filesystem IO can be swapped for MemoryPal.
+// (src/platform/hostFs.ts) so filesystem IO can be swapped for MemoryPal's
+// in-memory overlay in the e2e harness.
 const SANCTIONED = new Set([
-  // The seam itself owns the single real node:fs import.
+  // The seam itself owns the single real node:fs import; everything else
+  // (including the git plumbing that reads .git/worktree layout) routes through
+  // it so the whole tree shares one filesystem view.
   "src/platform/hostFs.ts",
-  // Git plumbing that MemGitBackend replaces wholesale: routing it through a
-  // memory-bound fs would be circular, so it stays on real node:fs.
-  "src/platform/proc.ts",
-  "src/git/objectdb.ts",
-  "src/git/head.ts",
-  "src/git/diff.ts",
-  "src/git/mergefile.ts",
-  "src/git/ops.ts",
-  "src/git/divergence.ts",
 ]);
 
 // Match only import statements from node:fs (single or double quotes). Inline

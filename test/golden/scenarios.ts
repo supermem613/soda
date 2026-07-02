@@ -9,7 +9,7 @@
 //   node scripts/update-goldens.mjs <scenario-name>
 
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo, type RunResult } from "../e2e/harness.js";
 

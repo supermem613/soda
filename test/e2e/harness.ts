@@ -3,7 +3,6 @@
 // Each `TestRepo` instance owns a fresh tmp repo root and temp HOME. `runSd(args)`
 // and `runGit(args)` both execute through the in-memory git backend so the
 // harness never forks a subprocess.
-import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -15,6 +14,14 @@ import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { MemGitBackend } from "../support/memorypal/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
+import { fs, setHostFs } from "../../src/platform/hostFs.js";
+import { createMemFs } from "../support/memfs.js";
+
+// Route every filesystem call the product and this harness make through an
+// in-memory overlay so per-test sandbox IO never touches real disk. Installed
+// before any TestRepo is built. Real artifacts (dist/, node_modules/) still read
+// through real node:fs because only mkdtemp sandbox roots are memory-backed.
+setHostFs(createMemFs());
 
 // The harness is 100% MemoryPal: every git operation and sd invocation runs
 // in-process against the same backend so tests never need a subprocess.
@@ -204,12 +211,10 @@ function copyDirectoryContents(src: string, dest: string): void {
 export class TestRepoSnapshot {
   private readonly snapshotCwdDir: string;
   private readonly snapshotHomeDir: string;
-  private readonly snapshotWorkspaceId: string;
 
-  private constructor(snapshotCwdDir: string, snapshotHomeDir: string, snapshotWorkspaceId: string) {
+  private constructor(snapshotCwdDir: string, snapshotHomeDir: string) {
     this.snapshotCwdDir = snapshotCwdDir;
     this.snapshotHomeDir = snapshotHomeDir;
-    this.snapshotWorkspaceId = snapshotWorkspaceId;
   }
 
   static capture(source: TestRepo): TestRepoSnapshot {
@@ -217,9 +222,8 @@ export class TestRepoSnapshot {
     const snapshotHomeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-snapshot-home-")));
     copyDirectoryContents(source.cwd, snapshotCwdDir);
     copyDirectoryContents(source.home, snapshotHomeDir);
-    const snapshotWorkspaceId = memBackend.cloneWorkspace(source.memoryWorkspaceId);
     memBackend.cloneRepoState(source.cwd, snapshotCwdDir);
-    return new TestRepoSnapshot(snapshotCwdDir, snapshotHomeDir, snapshotWorkspaceId);
+    return new TestRepoSnapshot(snapshotCwdDir, snapshotHomeDir);
   }
 
   create(): TestRepo {
@@ -229,10 +233,9 @@ export class TestRepoSnapshot {
     copyDirectoryContents(this.snapshotHomeDir, home);
 
     const repo = Object.create(TestRepo.prototype) as TestRepo;
-    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).cwd = cwd;
-    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).home = home;
-    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).memoryWorkspaceId = memBackend.cloneWorkspace(this.snapshotWorkspaceId);
-    (repo as unknown as { cwd: string; home: string; memoryWorkspaceId: string; clSeq: number }).clSeq = 0;
+    (repo as unknown as { cwd: string; home: string; clSeq: number }).cwd = cwd;
+    (repo as unknown as { cwd: string; home: string; clSeq: number }).home = home;
+    (repo as unknown as { cwd: string; home: string; clSeq: number }).clSeq = 0;
 
     memBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;
@@ -241,7 +244,6 @@ export class TestRepoSnapshot {
   destroy(): void {
     rmrf(this.snapshotCwdDir);
     rmrf(this.snapshotHomeDir);
-    memBackend.deleteWorkspace(this.snapshotWorkspaceId);
   }
 }
 
@@ -252,11 +254,9 @@ export class TestRepoSnapshot {
 export class TestRepo {
   readonly cwd: string;
   readonly home: string;
-  readonly memoryWorkspaceId: string;
   private clSeq = 0;
  
   constructor(opts: TestRepoOptions = {}) {
-    this.memoryWorkspaceId = memBackend.createWorkspace();
     const branch = opts.branch ?? "main";
     const template = ensureTemplate(branch, opts.objectFormat ?? "sha1");
     this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
@@ -351,7 +351,6 @@ export class TestRepo {
     const full = path.join(this.cwd, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, content);
-    memBackend.writeFile(this.memoryWorkspaceId, rel, content);
   }
  
   /** Binary writer for round-trip and NUL-byte tests. */
@@ -359,7 +358,6 @@ export class TestRepo {
     const full = path.join(this.cwd, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, bytes);
-    memBackend.writeFile(this.memoryWorkspaceId, rel, bytes);
   }
 
   readFile(rel: string): string {
@@ -565,7 +563,6 @@ export class TestRepo {
   }
 
   destroy(): void {
-    memBackend.deleteWorkspace(this.memoryWorkspaceId);
     rmrf(this.cwd);
     rmrf(this.home);
   }

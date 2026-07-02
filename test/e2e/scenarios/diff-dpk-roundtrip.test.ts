@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
+import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "../harness.js";
 import { buildContext } from "../../../src/context.js";
@@ -38,13 +38,10 @@ function patchStdout() {
 
 async function createPendingDpk(repo: TestRepo, outPath: string): Promise<void> {
   const patched = patchStdout();
-  const oldCwd = process.cwd();
-  process.chdir(repo.cwd);
   try {
     await registerPack({ workingDir: repo.cwd })("default", { o: outPath } as never);
   } finally {
     patched.restore();
-    process.chdir(oldCwd);
   }
 }
 

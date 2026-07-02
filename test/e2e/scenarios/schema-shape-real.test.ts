@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
+import { fs } from "../../../src/platform/hostFs.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { buildSchema } from "../../../src/registry.js";

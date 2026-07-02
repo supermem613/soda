@@ -16,7 +16,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
+import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 import { canSymlink, TestRepo, distAvailable } from "../harness.js";
 
