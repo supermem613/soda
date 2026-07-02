@@ -48,10 +48,19 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
 | `git stash` / `stash pop` | `sd shelf save <cl>` / `sd shelf restore <cl> -c <cl>` |
-| `git log` | `sd changes` (alias: `sd log`) |
-| `git show <commit>` | `sd describe <cl>` |
+| `git log` | `sd history` |
+| `git show <commit>` (message) | `sd describe <sha>` (accepts any SHA) |
+| `git show <commit> --stat` / patch | `sd diff -c <sha>` |
 | `git revert <commit>` | `sd undo <cl>` |
-| `git show <rev>:<path>` | `sd print <path>` |
+| `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
+
+Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
+Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>` from
+the origin worktree first; push, if wanted, happens later from origin.
+
+For read-only archaeology on any commit by SHA, see
+[Inspecting history](references/history-inspection.md). Never fall back to raw
+`git log`/`git show`/`git diff <sha>`.
 
 ## Pack / unpack / restore — the soda-native moves git lacks
 
@@ -121,5 +130,6 @@ cheat sheet when in doubt.
 
 ## References
 
+- [Inspecting history (any commit, any author)](references/history-inspection.md)
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
 - [Sidequest workflows](references/sidequest/README.md)
