@@ -81,7 +81,6 @@ function Set-SdPromptViewEnv {
     } elseif ($View.behind -gt 0) {
         $syncStatus = 'behind'
     }
-    $env:SD_PROMPT_SYNC_STATUS = $syncStatus
     if ($View.conflicts -gt 0) {
         $env:SD_PROMPT_HAS_CONFLICTS = '1'
         $env:SD_PROMPT_COLOR_STATUS = 'conflicts'
@@ -89,6 +88,7 @@ function Set-SdPromptViewEnv {
         $env:SD_PROMPT_HAS_LOCAL_CHANGES = '1'
         $env:SD_PROMPT_COLOR_STATUS = 'changes'
     } elseif (-not [string]::IsNullOrEmpty($syncStatus)) {
+        $env:SD_PROMPT_SYNC_STATUS = $syncStatus
         $env:SD_PROMPT_COLOR_STATUS = $syncStatus
     }
 }

@@ -80,6 +80,12 @@ async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEn
   };
 }
 
+function writeTestFile(testDir: string, name: string, body: readonly string[]): string {
+  const filePath = path.join(testDir, name);
+  fs.writeFileSync(filePath, body.join(os.EOL));
+  return filePath;
+}
+
 function passResult(file: string, name: string, durationMs = 12): SyntheticRunResult {
   return {
     file,
@@ -182,6 +188,29 @@ describe("test runner", () => {
       assert.equal(run.status, 0, run.stderr || run.stdout);
     } finally {
       fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it("replays worker stdout through runner failure output", async () => {
+    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-stdio-"));
+    const testFile = writeTestFile(tempDir, "stdio-fail.test.ts", [
+      'import { test } from "node:test";',
+      'import { strict as assert } from "node:assert";',
+      'test("fails after logging", () => {',
+      '  console.log("{\\"ok\\":true,\\"leaked\\":\\"diagnostic\\"}");',
+      '  assert.fail("boom");',
+      "});",
+      "",
+    ]);
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", rel]);
+
+      assert.equal(run.status, 1, run.stderr || run.stdout);
+      assert.match(run.stdout, /"leaked":"diagnostic"/);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
