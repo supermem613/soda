@@ -1,18 +1,24 @@
-// In-process rebase --onto for the zero-IO PAL. soda's local stream
-// integration runs `git rebase --onto <newbase> <oldbase> HEAD`: it replays the
-// commits in (oldbase..HEAD] onto newbase. This module does that replay against
-// the in-memory object store, 3-way merging each commit's change onto the
-// growing new base via the handrolled blob merge, and reports the unmerged
-// paths on the first conflict so soda's own carry/abort path takes over.
-//
-// soda never resolves an in-rebase conflict; on conflict it reads the unmerged
-// paths (diff --name-only --diff-filter=U) and aborts. So this never has to
-// write conflict markers to the worktree or move HEAD on conflict -- it just
-// returns the conflict paths and leaves the pre-rebase state untouched.
+// In-process rebase --onto for the zero-IO PAL.
 
-import { MemGitRepo, type IndexEntry } from "./repo.js";
 import { buildCommit, type CommitIdentity } from "./objects.js";
 import { mergeBlobs } from "./mergefile.js";
+
+interface IndexEntry {
+  mode: string;
+  oid: string;
+  path: string;
+}
+
+interface MemGitRepoLike {
+  lsTreeRecursive(ref: string): Array<{ mode: string; oid: string; path: string }>;
+  readObject(oid: string): { type: string; body: Buffer };
+  writeBlob(content: Buffer): string;
+  writeTreeFromEntries(entries: readonly IndexEntry[]): string;
+  writeObject(type: string, body: Buffer): string;
+  parseCommit(oid: string): { tree: string; parents: string[]; author: CommitIdentity; committer: CommitIdentity; message: string };
+  tryResolveOid(spec: string): string | null;
+  resolveHead(): string | null;
+}
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -22,8 +28,7 @@ export interface RebaseOutcome {
   conflictPaths?: string[];
 }
 
-/** path -> {mode, oid} for a commit (or null = empty). */
-function treeMap(repo: MemGitRepo, commitOrNull: string | null): Map<string, { mode: string; oid: string }> {
+function treeMap(repo: MemGitRepoLike, commitOrNull: string | null): Map<string, { mode: string; oid: string }> {
   const map = new Map<string, { mode: string; oid: string }>();
   if (!commitOrNull || commitOrNull === EMPTY_TREE) {
     return map;
@@ -34,12 +39,8 @@ function treeMap(repo: MemGitRepo, commitOrNull: string | null): Map<string, { m
   return map;
 }
 
-/**
- * 3-way merge the change (base->theirs) onto ours, all given as commit oids.
- * Returns the merged tree oid and the list of paths that conflicted.
- */
 function mergeTree(
-  repo: MemGitRepo,
+  repo: MemGitRepoLike,
   base: string | null,
   ours: string,
   theirs: string,
@@ -59,27 +60,23 @@ function mergeTree(
     const tOid = t?.oid ?? null;
     const bOid = b?.oid ?? null;
     if (oOid === tOid) {
-      // Both sides agree (same content, or both deleted).
       if (oOid) {
         entries.push({ mode: (o ?? t)!.mode, oid: oOid, path: p });
       }
       continue;
     }
     if (oOid === bOid) {
-      // ours unchanged from base: take theirs.
       if (tOid) {
         entries.push({ mode: t!.mode, oid: tOid, path: p });
       }
       continue;
     }
     if (tOid === bOid) {
-      // theirs unchanged from base: take ours.
       if (oOid) {
         entries.push({ mode: o!.mode, oid: oOid, path: p });
       }
       continue;
     }
-    // Both sides changed differently: content merge.
     const oursBuf = oOid ? repo.readObject(oOid).body : Buffer.alloc(0);
     const baseBuf = bOid ? repo.readObject(bOid).body : Buffer.alloc(0);
     const theirsBuf = tOid ? repo.readObject(tOid).body : Buffer.alloc(0);
@@ -99,19 +96,13 @@ function mergeTree(
   return { tree, conflicts };
 }
 
-/**
- * Replay (oldbase..HEAD] onto newbase. On a clean replay the new commits are
- * written and the rebased tip is returned; on the first conflicting commit the
- * unmerged paths are returned and no ref is moved.
- */
-export function rebaseOnto(repo: MemGitRepo, newbase: string, oldbase: string): RebaseOutcome {
+export function rebaseOnto(repo: MemGitRepoLike, newbase: string, oldbase: string): RebaseOutcome {
   const newbaseOid = repo.tryResolveOid(newbase);
   const oldbaseOid = repo.tryResolveOid(oldbase);
   const head = repo.resolveHead();
   if (!newbaseOid || !head) {
     return { ok: false, conflictPaths: [] };
   }
-  // First-parent chain from HEAD back to (exclusive) oldbase.
   const commits: string[] = [];
   let c: string | null = head;
   while (c && c !== oldbaseOid) {

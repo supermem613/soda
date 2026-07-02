@@ -1,19 +1,3 @@
-// Handrolled in-process 3-way file merge: a from-scratch stand-in for
-// `git merge-file -p [--diff3] [--marker-size=N] <ours> <base> <theirs>`.
-//
-// This is a PROTOTYPE for the zero-IO PAL. It removes the real-git subprocess
-// for the single most-used merge primitive. The diff3 algorithm aligns ours and
-// theirs against the common base via per-side longest-common-subsequence
-// matches, then classifies each non-stable region as a clean take or a
-// conflict. Output bytes and exit code are validated against real git by the
-// parity test (test/unit/mergefile-parity.test.ts); any divergence there is a
-// fidelity bug, never silently accepted.
-//
-// Fidelity note: git's xdl_merge picks one of several valid alignments via the
-// Myers/xdiff heuristics. This implementation uses a DP-LCS alignment, which
-// matches git on the common conflict shapes soda produces. The parity test is
-// the gate that says where it does not.
-
 import fs from "node:fs";
 
 interface BackendResult {
@@ -49,7 +33,6 @@ function splitLines(buf: Buffer): string[] {
 function matchMap(base: string[], other: string[]): number[] {
   const n = base.length;
   const m = other.length;
-  // dp[i][j] = LCS length of base[i:] and other[j:].
   const dp: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
   for (let i = n - 1; i >= 0; i -= 1) {
     for (let j = m - 1; j >= 0; j -= 1) {
@@ -96,7 +79,6 @@ interface Region {
 function diff3Regions(ours: string[], base: string[], theirs: string[]): Region[] {
   const toOurs = matchMap(base, ours);
   const toTheirs = matchMap(base, theirs);
-  // Anchors: base lines matched in both sides, framed by virtual start/end.
   const anchors: Array<{ o: number; a: number; b: number }> = [{ o: -1, a: -1, b: -1 }];
   for (let oi = 0; oi < base.length; oi += 1) {
     if (toOurs[oi] !== -1 && toTheirs[oi] !== -1) {
@@ -125,7 +107,6 @@ function diff3Regions(ours: string[], base: string[], theirs: string[]): Region[
         regions.push({ conflict: true, ours: oursMid, base: baseMid, theirs: theirsMid });
       }
     }
-    // Emit the anchor's own (stable) base line, if it is a real one.
     if (cur.o < base.length) {
       regions.push({ conflict: false, ours: [base[cur.o]], base: [base[cur.o]], theirs: [base[cur.o]] });
     }
@@ -133,20 +114,11 @@ function diff3Regions(ours: string[], base: string[], theirs: string[]): Region[
   return regions;
 }
 
-/**
- * Run a `git merge-file` invocation in-process. `args` is the full argv with
- * `merge-file` at index 0. Returns the merged bytes and the conflict count as
- * the exit status, matching git's contract (0 clean, >0 = number of conflicts).
- */
 export interface MergeResult {
   conflicts: number;
   bytes: Buffer;
 }
 
-/**
- * Blob-level 3-way merge: the shared core of git merge-file. Returns the merged
- * bytes (with conflict markers when not clean) and the conflict count.
- */
 export function mergeBlobs(
   oursBuf: Buffer,
   baseBuf: Buffer,

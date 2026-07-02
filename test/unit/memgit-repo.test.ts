@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { MemGitRepo } from "../../src/platform/memgit/repo.js";
-import { buildTree } from "../../src/platform/memgit/objects.js";
+import { MemGitRepo } from "../support/memorypal/repo.js";
+import { buildTree } from "../../src/git/memory/objects.js";
 
 function buildExpectedTree(entries: Array<{ mode: string; oid: string; path: string }>, repo: MemGitRepo): string {
   const walk = (items: Array<{ mode: string; oid: string; path: string }>): string => {

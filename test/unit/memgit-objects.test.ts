@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { hashBlob, buildTree, buildCommit } from "../../src/platform/memgit/objects.js";
+import { hashBlob, buildTree, buildCommit } from "../../src/git/memory/objects.js";
 
 function oidFor(type: "blob" | "tree" | "commit", body: Buffer): string {
   const header = Buffer.from(`${type} ${body.length}\0`, "utf8");

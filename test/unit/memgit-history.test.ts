@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { buildCommit } from "../../src/platform/memgit/objects.js";
-import { MemGitRepo } from "../../src/platform/memgit/repo.js";
+import { buildCommit } from "../../src/git/memory/objects.js";
+import { MemGitRepo } from "../support/memorypal/repo.js";
 
 describe("MemGitRepo history reads", () => {
   it("tracks ancestry, merge-base, and reachability without git subprocesses", () => {

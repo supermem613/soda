@@ -1,12 +1,3 @@
-// Loose git object-DB primitives for the in-process remote PAL (zero-IO).
-//
-// The bare remotes the tests create hold LOOSE objects and LOOSE refs only
-// (small local pushes stay under git's unpack limit; clone+push stays loose
-// too), so the in-process remote operations never need packfile or packed-ref
-// parsing. A loose object on disk is zlib.deflate(`<type> <len>\0<body>`) at
-// objects/<oid[0:2]>/<oid[2:]>; the object bytes are git's exact envelope, the
-// same one the in-memory store already produces.
-
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";

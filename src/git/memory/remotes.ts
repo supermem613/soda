@@ -1,13 +1,15 @@
-// In-process git remotes (push / fetch / ls-remote) for the zero-IO PAL.
-//
-// The remote is a real on-disk bare repo the test created outside soda. These
-// operations read and write its LOOSE object DB and refs directly (no git
-// subprocess), transferring objects to/from the in-memory store. Fast-forward
-// and --force-with-lease semantics are enforced against the remote ref so the
-// stream-publish lease tests behave exactly as with real git.
-
-import { MemGitRepo } from "./repo.js";
 import { readLoose, writeLoose, readRef, writeRef, listRefs } from "./objectdb.js";
+import type { GitObjectType } from "./objects.js";
+
+interface MemGitRepoLike {
+  hasObject(oid: string): boolean;
+  readObject(oid: string): { type: GitObjectType; body: Buffer };
+  parseCommit(oid: string): { tree: string; parents: string[]; author: unknown; committer: unknown; message: string };
+  parseTree(treeOid: string): Array<{ mode: string; name: string; oid: string }>;
+  writeObject(type: string, body: Buffer): string;
+  isAncestor(ancestor: string, descendant: string): boolean;
+  setRef(name: string, oid: string): void;
+}
 
 export interface RemoteResult {
   status: number;
@@ -22,8 +24,7 @@ function fail(stderr: string, status = 1): RemoteResult {
   return { status, stdout: Buffer.alloc(0), stderr };
 }
 
-/** Every object oid reachable from `start` in the in-memory store. */
-function reachableInMemory(repo: MemGitRepo, start: string): string[] {
+function reachableInMemory(repo: MemGitRepoLike, start: string): string[] {
   const seen = new Set<string>();
   const stack = [start];
   while (stack.length > 0) {
@@ -45,8 +46,7 @@ function reachableInMemory(repo: MemGitRepo, start: string): string[] {
   return [...seen];
 }
 
-/** Import every object reachable from `start` in the remote into the in-memory store. */
-function importReachable(repo: MemGitRepo, remoteDir: string, start: string): void {
+function importReachable(repo: MemGitRepoLike, remoteDir: string, start: string): void {
   const seen = new Set<string>();
   const stack = [start];
   while (stack.length > 0) {
@@ -74,9 +74,8 @@ function importReachable(repo: MemGitRepo, remoteDir: string, start: string): vo
   }
 }
 
-/** `git push [--force-with-lease=ref:old] <remote> <sha>:refs/heads/<branch>`. */
 export function push(
-  repo: MemGitRepo,
+  repo: MemGitRepoLike,
   remoteDir: string,
   sha: string,
   branch: string,
@@ -85,15 +84,11 @@ export function push(
   const refName = `refs/heads/${branch}`;
   const current = readRef(remoteDir, refName);
   if (lease) {
-    // The remote ref must be exactly the leased tip, else someone moved it.
     const leasedOld = lease.old === "" ? null : lease.old;
     if (current !== leasedOld) {
       return fail("! [rejected] (stale info)\nUpdates were rejected because the remote ref moved.\n");
     }
   } else if (current !== null && current !== sha) {
-    // Plain push must fast-forward: the remote tip must be an ancestor of sha,
-    // and we must actually know that tip (an unknown tip means the remote moved
-    // under us). Either way a non-ff is rejected.
     if (!repo.hasObject(current) || !repo.isAncestor(current, sha)) {
       return fail("! [rejected] (non-fast-forward)\nUpdates were rejected; fetch first.\n");
     }
@@ -106,8 +101,7 @@ export function push(
   return ok();
 }
 
-/** `git fetch --quiet <remote> [branch]`: import branch(es) and set tracking refs. */
-export function fetch(repo: MemGitRepo, remoteName: string, remoteDir: string, branch?: string): RemoteResult {
+export function fetch(repo: MemGitRepoLike, remoteName: string, remoteDir: string, branch?: string): RemoteResult {
   if (branch) {
     const tip = readRef(remoteDir, `refs/heads/${branch}`);
     if (!tip) {
@@ -118,7 +112,6 @@ export function fetch(repo: MemGitRepo, remoteName: string, remoteDir: string, b
     repo.setRef(`refs/remotes/${remoteName}/${branch}`, tip);
     return ok();
   }
-  // No branch: fetch every head into refs/remotes/<remote>/*.
   let last: string | null = null;
   for (const [name, oid] of listRefs(remoteDir)) {
     if (!name.startsWith("refs/heads/")) {
@@ -135,7 +128,6 @@ export function fetch(repo: MemGitRepo, remoteName: string, remoteDir: string, b
   return ok();
 }
 
-/** `git ls-remote <remote> [branch]`: list the remote refs as "<sha>\t<refname>". */
 export function lsRemote(remoteDir: string, branch?: string): RemoteResult {
   const refs = listRefs(remoteDir);
   const head = readRef(remoteDir, "HEAD");

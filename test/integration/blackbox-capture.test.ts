@@ -8,7 +8,7 @@ import { runCommand } from "../../src/runtime.js";
 import { registerConfig } from "../../src/commands/config.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
-import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { MemGitBackend } from "../support/memorypal/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
 import { readRecords } from "../../src/blackbox/log.js";
 import { blackboxDir } from "../../src/blackbox/paths.js";

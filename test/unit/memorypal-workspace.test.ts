@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MemGitBackend } from '../../src/platform/memgit/backend.js';
+import { MemGitBackend } from '../support/memorypal/backend.js';
 
 test('flat workspace create/write/read/list behavior', () => {
   const backend = new MemGitBackend();

@@ -1,15 +1,3 @@
-// Handrolled in-process unified diff: a from-scratch stand-in for
-// `git diff --no-index --no-color -- <a> <b>`, for the zero-IO PAL.
-//
-// soda consumes only the hunk portion of git's diff: clDiff strips everything
-// before the first `@@` (chunkOnly) and renderPatch regenerates the file header.
-// So the fidelity bar -- enforced byte-for-byte by test/unit/diff-parity.test.ts
-// against real git -- is the hunk stream from `@@` onward: the `@@ -a,b +c,d @@
-// heading` lines (with git's default funcname heading), the space/-/+ body, and
-// the `\ No newline at end of file` marker. The file header we emit is a valid
-// shell (diff --git / --- / +++) that renderPatch rewrites; its exact bytes are
-// not asserted because soda never shows them.
-
 import fs from "node:fs";
 
 interface BackendResult {
@@ -128,8 +116,6 @@ function isBinary(buf: Buffer): boolean {
 function formatHunks(aLines: string[], bLines: string[]): string {
   const ops = myers(aLines, bLines);
   const ctx = 3;
-  // Group op indices into hunks: a change plus surrounding context, merged when
-  // separated by <= 2*ctx unchanged lines.
   const changeIdx: number[] = [];
   ops.forEach((op, i) => {
     if (op.t !== "=") {
@@ -144,8 +130,6 @@ function formatHunks(aLines: string[], bLines: string[]): string {
   let gStart = changeIdx[0];
   let gEnd = changeIdx[0];
   for (let i = 1; i < changeIdx.length; i += 1) {
-    // git merges two change regions into one hunk when the unchanged gap
-    // between them is <= 2*ctx (their context windows touch or overlap).
     if (changeIdx[i] - gEnd - 1 <= 2 * ctx) {
       gEnd = changeIdx[i];
     } else {
@@ -160,7 +144,6 @@ function formatHunks(aLines: string[], bLines: string[]): string {
   for (const [cs, ce] of groups) {
     const lo = Math.max(0, cs - ctx);
     const hi = Math.min(ops.length - 1, ce + ctx);
-    // Compute hunk line numbers (1-based) and counts.
     let aStart = 0;
     let bStart = 0;
     for (let i = 0; i < lo; i += 1) {
@@ -183,7 +166,6 @@ function formatHunks(aLines: string[], bLines: string[]): string {
     }
     const aHdr = aCount === 1 ? `${aStart + 1}` : `${aCount === 0 ? aStart : aStart + 1},${aCount}`;
     const bHdr = bCount === 1 ? `${bStart + 1}` : `${bCount === 0 ? bStart : bStart + 1},${bCount}`;
-    // Funcname heading: nearest preceding source line starting with a func char.
     let heading = "";
     for (let j = aStart - 1; j >= 0; j -= 1) {
       const content = aLines[j].endsWith("\n") ? aLines[j].slice(0, -1) : aLines[j];
@@ -199,7 +181,6 @@ function formatHunks(aLines: string[], bLines: string[]): string {
       if (op.s.endsWith("\n")) {
         out += `${prefix}${op.s}`;
       } else {
-        // A token without a trailing newline is an unterminated final line.
         out += `${prefix}${op.s}\n\\ No newline at end of file\n`;
       }
     }
@@ -234,8 +215,6 @@ export function diffNoIndex(args: string[]): BackendResult {
 
 /** The hunk stream only (from the first `@@`), for callers that strip the header. */
 export function diffHunks(leftBuf: Buffer, rightBuf: Buffer): string {
-  // Binary blobs have no line hunks (git emits "Binary files ... differ"); soda
-  // strips everything before the first @@, so a binary edit contributes nothing.
   if (isBinary(leftBuf) || isBinary(rightBuf)) {
     return "";
   }

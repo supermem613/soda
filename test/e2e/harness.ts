@@ -13,7 +13,7 @@ import { journalDir } from "../../src/journal/paths.js";
 import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
-import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { MemGitBackend } from "../support/memorypal/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
 
 // The harness is 100% MemoryPal: every git operation and sd invocation runs

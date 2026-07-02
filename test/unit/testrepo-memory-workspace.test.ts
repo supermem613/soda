@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { TestRepo } from "../e2e/harness.js";
-import { MemGitBackend } from "../../src/platform/memgit/backend.js";
+import { MemGitBackend } from "../support/memorypal/backend.js";
 import { getGitBackend } from "../../src/platform/proc.js";
 
 type MemoryWorkspaceRepo = TestRepo & {

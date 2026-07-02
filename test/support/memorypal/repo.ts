@@ -1,16 +1,12 @@
-// In-memory git repository model for MemoryPal: an object store, refs, and a
-// flat index, plus the tree read/write that submit relies on. Everything here
-// stays byte-faithful to git (see objects.ts) so oids round-trip with a real
-// repo. No subprocess, no disk: objects and refs live in maps.
+// In-memory git repository model for MemoryPal.
 
-import { buildTree, hashObject, type GitObjectType, type ObjectFormat, type TreeEntry } from "./objects.js";
+import { buildTree, hashObject, type GitObjectType, type ObjectFormat, type TreeEntry } from "../../../src/git/memory/objects.js";
 
 export interface StoredObject {
   type: GitObjectType;
   body: Buffer;
 }
 
-/** One flat index entry, keyed by repo-relative slash path. */
 export interface IndexEntry {
   mode: string;
   oid: string;
@@ -41,7 +37,6 @@ function emptyNode(): TreeNode {
   return { files: new Map(), dirs: new Map() };
 }
 
-/** Parse a git ident line tail: `Name <email> <when> <tz>`. */
 function parseIdent(tail: string): CommitIdent {
   const m = tail.match(/^(.*) <(.*)> (\d+) ([+-]\d{4})\s*$/);
   if (!m) {
@@ -52,12 +47,9 @@ function parseIdent(tail: string): CommitIdent {
 
 export class MemGitRepo {
   private readonly objects: Map<string, StoredObject>;
-  /** Loose/packed refs: full refname -> oid. */
   private readonly refs: Map<string, string>;
   private readonly objectFormat: ObjectFormat;
-  /** HEAD is either a symref ("ref: refs/heads/x") or a detached oid. */
   private head = "ref: refs/heads/main";
-  /** The flat staging index, path -> entry. */
   private index = new Map<string, IndexEntry>();
 
   constructor(
@@ -84,8 +76,6 @@ export class MemGitRepo {
     return this.objectFormat;
   }
 
-  // --- object store -------------------------------------------------------
-
   writeObject(type: GitObjectType, body: Buffer): string {
     const { oid, stored } = hashObject(type, body, this.objectFormat);
     this.objects.set(oid, { type, body });
@@ -97,7 +87,6 @@ export class MemGitRepo {
     return this.objects.has(oid);
   }
 
-  /** Every stored object, for flushing the in-memory store to a real .git. */
   objectEntries(): Array<{ oid: string; type: GitObjectType; body: Buffer }> {
     const out: Array<{ oid: string; type: GitObjectType; body: Buffer }> = [];
     for (const [oid, obj] of this.objects) {
@@ -118,7 +107,6 @@ export class MemGitRepo {
     return this.writeObject("blob", content);
   }
 
-  /** Blob oid without storing the object (git hash-object without -w). */
   hashBlobNoWrite(content: Buffer): string {
     return hashObject("blob", content, this.objectFormat).oid;
   }
@@ -127,7 +115,6 @@ export class MemGitRepo {
     return /^[0-9a-f]+$/.test(spec) && spec.length === (this.objectFormat === "sha256" ? 64 : 40);
   }
 
-  /** Resolve a string to a stored object oid: a full oid, or a rev expression. */
   tryResolveOid(spec: string): string | null {
     if (this.isFullOid(spec) && this.objects.has(spec)) {
       return spec;
@@ -135,8 +122,6 @@ export class MemGitRepo {
     const commit = this.resolveRevToCommit(spec);
     return commit ?? null;
   }
-
-  // --- refs ---------------------------------------------------------------
 
   setRef(name: string, oid: string): void {
     this.refs.set(name, oid);
@@ -154,12 +139,10 @@ export class MemGitRepo {
     this.head = target;
   }
 
-  /** The literal HEAD content: a symref string or a detached oid. */
   headRaw(): string {
     return this.head;
   }
 
-  /** Resolve HEAD (following a symref) to an oid, or null when unborn. */
   resolveHead(): string | null {
     if (this.head.startsWith("ref: ")) {
       return this.getRef(this.head.slice(5).trim());
@@ -167,13 +150,10 @@ export class MemGitRepo {
     return this.head || null;
   }
 
-  // --- index --------------------------------------------------------------
-
   clearIndex(): void {
     this.index.clear();
   }
 
-  /** Seed the index from a tree, recursively, mirroring `git read-tree`. */
   readTree(treeOid: string): void {
     this.index.clear();
     for (const e of this.readTreeEntries(treeOid)) {
@@ -181,7 +161,6 @@ export class MemGitRepo {
     }
   }
 
-  /** Flatten a tree object to flat index entries (recursive). */
   readTreeEntries(treeOid: string): IndexEntry[] {
     const out: IndexEntry[] = [];
     const walk = (tree: string, prefix: string): void => {
@@ -210,12 +189,10 @@ export class MemGitRepo {
     return [...this.index.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
 
-  /** Build nested trees from the flat index and return the root tree oid. */
   writeTree(): string {
     return this.writeTreeFromEntries(this.indexEntries());
   }
 
-  /** Build nested trees from an arbitrary flat entry set and return the oid. */
   writeTreeFromEntries(entries: readonly IndexEntry[]): string {
     const root = emptyNode();
     for (const entry of entries) {
@@ -235,7 +212,6 @@ export class MemGitRepo {
     return this.writeNode(root);
   }
 
-  /** All refs whose name starts with `prefix` (default: every ref). */
   listRefs(prefix = ""): Array<{ name: string; oid: string }> {
     const out: Array<{ name: string; oid: string }> = [];
     for (const [name, oid] of this.refs) {
@@ -262,7 +238,6 @@ export class MemGitRepo {
     return oid;
   }
 
-  /** Parse a tree object's entries (one level). */
   parseTree(treeOid: string): TreeEntry[] {
     const obj = this.readObject(treeOid);
     if (obj.type !== "tree") {
@@ -283,8 +258,6 @@ export class MemGitRepo {
     }
     return out;
   }
-
-  // --- commit walking / history reads ------------------------------------
 
   parseCommit(oid: string): ParsedCommit {
     const obj = this.readObject(oid);
@@ -317,7 +290,6 @@ export class MemGitRepo {
     return this.parseCommit(oid).parents;
   }
 
-  /** All commits reachable from the given tips (inclusive). */
   private reachable(tips: readonly string[]): Set<string> {
     const seen = new Set<string>();
     const stack = [...tips];
@@ -341,12 +313,10 @@ export class MemGitRepo {
     return this.reachable([descendant]).has(ancestor);
   }
 
-  /** rev-list <ref> --count: commits reachable from ref (inclusive). */
   countReachable(ref: string): number {
     return this.reachable([ref]).size;
   }
 
-  /** rev-list <from>..<to> --count: reachable from `to` but not from `from`. */
   revListCount(from: string, to: string): number {
     const fromSet = this.reachable([from]);
     let n = 0;
@@ -358,33 +328,20 @@ export class MemGitRepo {
     return n;
   }
 
-  /** Root commits (no parents) reachable from ref, deepest last (like git). */
   rootCommits(ref: string): string[] {
     return [...this.reachable([ref])].filter((oid) => this.commitParents(oid).length === 0);
   }
 
-  /** Best common ancestor of a and b, or null when histories are unrelated. */
   mergeBase(a: string, b: string): string | null {
     const aAnc = this.reachable([a]);
     const common = [...this.reachable([b])].filter((oid) => aAnc.has(oid));
     if (common.length === 0) {
       return null;
     }
-    // A merge base is a common ancestor that is not itself a strict ancestor of
-    // another common ancestor (i.e. maximal in the ancestor order).
-    const maximal = common.filter(
-      (c) => !common.some((other) => other !== c && this.reachable(this.commitParents(other)).has(c)),
-    );
+    const maximal = common.filter((c) => !common.some((other) => other !== c && this.reachable(this.commitParents(other)).has(c)));
     return maximal[0] ?? common[0];
   }
 
-  // --- ref / path resolution --------------------------------------------
-
-  /**
-   * Resolve a rev expression to a commit oid, covering the forms soda uses:
-   * HEAD, a branch name, a full oid, `<rev>^{commit}`, and `<rev>~N`. Returns
-   * null when it does not name an existing commit.
-   */
   resolveRevToCommit(rev: string): string | null {
     let expr = rev.trim();
     expr = expr.replace(/\^\{commit\}$/, "");
@@ -447,7 +404,6 @@ export class MemGitRepo {
     return null;
   }
 
-  /** Walk a slash path in a tree, returning the entry or null. */
   lookupPath(treeOid: string, repoRelPath: string): TreeEntry | null {
     const parts = repoRelPath.split("/");
     let currentTree = treeOid;
@@ -467,7 +423,6 @@ export class MemGitRepo {
     return null;
   }
 
-  /** Blob oid at `<ref>:<path>`, or null when missing or not a blob. */
   lookupBlobAt(ref: string, repoRelPath: string): string | null {
     const commit = this.resolveRevToCommit(ref);
     if (!commit) {
@@ -477,7 +432,6 @@ export class MemGitRepo {
     return entry && entry.mode !== "40000" ? entry.oid : null;
   }
 
-  /** Recursively list blob entries under a commit/tree's tree, full paths. */
   lsTreeRecursive(ref: string): Array<{ mode: string; oid: string; path: string }> {
     const commit = this.resolveRevToCommit(ref);
     const treeOid = commit ? this.parseCommit(commit).tree : ref;

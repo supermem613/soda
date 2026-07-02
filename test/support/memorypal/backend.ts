@@ -9,13 +9,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { MemGitRepo, type IndexEntry } from "./repo.js";
-import { buildCommit, type ObjectFormat } from "./objects.js";
-import { mergeFile } from "./mergefile.js";
-import { diffNoIndex, diffHunks } from "./diff.js";
-import { rebaseOnto } from "./rebase.js";
-import { push as remotePush, fetch as remoteFetch, lsRemote } from "./remotes.js";
-import { readRef } from "./objectdb.js";
-import type { CommandResult } from "../proc.js";
+import { buildCommit, type ObjectFormat } from "../../../src/git/memory/objects.js";
+import { mergeFile } from "../../../src/git/memory/mergefile.js";
+import { diffNoIndex, diffHunks } from "../../../src/git/memory/diff.js";
+import { rebaseOnto } from "../../../src/git/memory/rebase.js";
+import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src/git/memory/remotes.js";
+import { readRef } from "../../../src/git/memory/objectdb.js";
+import type { CommandResult } from "../../../src/platform/proc.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -2245,3 +2245,4 @@ export class MemGitBackend {
     return `${d.toUTCString()} +0000`;
   }
 }
+
