@@ -239,6 +239,15 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerSubmit(globals) as CommandAction;
     }));
   program
+    .command("reword [commit-ish]")
+    .description("Reword a pending changelist description or rewrite the current HEAD commit")
+    .option("-c, --change <cl>", "reword a pending changelist instead of a commit")
+    .option("-d, --description <description>", "new description")
+    .action(lazyAction(async () => {
+      const { registerReword } = await import("./commands/reword.js");
+      return registerReword(globals) as CommandAction;
+    }));
+  program
     .command("undo <eventId>")
     .description("Undo a specific undoable sd operation in this workspace by event ID")
     .option("--dry-run", "preview the targeted undo event without restoring state")
