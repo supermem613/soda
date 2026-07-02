@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
-const skip = new Set([".git", ".sd", ".soda", "node_modules", "test-results", "coverage", "dist"]);
+const skip = new Set([".git", ".sd", ".soda", "node_modules", "test-results", "coverage"]);
 const MAX_PREPARED_FILES = 10_000;
 
 export function prepareCompiledTests(root = process.cwd(), { log = console.log } = {}) {

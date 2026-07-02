@@ -97,11 +97,11 @@ export interface SidequestAudit {
 export async function auditSidequestRoot(
   repoRoot: string,
   root: string,
-  opts: { fix: boolean },
+  opts: { fix: boolean; homeDir?: string },
 ): Promise<SidequestAudit> {
   let entries: SidequestEntry[] = [];
   try {
-    entries = Object.values(readGlobalSidequests().sidequests);
+    entries = Object.values(readGlobalSidequests(opts.homeDir).sidequests);
   } catch {
     entries = [];
   }
@@ -149,7 +149,7 @@ export async function auditSidequestRoot(
     if (tryRemoveWorktreeDir(ownerRepoRoot, display)) {
       removed.push(display);
       if (match) {
-        await mutateGlobalSidequests(undefined, (s) => {
+        await mutateGlobalSidequests(opts.homeDir, (s) => {
           delete s.sidequests[match.name];
         });
       }
