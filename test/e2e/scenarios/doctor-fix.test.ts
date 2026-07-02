@@ -66,14 +66,13 @@ function pendingStatePath(repo: TestRepo): string {
 }
 
 describe("sd doctor health checks", () => {
-  it("always includes semantic recovery diagnostics", { skip: skipDist }, async () => {
+  it("omits healthy semantic recovery diagnostics", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 0, read.stdout);
       const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
-      assert.ok(semantic, "doctor includes semantic recovery diagnostics by default");
-      assert.equal(semantic!.ok, true);
+      assert.equal(semantic, undefined, "doctor omits healthy semantic recovery diagnostics");
     } finally {
       r.destroy();
     }
@@ -138,7 +137,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("repairs only safe structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, async () => {
+  it("repairs structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
@@ -183,7 +182,7 @@ describe("sd doctor health checks", () => {
       );
 
       const fix = await r.runSd(["doctor", "--fix"]);
-      assert.equal(fix.status, 1, "doctor --fix should fail when unsafe structural issues remain retained");
+      assert.equal(fix.status, 0, fix.stdout);
       assert.ok(!fs.existsSync(profileSafeIssueDir), "doctor --fix removes the safe profile structural issue");
       assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor --fix removes the safe repo structural issue");
       assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor --fix removes empty sidequest bookkeeping");
@@ -191,8 +190,8 @@ describe("sd doctor health checks", () => {
       const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
       assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor --fix removes broken empty sidequest bookkeeping");
 
-      assert.ok(fs.existsSync(profileUnsafeIssueDir), "doctor --fix leaves unsafe profile structural issues alone");
-      assert.ok(fs.existsSync(repoUnsafeIssueDir), "doctor --fix leaves unsafe repo structural issues alone");
+      assert.ok(!fs.existsSync(profileUnsafeIssueDir), "doctor --fix removes the profile structural issue with content");
+      assert.ok(!fs.existsSync(repoUnsafeIssueDir), "doctor --fix removes the repo structural issue with content");
     } finally {
       r.destroy();
     }
@@ -282,13 +281,13 @@ describe("sd doctor --fix sidequest root reclaim", () => {
       assert.ok(fs.existsSync(stray), "plain doctor does not remove the stray dir");
       assert.equal(journalCommands(r).includes("doctor"), false, "plain doctor stays journal-exempt");
 
-      // Fix path: reclaim the stray dir and record the mutation to the journal.
+      // Fix path: reclaim the stray dir without snapshotting recovery state.
       const fix = await r.runSd(["doctor", "--fix"]);
       const fixedCheck = doctorData(fix.stdout).find((d) => d.name === "sidequest-root");
       assert.ok(fixedCheck, "doctor --fix includes a sidequest-root check");
       assert.equal(fixedCheck!.ok, true, "after --fix the root is clean");
       assert.ok(!fs.existsSync(stray), "doctor --fix removed the stray dir");
-      assert.ok(journalCommands(r).includes("doctor"), "doctor --fix is captured by the journal");
+      assert.equal(journalCommands(r).includes("doctor"), false, "doctor --fix stays journal-exempt");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

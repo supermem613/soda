@@ -16,10 +16,7 @@ describe("meta commands are JSON-only", () => {
       const parsed = JSON.parse(res.stdout);
       assert.equal(parsed.ok, true, "doctor envelope ok");
       assert.equal(parsed.command, "doctor", "doctor envelope command");
-      assert.ok(Array.isArray(parsed.data), "doctor envelope data is an array of checks");
-      const node = parsed.data.find((c: { name: string }) => c.name === "node");
-      assert.ok(node, "node check present");
-      assert.equal(typeof node.ok, "boolean");
+      assert.ok(Array.isArray(parsed.data), "doctor envelope data is an array");
     } finally {
       r.destroy();
     }

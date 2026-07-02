@@ -125,6 +125,41 @@ function structureRepairRecords(name: string, issues: AuditIssue[], repair: Repa
   });
 }
 
+function sidequestRootRecords(audit: { reclaimable: string[]; removed: string[]; retained: string[] }, fix: boolean): DoctorRecord[] {
+  const paths = fix ? [...audit.removed, ...audit.retained] : audit.reclaimable;
+  return paths.map((issuePath) => {
+    const removed = audit.removed.includes(issuePath);
+    const retained = audit.retained.includes(issuePath);
+    return {
+      recordType: "issue",
+      name: "sidequest-root",
+      ok: fix ? removed : false,
+      issueKind: "reclaimable-directory",
+      path: issuePath,
+      detail: fix ? "sidequest root directory repair result" : "sidequest root directory can be reclaimed",
+      action: fix ? (removed ? "removed" : "retry after closing pinned process") : "run sd doctor --fix",
+      fixStatus: fix ? (removed ? "removed" : retained ? "failed" : "skipped") : undefined,
+      error: fix && retained ? "directory could not be removed" : undefined,
+    };
+  });
+}
+
+function staleOpenedRecords(
+  records: Array<{ clName: string; workspacePath: string; depotPath: string; action: string }>,
+  fix: boolean,
+): DoctorRecord[] {
+  return records.map((record) => ({
+    recordType: "issue",
+    name: "stale-opened",
+    ok: fix,
+    issueKind: "stale-opened",
+    path: record.workspacePath,
+    detail: `${record.depotPath} in change ${record.clName} is stale opened metadata`,
+    action: fix ? "removed" : "run sd doctor --fix",
+    fixStatus: fix ? "removed" : undefined,
+  }));
+}
+
 function checkNode(): CheckResult {
   const major = parseInt(process.versions.node.split(".")[0], 10);
   if (major < 22) {
@@ -271,14 +306,16 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
   if (fix) {
     const ok = audit.retained.length === 0;
     const detail = `reclaimed ${audit.removed.length}, retained ${audit.retained.length} stray sidequest dir(s)`;
+    const records = sidequestRootRecords(audit, true);
     if (ok) {
-      return { name: "sidequest-root", ok, detail };
+      return { name: "sidequest-root", ok, detail, records };
     }
     return {
       name: "sidequest-root",
       ok,
       detail,
       hint: "a retained dir is still pinned by another process; close it and re-run",
+      records,
     };
   }
   const ok = audit.reclaimable.length === 0;
@@ -290,6 +327,7 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
     ok,
     detail: `${audit.reclaimable.length} reclaimable sidequest dir(s)`,
     hint: "run `sd doctor --fix` to reclaim them",
+    records: sidequestRootRecords(audit, false),
   };
 }
 
@@ -314,6 +352,7 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
       ok: false,
       detail: `${audit.safe.length} safe stale opened record(s)`,
       hint: "run `sd doctor --fix` to remove safe stale pending metadata",
+      records: staleOpenedRecords(audit.safe, false),
     };
   }
 
@@ -323,6 +362,7 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     ok: true,
     detail: `removed ${repair.removed.length} safe stale opened record(s); left ${repair.retained.length} unsafe stale opened record(s) intact`,
     hint: repair.retained.length > 0 ? "unsafe stale opened metadata remains; review it before removing" : undefined,
+    records: staleOpenedRecords(repair.removed, true),
   };
 }
 
