@@ -7,6 +7,7 @@ import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStale
 import { pal } from "../git/pal.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
+import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type PendingState, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
@@ -230,7 +231,7 @@ export async function buildDiffResultSet(
   }
 
   const diffTargets = targets.map((t): ClDiffTarget => {
-    assertNoStagedIndexChange(ctx, t);
+    assertNoStagedIndexChange(t.depot, repoRelPath(ctx, t), ctx.repoRoot);
     const baseBlob = baseBlobForTarget(ctx, t);
     const dt: ClDiffTarget = {
       depotPath: t.depot,
@@ -371,17 +372,6 @@ function baseBlobForTarget(
     return readHeadBlob(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
   }
   throw new SodaError({ sdMessage: `soda: invalid have-revision ${target.haveRev}.` });
-}
-
-function assertNoStagedIndexChange(ctx: SdContext, target: { abs: string; depot: string }): void {
-  const rel = repoRelPath(ctx, target);
-  const staged = pal.diff.cachedQuiet(rel, ctx.repoRoot);
-  if (staged.status === 1) {
-    throw new SodaError({
-      sdMessage: `${target.depot} - has staged changes in the git index.`,
-      hint: `git reset HEAD ${rel} first.`,
-    });
-  }
 }
 
 function repoRelPath(ctx: SdContext, target: { abs: string }): string {

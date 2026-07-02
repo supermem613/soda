@@ -261,6 +261,31 @@ describe("sd pack / apply round-trip", () => {
 });
 
 describe("sd apply / refusals", () => {
+  it("refuses to apply when same-path content is staged in the git index", { skip: skipAll }, async () => {
+    const a = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    const b = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
+    try {
+      await a.open("edit", ["payload.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(a, "default", "out.dpk");
+      fs.copyFileSync(dpk, path.join(b.cwd, "in.dpk"));
+
+      b.writeFile("payload.txt", "staged\n");
+      assert.equal(b.runGit(["add", "payload.txt"]).status, 0, "failed to stage conflicting content");
+      b.writeFile("payload.txt", "v1\n");
+      assert.equal(b.readFile("payload.txt"), "v1\n");
+
+      const ap = await b.runSd(["apply", "in.dpk"]);
+      assert.notEqual(ap.status, 0, ap.stderr);
+      assert.match(json(ap).error ?? "", /has staged changes in the git index|already opened/i);
+      assert.equal(b.readFile("payload.txt"), "v1\n", "worktree should remain at pre-apply content");
+      const stagedStillPresent = b.runGit(["diff", "--cached", "--quiet", "--", "payload.txt"]);
+      assert.notEqual(stagedStillPresent.status, 0, "staged content should remain in the index after refusal");
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
   it("refuses to apply when target file is already opened", { skip: skipAll }, async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
