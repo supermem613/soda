@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import {
   hiddenBrowserWindowSpawnOptions,
   hiddenSpawnSyncOptions,
+  runSetup,
+  setGitBackend,
 } from "../../src/platform/proc.js";
 
 const procSourcePath = fileURLToPath(new URL("../../src/platform/proc.ts", import.meta.url));
@@ -46,6 +48,32 @@ describe("platform process seam", () => {
 
     assert.equal(options.windowsHide, true);
     assert.equal(options.stdio, "ignore");
+  });
+
+  it("routes package-manager setup through the active backend when one is bound", () => {
+    const calls: Array<{ tool: string; args: string[]; cwd: string }> = [];
+    const backend = {
+      run() {
+        return { status: 0, stdout: Buffer.alloc(0), stderr: "" };
+      },
+      readHead() {
+        return { sha: null, ref: null };
+      },
+      runSetup(tool: string, args: string[], cwd: string) {
+        calls.push({ tool, args: [...args], cwd });
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    setGitBackend(backend);
+    try {
+      const result = runSetup("npm", ["ci"], "/x");
+
+      assert.deepEqual(calls, [{ tool: "npm", args: ["ci"], cwd: "/x" }]);
+      assert.deepEqual(result, { status: 0, stdout: "", stderr: "" });
+    } finally {
+      setGitBackend(null);
+    }
   });
 
 });

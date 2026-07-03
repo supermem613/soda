@@ -11,6 +11,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("sidequest [op] [name]")
     .description("Manage sidequests (disposable local worktrees bound to a stream). Run `sd sidequest` for the subcommand list.")
     .option("--root <dir>", "directory to create the sidequest worktree under")
+    .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
