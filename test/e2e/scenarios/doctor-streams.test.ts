@@ -110,6 +110,37 @@ describe("sd doctor stream diagnostics", () => {
     }
   });
 
+  it("reports and repairs a missing current stream entry", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      writeStreamsState(repo, {
+        schemaVersion: 3,
+        streams: {},
+        current: {
+          main: "default",
+        },
+        defaultBranch: "main",
+      });
+
+      const read = await repo.runSd(["doctor"]);
+      assert.equal(read.status, 1, read.stdout);
+      const records = parseDoctorStreamData(read.stdout);
+      const streamEntry = findRecord(records, "streams-stream-entry");
+      assert.ok(streamEntry, "doctor reports the missing stream entry");
+      assert.equal(streamEntry!.ok, false);
+      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, unknown> };
+      assert.equal(afterRead.streams.default, undefined, "plain doctor reports missing stream entry without repairing it");
+
+      const fixed = await repo.runSd(["doctor", "--fix"]);
+      assert.equal(fixed.status, 0, fixed.stdout);
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, unknown> };
+      assert.ok(persisted.streams.default, "doctor --fix restores the missing current stream entry");
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("reports and repairs a branch mismatch", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {

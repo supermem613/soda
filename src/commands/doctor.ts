@@ -514,7 +514,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
   let diagnostics: ReturnType<typeof resolveStreamIdentity>["diagnostics"] = [];
 
   if (fix || schemaInfo.legacySchemaVersion === null) {
-    let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: fix, ensureDefaultStream: true });
+    let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: fix });
     if (fix) {
       await repairStreamIdentityDrift(workspaceDir, wtName, resolution);
       resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: true, ensureDefaultStream: true });

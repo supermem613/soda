@@ -28,7 +28,7 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
-  const doctor = program
+  program
     .command("doctor")
     .description("Health check: verify environment and configuration")
     .option("--fix", "reclaim stray sidequest worktree dirs not backed by a live sidequest")
