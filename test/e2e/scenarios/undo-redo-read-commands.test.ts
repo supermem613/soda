@@ -37,7 +37,7 @@ describe("undo/redo read-only command matrix", () => {
       { name: "files", args: ["files", "a.txt"] },
       { name: "print", args: ["print", "a.txt"] },
       { name: "history", args: ["history"] },
-      { name: "doctor", args: ["doctor"], expectedStatus: 1 },
+      { name: "doctor", args: ["doctor"] },
       { name: "schema", args: ["schema"] },
       { name: "chunks", args: ["chunks", "a.txt"] },
       { name: "conflicts", args: ["conflicts"] },

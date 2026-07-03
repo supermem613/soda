@@ -22,6 +22,73 @@ export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, roo
 }
 
 /**
+ * The main repo that owns a worktree directory, resolved from its `.git`
+ * backlink, or null when the dir is not a git worktree with a readable pointer.
+ * Reclamation is scoped by this so `sd doctor` in one repo never removes another
+ * repo's sidequest worktree that happens to share the well-known root. Pure fs
+ * walk mirroring `mainGitDir`; never spawns git.
+ */
+export function worktreeDirOwner(dir: string): string | null {
+  try {
+    const dotGit = path.join(dir, ".git");
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) {
+      // A primary repo checked out here, not a linked worktree: it owns itself.
+      return path.resolve(dir);
+    }
+    const content = fs.readFileSync(dotGit, "utf8").trim();
+    const line = content.split(/\r?\n/).find((l) => l.startsWith("gitdir: "));
+    if (!line) {
+      return null;
+    }
+    const gd = line.substring("gitdir: ".length).trim();
+    const wtGitDir = path.isAbsolute(gd) ? gd : path.resolve(dir, gd);
+    const commondir = path.join(wtGitDir, "commondir");
+    let commonGitDir: string;
+    if (fs.existsSync(commondir)) {
+      const rel = fs.readFileSync(commondir, "utf8").trim();
+      commonGitDir = path.isAbsolute(rel) ? rel : path.resolve(wtGitDir, rel);
+    } else {
+      commonGitDir = path.resolve(wtGitDir, "..", "..");
+    }
+    return path.resolve(path.dirname(commonGitDir));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clear the read-only attribute from a path and its whole subtree. On Windows
+ * `fs.rmSync({ force: true })` still throws EPERM on read-only files, so this
+ * runs before a retry. Best-effort per node; a hard blocker (a live cwd pin)
+ * surfaces from the retry, not here.
+ */
+function clearReadOnlyRecursive(target: string): void {
+  let stat: import("node:fs").Stats;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    return;
+  }
+  try {
+    fs.chmodSync(target, 0o700);
+  } catch {
+    // Attribute clear is best-effort; removal will report any real blocker.
+  }
+  if (stat.isDirectory()) {
+    let children: string[] = [];
+    try {
+      children = fs.readdirSync(target);
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      clearReadOnlyRecursive(path.join(target, child));
+    }
+  }
+}
+
+/**
  * Best-effort physical removal of a sidequest worktree directory. Reconciles
  * git's admin record, then removes the directory. A directory pinned by another
  * process (e.g. a CLI whose cwd is inside it) cannot be removed now; that is not
@@ -38,7 +105,16 @@ export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {
-    // Best-effort: a still-pinned husk is reclaimed on a later attempt.
+    // A read-only file (common for Windows checkouts) blocks rm even with
+    // force. Clear the attribute across the tree and retry once. A dir still
+    // pinned as a live process cwd cannot be removed now and is reclaimed on a
+    // later attempt.
+    clearReadOnlyRecursive(dir);
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort: a still-pinned husk is reclaimed on a later attempt.
+    }
   }
   return !fs.existsSync(dir);
 }
@@ -84,38 +160,52 @@ export interface SidequestAudit {
 }
 
 /**
- * Audit the sidequest root for reclaimable directories: registry `orphaned` husks
- * plus any stray directory under the root not backed by a live (`active` or
- * `finishing`) sidequest. With `fix`, remove each best-effort and drop a matching
- * registry entry. Used by `sd doctor [--fix]`; it never throws.
+ * Audit the sidequest root for reclaimable directories, scoped to THIS repo:
+ * registry `orphaned` husks whose `repoRoot` backlink is this repo, plus any
+ * directory under the root not tracked as a live sidequest that either git
+ * attributes to this repo or cannot be attributed to any repo (a truly stray
+ * husk a crashed or pinned finish left behind). With `fix`, remove each
+ * best-effort and drop a matching registry entry. Used by `sd doctor [--fix]`;
+ * it never throws.
  *
- * The root (`~/.sd/sidequests`) is SHARED across every repo, so `liveDirs` is
- * computed from the WHOLE global registry: a directory backed by another repo's
- * live sidequest is never mistaken for stray and reclaimed here. Each removal
- * targets the owning repo's git admin record when a registry entry backs the dir.
+ * The root (`~/.sd/sidequests`) is SHARED across every repo. A directory backed
+ * by ANOTHER repo's registry entry or git worktree is NEVER reported or reclaimed
+ * here, so `sd doctor` in one repo never touches another repo's sidequests. Only
+ * ownerless junk and this repo's own husks are in scope.
  */
 export async function auditSidequestRoot(
   repoRoot: string,
   root: string,
   opts: { fix: boolean; homeDir?: string },
 ): Promise<SidequestAudit> {
+  const mainRepoRoot = path.resolve(path.dirname(mainGitDir(repoRoot)));
   let entries: SidequestEntry[] = [];
   try {
     entries = Object.values(readGlobalSidequests(opts.homeDir).sidequests);
   } catch {
     entries = [];
   }
-  const liveDirs = new Set(
-    entries.filter((e) => e.state === "active" || e.state === "finishing").map((e) => path.resolve(e.path)),
-  );
+
+  // Every registry entry indexed by resolved worktree path, so a dir backed by
+  // ANY repo's entry is attributed to that repo and never blamed on this one.
+  const entryByPath = new Map<string, SidequestEntry>();
+  for (const e of entries) {
+    entryByPath.set(path.resolve(e.path), e);
+  }
+  const ownsEntry = (e: SidequestEntry): boolean => path.resolve(e.repoRoot) === mainRepoRoot;
 
   // resolved path -> display path, deduped across the registry and the filesystem.
   const candidates = new Map<string, string>();
+
+  // 1) This repo's orphaned husks, even when the dir is already gone (a dangling
+  //    registry entry is reclaimable bookkeeping).
   for (const e of entries) {
-    if (e.state === "orphaned") {
+    if (ownsEntry(e) && e.state === "orphaned") {
       candidates.set(path.resolve(e.path), e.path);
     }
   }
+
+  // 2) Dirs under the shared root, scoped to this repo by ownership.
   let dirents: import("node:fs").Dirent[] = [];
   try {
     dirents = fs.readdirSync(root, { withFileTypes: true });
@@ -128,10 +218,21 @@ export async function auditSidequestRoot(
     }
     const full = path.join(root, d.name);
     const resolved = path.resolve(full);
-    if (liveDirs.has(resolved)) {
+    const backing = entryByPath.get(resolved);
+    if (backing) {
+      // Registry-backed: reclaim only this repo's own orphaned husk. Another
+      // repo's dir, live or orphaned, is left untouched.
+      if (ownsEntry(backing) && backing.state === "orphaned") {
+        candidates.set(resolved, full);
+      }
       continue;
     }
-    candidates.set(resolved, full);
+    // Untracked dir: reclaim when git attributes it to this repo, or when it
+    // cannot be attributed to any repo (ownerless junk safe to clean).
+    const owner = worktreeDirOwner(full);
+    if (owner === null || owner === mainRepoRoot) {
+      candidates.set(resolved, full);
+    }
   }
 
   const reclaimable = [...candidates.values()];
@@ -142,11 +243,10 @@ export async function auditSidequestRoot(
   const removed: string[] = [];
   const retained: string[] = [];
   for (const [resolved, display] of candidates) {
-    const match = entries.find((e) => path.resolve(e.path) === resolved);
-    // Remove with the owning repo's admin record when a registry entry backs the
-    // dir; for a truly stray dir, fall back to the auditing repo.
-    const ownerRepoRoot = match ? match.repoRoot : repoRoot;
-    if (tryRemoveWorktreeDir(ownerRepoRoot, display)) {
+    // Candidates are either this repo's own entries or ownerless strays, so
+    // remove with this repo's admin record and drop the entry when one exists.
+    const match = entryByPath.get(resolved);
+    if (tryRemoveWorktreeDir(repoRoot, display)) {
       removed.push(display);
       if (match) {
         await mutateGlobalSidequests(opts.homeDir, (s) => {
