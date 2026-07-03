@@ -1,8 +1,8 @@
 import path from "node:path";
-import { clonePrefixFor, findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { firstCommit, originUrl } from "./git/plumbing.js";
-import { ensureRepoBootstrapped, readMeta } from "./workspace/repoMeta.js";
+import { ensureRepoBootstrapped } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
@@ -52,24 +52,13 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   const firstCommitSha = firstCommit(repoRoot);
   const url = originUrl(repoRoot);
 
-  const meta = mutate
-    ? await ensureRepoBootstrapped({
-      repoRoot,
-      workspaceDir,
-      wtName,
-      firstCommitSha,
-      originUrl: url,
-    })
-    : readMeta(workspaceDir) ?? {
-      version: 1,
-      repoId: clonePrefixFor(firstCommitSha, repoRoot),
-      repoPath: repoRoot,
-      originUrl: url,
-      firstCommitSha,
-      createdAt: new Date(0).toISOString(),
-      lastUsed: new Date(0).toISOString(),
-      clonePrefix: clonePrefixFor(firstCommitSha, repoRoot),
-    };
+  const meta = await ensureRepoBootstrapped({
+    repoRoot,
+    workspaceDir,
+    wtName,
+    firstCommitSha,
+    originUrl: url,
+  });
 
   const head = readHeadDirect(repoRoot);
   const reconcileReport = mutate

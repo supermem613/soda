@@ -1,4 +1,5 @@
 import { fs } from "../platform/hostFs.js";
+import { installGitInterlock } from "../git/interlock.js";
 import { withLock } from "./locks.js";
 import {
   metaPath,
@@ -51,6 +52,7 @@ export async function ensureRepoBootstrapped(opts: {
 
   return withLock(workspaceDir, async () => {
     ensureRepoLayout(workspaceDir, wtName);
+    installGitInterlock(repoRoot);
 
     const prefix = clonePrefixFor(firstCommitSha, repoRoot);
     let meta = readMeta(workspaceDir);

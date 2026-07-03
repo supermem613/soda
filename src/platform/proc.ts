@@ -91,7 +91,7 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", args, hiddenSpawnSyncOptions({
+  const r = spawnSync("git", ["-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,
