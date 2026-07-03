@@ -3,7 +3,7 @@
 // real ~/.soda/ state, mirroring CI exactly. Set SODA_TEST_REAL_HOME=1 to opt out.
 //
 // Avoids `node --test` worker subprocesses. Uses one process per file, plus
-// bounded file-level parallelism. Reports slow files, slow tests, skips, budget
+// bounded file-level parallelism. Reports slow files, slow tests, budget
 // violations, and writes a JSON report artifact for trend tracking.
 import {
   mkdirSync,
@@ -33,13 +33,13 @@ class RunnerExit extends Error {
 
 /**
 * Output grammar:
-*   PASS tests=<n> files=<n> pass=<n> fail=<n> skip=<n> durationMs=<ms>
+*   PASS tests=<n> files=<n> pass=<n> fail=<n> durationMs=<ms>
 *   FAIL <file>   failed=<n>   total=<n>   durationMs=<ms>
 *   ::error file=<file>,line=<line>,col=<col>,title=<title>::<message>
 *
 * Passing runs emit a single stable PASS summary. Failing files emit a FAIL header,
 * replay the captured TAP detail, and then any extracted GitHub annotations.
-* Slowest files, slowest tests, threshold tests, and skipped tests are only
+* Slowest files, slowest tests, and threshold tests are only
 * shown when --verbose is passed.
 */
 
@@ -56,22 +56,15 @@ const style = {
 *   --mode prod    : every discovered file on production.
 *   --mode ci      : files listed in test/pal-manifest.json interop run on
 *                    production; every other file runs on memory.
-*   --mode default : files listed in test/pal-manifest.json interop are skipped;
+*   --mode default : files listed in test/pal-manifest.json interop are excluded;
 *                    every remaining file runs on memory.
 *
 *   --pal <name>   : force every selected file to that PAL and overrides --mode.
 *   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
 */
-function resolveRouting(opts, env = process.env) {
-  let interopFiles = new Set();
-  try {
-    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    interopFiles = new Set(manifest.interop ?? []);
-  } catch (err) {
-    if (!(err && err.code === "ENOENT")) {
-      throw err;
-    }
-  }
+export function resolveRouting(opts, env = process.env) {
+  const manifest = readPalManifest(opts);
+  const interopFiles = new Set(manifest.interop);
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
@@ -94,6 +87,32 @@ function resolveRouting(opts, env = process.env) {
   return { label, palFor };
 }
 
+function readPalManifest(opts, platform = process.platform) {
+  try {
+    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+    const normalizeEntries = (entries) => opts.precompiled ? precompiledPatterns(entries ?? []) : entries ?? [];
+    return {
+      interop: normalizeEntries(manifest.interop),
+      platformExcludes: normalizeEntries(manifest.platformExcludes?.[platform]),
+    };
+  } catch (err) {
+    if (!(err && err.code === "ENOENT")) {
+      throw err;
+    }
+  }
+  return { interop: [], platformExcludes: [] };
+}
+
+export function filterRunnableFiles(files, opts, platform = process.platform) {
+  const manifest = readPalManifest(opts, platform);
+  const platformExcludes = new Set(manifest.platformExcludes);
+  if (opts.mode === "default") {
+    const interop = new Set(manifest.interop);
+    return files.filter((file) => !interop.has(file.split("\\").join("/")) && !platformExcludes.has(file.split("\\").join("/")));
+  }
+  return files.filter((file) => !platformExcludes.has(file.split("\\").join("/")));
+}
+
 function usage(log = console.log) {
   log(`Usage: node test/run.mjs [options] [glob...]
  
@@ -110,8 +129,7 @@ Options:
 --report <path>             Write JSON report path (default: ${DEFAULT_REPORT})
 --budgets <path>            Read perf budget JSON path (default: ${DEFAULT_BUDGETS})
 --precompiled               Run already-emitted JavaScript tests without tsx
---verbose                   Show slowest files, slowest tests, threshold tests,
-                            and skipped tests sections
+--verbose                   Show slowest files, slowest tests, and threshold tests
 --help                      Show this help
 `);
 }
@@ -314,13 +332,13 @@ function parseTapTestTimings(stdout, file) {
   const testTimings = [];
   let current = null;
   for (const line of stdout.split(/\r?\n/)) {
-    const result = line.match(/^\s*(ok|not ok)\s+\d+\s+-\s+(.+?)(?:\s+#\s+SKIP\b.*)?$/);
+    const result = line.match(/^\s*(ok|not ok)\s+\d+\s+-\s+(.+?)(?:\s+#\s+TODO\b.*)?$/);
     if (result) {
       current = {
         file,
         name: result[2].trim(),
         durationMs: Number.NaN,
-        status: result[1] === "not ok" ? "fail" : line.includes("# SKIP") ? "skip" : "pass",
+        status: result[1] === "not ok" ? "fail" : "pass",
         type: "",
       };
       continue;
@@ -421,6 +439,7 @@ if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA
 }
  
 let summary = { counts: {} };
+const skippedTests = [];
 const reporter = nodeTestRun({
  cwd: workerData.cwd,
  files: [workerData.file],
@@ -431,7 +450,16 @@ const reporter = nodeTestRun({
 
 reporter.on("data", (event) => {
  if (event.type === "test:pass") {
-   const { details, name, testNumber } = event.data;
+   const { details, name, skip, testNumber } = event.data;
+   if (skip !== undefined) {
+     skippedTests.push({ name, reason: skip, testNumber });
+     stdoutLines.push('not ok ' + testNumber + ' - ' + name);
+     stdoutLines.push("  ---");
+     stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+     stdoutLines.push("  message: 'skip id: " + escapeTapString(skip || "missing skip id") + "'");
+     stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
+     return;
+   }
    stdoutLines.push('ok ' + testNumber + ' - ' + name);
    stdoutLines.push("  ---");
    stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
@@ -459,15 +487,18 @@ reporter.on("data", (event) => {
      stdoutLines.push("  message: 'test failed'");
    }
    stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
- } else if (event.type === "test:skip") {
-   const { details, name, testNumber } = event.data;
-   stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # SKIP');
-   stdoutLines.push("  ---");
-   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:todo") {
    const { details, name, testNumber } = event.data;
    stdoutLines.push('ok ' + testNumber + ' - ' + name + ' # TODO');
    stdoutLines.push("  ---");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
+ } else if (event.type === "test:skip") {
+   const { details, name, skip, testNumber } = event.data;
+   skippedTests.push({ name, reason: skip, testNumber });
+   stdoutLines.push('not ok ' + testNumber + ' - ' + name);
+   stdoutLines.push("  ---");
+   stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+   stdoutLines.push("  message: 'skip id: " + escapeTapString(skip || "missing skip id") + "'");
    stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:summary") {
    summary = event.data;
@@ -480,10 +511,16 @@ reporter.on("error", (err) => {
 
 reporter.on("end", () => {
  const counts = summary.counts ?? {};
+ const unsupportedSkips = Math.max(Number(counts.skipped ?? 0), skippedTests.length);
+ for (let i = skippedTests.length; i < unsupportedSkips; i++) {
+   stdoutLines.push("not ok 1 - skipped tests are not supported");
+   stdoutLines.push("  ---");
+   stdoutLines.push("  message: 'skip id: missing skip id'");
+   stdoutLines.push("  type: 'test'");
+ }
  stdoutLines.push('# tests ' + (counts.tests ?? 0));
  stdoutLines.push('# pass ' + (counts.passed ?? 0));
  stdoutLines.push('# fail ' + (counts.failed ?? 0));
- stdoutLines.push('# skipped ' + (counts.skipped ?? 0));
  stdoutLines.push('# todo ' + (counts.todo ?? 0));
  stdoutLines.push('# duration_ms ' + Math.max(0, Math.round(summary.duration_ms ?? 0)));
  parentPort.postMessage({
@@ -492,11 +529,10 @@ reporter.on("end", () => {
      stdout: stdoutLines.join("\n"),
      rawStdout: rawStdoutChunks.join(""),
      rawStderr: rawStderrChunks.join(""),
-     code: counts.failed ? 1 : 0,
+     code: counts.failed || unsupportedSkips ? 1 : 0,
      tests: Number(counts.tests ?? 0),
      pass: Number(counts.passed ?? 0),
-     fail: Number(counts.failed ?? 0),
-     skipped: Number(counts.skipped ?? 0),
+     fail: Number(counts.failed ?? 0) + unsupportedSkips,
    },
  });
 });
@@ -535,7 +571,6 @@ reporter.on("end", () => {
             tests: message.result.tests,
             pass: message.result.pass,
             fail: message.result.fail,
-            skipped: message.result.skipped,
             testTimings: parseTapTestTimings(message.result.stdout, file),
             durationMs: Date.now() - startedAt,
           });
@@ -583,8 +618,8 @@ function printSection(title, rows, log) {
   }
 }
 
-function summaryLine(label, elapsedMs, totalTests, results, totalPass, totalFail, totalSkip) {
-  const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} skip=${totalSkip} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
+function summaryLine(label, elapsedMs, totalTests, results, totalPass, totalFail) {
+  const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
   return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
 }
 
@@ -613,13 +648,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
     const discoveredFiles = discover(filePatterns);
-    let allFiles = discoveredFiles;
-    if (opts.mode === "default") {
-      const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-      const interopEntries = opts.precompiled ? precompiledPatterns(manifest.interop ?? []) : manifest.interop ?? [];
-      const interop = new Set(interopEntries);
-      allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
-    }
+    const allFiles = filterRunnableFiles(discoveredFiles, opts);
 
     if (allFiles.length === 0) {
       error(`No test files found matching: ${opts.patterns.join(", ")}`);
@@ -648,7 +677,6 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     let totalTests = 0;
     let totalPass = 0;
     let totalFail = 0;
-    let totalSkip = 0;
     const failedFiles = [];
     const results = [];
     const budgetViolations = [];
@@ -685,7 +713,6 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
               totalTests += r.tests;
               totalPass += r.pass;
               totalFail += r.fail;
-              totalSkip += r.skipped;
               if (r.code !== 0 && r.fail === 0) {
                 totalFail += 1;
               }
@@ -697,7 +724,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
               }
               for (const t of r.testTimings) {
                 const maxMs = budgetFor(t, budgets);
-                if (t.status !== "skip" && Number.isFinite(maxMs) && t.durationMs > maxMs) {
+                if (Number.isFinite(maxMs) && t.durationMs > maxMs) {
                   budgetViolations.push({ ...t, maxMs });
                 }
               }
@@ -725,9 +752,8 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       const allTests = results.flatMap((r) => r.testTimings);
       const slowTests = [...allTests].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
       const thresholdTests = allTests
-        .filter((t) => t.status !== "skip" && t.durationMs >= slowThresholdMs)
+        .filter((t) => t.durationMs >= slowThresholdMs)
         .sort((a, b) => b.durationMs - a.durationMs);
-      const skippedTests = allTests.filter((t) => t.status === "skip").slice(0, 20);
 
       if (failedFiles.length) {
         log("");
@@ -735,7 +761,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       if (fileConcurrency === 1) {
         writeStderr("\r\x1b[2K");
       }
-      log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs, totalTests, results, totalPass, totalFail, totalSkip));
+      log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs, totalTests, results, totalPass, totalFail));
       log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
       if (opts.namePattern) {
         log(style.dim(`# name pattern ${opts.namePattern}`));
@@ -768,7 +794,6 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
           thresholdTests.map((t) => style.yellow(`#   ${(t.durationMs / 1000).toFixed(1)}s  ${t.file}  ${t.name}`)),
           log,
         );
-        printSection("Skipped tests", skippedTests.map((t) => style.dim(`#   ${t.file}  ${t.name}`)), log);
       }
 
       writeReport(opts.reportPath, {
@@ -790,7 +815,6 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
           filesRun: results.length,
           fail: totalFail,
           pass: totalPass,
-          skipped: totalSkip,
           tests: totalTests,
         },
       });

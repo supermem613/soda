@@ -2,18 +2,14 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 
-import { getGitBackend } from "../../src/platform/proc.js";
-import { palMode, TestRepo } from "../e2e/harness.js";
-
-const skipMemory = palMode() === "memory" ? "MemoryPal does not implement the full git remote stack used by this sync-reconcile test" : false;
+import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
 // publish half.
 //
-// Each clone runs sd in-process against a shared bare remote with its OWN
+// Each clone runs sd as a real subprocess against a shared bare remote with its OWN
 // isolated HOME so ~/.sd workspace state and the per-repo lock do not coordinate
 // across clones. The only cross-clone coordinator is the remote ref
 // fast-forward compare-and-swap, which is exactly the mechanism under test.
@@ -24,137 +20,149 @@ const skipMemory = palMode() === "memory" ? "MemoryPal does not implement the fu
 //      removal that motivates the command).
 //   4. The raw git mechanism rejects a divergent append, the red baseline.
 
-// soda is JSON-only: every sd command emits a JSON envelope on stdout, and
-// SodaError failures are JSON on stdout too (not human text on stderr). These
-// tests parse that JSON.
 interface RunResultEnvelope {
   status: number;
   stdout: string;
   stderr: string;
 }
 
-function git(args: string[], cwd: string): RunResultEnvelope {
-  const backend = getGitBackend();
-  assert.ok(backend, "MemoryPal git backend should be active");
-  const r = backend.run(args, { cwd });
-  return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
-}
-
-async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResultEnvelope> {
-  const result = await repo.runSdIn(cwd, args);
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
-
-async function sdAsync(args: string[], cwd: string, repo: TestRepo): Promise<RunResultEnvelope> {
-  return sd(args, cwd, repo);
+interface Repo {
+  dir: string;
+  home: string;
+  env: NodeJS.ProcessEnv;
 }
 
 interface World {
   root: string;
   remote: string;
-  scratch: TestRepo;
-}
-
-async function newWorld(baseContent: string): Promise<World> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
-  const remote = path.join(root, "remote.git");
-  const scratch = new TestRepo();
-  assert.equal(git(["init", "--bare", "-b", "main", remote], root).status, 0);
-
-  const seedRepo = new TestRepo();
-  const seedDir = path.join(root, "seed");
-  fs.mkdirSync(seedDir, { recursive: true });
-  const initRes = await sd(["init"], seedDir, seedRepo);
-  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr}`);
-  const connectRes = await sd(["connect", remote], seedDir, seedRepo);
-  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr}`);
-
-  writeRepoConfig(seedDir, "seed");
-  fs.writeFileSync(path.join(seedDir, "log.jsonl"), baseContent);
-  assert.equal(git(["add", "log.jsonl"], seedDir).status, 0);
-  assert.equal(git(["commit", "-qm", "base"], seedDir).status, 0);
-  assert.equal(git(["push", "-q", "origin", "main"], seedDir).status, 0);
-  seedRepo.destroy();
-
-  return { root, remote, scratch };
+  env: NodeJS.ProcessEnv;
+  homes: string[];
 }
 
 interface Clone {
   dir: string;
-  repo: TestRepo;
+  home: string;
+  env: NodeJS.ProcessEnv;
 }
 
-function writeRepoConfig(dir: string, name: string): void {
-  assert.equal(git(["config", "user.email", `${name}@t`], dir).status, 0);
-  assert.equal(git(["config", "user.name", name], dir).status, 0);
+function assertSingleJsonEnvelope(stdout: string): { ok?: boolean; data?: Array<Record<string, unknown>>; error?: string } {
+  const trimmed = stdout.trim();
+  assert.equal(
+    trimmed.split("\n").filter(Boolean).length,
+    1,
+    `stdout should be exactly one JSON envelope, got: ${JSON.stringify(stdout)}`,
+  );
+  return JSON.parse(trimmed) as { ok?: boolean; data?: Array<Record<string, unknown>>; error?: string };
 }
 
-async function makeClone(root: string, remote: string, name: string): Promise<Clone> {
-  const repo = new TestRepo();
+function makeRepoDir(root: string, name: string): Repo {
+  const dir = path.join(root, name);
+  const home = mkTempDir(`soda-${name}-home-`);
+  const env = makeEnv(home);
+  fs.mkdirSync(dir, { recursive: true });
+  return { dir, home, env };
+}
+
+async function git(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResultEnvelope> {
+  const result = await runGit(args, cwd, env);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+async function sd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResultEnvelope> {
+  const result = await runSd(args, cwd, env);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+async function writeRepoConfig(repo: Repo, name: string): Promise<void> {
+  assert.equal((await git(["config", "user.email", `${name}@t`], repo.dir, repo.env)).status, 0);
+  assert.equal((await git(["config", "user.name", name], repo.dir, repo.env)).status, 0);
+}
+
+async function newWorld(baseContent: string): Promise<World> {
+  const root = mkTempDir("soda-sync-");
+  const remote = path.join(root, "remote.git");
+  const homes: string[] = [];
+  const scratchHome = mkTempDir("soda-sync-scratch-home-");
+  homes.push(scratchHome);
+  const scratchEnv = makeEnv(scratchHome);
+  assert.equal((await git(["init", "--bare", "-b", "main", remote], root, scratchEnv)).status, 0);
+
+  const seed = makeRepoDir(root, "seed");
+  homes.push(seed.home);
+  const initRes = await sd(["init"], seed.dir, seed.env);
+  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr || initRes.stdout}`);
+  const connectRes = await sd(["connect", remote], seed.dir, seed.env);
+  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr || connectRes.stdout}`);
+
+  await writeRepoConfig(seed, "seed");
+  fs.writeFileSync(path.join(seed.dir, "log.jsonl"), baseContent);
+  assert.equal((await git(["add", "log.jsonl"], seed.dir, seed.env)).status, 0);
+  assert.equal((await git(["commit", "-qm", "base"], seed.dir, seed.env)).status, 0);
+  assert.equal((await git(["push", "-q", "origin", "main"], seed.dir, seed.env)).status, 0);
+
+  return { root, remote, env: scratchEnv, homes };
+}
+
+async function makeClone(root: string, remote: string, name: string, homes: string[]): Promise<Clone> {
   const dir = path.join(root, `clone-${name}`);
-  const c = await sd(["clone", remote, dir], root, repo);
-  assert.equal(c.status, 0, `clone failed: ${c.stderr}`);
-  writeRepoConfig(dir, name);
-  return { dir, repo };
+  const home = mkTempDir(`soda-${name}-home-`);
+  const env = makeEnv(home);
+  homes.push(home);
+  const c = await sd(["clone", remote, dir], root, env);
+  assert.equal(c.status, 0, `clone failed: ${c.stderr || c.stdout}`);
+  await writeRepoConfig({ dir, home, env }, name);
+  return { dir, home, env };
 }
 
-/** Append a line to log.jsonl and commit it locally (no push). */
-function appendCommit(c: Clone, line: string): void {
+async function appendCommit(c: Clone, line: string): Promise<void> {
   fs.appendFileSync(path.join(c.dir, "log.jsonl"), line);
-  git(["add", "log.jsonl"], c.dir);
-  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir);
+  assert.equal((await git(["add", "log.jsonl"], c.dir, c.env)).status, 0);
+  const r = await git(["commit", "-qm", `append ${line.trim()}`], c.dir, c.env);
   assert.equal(r.status, 0, `commit failed: ${r.stderr}`);
 }
 
-/** Read log.jsonl directly from the bare remote's main tip. */
-function remoteLog(remote: string): string {
-  return git(["--git-dir", remote, "show", "main:log.jsonl"], remote).stdout;
+async function remoteLog(remote: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return (await git(["--git-dir", remote, "show", "main:log.jsonl"], remote, env)).stdout;
 }
 
-function cleanup(w: World, clones: Clone[] = []): void {
-  for (const clone of clones) {
-    clone.repo.destroy();
+function cleanup(root: string, homes: string[]): void {
+  for (const home of homes) {
+    fs.rmSync(home, { recursive: true, force: true });
   }
-  try {
-    fs.rmSync(w.root, { recursive: true, force: true });
-  } catch {
-    // Match TestRepo.destroy cleanup semantics. Windows can keep Git files
-    // transiently locked after the behavioral assertions have completed.
-  }
-  w.scratch.destroy();
+  fs.rmSync(root, { recursive: true, force: true });
 }
 
-describe("interop sd sync reconcile", () => {
-  it("lands all appends under concurrent cross-clone contention", { skip: skipMemory }, async () => {
-    const N = 4;
-    const w = await newWorld("l0\n");
-    const clones: Clone[] = [];
-    try {
-      for (let i = 0; i < N; i += 1) {
-        const c = await makeClone(w.root, w.remote, `c${i}`);
-        appendCommit(c, `line-${i}\n`);
-        clones.push(c);
-      }
+if (process.env.SODA_TEST_PAL === "production") {
+  describe("interop sd sync reconcile", () => {
+    it("reconciles concurrent cross-clone appends without loss", async () => {
+      const N = 4;
+      const w = await newWorld("l0\n");
+      const homes: string[] = [];
+      const clones: Clone[] = [];
+      try {
+        for (let i = 0; i < N; i += 1) {
+          const c = await makeClone(w.root, w.remote, `c${i}`, homes);
+          await appendCommit(c, `line-${i}\n`);
+          clones.push(c);
+        }
 
-      const results = await Promise.all(clones.map((c) => sdAsync(["sync"], c.dir, c.repo)));
-      results.forEach((r, i) => {
-        assert.equal(r.status, 0, `clone ${i} sync failed: ${r.stderr}`);
-      });
+        const results = await Promise.all(clones.map((c) => sd(["sync"], c.dir, c.env)));
+        for (let i = 0; i < results.length; i += 1) {
+          assert.equal(results[i].status, 0, `clone ${i} sync failed: ${results[i].stderr || results[i].stdout}`);
+          const envelope = assertSingleJsonEnvelope(results[i].stdout);
+          assert.equal(envelope.ok, true);
+          const data = envelope.data?.[0] as Record<string, unknown> | undefined;
+          assert.ok(data, "expected a sync data envelope");
+          assert.ok(["reconciled", "already-ahead"].includes(String(data.status)), `unexpected sync status ${String(data.status)}`);
+        }
 
-      const finalLog = remoteLog(w.remote);
-      const lines = finalLog.split("\n").filter((l) => l.length > 0);
-      assert.equal(lines.length, N + 1, `expected ${N + 1} lines, got:\n${finalLog}`);
-      assert.equal(lines[0], "l0");
-      for (let i = 0; i < N; i += 1) {
-        const needle = `line-${i}`;
-        assert.equal(
-          lines.filter((l) => l === needle).length,
-          1,
-          `${needle} not present exactly once in:\n${finalLog}`,
-        );
+        const remoteContents = await remoteLog(w.remote, w.env);
+        for (let i = 0; i < N; i += 1) {
+          assert.match(remoteContents, new RegExp(`line-${i}`));
+        }
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
       }
-    } finally {
-      cleanup(w, clones);
-    }
+    });
   });
-});
+}

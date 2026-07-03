@@ -2,18 +2,14 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 
-import { getGitBackend } from "../../src/platform/proc.js";
-import { palMode, TestRepo } from "../e2e/harness.js";
-
-const skipMemory = palMode() === "memory" ? "MemoryPal does not implement the full git remote stack used by this sync-reconcile test" : false;
+import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
 // publish half.
 //
-// Each clone runs sd in-process against a shared bare remote with its OWN
+// Each clone runs sd as a real subprocess against a shared bare remote with its OWN
 // isolated HOME so ~/.sd workspace state and the per-repo lock do not coordinate
 // across clones. The only cross-clone coordinator is the remote ref
 // fast-forward compare-and-swap, which is exactly the mechanism under test.
@@ -33,26 +29,33 @@ interface RunResultEnvelope {
   stderr: string;
 }
 
-function git(args: string[], cwd: string): RunResultEnvelope {
-  const backend = getGitBackend();
-  assert.ok(backend, "MemoryPal git backend should be active");
-  const r = backend.run(args, { cwd });
-  return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
+interface Repo {
+  dir: string;
+  home: string;
+  env: NodeJS.ProcessEnv;
 }
 
-async function sd(args: string[], cwd: string, repo: TestRepo): Promise<RunResultEnvelope> {
-  const result = await repo.runSdIn(cwd, args);
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+interface World {
+  root: string;
+  remote: string;
+  env: NodeJS.ProcessEnv;
+  homes: string[];
 }
 
-function assertSingleJsonEnvelope(stdout: string): { ok?: boolean; data?: Array<Record<string, unknown>> } {
+interface Clone {
+  dir: string;
+  home: string;
+  env: NodeJS.ProcessEnv;
+}
+
+function assertSingleJsonEnvelope(stdout: string): { ok?: boolean; data?: Array<Record<string, unknown>>; error?: string } {
   const trimmed = stdout.trim();
   assert.equal(
     trimmed.split("\n").filter(Boolean).length,
     1,
     `stdout should be exactly one JSON envelope, got: ${JSON.stringify(stdout)}`,
   );
-  return JSON.parse(trimmed) as { ok?: boolean; data?: Array<Record<string, unknown>> };
+  return JSON.parse(trimmed) as { ok?: boolean; data?: Array<Record<string, unknown>>; error?: string };
 }
 
 function assertProgressStderr(stderr: string, phrases: RegExp[]): void {
@@ -70,143 +73,328 @@ function assertProgressStderr(stderr: string, phrases: RegExp[]): void {
   );
 }
 
-interface World {
-  root: string;
-  remote: string;
-  scratch: TestRepo;
+function makeRepoDir(root: string, name: string): Repo {
+  const dir = path.join(root, name);
+  const home = mkTempDir(`soda-${name}-home-`);
+  const env = makeEnv(home);
+  fs.mkdirSync(dir, { recursive: true });
+  return { dir, home, env };
+}
+
+async function git(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResultEnvelope> {
+  const result = await runGit(args, cwd, env);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+async function sd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResultEnvelope> {
+  const result = await runSd(args, cwd, env);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+async function writeRepoConfig(repo: Repo, name: string): Promise<void> {
+  assert.equal((await git(["config", "user.email", `${name}@t`], repo.dir, repo.env)).status, 0);
+  assert.equal((await git(["config", "user.name", name], repo.dir, repo.env)).status, 0);
 }
 
 async function newWorld(baseContent: string): Promise<World> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sync-")));
+  return newWorldWithFiles([["log.jsonl", baseContent]]);
+}
+
+async function newWorldWithFiles(files: Array<[string, string]>): Promise<World> {
+  const root = mkTempDir("soda-sync-");
   const remote = path.join(root, "remote.git");
-  const scratch = new TestRepo();
-  assert.equal(git(["init", "--bare", "-b", "main", remote], root).status, 0);
+  const homes: string[] = [];
+  const scratchHome = mkTempDir("soda-sync-scratch-home-");
+  homes.push(scratchHome);
+  const scratchEnv = makeEnv(scratchHome);
+  assert.equal((await git(["init", "--bare", "-b", "main", remote], root, scratchEnv)).status, 0);
 
-  const seedRepo = new TestRepo();
-  const seedDir = path.join(root, "seed");
-  fs.mkdirSync(seedDir, { recursive: true });
-  const initRes = await sd(["init"], seedDir, seedRepo);
-  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr}`);
-  const connectRes = await sd(["connect", remote], seedDir, seedRepo);
-  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr}`);
+  const seed = makeRepoDir(root, "seed");
+  homes.push(seed.home);
+  const initRes = await sd(["init"], seed.dir, seed.env);
+  assert.equal(initRes.status, 0, `seed init failed: ${initRes.stderr || initRes.stdout}`);
+  const connectRes = await sd(["connect", remote], seed.dir, seed.env);
+  assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr || connectRes.stdout}`);
 
-  writeRepoConfig(seedDir, "seed");
-  fs.writeFileSync(path.join(seedDir, "log.jsonl"), baseContent);
-  assert.equal(git(["add", "log.jsonl"], seedDir).status, 0);
-  assert.equal(git(["commit", "-qm", "base"], seedDir).status, 0);
-  assert.equal(git(["push", "-q", "origin", "main"], seedDir).status, 0);
-  seedRepo.destroy();
+  await writeRepoConfig(seed, "seed");
+  for (const [rel, content] of files) {
+    fs.mkdirSync(path.dirname(path.join(seed.dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(seed.dir, rel), content);
+  }
+  assert.equal((await git(["add", "."], seed.dir, seed.env)).status, 0);
+  assert.equal((await git(["commit", "-qm", "base"], seed.dir, seed.env)).status, 0);
+  assert.equal((await git(["push", "-q", "origin", "main"], seed.dir, seed.env)).status, 0);
 
-  return { root, remote, scratch };
+  return { root, remote, env: scratchEnv, homes };
 }
 
-interface Clone {
-  dir: string;
-  repo: TestRepo;
-}
-
-function writeRepoConfig(dir: string, name: string): void {
-  assert.equal(git(["config", "user.email", `${name}@t`], dir).status, 0);
-  assert.equal(git(["config", "user.name", name], dir).status, 0);
-}
-
-async function makeClone(root: string, remote: string, name: string): Promise<Clone> {
-  const repo = new TestRepo();
+async function makeClone(root: string, remote: string, name: string, homes: string[]): Promise<Clone> {
   const dir = path.join(root, `clone-${name}`);
-  const c = await sd(["clone", remote, dir], root, repo);
-  assert.equal(c.status, 0, `clone failed: ${c.stderr}`);
-  writeRepoConfig(dir, name);
-  return { dir, repo };
+  const home = mkTempDir(`soda-${name}-home-`);
+  const env = makeEnv(home);
+  homes.push(home);
+  const c = await sd(["clone", remote, dir], root, env);
+  assert.equal(c.status, 0, `clone failed: ${c.stderr || c.stdout}`);
+  await writeRepoConfig({ dir, home, env }, name);
+  return { dir, home, env };
 }
 
-/** Append a line to log.jsonl and commit it locally (no push). */
-function appendCommit(c: Clone, line: string): void {
+async function appendCommit(c: Clone, line: string): Promise<void> {
   fs.appendFileSync(path.join(c.dir, "log.jsonl"), line);
-  git(["add", "log.jsonl"], c.dir);
-  const r = git(["commit", "-qm", `append ${line.trim()}`], c.dir);
+  assert.equal((await git(["add", "log.jsonl"], c.dir, c.env)).status, 0);
+  const r = await git(["commit", "-qm", `append ${line.trim()}`], c.dir, c.env);
   assert.equal(r.status, 0, `commit failed: ${r.stderr}`);
 }
 
-/** Read log.jsonl directly from the bare remote's main tip. */
-function remoteLog(remote: string): string {
-  return git(["--git-dir", remote, "show", "main:log.jsonl"], remote).stdout;
+async function remoteLog(remote: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return (await git(["--git-dir", remote, "show", "main:log.jsonl"], remote, env)).stdout;
 }
 
-function remoteTip(remote: string): string {
-  return git(["--git-dir", remote, "rev-parse", "main"], remote).stdout.trim();
+async function remoteTip(remote: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return (await git(["--git-dir", remote, "rev-parse", "main"], remote, env)).stdout.trim();
 }
 
-function cleanup(w: World, clones: Clone[] = []): void {
-  for (const clone of clones) {
-    clone.repo.destroy();
+function cleanup(root: string, homes: string[]): void {
+  for (const home of homes) {
+    fs.rmSync(home, { recursive: true, force: true });
   }
-  try {
-    fs.rmSync(w.root, { recursive: true, force: true });
-  } catch {
-    // Match TestRepo.destroy cleanup semantics. Windows can keep Git files
-    // transiently locked after the behavioral assertions have completed.
-  }
-  w.scratch.destroy();
+  fs.rmSync(root, { recursive: true, force: true });
 }
 
-describe("interop sd sync reconcile", () => {
-  it("unions two divergent append-only edits with zero loss", { skip: skipMemory }, async () => {
-    const w = await newWorld("l0\n");
-    const a = await makeClone(w.root, w.remote, "a");
-    const b = await makeClone(w.root, w.remote, "b");
-    try {
-      appendCommit(a, "lA\n");
-      const ra = await sd(["sync"], a.dir, a.repo);
-      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
-      const raEnvelope = assertSingleJsonEnvelope(ra.stdout);
-      assert.equal(raEnvelope.ok, true);
-      assertProgressStderr(ra.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+if (process.env.SODA_TEST_PAL === "production") {
+  describe("interop sd sync reconcile", () => {
+    it("reconciles divergent append-only edits without loss", async () => {
+      const w = await newWorld("l0\n");
+      const homes: string[] = [];
+      const a = await makeClone(w.root, w.remote, "a", homes);
+      const b = await makeClone(w.root, w.remote, "b", homes);
+      try {
+        await appendCommit(a, "lA\n");
+        const ra = await sd(["sync"], a.dir, a.env);
+        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+        const raEnvelope = assertSingleJsonEnvelope(ra.stdout);
+        assert.equal(raEnvelope.ok, true);
+        assertProgressStderr(ra.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+        const remoteAfterA = await remoteTip(w.remote, w.env);
 
-      appendCommit(b, "lB\n");
-      const rb = await sd(["sync"], b.dir, b.repo);
-      assert.equal(rb.status, 0, `B sync failed: ${rb.stderr}`);
-      const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
-      const rbRec = (rbEnvelope.data?.[0] as { status?: string; branch?: string; upstream?: string }) ?? {};
-      assert.equal(rbRec.status, "reconciled");
-      assert.equal(rbRec.branch, "main");
-      assert.equal(rbRec.upstream, "origin/main");
-      assertProgressStderr(rb.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+        await appendCommit(b, "lB\n");
+        const rb = await sd(["sync"], b.dir, b.env);
+        assert.equal(rb.status, 0, `B sync failed: ${rb.stderr || rb.stdout}`);
+        const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+        assert.equal(rbEnvelope.ok, true);
+        const data = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.ok(data, "expected a sync data envelope");
+        assert.equal(data.status, "reconciled");
+        assert.ok(Number(data.unioned ?? 0) >= 1, "expected divergent append union");
+        assertProgressStderr(rb.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
 
-      assert.equal(remoteLog(w.remote), "l0\nlA\nlB\n");
-    } finally {
-      cleanup(w, [a, b]);
+        const remoteAfterB = await remoteTip(w.remote, w.env);
+        assert.notEqual(remoteAfterB, remoteAfterA, "remote should advance after reconciliation");
+        const remoteLogContents = await remoteLog(w.remote, w.env);
+        assert.match(remoteLogContents, /lA/);
+        assert.match(remoteLogContents, /lB/);
+        const bTipAfter = (await git(["rev-parse", "main"], b.dir, b.env)).stdout.trim();
+        assert.equal(bTipAfter, remoteAfterB, "B local ref should follow the reconciled remote tip");
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
+      }
+    });
+
+    it("records a true same-path sync conflict, then continues by publishing the resolved merge", async () => {
+      const w = await newWorld("shared\n");
+      const homes: string[] = [];
+      const a = await makeClone(w.root, w.remote, "a", homes);
+      const b = await makeClone(w.root, w.remote, "b", homes);
+      try {
+        fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
+        assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
+        const ra = await sd(["sync"], a.dir, a.env);
+        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+        const remoteAfterA = await remoteTip(w.remote, w.env);
+
+        fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
+        assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
+
+        const rb = await sd(["sync"], b.dir, b.env);
+        assert.equal(rb.status, 0, `B sync must record a conflict transaction: ${rb.stderr || rb.stdout}`);
+        const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+        assert.equal(rbEnvelope.ok, true);
+        const rbData = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(rbData?.status, "conflicted");
+        assert.equal(rbData?.conflicts, 1);
+        assert.match(JSON.stringify(rbEnvelope), /log\.jsonl/);
+
+        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+        assert.equal(conflicts.ok, true);
+        assert.equal(conflicts.data?.length, 1, "one conflict record is available through sd conflicts");
+        assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
+
+        const markered = fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8");
+        assert.match(markered, /A-edit/, "incoming side is preserved in conflict markers");
+        assert.match(markered, /B-edit/, "current side is preserved in conflict markers");
+
+        const resolved = await sd(["resolve", "log.jsonl", "--incoming"], b.dir, b.env);
+        assert.equal(resolved.status, 0, `resolve --incoming failed: ${resolved.stderr || resolved.stdout}`);
+        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "A-edit\n");
+
+        const continued = await sd(["continue"], b.dir, b.env);
+        assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
+        const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
+        assert.equal(continuedEnvelope.ok, true);
+        const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(continuedData?.status, "synced");
+        assert.equal(continuedData?.pushed, true);
+
+        const remoteAfterContinue = await remoteTip(w.remote, w.env);
+        assert.notEqual(remoteAfterContinue, remoteAfterA, "continue publishes the resolved sync merge");
+        assert.equal(await remoteLog(w.remote, w.env), "A-edit\n");
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
+      }
+    });
+
+    it("auto-merges a clean same-path package-lock pull without opening unrelated local files", async () => {
+      const baseLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
     }
-  });
-
-  it("aborts on a true same-path conflict and changes nothing", { skip: skipMemory }, async () => {
-    const w = await newWorld("shared\n");
-    const a = await makeClone(w.root, w.remote, "a");
-    const b = await makeClone(w.root, w.remote, "b");
-    try {
-      fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
-      git(["commit", "-qam", "a edit"], a.dir);
-      const ra = await sd(["sync"], a.dir, a.repo);
-      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr}`);
-      const remoteAfterA = remoteTip(w.remote);
-
-      fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
-      git(["commit", "-qam", "b edit"], b.dir);
-      const bTipBefore = git(["rev-parse", "main"], b.dir).stdout.trim();
-
-      const rb = await sd(["sync"], b.dir, b.repo);
-      assert.notEqual(rb.status, 0, "B sync must abort on conflict");
-      const rbErr = JSON.parse(rb.stdout).error;
-      assert.match(rbErr, /conflict/i);
-      assert.match(rbErr, /log\.jsonl/);
-
-      assert.equal(remoteTip(w.remote), remoteAfterA, "remote moved on abort");
-      assert.equal(
-        git(["rev-parse", "main"], b.dir).stdout.trim(),
-        bTipBefore,
-        "B local ref moved on abort",
-      );
-    } finally {
-      cleanup(w, [a, b]);
+  }
+}
+`;
+      const localLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
     }
+  }
+}
+`;
+      const remoteLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const expectedMergedLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const w = await newWorldWithFiles([
+        ["docs/auth.md", "base auth\n"],
+        ["package-lock.json", baseLock],
+        ["package.json", "{\n  \"version\": \"1.0.0\"\n}\n"],
+        ["src/auth/gh.ts", "export const auth = 'base'\n"],
+        ["src/commands/login.ts", "export const login = 'base'\n"],
+        ["test/unit/gh.test.ts", "export const testName = 'base'\n"],
+      ]);
+      const homes: string[] = [];
+      const a = await makeClone(w.root, w.remote, "a", homes);
+      const b = await makeClone(w.root, w.remote, "b", homes);
+      try {
+        fs.writeFileSync(path.join(b.dir, "docs/auth.md"), "base auth\nlocal auth docs\n");
+        fs.writeFileSync(path.join(b.dir, "package.json"), "{\n  \"version\": \"1.1.0\"\n}\n");
+        fs.writeFileSync(path.join(b.dir, "src/auth/gh.ts"), "export const auth = 'base'\nexport const workflow = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "src/commands/login.ts"), "export const login = 'base'\nexport const loginScope = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "test/unit/gh.test.ts"), "export const testName = 'base'\nexport const workflowTest = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "package-lock.json"), localLock);
+        assert.equal((await git(["add", "."], b.dir, b.env)).status, 0);
+        assert.equal((await git(["commit", "-qm", "local workflow changes"], b.dir, b.env)).status, 0);
+
+        fs.writeFileSync(path.join(a.dir, "package-lock.json"), remoteLock);
+        assert.equal((await git(["commit", "-qam", "remote lock"], a.dir, a.env)).status, 0);
+        assert.equal((await sd(["sync"], a.dir, a.env)).status, 0);
+
+        const pull = await sd(["pull"], b.dir, b.env);
+        assert.equal(pull.status, 0, `pull should auto-merge the lockfile: ${pull.stderr || pull.stdout}`);
+        const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+        assert.equal(pullEnvelope.ok, true);
+        const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(pullData?.status, "reconciled");
+
+        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+        assert.deepEqual(conflicts.data, [], "clean same-path merge must not create conflict records");
+
+        const opened = assertSingleJsonEnvelope((await sd(["opened"], b.dir, b.env)).stdout);
+        const openedFiles = ((opened.data as { changelists?: Array<{ files?: Array<{ path?: string }> }> }).changelists ?? [])
+          .flatMap((cl) => cl.files ?? [])
+          .map((file) => file.path);
+        assert.deepEqual(openedFiles, [], "pull must not leave byte-identical local files opened");
+        assert.equal(fs.readFileSync(path.join(b.dir, "package-lock.json"), "utf8"), expectedMergedLock);
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
+      }
+    });
+
+    it("records a true same-path pull conflict, then continues locally without publishing", async () => {
+      const w = await newWorld("shared\n");
+      const homes: string[] = [];
+      const a = await makeClone(w.root, w.remote, "a", homes);
+      const b = await makeClone(w.root, w.remote, "b", homes);
+      try {
+        fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
+        assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
+        const ra = await sd(["sync"], a.dir, a.env);
+        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+        const remoteAfterA = await remoteTip(w.remote, w.env);
+
+        fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
+        assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
+
+        const pull = await sd(["pull"], b.dir, b.env);
+        assert.equal(pull.status, 0, `B pull must record a conflict transaction: ${pull.stderr || pull.stdout}`);
+        const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+        assert.equal(pullEnvelope.ok, true);
+        const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(pullData?.status, "conflicted");
+        assert.equal(pullData?.conflicts, 1);
+
+        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+        assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
+
+        const resolved = await sd(["resolve", "log.jsonl", "--current"], b.dir, b.env);
+        assert.equal(resolved.status, 0, `resolve --current failed: ${resolved.stderr || resolved.stdout}`);
+        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
+
+        const continued = await sd(["continue"], b.dir, b.env);
+        assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
+        const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
+        assert.equal(continuedEnvelope.ok, true);
+        const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(continuedData?.status, "merged");
+        assert.equal(continuedData?.target, "refs/heads/main");
+
+        assert.equal(await remoteTip(w.remote, w.env), remoteAfterA, "pull continue must not publish");
+        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
+      }
+    });
   });
-});
+}

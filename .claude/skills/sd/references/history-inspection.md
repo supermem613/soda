@@ -2,8 +2,7 @@
 
 Read-only archaeology on **any** commit (yours or another author's, by short or
 full SHA) runs entirely through `sd`. Reach for raw `git log`/`git show`/`git
-diff <sha>` never. Output is JSON by default; parse `data`. Add `--text` where a
-command supports it for the human form.
+diff <sha>` never. Output is JSON-only; parse `data`.
 
 ## The log
 

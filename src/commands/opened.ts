@@ -47,7 +47,7 @@ interface OpenedConflict {
  * The structured output nests files under their owning changelist:
  * `data.changelists[].files[]`. A named/numbered changelist appears even when
  * it owns no files (an empty `files` array) so created/cleared/submitted CLs
- * stay visible — this is what absorbs the old `sd pending` surface. Carried
+ * stay visible — this is what absorbs the retired pending surface. Carried
  * conflicts are a sibling concern and live in a top-level `data.conflicts[]`
  * (a conflict can be owned by more than one changelist, so it is not nested
  * under a single CL).

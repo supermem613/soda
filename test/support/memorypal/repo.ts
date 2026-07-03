@@ -135,6 +135,13 @@ export class MemGitRepo {
     return this.refs.get(name) ?? null;
   }
 
+  refsByPrefix(prefix: string): Array<{ name: string; oid: string }> {
+    return [...this.refs.entries()]
+      .filter(([name]) => name.startsWith(prefix))
+      .map(([name, oid]) => ({ name, oid }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
+
   setHead(target: string): void {
     this.head = target;
   }

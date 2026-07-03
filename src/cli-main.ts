@@ -77,18 +77,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       };
     }));
 
-  const doctorStreams = new Command("streams");
-  doctorStreams
-    .description("Diagnose stream identity and binding drift")
-    .option("--fix", "repair stream bindings and schema drift")
-    .action(lazyAction(async () => {
-      const { doctorStreamsCommand } = await import("./commands/doctor.js");
-      return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { fix?: boolean };
-        return doctorStreamsCommand({ fix: opts.fix === true }, globals);
-      };
-    }));
-  doctor.addCommand(doctorStreams);
   program.addCommand(doctor);
 
   program
@@ -223,7 +211,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
-    .option("--bundle <file>", "deprecated alias for --from-diff")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
     .option("--perf <file>", "write a performance report and enable perf instrumentation")
     .action(lazyAction(async () => {
@@ -238,6 +225,15 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerSubmit } = await import("./commands/submit.js");
       return registerSubmit(globals) as CommandAction;
+    }));
+  program
+    .command("reword [commit-ish]")
+    .description("Reword a pending changelist description or rewrite the current HEAD commit")
+    .option("-c, --change <cl>", "reword a pending changelist instead of a commit")
+    .option("-d, --description <description>", "new description")
+    .action(lazyAction(async () => {
+      const { registerReword } = await import("./commands/reword.js");
+      return registerReword(globals) as CommandAction;
     }));
   program
     .command("undo <eventId>")
@@ -501,7 +497,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("sidequest [op] [name]")
-    .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
+    .description("Start, list, finish, refresh, inspect/review, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--dry-run", "finish: report the finish plan without mutating")
@@ -547,7 +543,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   };
   // exitOverride / configureOutput are per-command and are NOT inherited by
   // subcommands, so apply them to the root and every subcommand. Otherwise a
-  // subcommand parse error (e.g. `sd doctor --text`) would exit silently instead
+  // subcommand parse error from a removed format flag would exit silently instead
   // of surfacing the JSON error envelope.
   program.exitOverride();
   program.configureOutput(jsonOutput);

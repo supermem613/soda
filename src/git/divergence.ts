@@ -7,6 +7,7 @@ import {
   resolveCommit,
   isAncestor,
 } from "./plumbing.js";
+import { mergeTips } from "../merge/mergeTips.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -21,8 +22,10 @@ import type { ProgressEvent } from "../cli/progress.js";
  * The append-union is the reason this exists: eidos and agent per-turn change
  * logs are append-only stores. git's default working-tree merge treats two
  * concurrent appends as a textual conflict and stalls (REPO_NOT_READY). Tree
- * level union plus a fast-forward compare-and-swap push removes that friction
- * without ever entering a working-tree merge.
+ * level union plus a fast-forward compare-and-swap push removes that friction.
+ * True same-path conflicts are surfaced to the command layer with both tips so
+ * soda can record a guided conflict transaction instead of falling back to
+ * manual reconciliation.
  *
  * Two callers, one engine:
  *   - `sd pull`  (publish=false): reconcile inbound and fast-forward the local
@@ -51,12 +54,23 @@ export type ReconcileErrorCode =
 export class ReconcileError extends Error {
   readonly code: ReconcileErrorCode;
   readonly paths: string[];
+  readonly ours?: string;
+  readonly theirs?: string;
+  readonly base?: string;
 
-  constructor(code: ReconcileErrorCode, message: string, paths: string[] = []) {
+  constructor(
+    code: ReconcileErrorCode,
+    message: string,
+    paths: string[] = [],
+    details: { ours?: string; theirs?: string; base?: string } = {},
+  ) {
     super(message);
     this.name = "ReconcileError";
     this.code = code;
     this.paths = paths;
+    this.ours = details.ours;
+    this.theirs = details.theirs;
+    this.base = details.base;
   }
 }
 
@@ -285,6 +299,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
         "conflict",
         `sd ${label}: aborting on ${plan.conflicts.length} conflicting path(s).`,
         plan.conflicts,
+        { ours, theirs, base },
       );
     }
  
@@ -543,6 +558,13 @@ function planReconcile(
       continue;
     }
 
+    const merged = tryCleanMerge(b, o, t, cwd);
+    if (merged) {
+      plan.unioned.push({ path: p, content: merged.content, mode: merged.mode });
+      plan.unionedPaths.push(p);
+      continue;
+    }
+
     plan.conflicts.push(p);
   }
 
@@ -574,6 +596,26 @@ function tryAppendUnion(
     return null;
   }
   return Buffer.concat([theirsBuf, oursBuf.subarray(baseBuf.length)]);
+}
+
+function tryCleanMerge(
+  base: TreeEntry | null,
+  ours: TreeEntry | null,
+  theirs: TreeEntry | null,
+  cwd: string,
+): { content: Buffer; mode: string } | null {
+  if (!base || !ours || !theirs) {
+    return null;
+  }
+  const outcome = mergeTips(cwd, {
+    base: catBlob(base.sha, cwd),
+    ours: catBlob(ours.sha, cwd),
+    theirs: catBlob(theirs.sha, cwd),
+  });
+  if (outcome.kind !== "clean-write") {
+    return null;
+  }
+  return { content: outcome.bytes, mode: theirs.mode ?? ours.mode };
 }
 
 interface BuildMergedArgs {

@@ -101,7 +101,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 - `sd status` stream-awareness ✅ (shows the current stream, not a raw detached
   HEAD) and `sd stream -d <name>` (delete) ✅ — shipped.
 - Branch nouns leave the daily loop; explicit branches stay an interop concern
-  while the daily loop stays on streams, `sd restore`, and `sd revert`.
+  while the daily loop stays on streams, `sd rewind`, and `sd revert`.
 - **Foundational change, done:** stream tips are soda-owned refs
   (`refs/sd/streams/*`) under `.git`, a deliberate, scoped relaxation of the
   "no new git refs" rule — they never appear as branches, which is the
@@ -144,7 +144,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
   everyday views, not only via `sd conflicts` or the worktree markers.
 - **A conflict cannot silently escape unresolved**: `sd submit` refuses to commit a
   CL that holds a carried conflict, so raw `<<<<<<<` marker text can never enter git
-  history. `sd pack` and `sd shelve` refuse the same case, since serializing only the
+  history. `sd pack` and `sd shelf save` refuse the same case, since serializing only the
   worktree bytes would ship a degraded marker-only artifact and drop the structured
   sides. Both gates key on the conflict record, not a text scan, name the conflicted
   files and the exact resolve-then-retry steps, and clear with `sd resolve`. This is by
@@ -173,7 +173,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The old workspace-navigation surface moved onto **`sd restore <pathspec>[@<rev>]`** for file and tree materialization; no current `sd goto` command is part of the workflow. |
+| `sd sync` verb overload | ✅ | Done. Bare `sd sync` means reconcile+publish only (one JSON shape) and rejects path/rev args. The old workspace-navigation surface moved onto **`sd rewind <pathspec>[@<rev>]`** for file and tree materialization; no current `sd goto` command is part of the workflow. |
 | Streaming pack writer (50MB+) | ✅ | Done. `writeArchive` streams file-backed entries from disk via yazl `addFile`; the pack engine emits the worktree-content facets (whole-file adds, binary/whole-file edits) as file-backed so a large CL never materializes the new content as a full Buffer. Synthesized facets (chunk-split text edits) and the HEAD-side `orig` facet of an edit stay buffered; streaming `orig` from `git show` is a smaller follow-up. |
 
 ---
@@ -199,14 +199,14 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | Command | Status | Notes |
 | --- | --- | --- |
 | `sd status` | ✅ | Branch, upstream ahead/behind, opened files by CL. (Smartlog reframe is Phase A.) |
-| `sd restore <pathspec>[@<rev>]` | ✅ | Restore one or more paths from HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
+| `sd rewind <pathspec>[@<rev>]` | ✅ | Restore one or more paths from HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
 | raw git branch / switch | ✅ | Branch creation and checkout remain raw-git interop when you explicitly need a branch. |
 | `sd stream [<name>]` | ✅ | List streams, or create/switch (and `-d` delete) a hidden line of work. Named stream = `refs/sd/streams/<name>` + detached HEAD (never a git branch); `default` is the reserved base stream backed by a branch binding when attached. `sd status` and `sd submit` are stream-aware. See [`docs/STREAMS.md`](./docs/STREAMS.md). |
 | `sd files <pattern>[@<rev>]` | ✅ | Glob `...` / `*` / `?` against `git ls-tree`; `@<rev>` lists at any revision. |
 | `sd print [-q] <path>[@<rev>]` | ✅ | Path content at HEAD or any `@<rev>`. |
 | `sd materialize <path> [-c <cl>]` | ✅ | Base (HEAD) and changelist-owned post-image content for one file, split-file ownership reconstructed, so a native diff editor renders both sides without reading `.sd`. |
-| `sd describe [-s] <cl>` | ✅ | Resolves any git rev to its full commit sha. |
-| `sd history [-m <n>] [-u <user>]` | ✅ | Stream-first history view for submitted CLs. |
+| `sd describe <cl>` | ✅ | Resolves any git rev to its full commit sha. |
+| `sd history [-m <n>]` | ✅ | Stream-first history view for submitted CLs. |
 | `sd journal` | ✅ | Inspect the local event journal and recovery metadata. |
 | `sd filelog [-m <n>] <path>` | ✅ | Per-path history. |
 | `sd revert <pathspec|change>` | ✅ | Revert an open file or a submitted change; pathspecs target files while a change id reverses a prior change. |
@@ -220,7 +220,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). |
 | `sd push [-r <remote>] [-n]` | ✅ | Fast-forward publish; fails loudly when upstream advanced. (Phase C turns this into stream→PR.) |
 | `sd sync [-r <remote>] [-f] [-n]` | ✅ | Pull + push with CAS. Reconcile-and-publish only; takes no path/rev args. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
-| `sd restore <pathspec>[@<rev>] [-n] [-f]` | ✅ | Restore one or more paths to HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
+| `sd rewind <pathspec>[@<rev>] [-n] [-f]` | ✅ | Restore one or more paths to HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
 
 ### Merge & conflict resolution
 
@@ -245,8 +245,8 @@ correct 2-parent commit; resolution is by ref identity and funnels through one
 | --- | --- | --- |
 | `sd pack <cl> [-o <out.dpk>]` | ✅ | DPK v6; edit / add / delete; text / binary; chunk-scoped. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | ✅ | Reads v1 / 2 / 3 / 6; preflights and rolls back on mid-apply failure. |
-| `sd shelve [-c <cl>] [-d]` | ✅ | DPK archive per CL under `~/.sd/`; never touches git stash. |
-| `sd unshelve -s <cl> [-c <cl>]` | ✅ | Reads a shelf back into a pending CL; `stash apply` semantics (shelf retained). |
+| `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | ✅ | DPK archive per CL under `~/.sd/`; never touches git stash. |
+| `sd shelf restore <cl> [-c <cl>]` | ✅ | Reads a shelf back into a pending CL; `stash apply` semantics (shelf retained). |
 
 Pack/apply validated against 5598 real SDPack archives (100% parse rate;
 edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md).
@@ -279,7 +279,7 @@ These look like missing features but are deliberate; do not add verbs for them.
 | Topic | Decision |
 | --- | --- |
 | **Rename** | soda models a rename as **delete-old + add-new** everywhere (`--no-renames` in discovery, pack, undo), consistent across submit and ownership. git itself stores no rename. No `sd move` verb; threading a 5th action through types / pack / submit / diff / undo is real cost for a synthetic concept. (Optional future: *display* "renamed a→b" for a same-content add/delete pair — presentation only.) |
-| **Reset / unstage** | No index tier exists — a file is opened iff it differs from HEAD. The real intent behind "unstage" (take a file out of the set I'll commit) is `sd reopen -c <holding-cl>` (park), `sd revert` (drop), or `sd shelve` (stash) — arguably better than git's single index. Ref-moving `reset --hard` stays raw git. No `sd reset` verb. |
+| **Reset / unstage** | No index tier exists — a file is opened iff it differs from HEAD. The real intent behind "unstage" (take a file out of the set I'll commit) is `sd reopen -c <holding-cl>` (park), `sd revert` (drop), or `sd shelf save` (stash) — arguably better than git's single index. Ref-moving `reset --hard` stays raw git. No `sd reset` verb. |
 
 ---
 

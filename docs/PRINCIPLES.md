@@ -67,7 +67,7 @@ These are principles we are committing to but have **not** finished building.
 They are listed here so new work moves toward them rather than away.
 
 - **Undo and redo are current local snapshot recovery.** The current surface
-  uses `sd restore` and `sd revert` for path-level and submitted-change rewinds,
+  uses `sd rewind` and `sd revert` for path-level and submitted-change rewinds,
   and it also supports local snapshot recovery for captured local sd operations.
   The journal stays forensic evidence; recoverable state needs an explicit artifact.
   New local mutations should be designed with that end state in mind.

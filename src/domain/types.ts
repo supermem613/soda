@@ -124,7 +124,15 @@ export type ChunkOwnership = Record<string, ChunkAssignment[]>;
  * Who produced a carried conflict. Names the merge path so a surface can explain
  * the conflict and so finalize knows whether a merge transaction must be built.
  */
-export type ConflictOrigin = "stream-rebase" | "branch-divergence" | "stream-merge" | "sidequest-finish" | "sidequest-refresh";
+export type ConflictOrigin =
+  | "stream-rebase"
+  | "pull"
+  | "sync-step"
+  | "carry"
+  | "branch-divergence"
+  | "stream-merge"
+  | "sidequest-finish"
+  | "sidequest-refresh";
 
 /**
  * Identity of one side of a merge: a ref name (`origin/main`, a stream name, or a

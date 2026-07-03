@@ -38,7 +38,7 @@ describe("golden corpus", () => {
       ? "dist missing"
       : !hasGolden
         ? `no golden captured at ${path.relative(process.cwd(), expectedStdoutPath)}`
-        : sc.skip ?? "";
+        : "";
 
     const opts = reason ? { skip: reason } : {};
 

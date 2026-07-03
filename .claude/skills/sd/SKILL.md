@@ -1,7 +1,7 @@
 ---
 name: sd
 description: |
-  Use when working in this repo and you are about to commit, stage, diff, branch, switch, sync, pull, push, stash, log, revert, or cherry-pick. Use `sd` (the soda binary), not raw `git`, for version control, and reach for soda-native moves git lacks: pack, unpack, apply, restore, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist.
+  Use when working in this repo and you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. Use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist.
 ---
 
 # sd — drive version control through soda, not git
@@ -11,8 +11,8 @@ git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
 bypass when `sd` has no command for the job.
 
-Output is **JSON by default** — parse the `data` field. Pass `--text` for the
-human form, `-ztag` for tagged.
+soda command output is **JSON-only** — parse the `data` field. The only text
+exceptions are `sd help` and `--help` usage screens.
 
 ## Failing-test stop rule
 
@@ -41,9 +41,10 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd reopen -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
+| `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
-| `git switch` / `checkout <b>` | `sd switch <b>` (`-c` to create) |
-| `git branch` | `sd branch` |
+| `git switch` / `checkout <b>` | raw git; branch navigation is outside soda's daily stream surface |
+| `git branch` | raw git; use `sd stream` for soda-owned lines of work |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
@@ -51,18 +52,29 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git log` | `sd history` |
 | `git show <commit>` (message) | `sd describe <sha>` (accepts any SHA) |
 | `git show <commit> --stat` / patch | `sd diff -c <sha>` |
-| `git revert <commit>` | `sd undo <cl>` |
+| `git revert <commit>` | `sd revert <change>` |
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
 
 Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
 Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>` from
-the origin worktree first; push, if wanted, happens later from origin.
+the origin worktree first; push, if wanted, happens later from origin after the sidequest is
+finished.
+
+For sidequest discovery and review, use the built-in sidequest workflow:
+- `sd sidequest` to list active sidequests.
+- `sd sidequest path <name>` to locate an active sidequest.
+- `sd sidequest review <name>` to review an active sidequest.
+- `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
+- When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
+  created for that sidequest.
+- `sd sidequest history` for recent finished sidequests.
+- `sd sidequest inspect <mergeCommit|name>` to inspect finished sidequests.
 
 For read-only archaeology on any commit by SHA, see
 [Inspecting history](references/history-inspection.md). Never fall back to raw
 `git log`/`git show`/`git diff <sha>`.
 
-## Pack / unpack / restore — the soda-native moves git lacks
+## Pack / apply / rewind — the soda-native moves git lacks
 
 A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
 branch, so checkpointing, rewinding, or shipping an approach never rewrites

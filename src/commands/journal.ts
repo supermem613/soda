@@ -187,7 +187,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     exitCode: end?.exitCode ?? null,
     durationMs: end?.durationMs ?? null,
     errorMessage: end?.errorMessage,
-    recovery: begin?.recovery ?? end?.recovery,
+    recovery: end?.recovery ?? begin?.recovery,
     undoable,
     undoReason,
     redoable: false,

@@ -301,6 +301,7 @@ export function writeJournalEnd(
   }
   try {
     const outcome = finishUndo(capture, end.status);
+    const recovery = readEndRecovery(capture);
     maybeWarnUndoCaptureGap(capture, io, capture.command, outcome ?? capture.undo);
     appendRecord(capture.dir, {
       v: JOURNAL_SCHEMA_VERSION,
@@ -312,7 +313,7 @@ export function writeJournalEnd(
       durationMs: Date.now() - capture.startedAtMs,
       errorMessage: end.errorMessage,
       outputPreview: end.outputPreview,
-      recovery: capture.recovery,
+      recovery,
       undo: toUndoRecordMeta(outcome ?? capture.undo, capture.command, capture.eventId),
     });
   } catch {
@@ -333,6 +334,13 @@ export function writeJournalEnd(
       capture.undo,
     );
   }
+}
+
+function readEndRecovery(capture: JournalCapture): JournalEndRecord["recovery"] {
+  if (capture.repoRoot && capture.workspaceDir) {
+    return readRecoveryMeta(capture.repoRoot, capture.workspaceDir, capture.worktree);
+  }
+  return capture.recovery;
 }
 
 export const writeBlackboxEnd = writeJournalEnd;
