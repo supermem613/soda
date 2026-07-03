@@ -10,6 +10,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("sidequest [op] [name]")
     .description("Start, list, diagnose, recover, finish, refresh, inspect or review sidequests, or abandon/locate a sidequest; finish --dry-run reports stream review commands and a successful finish emits a receipt with commit review commands")
     .option("--root <dir>", "directory to create the sidequest worktree under")
+    .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("-f", "force abandon even if the sidequest has uncommitted work")

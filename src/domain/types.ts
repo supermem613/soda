@@ -434,6 +434,13 @@ export interface SidequestEntry {
   state: "active" | "finishing" | "orphaned";
   createdAt: string;
   mergedCommit?: string;
+  /**
+   * Outcome of the best-effort dependency bootstrap run at `sidequest start`:
+   * `installed`, `skipped`, or `failed`. Absent on sidequests created before
+   * auto-setup existed. Recorded so a failed/interrupted install is visible
+   * later instead of only in the one-time start output.
+   */
+  setup?: "installed" | "skipped" | "failed";
 }
 
 /**
