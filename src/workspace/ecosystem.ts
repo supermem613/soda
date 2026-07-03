@@ -7,6 +7,9 @@ export interface SetupPlan {
   manager: PackageManager;
   installArgs: string[];
   hintOnly: boolean;
+  // When true, run the install through Corepack (`corepack <manager> ...`) so a
+  // repo's pinned packageManager version is honored instead of a stray global.
+  viaCorepack: boolean;
   reason: string;
 }
 
@@ -17,6 +20,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
       manager: 'rush',
       installArgs: ['install'],
       hintOnly: true,
+      viaCorepack: false,
       reason: "Rush monorepo detected; run 'rush install' or 'rush update' manually (too heavy to auto-run).",
     };
   }
@@ -41,6 +45,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
         manager: 'yarn',
         installArgs: ['install', '--immutable'],
         hintOnly: false,
+        viaCorepack: true,
         reason: 'packageManager field: yarn',
       };
     }
@@ -50,6 +55,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
         manager: 'pnpm',
         installArgs: ['install', '--frozen-lockfile'],
         hintOnly: false,
+        viaCorepack: true,
         reason: 'packageManager field: pnpm',
       };
     }
@@ -60,6 +66,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
         manager: 'npm',
         installArgs: hasNpmLockfile ? ['ci', '--no-audit', '--no-fund'] : ['install', '--no-audit', '--no-fund'],
         hintOnly: false,
+        viaCorepack: true,
         reason: 'packageManager field: npm',
       };
     }
@@ -70,6 +77,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
       manager: 'pnpm',
       installArgs: ['install', '--frozen-lockfile'],
       hintOnly: false,
+      viaCorepack: false,
       reason: 'pnpm-lock.yaml',
     };
   }
@@ -79,6 +87,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
       manager: 'yarn',
       installArgs: ['install', '--immutable'],
       hintOnly: false,
+      viaCorepack: false,
       reason: 'yarn.lock',
     };
   }
@@ -88,6 +97,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
       manager: 'npm',
       installArgs: ['ci', '--no-audit', '--no-fund'],
       hintOnly: false,
+      viaCorepack: false,
       reason: 'package-lock.json',
     };
   }
@@ -96,6 +106,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
     manager: 'npm',
     installArgs: ['install', '--no-audit', '--no-fund'],
     hintOnly: false,
+    viaCorepack: false,
     reason: 'package.json only',
   };
 }

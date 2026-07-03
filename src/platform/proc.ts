@@ -8,7 +8,7 @@ import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEnc
 import { fs } from "./hostFs.js";
 import path from "node:path";
 
-export type SetupTool = "npm" | "yarn" | "pnpm" | "rush";
+export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
 
 export interface ProcResult {
   status: number;
@@ -248,13 +248,15 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
   if (activeBackend?.runSetup) {
     return activeBackend.runSetup(tool, args, cwd);
   }
+  // Capture output rather than inheriting: soda's stdout carries the JSON
+  // envelope, so package-manager logs must never bleed into it. The captured
+  // stderr is surfaced in the failure record instead.
   const r = spawnSync(tool, args, hiddenSpawnSyncOptions({
     cwd,
-    stdio: ["ignore", "inherit", "inherit"],
     shell: process.platform === "win32",
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
-  } as SpawnSyncOptionsWithBufferEncoding));
+  }));
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };

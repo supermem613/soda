@@ -99,7 +99,7 @@ detects the project's package manager from the checkout and runs a
 | Detected in the worktree root | Action |
 | --- | --- |
 | `rush.json` | **Skipped** with a hint; Rush installs are heavyweight and environment-specific, so soda never auto-runs them. Run `rush install`/`rush update` yourself. |
-| `packageManager` field in `package.json` | Honored (`yarn`/`pnpm`/`npm`). |
+| `packageManager` field in `package.json` | Honored via **Corepack** (`corepack yarn/pnpm/npm ...`) so the repo's pinned tool version is used. |
 | `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
 | `yarn.lock` | `yarn install --immutable` |
 | `package-lock.json` / `npm-shrinkwrap.json` | `npm ci --no-audit --no-fund` |
@@ -113,6 +113,9 @@ sidequest entry so a failed or interrupted install stays visible.
 
 **Contract, stated honestly:**
 
+- It **installs only**; soda does not run a build. Run your build/test the normal
+  way after the worktree is set up. `dist/` is regenerable, so a build is a task
+  step, not a bootstrap need.
 - It is **best-effort**. A failed or timed-out install **never** rolls back the
   sidequest — the worktree stays and the failure is reported so you can rerun the
   install manually.

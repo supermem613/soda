@@ -51,14 +51,18 @@ export function runSidequestSetup(worktreePath: string, mode: SetupMode): SetupO
     }
     return { status: "skipped", reason: "no supported Node project detected" };
   }
-  const command = `${plan.manager} ${plan.installArgs.join(" ")}`;
+  // Honor a repo's pinned packageManager by running through Corepack; otherwise
+  // invoke the detected manager directly.
+  const tool = plan.viaCorepack ? "corepack" : plan.manager;
+  const args = plan.viaCorepack ? [plan.manager, ...plan.installArgs] : plan.installArgs;
+  const command = `${tool} ${args.join(" ")}`;
   const nodeWarning = nodeVersionWarning(worktreePath);
   if (plan.hintOnly) {
     return { status: "skipped", reason: plan.reason, manager: plan.manager, hint: command, nodeWarning };
   }
   let result;
   try {
-    result = runSetup(plan.manager, plan.installArgs, worktreePath);
+    result = runSetup(tool, args, worktreePath);
   } catch (err) {
     return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager: plan.manager, command, nodeWarning };
   }

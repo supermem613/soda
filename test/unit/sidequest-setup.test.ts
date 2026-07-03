@@ -71,6 +71,21 @@ test("mode auto installs for a package.json project", () => {
   });
 });
 
+test("mode auto runs the packageManager field through corepack", () => {
+  withTempDir((dir) => {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ packageManager: "yarn@4.1.0" }));
+    withBackend(0, (calls) => {
+      const outcome = runSidequestSetup(dir, "auto");
+      assert.equal(outcome.status, "installed");
+      assert.equal(outcome.manager, "yarn");
+      assert.equal(outcome.command, "corepack yarn install --immutable");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].tool, "corepack");
+      assert.deepEqual(calls[0].args, ["yarn", "install", "--immutable"]);
+    });
+  });
+});
+
 test("mode auto skips rush projects with a hint", () => {
   withTempDir((dir) => {
     fs.writeFileSync(path.join(dir, "rush.json"), "{}\n");

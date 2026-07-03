@@ -28,6 +28,7 @@ describe('detectSetupPlan', () => {
         manager: 'npm',
         installArgs: ['install', '--no-audit', '--no-fund'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'package.json only',
       });
     });
@@ -41,6 +42,7 @@ describe('detectSetupPlan', () => {
         manager: 'npm',
         installArgs: ['ci', '--no-audit', '--no-fund'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'package-lock.json',
       });
     });
@@ -54,6 +56,7 @@ describe('detectSetupPlan', () => {
         manager: 'npm',
         installArgs: ['ci', '--no-audit', '--no-fund'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'package-lock.json',
       });
     });
@@ -67,6 +70,7 @@ describe('detectSetupPlan', () => {
         manager: 'pnpm',
         installArgs: ['install', '--frozen-lockfile'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'pnpm-lock.yaml',
       });
     });
@@ -80,6 +84,7 @@ describe('detectSetupPlan', () => {
         manager: 'yarn',
         installArgs: ['install', '--immutable'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'yarn.lock',
       });
     });
@@ -92,30 +97,33 @@ describe('detectSetupPlan', () => {
         manager: 'rush',
         installArgs: ['install'],
         hintOnly: true,
+        viaCorepack: false,
         reason: "Rush monorepo detected; run 'rush install' or 'rush update' manually (too heavy to auto-run).",
       });
     });
   });
 
-  it('uses packageManager field for yarn when no yarn.lock exists', () => {
+  it('uses packageManager field for yarn via corepack when no yarn.lock exists', () => {
     withTempDir((tmpDir) => {
       fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.1.0' }));
       assert.deepStrictEqual(detectSetupPlan(tmpDir), {
         manager: 'yarn',
         installArgs: ['install', '--immutable'],
         hintOnly: false,
+        viaCorepack: true,
         reason: 'packageManager field: yarn',
       });
     });
   });
 
-  it('uses packageManager field for pnpm', () => {
+  it('uses packageManager field for pnpm via corepack', () => {
     withTempDir((tmpDir) => {
       fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ packageManager: 'pnpm@9.0.0' }));
       assert.deepStrictEqual(detectSetupPlan(tmpDir), {
         manager: 'pnpm',
         installArgs: ['install', '--frozen-lockfile'],
         hintOnly: false,
+        viaCorepack: true,
         reason: 'packageManager field: pnpm',
       });
     });
@@ -129,6 +137,7 @@ describe('detectSetupPlan', () => {
         manager: 'yarn',
         installArgs: ['install', '--immutable'],
         hintOnly: false,
+        viaCorepack: false,
         reason: 'yarn.lock',
       });
     });
