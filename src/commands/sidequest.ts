@@ -52,10 +52,11 @@ export function registerSidequest(globals: SdGlobalOpts) {
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
-      // Bare `sd sidequest` shows usage and performs no operation, matching bare
-      // `sd`. A non-zero code marks that no subcommand ran.
-      io.setExitCode(1);
-      return;
+      // Bare `sd sidequest` is a usage surface: it shows help and performs no
+      // operation. Exit like bare `sd` and `--help` so the run never trips the
+      // journal sentinel forensics for a command that legitimately did not
+      // journal.
+      io.exit(1);
     }
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {

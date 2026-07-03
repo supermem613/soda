@@ -37,6 +37,7 @@ describe("sd sidequest — help and bare behavior", () => {
       const start = await r.runSd(["sidequest", "start", "feat"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const bare = await r.runSd(["sidequest"]);
+      assert.equal(bare.status, 1, "bare sidequest is a usage surface and exits non-zero like bare sd");
       assert.ok(bare.stderr.includes("sd sidequest inspect"), "bare prints the subcommand help on stderr");
       assert.equal(bare.stdout.trim(), "", "bare prints no JSON on stdout");
     } finally {
