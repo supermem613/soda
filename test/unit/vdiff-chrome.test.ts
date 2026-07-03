@@ -70,6 +70,26 @@ describe("vdiff / toolbar controls", () => {
     }
   });
 
+  it("ships browser perf hooks behind a perfEnabled gate", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /perfEnabled/, "the client script includes a perfEnabled gate");
+    assert.match(html, /clientPerfEvent/, "the client script exposes a clientPerfEvent helper");
+    assert.match(html, /clientPerfSpan/, "the client script exposes a clientPerfSpan helper");
+    for (const [eventName, message] of [
+      ["data-load", "data load perf events are emitted behind the gate"],
+      ["file-fetch", "file fetch perf events are emitted behind the gate"],
+      ["cache-hit", "cache hit perf events are emitted behind the gate"],
+      ["cache-miss", "cache miss perf events are emitted behind the gate"],
+      ["active-file-render", "active file render perf events are emitted behind the gate"],
+    ] as const) {
+      assert.match(
+        html,
+        new RegExp(`if\\s*\\(\\s*perfEnabled\\s*\\)[\\s\\S]*?clientPerfEvent\\(\\s*["']${eventName}["']`, "s"),
+        message,
+      );
+    }
+  });
+
   it("renders the context control as a Changes/All segmented toggle, not a switch", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /data-ctx-mode="changes" class="seg-btn ctx-btn active"[^>]*>Changes/, "Changes is the default segment");

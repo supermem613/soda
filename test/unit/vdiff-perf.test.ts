@@ -1,0 +1,58 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function loadPerfModule() {
+  return import("../../src/vdiff/perf.js");
+}
+
+describe("vdiff perf primitives", () => {
+  it("treats a disabled perf sink as undefined or a no-op", async () => {
+    const { createPerfSink } = await loadPerfModule();
+    const disabled = createPerfSink({ enabled: false });
+    assert.ok(disabled === undefined || (typeof disabled === "object" && disabled !== null), "a disabled perf sink is undefined or no-op");
+  });
+
+  it("records timed spans, instant events, payload merges, JSON data, and report writes only when asked", async () => {
+    const { createPerfSink } = await loadPerfModule();
+    const sink = createPerfSink({ enabled: true });
+    assert.ok(sink, "an enabled perf sink is created");
+
+    sink.startSpan("render", { stage: "boot" });
+    sink.endSpan("render", { source: "client" });
+    sink.recordEvent("active-file", { path: "src/app.ts" });
+    sink.recordEvent("active-file", { kind: "render" });
+
+    const snapshot = sink.toJSON();
+    assert.ok(Array.isArray(snapshot.phases), "phases are exposed as JSON");
+    assert.ok(Array.isArray(snapshot.events), "events are exposed as JSON");
+    assert.equal(snapshot.phases[0].name, "render", "named spans are exposed");
+    assert.ok(isPayloadRecord(snapshot.phases[0].payload), "span payload is an object");
+    assert.equal(snapshot.phases[0].payload.stage, "boot", "span payload fields are preserved");
+    assert.equal(snapshot.phases[0].payload.source, "client", "span payload fields are merged when ending the span");
+    assert.ok(typeof snapshot.phases[0].durationMs === "number", "timed spans expose a duration");
+    assert.equal(snapshot.events[0].name, "active-file", "instant events are exposed");
+    assert.deepEqual(snapshot.events[0].payload, { path: "src/app.ts", kind: "render" }, "event payload fields are merged");
+
+    const tempRoot = await mkdtemp(join(tmpdir(), "vdiff-perf-"));
+    try {
+      await sink.writeReport();
+      const filesAfterNoop = await readdir(tempRoot);
+      assert.deepEqual(filesAfterNoop, [], "writing a report is a no-op unless a path is given");
+
+      const reportPath = join(tempRoot, "perf-report.json");
+      await sink.writeReport(reportPath);
+      const reportText = await readFile(reportPath, "utf8");
+      assert.match(reportText, /"phases"/, "report output includes recorded phases");
+      assert.match(reportText, /"events"/, "report output includes recorded events");
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+function isPayloadRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

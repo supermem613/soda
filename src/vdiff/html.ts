@@ -16,9 +16,11 @@ const SODA_FAVICON_SVG =
 const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
 
 
-export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
+export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
+  const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
+  const perfEnabledLiteral = perfEnabled ? "true" : "false";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -214,6 +216,9 @@ button.active{border-color:var(--accent);color:var(--accent)}
 <div id="toast"></div>
 <script>
 (function(){
+var perfEnabled=${perfEnabledLiteral};
+var perfEventBatch=[];
+var livePerfUrl=location.protocol.indexOf('http')===0?'/perf'+location.search:'';
 var data=[];
 var files=[];
 var meta={};
@@ -251,6 +256,27 @@ var blameCache={};
 var blameRequestToken=0;
 var blameToggleEl=document.getElementById('blame-toggle');
 
+function clientPerfEvent(name,payload){
+  if(!perfEnabled)return;
+  perfEventBatch.push({name:name,payload:payload});
+  flushPerfBatch();
+}
+
+function clientPerfSpan(name,payload){
+  if(!perfEnabled)return function(){ };
+  var startedAt=Date.now();
+  return function(endPayload){
+    clientPerfEvent(name,{startMs:startedAt,endMs:Date.now(),durationMs:Date.now()-startedAt,payload:payload,endPayload:endPayload});
+  };
+}
+
+function flushPerfBatch(){
+  if(!perfEnabled||!perfEventBatch.length||!livePerfUrl)return;
+  var pending=perfEventBatch.slice();
+  perfEventBatch=[];
+  fetch(livePerfUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({events:pending}),cache:'no-store'}).catch(function(){});
+}
+ 
 function updateBlameToggle(){
   if(!blameToggleEl)return;
   var unavailable=!liveBlameUrl;
@@ -263,6 +289,7 @@ function updateBlameToggle(){
 }
 
 function setData(nextData,opts){
+  if(perfEnabled){clientPerfEvent('data-load',{source:'bundle',count:Array.isArray(nextData)?nextData.length:0});}
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
   data=Array.isArray(nextData)?nextData:[];
@@ -544,8 +571,18 @@ function recordBodySig(f){
 function ensureFileLoaded(f){
   if(!liveFileUrl)return Promise.resolve();
   var key=fileKey(f);
-  if(recordHasBody(f)||loadedFiles[key])return Promise.resolve();
+  var path=String(f.path||'');
+  var cl=String(f.cl||'default');
+  if(recordHasBody(f)||loadedFiles[key]){
+    if(perfEnabled){clientPerfEvent('cache-hit',{path:path,cl:cl});}
+    return Promise.resolve();
+  }
   if(inflightFiles[key])return inflightFiles[key];
+  if(perfEnabled){
+    clientPerfEvent('cache-miss',{path:path,cl:cl});
+    clientPerfEvent('file-fetch',{path:path,cl:cl});
+    clientPerfEvent('file-fetch-start',{path:path,cl:cl});
+  }
   var gen=prefetchGen;
   var url=(liveFileUrl||'/file')+'&path='+encodeURIComponent(String(f.path||''))+'&cl='+encodeURIComponent(String(f.cl||'default'));
   var p=fetch(url,{cache:'no-store'})
@@ -560,6 +597,11 @@ function ensureFileLoaded(f){
         }
       }
       if(gen===prefetchGen&&record)loadedFiles[key]=record;
+      if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'ok'});} 
+    })
+    .catch(function(){
+      if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'error'});} 
+      throw new Error('load failed');
     });
   p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];});
   inflightFiles[key]=p;
@@ -744,6 +786,8 @@ function renderFileBody(f){
   content.innerHTML='';
   var lang=detectLang(String(f.path||''));
   var blameData=blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'?blameCache[buildBlameCacheKey(f,recordBodySig(f))]||null:null;
+  if(perfEnabled){clientPerfEvent('active-file-render',{path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode});}
+  var finishPerfSpan=perfEnabled?clientPerfSpan('active-file-render',{path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode}):function(){};
   if(viewMode==='split'){
     if(blameEnabled&&liveBlameUrl&&!activeMergePath){
       var unsupported=document.createElement('div');
@@ -756,6 +800,7 @@ function renderFileBody(f){
     content.appendChild(renderUnified(f,lang,blameData));
   }
   applyCtxVisibility();
+  finishPerfSpan({path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode});
   if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){ensureBlameForFile(f);}
 }
 
@@ -1329,6 +1374,7 @@ function refreshData(silent){
     .then(function(payload){
       var next=Array.isArray(payload.data)?payload.data:[];
       var nextSignature=JSON.stringify(next);
+      if(perfEnabled)clientPerfEvent('data-load',{source:'client',recordCount:next.length});
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
         toast('Updated');
@@ -1601,7 +1647,11 @@ function loadInitial(){
   document.getElementById('pane-content').innerHTML='<div id="empty">Loading diff\u2026</div>';
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
-    .then(function(payload){setData(Array.isArray(payload.data)?payload.data:[],{preserveActive:false});})
+    .then(function(payload){
+      var next=Array.isArray(payload.data)?payload.data:[];
+      if(perfEnabled)clientPerfEvent('data-load',{source:'client',recordCount:next.length});
+      setData(next,{preserveActive:false});
+    })
     .catch(function(){document.getElementById('pane-content').innerHTML='<div id="empty">Could not load diff data</div>';});
 }
 setData(JSON.parse(document.getElementById('sd-vdiff-data').textContent||'[]'),{preserveActive:false});

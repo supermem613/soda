@@ -1,6 +1,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { renderVdiffHtml, type VdiffRecord } from "./html.js";
+import { createPerfSink, type PerfRecorder } from "./perf.js";
 
 export interface VdiffServer {
   url: string;
@@ -10,6 +11,8 @@ export interface VdiffServer {
 export type VdiffActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
 
 export interface VdiffServerOptions {
+  // Optional performance recorder for route timings and client perf batches.
+  perf?: PerfRecorder | boolean;
   // Called once the page heartbeat goes idle and the server has closed itself.
   onIdleClose?: () => void;
   // How long after the last page activity before the server self-closes. Only
@@ -41,6 +44,8 @@ export async function startVdiffServer(
 ): Promise<VdiffServer> {
   const token = randomBytes(16).toString("hex");
   const host = "127.0.0.1";
+  const perf = typeof options?.perf === "boolean" ? (options.perf ? createPerfSink({ enabled: true }) : undefined) : options?.perf;
+  const perfEnabled = Boolean(perf);
 
   // Lifetime is gated on the page heartbeat, not on the spawned browser child,
   // because a shared persistent profile can hand the URL to an existing browser
@@ -61,14 +66,15 @@ export async function startVdiffServer(
         writeJson(res, 200, { ok: true });
         return;
       }
-      if (
-        requestUrl.pathname !== "/" &&
-        requestUrl.pathname !== "/data" &&
-        requestUrl.pathname !== "/file" &&
-        requestUrl.pathname !== "/action" &&
-       requestUrl.pathname !== "/blame" &&
-       requestUrl.pathname !== "/keepalive"
-      ) {
+      const isKnownPath =
+        requestUrl.pathname === "/" ||
+        requestUrl.pathname === "/data" ||
+        requestUrl.pathname === "/file" ||
+        requestUrl.pathname === "/action" ||
+        requestUrl.pathname === "/blame" ||
+        requestUrl.pathname === "/keepalive" ||
+        (perfEnabled && requestUrl.pathname === "/perf");
+      if (!isKnownPath) {
         writeText(res, 404, "not found");
         return;
       }
@@ -79,6 +85,60 @@ export async function startVdiffServer(
       markActivity();
       if (requestUrl.pathname === "/keepalive") {
         writeNoContent(res);
+        return;
+      }
+      if (requestUrl.pathname === "/perf") {
+        if (!perfEnabled) {
+          writeText(res, 404, "not found");
+          return;
+        }
+        if (req.method === "GET") {
+          if (perf) {
+            perf.startSpan("server:/perf");
+          }
+          try {
+            const events = perf?.toJSON().events ?? [];
+            writeJson(res, 200, { ok: true, data: events.map((event) => exposePerfEventSource(event)) });
+          } finally {
+            if (perf) {
+              perf.endSpan("server:/perf");
+            }
+          }
+          return;
+        }
+        if (req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        if (perf) {
+          perf.startSpan("server:/perf");
+        }
+        try {
+          const body = await readJson(req);
+          const incoming = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+          const events = Array.isArray(incoming?.events) ? incoming.events : [];
+          for (const entry of events) {
+            if (typeof entry === "string") {
+              perf?.recordEvent(entry, { source: "client" });
+              continue;
+            }
+            if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+              const event = entry as Record<string, unknown>;
+              const name = typeof event.name === "string" ? event.name : undefined;
+              if (!name) {
+                continue;
+              }
+              const source = typeof event.source === "string" ? event.source : "client";
+              const payload = event.payload;
+              perf?.recordEvent(name, withClientSource(payload, source));
+            }
+          }
+          writeJson(res, 200, { ok: true });
+        } finally {
+          if (perf) {
+            perf.endSpan("server:/perf");
+          }
+        }
         return;
       }
       if (requestUrl.pathname === "/action") {
@@ -95,7 +155,16 @@ export async function startVdiffServer(
         return;
       }
       if (requestUrl.pathname === "/data") {
-        writeJson(res, 200, { ok: true, data: await getRecords() });
+        if (perf) {
+          perf.startSpan("server:/data");
+        }
+        try {
+          writeJson(res, 200, { ok: true, data: await getRecords() });
+        } finally {
+          if (perf) {
+            perf.endSpan("server:/data");
+          }
+        }
         return;
       }
       if (requestUrl.pathname === "/file") {
@@ -105,7 +174,16 @@ export async function startVdiffServer(
         }
         const path = requestUrl.searchParams.get("path") ?? "";
         const cl = requestUrl.searchParams.get("cl") ?? "default";
-        writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
+        if (perf) {
+          perf.startSpan("server:/file");
+        }
+        try {
+          writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
+        } finally {
+          if (perf) {
+            perf.endSpan("server:/file");
+          }
+        }
         return;
       }
       if (requestUrl.pathname === "/blame") {
@@ -125,16 +203,43 @@ export async function startVdiffServer(
           writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
           return;
         }
-        writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
+        if (perf) {
+          perf.startSpan("server:/blame");
+        }
+        try {
+          writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
+        } finally {
+          if (perf) {
+            perf.endSpan("server:/blame");
+          }
+        }
         return;
       }
       if (options?.shellFirst) {
         // Empty shell: the client fetches /data after first paint. The diff is
         // computed on that request, off the window-open critical path.
-        writeHtml(res, renderVdiffHtml([]));
+        if (perf) {
+          perf.startSpan("server:root");
+        }
+        try {
+          writeHtml(res, renderVdiffHtml([], undefined, { perfEnabled: perfEnabled }));
+        } finally {
+          if (perf) {
+            perf.endSpan("server:root");
+          }
+        }
         return;
       }
-      writeHtml(res, renderVdiffHtml(await getRecords()));
+      if (perf) {
+        perf.startSpan("server:root");
+      }
+      try {
+        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, { perfEnabled: perfEnabled }));
+      } finally {
+        if (perf) {
+          perf.endSpan("server:root");
+        }
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       writeJson(res, 500, { ok: false, error: message });
@@ -249,6 +354,27 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
     "Cache-Control": "no-store",
   });
   res.end(body);
+}
+
+function withClientSource(payload: unknown, source: string): unknown {
+  if (payload === undefined) {
+    return { source };
+  }
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    return { ...(payload as Record<string, unknown>), source };
+  }
+  return { source, value: payload };
+}
+
+function exposePerfEventSource(event: { name: string; payload?: unknown }): { name: string; payload?: unknown; source?: string } {
+  const payload = event.payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const source = (payload as Record<string, unknown>).source;
+    if (typeof source === "string") {
+      return { ...event, source };
+    }
+  }
+  return { ...event };
 }
 
 function normalizeBlameSide(rawSide: string): string | undefined {

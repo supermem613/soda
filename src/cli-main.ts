@@ -225,6 +225,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--bundle <file>", "deprecated alias for --from-diff")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
+    .option("--perf <file>", "write a performance report and enable perf instrumentation")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("./commands/vdiff.js");
       return registerVdiff(globals) as CommandAction;
