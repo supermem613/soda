@@ -14,6 +14,7 @@ import { renderClDiffTargets, type ClDiffTarget } from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
+import type { PerfRecorder } from "../vdiff/perf.js";
 import { currentStream, readStreams, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
@@ -46,7 +47,7 @@ export async function buildDiffResultSet(
   files: string[],
   cmdOpts: { c?: string; stream?: string },
   bundle: boolean,
-  opts: { fullText?: boolean } = {},
+  opts: { fullText?: boolean; perf?: PerfRecorder } = {},
   pendingOverride?: PendingState,
 ): Promise<ResultSet> {
   const pending = pendingOverride ?? readPending(ctx.workspaceDir, ctx.wtName);
@@ -77,49 +78,54 @@ export async function buildDiffResultSet(
   };
 
   if (cmdOpts.stream) {
-    const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
-    if (bundle) {
-      const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
-      rs.addRecord(
-        [
-          { tag: "kind", value: "meta" },
-          { tag: "head", value: head },
-          { tag: "previewKind", value: "stream" },
-          { tag: "previewStream", value: streamPreview.streamName },
-          { tag: "readOnly", value: true },
-        ],
-        `head ${head}`,
-      );
+    const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
+    try {
+      const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
+      if (bundle) {
+        const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
+        rs.addRecord(
+          [
+            { tag: "kind", value: "meta" },
+            { tag: "head", value: head },
+            { tag: "previewKind", value: "stream" },
+            { tag: "previewStream", value: streamPreview.streamName },
+            { tag: "readOnly", value: true },
+          ],
+          `head ${head}`,
+        );
+      }
+      for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
+        rendered.readOnly = true;
+        const recordFields = [
+          ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+          { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+          { tag: "action", value: rendered.action },
+          ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+          { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+          { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+          { tag: "format", value: rendered.format },
+          { tag: "additions", value: rendered.additions },
+          { tag: "deletions", value: rendered.deletions },
+          { tag: "diff", value: rendered.diff },
+          ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+          ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+          ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+          ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+          ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+          ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+          ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+          ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
+          ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
+          ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+          ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+          ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+        ];
+        rs.addRecord(recordFields, rendered.display);
+      }
+      return rs;
+    } finally {
+      finishStreamPreview?.();
     }
-    for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
-      rendered.readOnly = true;
-      const recordFields = [
-        ...(bundle ? [{ tag: "kind", value: "file" }] : []),
-        { tag: "path", value: depotToRepoRel(rendered.depotPath) },
-        { tag: "action", value: rendered.action },
-        ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
-        { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
-        { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
-        { tag: "format", value: rendered.format },
-        { tag: "additions", value: rendered.additions },
-        { tag: "deletions", value: rendered.deletions },
-        { tag: "diff", value: rendered.diff },
-        ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
-        ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
-        ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
-        ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
-        ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
-        ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
-        ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
-        ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
-        ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
-        ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
-        ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
-        ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
-      ];
-      rs.addRecord(recordFields, rendered.display);
-    }
-    return rs;
   }
 
   if (cmdOpts.c) {
@@ -604,6 +610,14 @@ function readTreeBlob(repoRoot: string, treeish: string, repoRel: string): Buffe
     return null;
   }
   return r.stdout;
+}
+
+function startPerfMilestone(perf: PerfRecorder | undefined, name: string): (() => void) | undefined {
+  if (!perf) {
+    return undefined;
+  }
+  perf.startSpan(name);
+  return () => perf.endSpan(name);
 }
 
 function asResultValue(value: unknown): string | number | boolean | null {

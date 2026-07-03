@@ -30,6 +30,10 @@ export function registerVdiff(globals: SdGlobalOpts) {
   return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; perf?: string }) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
     const perf = cmdOpts.perf ? createPerfSink({ enabled: true, reportPath: cmdOpts.perf }) : undefined;
+    const previousPerf = globals.perf;
+    if (perf) {
+      globals.perf = perf;
+    }
     const finishBoot = startPerfMilestone(perf, "boot", { html: Boolean(cmdOpts.html), fromDiff: Boolean(capturedDiffPath), stream: Boolean(cmdOpts.stream) });
     const finishStream = cmdOpts.stream ? startPerfMilestone(perf, "stream", { stream: cmdOpts.stream }) : undefined;
     try {
@@ -52,10 +56,35 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // The full bundle inlines every file's content. Static --html and the
         // read-only committed/stream previews use it; the live pending window pages
         // file bodies in from /file instead so it boots on the cheap manifest.
-        const getBundle = async () => enrichVdiffMeta([
-          ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true })),
-          ...buildMergeRecords(ctx),
-        ], ctx);
+        const getBundle = async () => {
+          const finishGetBundle = startPerfMilestone(perf, "vdiff:get-bundle");
+          try {
+            const finishDiffResultSet = startPerfMilestone(perf, "vdiff:diff-result-set");
+            let diffRecords: VdiffRecord[];
+            try {
+              diffRecords = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true, perf }));
+            } finally {
+              finishDiffResultSet?.();
+            }
+
+            const finishMergeRecords = startPerfMilestone(perf, "vdiff:merge-records");
+            let mergeRecords: VdiffRecord[];
+            try {
+              mergeRecords = buildMergeRecords(ctx);
+            } finally {
+              finishMergeRecords?.();
+            }
+
+            const finishEnrichMeta = startPerfMilestone(perf, "vdiff:enrich-meta");
+            try {
+              return enrichVdiffMeta([...diffRecords, ...mergeRecords], ctx);
+            } finally {
+              finishEnrichMeta?.();
+            }
+          } finally {
+            finishGetBundle?.();
+          }
+        };
         if (cmdOpts.html) {
           const rs = writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot, perf);
           return rs;
@@ -105,6 +134,9 @@ export function registerVdiff(globals: SdGlobalOpts) {
         return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, cmdOpts.perf);
       });
     } finally {
+      if (perf) {
+        globals.perf = previousPerf;
+      }
       finishBoot?.();
       finishStream?.();
       if (perf && cmdOpts.perf) {
@@ -119,8 +151,19 @@ function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.
   try {
     const outPath = path.resolve(cwd, htmlPath);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    const normalizedBundle = resolveContentReferences(bundle);
-    fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle, undefined, { perfEnabled: Boolean(perf) }), "utf8");
+    const finishResolveContent = startPerfMilestone(perf, "vdiff:resolve-content-references");
+    let normalizedBundle: VdiffRecord[];
+    try {
+      normalizedBundle = resolveContentReferences(bundle);
+    } finally {
+      finishResolveContent?.();
+    }
+    const finishHtmlWrite = startPerfMilestone(perf, "vdiff:html-write");
+    try {
+      fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle, undefined, { perfEnabled: Boolean(perf) }), "utf8");
+    } finally {
+      finishHtmlWrite?.();
+    }
 
     const displayPath = path.relative(cwd, outPath).split(path.sep).join("/") || outPath;
     const rs = new ResultSet("vdiff");
