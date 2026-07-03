@@ -117,7 +117,7 @@ sd sidequest finish feature-x  # or just 'sd sidequest finish' if it's the only 
 # -> 2-parent merge commit on the origin (main, or a named origin stream),
 #    no remote touched, then prunes the worktree + stream ref + state.
 
-sd sidequest                   # list sidequests (with origin drift, see below)
+sd sidequest list              # list sidequests (with origin drift, see below)
 sd sidequest abandon feature-x # remove a sidequest WITHOUT finishing (-f to force)
 ```
 
@@ -159,7 +159,7 @@ including one that is not a git repo at all:
 
 ```bash
 cd ~                       # not a repo
-sd sidequest               # lists every sidequest across every repo
+sd sidequest list          # lists every sidequest across every repo
 sd sidequest path feat     # prints its worktree path
 sd sidequest abandon feat  # removes it, reaching back into its origin repo
 ```
@@ -175,13 +175,15 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 - **`sd sidequest path <name>`** prints the sidequest's worktree absolute path in
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
-- **`sd sidequest list`** (or bare `sd sidequest`) reports each sidequest's name,
+- **`sd sidequest list`** reports each sidequest's name,
   path, stream, origin stream, state, tip, **`originAhead`**, and **`repoRoot`**.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. Run inside a
   repo it scopes to that repo; run outside any repo it lists every sidequest.
+  Bare `sd sidequest` with no subcommand prints the subcommand help instead of
+  listing; use `sd sidequest list` for the JSON list.
 
 ---
 
