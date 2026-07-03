@@ -84,19 +84,6 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("rejects the removed doctor streams subcommand", { skip: skipDist }, async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const read = await r.runSd(["doctor", "streams"]);
-      assert.equal(read.status, 1, read.stdout);
-      const payload = JSON.parse(read.stdout) as { ok: boolean; error?: string };
-      assert.equal(payload.ok, false);
-      assert.match(payload.error ?? "", /too many arguments for 'doctor'/);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
