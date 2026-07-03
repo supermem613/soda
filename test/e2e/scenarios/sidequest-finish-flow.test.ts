@@ -175,4 +175,110 @@ describe("sd sidequest finish flow", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("records structured trailers on the finished sidequest merge commit", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      assert.ok(finishResult.receipt?.mergeCommit, "finish receipt includes a merge commit");
+      const mergeCommit = finishResult.receipt.mergeCommit;
+      const log = r.runGitIn(r.cwd, ["log", "-1", "--format=%B", mergeCommit]);
+      assert.equal(log.status, 0, log.stderr);
+      const message = log.stdout;
+      assert.match(message, /(^|\n)Sidequest-Name: feat(\n|$)/, "merge commit includes Sidequest-Name trailer");
+      assert.match(message, /(^|\n)Sidequest-Base: \S+(\n|$)/, "merge commit includes Sidequest-Base trailer");
+      assert.match(message, /(^|\n)Sidequest-Tip: \S+(\n|$)/, "merge commit includes Sidequest-Tip trailer");
+      assert.match(message, /(^|\n)Sidequest-Stream: \S+(\n|$)/, "merge commit includes Sidequest-Stream trailer");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers a finished sidequest in history from trailer metadata", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      const mergeCommit = finishResult.receipt.mergeCommit;
+      const history = JSON.parse((await r.runSd(["sidequest", "history"])).stdout).data;
+      const entry = history.find((item: { mergeCommit?: string; name?: string }) => item.mergeCommit === mergeCommit);
+      assert.ok(entry, `history discovers the finished sidequest using merge commit ${mergeCommit}`);
+      assert.equal(entry.name, "feat", "history entry names the finished sidequest");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("inspects a finished sidequest by merge commit and name", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      const mergeCommit = finishResult.receipt.mergeCommit;
+      const inspectByCommit = JSON.parse((await r.runSd(["sidequest", "inspect", mergeCommit])).stdout).data[0];
+      assert.equal(inspectByCommit.mergeCommit, mergeCommit, "inspect by merge commit resolves the finished sidequest");
+      assert.equal(inspectByCommit.name, "feat", "inspect by merge commit returns the sidequest name");
+      assert.ok(inspectByCommit.base, "inspect by merge commit returns a sidequest base");
+      assert.ok(inspectByCommit.tip, "inspect by merge commit returns a sidequest tip");
+      assert.ok(inspectByCommit.stream, "inspect by merge commit returns a sidequest stream");
+      assert.deepEqual(
+        inspectByCommit.reviewCommands,
+        [
+          `sd diff -c ${mergeCommit}`,
+          `sd vdiff -c ${mergeCommit}`,
+          `sd sidequest inspect ${mergeCommit}`,
+        ],
+        "inspect by merge commit returns review commands",
+      );
+
+      const inspectByName = JSON.parse((await r.runSd(["sidequest", "inspect", "feat"])).stdout).data[0];
+      assert.equal(inspectByName.mergeCommit, mergeCommit, "inspect by name resolves the finished sidequest");
+      assert.equal(inspectByName.name, "feat", "inspect by name returns the sidequest name");
+      assert.ok(inspectByName.base, "inspect by name returns a sidequest base");
+      assert.ok(inspectByName.tip, "inspect by name returns a sidequest tip");
+      assert.ok(inspectByName.stream, "inspect by name returns a sidequest stream");
+      assert.deepEqual(
+        inspectByName.reviewCommands,
+        [
+          `sd diff -c ${mergeCommit}`,
+          `sd vdiff -c ${mergeCommit}`,
+          `sd sidequest inspect ${mergeCommit}`,
+        ],
+        "inspect by name returns review commands",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
