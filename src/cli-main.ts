@@ -65,6 +65,43 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Agent-first version control for ordinary git repos")
     .version(VERSION);
 
+  const dev = new Command("dev");
+  dev.description("Developer-only commands");
+
+  const gitInterlock = new Command("git-interlock");
+  gitInterlock.description("Manage the local git interlock bypass marker");
+
+  gitInterlock
+    .command("disable")
+    .description("Disable raw git interlock hooks locally for this repo")
+    .requiredOption("--reason <reason>", "reason for the bypass")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return (...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { reason?: string };
+        return devCommand({ kind: "git-interlock", action: "disable", reason: opts.reason }, globals);
+      };
+    }));
+
+  gitInterlock
+    .command("enable")
+    .description("Enable raw git interlock hooks for this repo")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return () => devCommand({ kind: "git-interlock", action: "enable" }, globals);
+    }));
+
+  gitInterlock
+    .command("status")
+    .description("Report the local git interlock bypass state")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return () => devCommand({ kind: "git-interlock", action: "status" }, globals);
+    }));
+
+  dev.addCommand(gitInterlock);
+  program.addCommand(dev);
+
   const doctor = new Command("doctor");
   doctor
     .description("Health check: verify environment and configuration")
