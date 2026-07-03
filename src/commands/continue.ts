@@ -4,6 +4,7 @@ import { SodaError } from "../errors.js";
 import { readMergeTransaction } from "../workspace/mergeTransaction.js";
 import { finalizeMerge } from "./submit.js";
 import { completeSidequestFinishAfterContinue, completeSidequestRefreshAfterContinue, sidequestNameForTransaction } from "./sidequest.js";
+import { pushFf, pushFailedMessage } from "../git/divergence.js";
 import type { SdGlobalOpts, MergeTransaction } from "../domain/types.js";
 
 export function registerContinue(globals: SdGlobalOpts) {
@@ -44,6 +45,33 @@ export function registerContinue(globals: SdGlobalOpts) {
             { tag: "pruned", value: completed.pruned },
           ],
           "Continued the sidequest finish.",
+        );
+        return rs;
+      }
+      if (txn.origin === "sync-step") {
+        if (!txn.remote || !commit) {
+          throw new SodaError({
+            sdMessage: "soda: cannot continue sync; the conflict transaction is missing its remote finalizer.",
+          });
+        }
+        const pushed = pushFf(txn.remote.name, String(commit), txn.remote.branch, ctx.repoRoot);
+        if (pushed.kind !== "ok") {
+          throw new SodaError({
+            sdMessage: pushFailedMessage("sync", txn.remote.name, txn.remote.branch, pushed.stderr),
+            hint: "The local merge is finalized. Re-run 'sd sync' after reconciling the moved remote.",
+          });
+        }
+        const rs = new ResultSet("continue");
+        rs.addRecord(
+          [
+            { tag: "status", value: "synced" },
+            { tag: "commit", value: commit },
+            { tag: "target", value: txn.targetRef },
+            { tag: "remote", value: txn.remote.name },
+            { tag: "branch", value: txn.remote.branch },
+            { tag: "pushed", value: true },
+          ],
+          "Continued the sync conflict transaction and published the resolved merge.",
         );
         return rs;
       }

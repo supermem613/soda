@@ -70,11 +70,54 @@ describe("conflicts workspace store (versioned)", () => {
           },
         ],
       });
+
       const read = readConflicts(dir, "wt");
       assert.equal(read.conflicts[0].origin, "branch-divergence");
       assert.equal(read.conflicts[0].currentRef?.ref, "feature-a");
       assert.equal(read.conflicts[0].otherRef?.ref, "origin/main");
       assert.equal(read.conflicts[0].tripleHash, "deadbeef");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips default-branch pull and sync conflict origins with branch side refs", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeConflictsDirect(dir, "wt", {
+        version: 2,
+        conflicts: [
+          {
+            path: "pull.txt",
+            cls: ["default"],
+            base: "YmFzZQ==",
+            ours: "b3Vycw==",
+            theirs: "dGhlaXJz",
+            createdAt: "t",
+            origin: "pull",
+            currentRef: { ref: "main", name: "branch main", kind: "branch", location: "local", current: true, commit: "111" },
+            otherRef: { ref: "origin/main", name: "origin/main", kind: "remote-branch", location: "remote", current: false, commit: "222" },
+          },
+          {
+            path: "sync.txt",
+            cls: ["default"],
+            base: "YmFzZQ==",
+            ours: "b3Vycw==",
+            theirs: "dGhlaXJz",
+            createdAt: "t",
+            origin: "sync-step",
+            currentRef: { ref: "main", name: "branch main", kind: "branch", location: "local", current: true, commit: "333" },
+            otherRef: { ref: "origin/main", name: "origin/main", kind: "remote-branch", location: "remote", current: false, commit: "444" },
+          },
+        ],
+      });
+      const read = readConflicts(dir, "wt");
+      assert.equal(read.conflicts[0].origin, "pull");
+      assert.equal(read.conflicts[0].currentRef?.kind, "branch");
+      assert.equal(read.conflicts[0].otherRef?.kind, "remote-branch");
+      assert.equal(read.conflicts[1].origin, "sync-step");
+      assert.equal(read.conflicts[1].currentRef?.ref, "main");
+      assert.equal(read.conflicts[1].otherRef?.ref, "origin/main");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
