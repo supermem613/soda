@@ -21,6 +21,65 @@ A conflict has three durable sides:
 `sd conflicts --chunks` reports those same sides per conflict chunk. Only
 `base`, `current`, and `incoming` are accepted by `sd resolve` role flags.
 
+## Unified conflict transaction contract
+
+Every conflict-producing operation must either create one durable conflict
+transaction or fail before mutating refs, the index, the worktree, or soda state.
+The operation that found the conflict does not get its own command path. Users
+always resolve through `sd conflicts`, `sd resolve`, `sd continue`, and
+`sd abort`.
+
+The transaction record must carry:
+
+- `origin`: a typed union of `"pull"`, `"sync-step"`, `"stream-merge"`,
+  `"branch-divergence"`, `"sidequest-refresh"`, `"sidequest-finish"`, and
+  `"carry"`.
+- `finalizer`: one typed finalizer selected when the transaction is created.
+  The finalizer owns the exact `sd continue` behavior for the origin.
+- `sideRefs`: stable `base`, `current`, and `incoming` refs with names, kinds,
+  locations, and commits. Role names stay stable even when the operation type
+  changes.
+- `targetRefs`: every ref the finalizer may advance, publish, bind, or refresh.
+  Default-branch pull and sync must name local branch and remote target refs so
+  continue cannot publish or advance refs ambiguously.
+- `restoreData`: the abort restore payload for refs, worktree, index, conflict
+  records, merge transaction state, opened/changelist ownership, and sidequest
+  lease state when relevant.
+- `mutationBoundary`: the exact mutable path and ref set. Writes outside that
+  boundary are bugs and must fail before finalize.
+- `staleStateMetadata`: the observed tips, stream binding, remote tip, state
+  token, and worktree token that prove the transaction still matches the state
+  it was recorded from.
+- `locking`: the workspace lock scope and any sidequest lease or remote-ref
+  compare-and-swap required before mutation.
+- `journalOrdering`: records and transaction first, worktree writes second,
+  flushed-state marker third, finalizer effects last.
+- `partialResolutionGuardrails`: validation for unresolved files and chunks,
+  edited markers, binary/delete/rename cases, staged changes, untracked
+  overwrites, hooks, auth failures, moved remotes, and push failures.
+
+The command/state matrix is:
+
+| Operation | Origin | Current side | Incoming side | Finalizer | Continue result | Abort result | Blocked while active |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `sd pull` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
+| `sd sync` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the paused sync step, then resumes only the declared sync phase | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
+| `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
+| `sd pull` or `sd sync` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
+| `sd sidequest refresh <name>` | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
+| `sd sidequest finish <name>` | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
+| Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
+
+No partial resolution may finalize. `sd continue` must refuse while any
+conflict record, unresolved chunk, invalid marker edit, staged-only change, or
+untracked overwrite remains inside the transaction. Abort restores the
+pre-transaction state, and all writes remain inside the mutation boundary. A
+staleStateMetadata check must fail closed before finalization when any observed
+tip, token, binding, lease, or remote compare-and-swap has moved. Locking and
+journalOrdering are mandatory, and the partialResolutionGuardrails block any
+finalize attempt that would commit unresolved content or advance an undeclared
+ref.
+
 ## Standard flow
 
 ```text
