@@ -86,7 +86,8 @@ function resolveRouting(opts, env = process.env) {
       return "production";
     }
     if (opts.mode === "ci") {
-      return interopFiles.has(normalized) ? "production" : "memory";
+      const tsCounterpart = normalized.endsWith(".js") ? normalized.slice(0, -3) + ".ts" : null;
+      return interopFiles.has(normalized) || (tsCounterpart !== null && interopFiles.has(tsCounterpart)) ? "production" : "memory";
     }
     return "memory";
   };

@@ -215,6 +215,31 @@ describe("test runner", () => {
     assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
 
+  it("routes a .js interop file to production PAL in ci mode", async () => {
+    // In precompiled mode the runner discovers .js files, but pal-manifest.json
+    // lists .ts paths. Without normalization the .js file is not found in the
+    // interop set and falls back to memory PAL, causing all skip-guarded tests
+    // to be skipped (and therefore fail).
+    let capturedPal: string | undefined;
+    const jsInteropFile = "test/interop/sidequest-orphan.test.js";
+
+    const run = await runRunner(
+      ["--mode", "ci", jsInteropFile],
+      {},
+      {
+        discoverFiles: () => [jsInteropFile],
+        runFileInProcess: ((...args: [string, unknown, Record<string, string>]) => {
+          const [file, , env] = args;
+          if (file === jsInteropFile) capturedPal = env?.SODA_TEST_PAL;
+          return Promise.resolve(passResult(file, "interop test"));
+        }) as unknown as (file: string) => Promise<SyntheticRunResult>,
+      },
+    );
+
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.equal(capturedPal, "production", "interop .js file should be routed to production PAL in ci mode");
+  });
+
   it("fails a test file that emits a node:test skip event", async () => {
     const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-skip-${process.pid}`);
     const testFile = path.join(testDir, "skip-event.test.ts");
