@@ -137,9 +137,13 @@ function sidequestRootRecords(audit: { reclaimable: string[]; removed: string[];
       issueKind: "reclaimable-directory",
       path: issuePath,
       detail: fix ? "sidequest root directory repair result" : "sidequest root directory can be reclaimed",
-      action: fix ? (removed ? "removed" : "retry after closing pinned process") : "run sd doctor --fix",
+      action: fix
+        ? (removed
+          ? "removed"
+          : "close the process holding this directory open; soda auto-reclaims it at the next `sd sidequest start`")
+        : "run sd doctor --fix",
       fixStatus: fix ? (removed ? "removed" : retained ? "failed" : "skipped") : undefined,
-      error: fix && retained ? "directory could not be removed" : undefined,
+      error: fix && retained ? "a live process is holding a file in this directory open, so it cannot be removed yet" : undefined,
     };
   });
 }
@@ -321,7 +325,7 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
       name: "sidequest-root",
       ok,
       detail,
-      hint: "a retained dir is still pinned by another process; close it and re-run",
+      hint: "a retained dir is held open by a live process (a shell cwd inside it or a running executable); it is auto-reclaimed once that process exits",
       records,
     };
   }
@@ -373,6 +377,24 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
   };
 }
 
+function describeRecoverySidequest(sq: import("./recoveryScan.js").RecoverySidequest): string {
+  if (sq.issue === "missing-worktree") {
+    return `sidequest "${sq.name}" (stream ${sq.stream}) has no worktree at ${sq.path}`;
+  }
+  return `sidequest "${sq.name}" is missing its stream ref refs/sd/streams/${sq.stream}`;
+}
+
+function recommendRecoverySidequest(sq: import("./recoveryScan.js").RecoverySidequest): string {
+  if (sq.issue === "missing-worktree") {
+    return sq.streamTip
+      ? `restore the worktree with \`sd sidequest recover ${sq.name} --to ${sq.streamTip}\``
+      : `restore the worktree with \`sd sidequest recover ${sq.name} --to <known-good-commit>\``;
+  }
+  return sq.mergedCommit
+    ? `the merged work is safe at ${sq.mergedCommit}; inspect it with \`sd sidequest inspect ${sq.mergedCommit}\`, then abandon the husk with \`sd sidequest abandon ${sq.name}\``
+    : `recover the stream with \`sd sidequest recover ${sq.name} --to <known-good-commit>\``;
+}
+
 async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult> {
   try {
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
@@ -382,10 +404,34 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
       wtName: worktreeName(repoRoot),
       homeDir: (globals.host ?? { homeDir: () => process.env.USERPROFILE ?? process.env.HOME ?? "" }).homeDir(),
     } as Parameters<typeof scanRecoveryArtifacts>[0];
-    const count = scanRecoveryArtifacts(ctx).count;
-    return count === 0
-      ? { name: "semantic-recovery", ok: true, detail: "no sd recovery artifacts found" }
-      : { name: "semantic-recovery", ok: false, detail: `${count} sd recovery artifact(s) found`, hint: "run `sd recovery scan` and `sd sidequest diagnose` for details" };
+    // Only a LIVE sidequest (active or finishing) with a missing worktree or
+    // stream ref is corrupt. An orphaned husk legitimately has its stream ref and
+    // worktree gone (its terminal state after a finish or abandon); reclaiming it
+    // is the sidequest-root check's job, not a semantic-recovery fault. A shelf or
+    // a carry journal is normal recoverable state and never fails doctor. Details
+    // are surfaced inline here so the operator does not have to run
+    // `sd recovery scan` or `sd sidequest diagnose` to see what is wrong.
+    const broken = scanRecoveryArtifacts(ctx).sidequests.filter(
+      (sq) => sq.issue !== null && sq.state !== "orphaned",
+    );
+    if (broken.length === 0) {
+      return { name: "semantic-recovery", ok: true, detail: "no corrupt sidequest recovery state" };
+    }
+    const records: DoctorRecord[] = broken.map((sq) => ({
+      recordType: "issue",
+      name: "semantic-recovery",
+      ok: false,
+      issueKind: sq.issue ?? undefined,
+      path: sq.path,
+      detail: describeRecoverySidequest(sq),
+      action: recommendRecoverySidequest(sq),
+    }));
+    return {
+      name: "semantic-recovery",
+      ok: false,
+      detail: `${broken.length} corrupt sidequest(s) need recovery`,
+      records,
+    };
   } catch (err) {
     return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(err as Error).message}` };
   }

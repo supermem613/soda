@@ -161,30 +161,167 @@ describe("doctor", () => {
     });
   });
 
-  it("audits the default sidequest root under the command host home", async () => {
+  it("reports only THIS repo's reclaimable sidequest husks, never another repo's", async () => {
     const { dir, repo, home } = createDoctorFixture();
     await withMockGitBackend(async () => {
       try {
-        const strayPath = path.join(home, ".sd", "sidequests", "stray");
-        fs.mkdirSync(strayPath, { recursive: true });
-        fs.writeFileSync(path.join(strayPath, "leftover.txt"), "junk", "utf8");
+        const root = path.join(home, ".sd", "sidequests");
+        const ownHusk = path.join(root, "own-husk");
+        const otherHusk = path.join(root, "other-husk");
+        fs.mkdirSync(ownHusk, { recursive: true });
+        fs.mkdirSync(otherHusk, { recursive: true });
+        const otherRepo = path.join(dir, "other-repo");
+        fs.mkdirSync(path.join(otherRepo, ".git"), { recursive: true });
+
+        const entry = (name: string, husk: string, ownerRepo: string) => ({
+          name,
+          path: husk,
+          wtName: name,
+          originWtName: "main",
+          repoRoot: ownerRepo,
+          stream: name,
+          originStream: "default",
+          originRef: "refs/heads/main",
+          baseSha: "0".repeat(40),
+          state: "orphaned",
+          createdAt: new Date(0).toISOString(),
+          mergedCommit: "a".repeat(40),
+        });
+        fs.writeFileSync(
+          path.join(home, ".sd", "sidequests.json"),
+          JSON.stringify({
+            version: 2,
+            sidequests: {
+              "own-husk": entry("own-husk", ownHusk, repo),
+              "other-husk": entry("other-husk", otherHusk, otherRepo),
+            },
+          }),
+          "utf8",
+        );
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
         await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
 
-        const sidequestIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === strayPath);
-        assert.ok(sidequestIssue, "sidequest-root issue is reported from the command host home");
-        assert.equal(sidequestIssue!.recordType, "issue");
-        assert.equal(sidequestIssue!.ok, false);
-        assert.equal(sidequestIssue!.issueKind, "reclaimable-directory");
+        const ownIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === ownHusk);
+        assert.ok(ownIssue, "this repo's orphaned husk is reported as reclaimable");
+        assert.equal(ownIssue!.recordType, "issue");
+        assert.equal(ownIssue!.ok, false);
+        assert.equal(ownIssue!.issueKind, "reclaimable-directory");
+
+        const otherIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === otherHusk);
+        assert.equal(otherIssue, undefined, "another repo's husk must never be reported when running here");
         assert.equal(capture.exitCode(), 1);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
   });
+
+  it("reclaims only THIS repo's husk during fix and leaves another repo's intact", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const root = path.join(home, ".sd", "sidequests");
+        const ownHusk = path.join(root, "own-husk");
+        const otherHusk = path.join(root, "other-husk");
+        fs.mkdirSync(ownHusk, { recursive: true });
+        fs.mkdirSync(otherHusk, { recursive: true });
+        const otherRepo = path.join(dir, "other-repo");
+        fs.mkdirSync(path.join(otherRepo, ".git"), { recursive: true });
+
+        const entry = (name: string, husk: string, ownerRepo: string) => ({
+          name,
+          path: husk,
+          wtName: name,
+          originWtName: "main",
+          repoRoot: ownerRepo,
+          stream: name,
+          originStream: "default",
+          originRef: "refs/heads/main",
+          baseSha: "0".repeat(40),
+          state: "orphaned",
+          createdAt: new Date(0).toISOString(),
+          mergedCommit: "a".repeat(40),
+        });
+        fs.writeFileSync(
+          path.join(home, ".sd", "sidequests.json"),
+          JSON.stringify({
+            version: 2,
+            sidequests: {
+              "own-husk": entry("own-husk", ownHusk, repo),
+              "other-husk": entry("other-husk", otherHusk, otherRepo),
+            },
+          }),
+          "utf8",
+        );
+
+        const { doctorCommand } = await import("../../src/commands/doctor.js");
+        const capture = createHost(home);
+        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+
+        assert.equal(fs.existsSync(ownHusk), false, "this repo's husk is reclaimed");
+        assert.equal(fs.existsSync(otherHusk), true, "another repo's husk is left intact");
+
+        const registry = JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8")) as {
+          sidequests: Record<string, unknown>;
+        };
+        assert.equal(registry.sidequests["own-husk"], undefined, "reclaimed husk's registry entry is dropped");
+        assert.ok(registry.sidequests["other-husk"], "another repo's registry entry is preserved");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("surfaces corrupt sidequest recovery details inline instead of punting to other commands", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const ghostPath = path.join(home, ".sd", "sidequests", "ghost");
+        fs.mkdirSync(path.join(home, ".sd", "sidequests"), { recursive: true });
+        fs.writeFileSync(
+          path.join(home, ".sd", "sidequests.json"),
+          JSON.stringify({
+            version: 2,
+            sidequests: {
+              ghost: {
+                name: "ghost",
+                path: ghostPath,
+                wtName: "ghost",
+                originWtName: "main",
+                repoRoot: repo,
+                stream: "ghost",
+                originStream: "default",
+                originRef: "refs/heads/main",
+                baseSha: "0".repeat(40),
+                state: "active",
+                createdAt: new Date(0).toISOString(),
+              },
+            },
+          }),
+          "utf8",
+        );
+
+        const { doctorCommand } = await import("../../src/commands/doctor.js");
+        const capture = createHost(home);
+        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        const out = capture.readJson();
+
+        const record = out.data.find((r) => r.name === "semantic-recovery" && r.path === ghostPath);
+        assert.ok(record, "corrupt sidequest is reported inline as a semantic-recovery record");
+        assert.equal(record!.ok, false);
+        assert.equal(record!.issueKind, "missing-worktree");
+        assert.match(String(record!.action), /sd sidequest recover ghost/);
+        assert.doesNotMatch(String(record!.action ?? ""), /sd recovery scan/);
+        assert.equal(capture.exitCode(), 1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
 
   it("repairs structural issues without taking undo snapshots of the broken tree", async () => {
     const { dir, repo, home } = createDoctorFixture();
