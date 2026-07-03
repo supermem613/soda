@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { ResultSet } from "../domain/ResultSet.js";
+import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
@@ -104,6 +104,10 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
+    const alreadySubmitted = alreadySubmittedFromSelfHeal(ctx, cl);
+    if (alreadySubmitted) {
+      return alreadySubmitted;
+    }
     throw new SodaError({
       sdMessage: `soda: changelist ${cl} has no files to submit.`,
     });
@@ -318,69 +322,105 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   // what keeps a concurrent `sd reopen` from leaving the file ghost-opened while
   // never deleting genuinely-new work. Never `c.files = []`.
   const submittedSet = new Set(result.files);
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-    const now = new Date().toISOString();
-    for (const [clName, c] of Object.entries(state.changelists)) {
-      const kept: typeof c.files = [];
-      let changed = false;
-      for (const f of c.files) {
-        if (!submittedSet.has(f.depotPath)) {
+  let cleanupError: string | null = null;
+  try {
+    await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+      const now = new Date().toISOString();
+      for (const [clName, c] of Object.entries(state.changelists)) {
+        const kept: typeof c.files = [];
+        let changed = false;
+        for (const f of c.files) {
+          if (!submittedSet.has(f.depotPath)) {
+            kept.push(f);
+            continue;
+          }
+          if (clName === cl) {
+            changed = true;
+            continue;
+          }
+          if (isConsumedBySubmit(ctx.repoRoot, f.workspacePath)) {
+            changed = true;
+            dropAssignments(state.chunkOwnership, f.depotPath, clName);
+            continue;
+          }
           kept.push(f);
-          continue;
         }
-        if (clName === cl) {
-          changed = true;
-          continue;
+        c.files = kept;
+        if (changed) {
+          c.updatedAt = now;
         }
-        if (isConsumedBySubmit(ctx.repoRoot, f.workspacePath)) {
-          changed = true;
-          dropAssignments(state.chunkOwnership, f.depotPath, clName);
-          continue;
-        }
-        kept.push(f);
       }
-      c.files = kept;
-      if (changed) {
-        c.updatedAt = now;
+      // Prune this CL's chunk assignments for the submitted files. Their chunks
+      // are now in HEAD; a lingering assignment could otherwise mis-bind a future
+      // identical change.
+      for (const depotPath of submittedSet) {
+        dropAssignments(state.chunkOwnership, depotPath, cl);
       }
-    }
-    // Prune this CL's chunk assignments for the submitted files. Their chunks
-    // are now in HEAD; a lingering assignment could otherwise mis-bind a future
-    // identical change.
-    for (const depotPath of submittedSet) {
-      dropAssignments(state.chunkOwnership, depotPath, cl);
-    }
-    const source = state.changelists[cl];
-    if (cl !== DEFAULT_CL && source && source.files.length === 0) {
-      delete state.changelists[cl];
-      dropAllAssignmentsForCl(state.chunkOwnership, cl);
-    }
-  });
-  // Update lastKnownHEAD so the next sd invocation doesn't flag our own
-  // submit as drift.
-  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
-    s.lastKnownHEAD = result.newSha;
-    s.lastReconcileAt = new Date().toISOString();
-  });
-  // Mirror the new tip into the stream registry (the ref is the source of
-  // truth; this keeps the cached tip in sync).
-  if (onStream) {
-    await mutateStreams(ctx.workspaceDir, (s) => {
-      if (s.streams[stream]) {
-        s.streams[stream].tip = result.newSha;
+      const source = state.changelists[cl];
+      if (cl !== DEFAULT_CL && source && source.files.length === 0) {
+        delete state.changelists[cl];
+        dropAllAssignmentsForCl(state.chunkOwnership, cl);
       }
     });
+    // Update lastKnownHEAD so the next sd invocation doesn't flag our own
+    // submit as drift.
+    await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
+      s.lastKnownHEAD = result.newSha;
+      s.lastReconcileAt = new Date().toISOString();
+    });
+    // Mirror the new tip into the stream registry (the ref is the source of
+    // truth; this keeps the cached tip in sync).
+    if (onStream) {
+      await mutateStreams(ctx.workspaceDir, (s) => {
+        if (s.streams[stream]) {
+          s.streams[stream].tip = result.newSha;
+        }
+      });
+    }
+  } catch (err) {
+    cleanupError = err instanceof Error ? err.message : String(err);
+    process.stderr.write(
+      `soda: warning: post-commit cleanup failed after submitting ${result.newSha}: ${cleanupError}\n`,
+    );
   }
 
+  return submitSuccessResult(cl, submittedAs, result.files, false, cleanupError);
+}
+
+function alreadySubmittedFromSelfHeal(ctx: SdContext, cl: string): ResultSet | null {
+  if (!ctx.staleOpenedRepair.removed.some((entry) => entry.clName === cl)) {
+    return null;
+  }
+  const head = readHeadDirect(ctx.repoRoot).sha;
+  if (!head) {
+    return null;
+  }
+  return submitSuccessResult(cl, head, [], true, null);
+}
+
+function submitSuccessResult(
+  cl: string,
+  submittedAs: string,
+  files: string[],
+  alreadySubmitted: boolean,
+  cleanupError: string | null,
+): ResultSet {
+  const fields: ResultField[] = [
+    { tag: "submittedChange", value: submittedAs },
+    { tag: "commit", value: submittedAs },
+  ];
+  if (alreadySubmitted) {
+    fields.push({ tag: "alreadySubmitted", value: true });
+  }
+  if (cleanupError !== null) {
+    fields.push({ tag: "cleanupError", value: cleanupError });
+  }
   const rs = new ResultSet("submit");
   rs.addRecord(
-    [
-      { tag: "submittedChange", value: submittedAs },
-      { tag: "commit", value: result.newSha },
-    ],
-    `Submitting change ${cl}.\nLocking ${result.files.length} file(s).` +
-          result.files.map((f) => `\n${f}#head - submitted`).join("") +
-          `\nChange ${cl} submitted as ${result.newSha}.`,
+    fields,
+    `Submitting change ${cl}.\nLocking ${files.length} file(s).` +
+          files.map((f) => `\n${f}#head - submitted`).join("") +
+          `\nChange ${cl} submitted as ${submittedAs}.`,
   );
   return rs;
 }

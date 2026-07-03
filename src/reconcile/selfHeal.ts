@@ -57,8 +57,8 @@ export async function retireConsumedOpened(
   workspaceDir: string,
   wtName: string,
   repoRoot: string,
-): Promise<void> {
-  await repairStaleOpened(workspaceDir, wtName, repoRoot);
+): Promise<StaleOpenedRepairResult> {
+  return repairStaleOpened(workspaceDir, wtName, repoRoot);
 }
 
 export async function auditStaleOpened(
