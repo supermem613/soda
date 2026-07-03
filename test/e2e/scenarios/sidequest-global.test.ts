@@ -98,4 +98,27 @@ describe("sd sidequest — global, repo-free verbs", () => {
       r.destroy();
     }
   });
+
+  it("abandon --owner reclaims only the matching owned sidequest from outside a repo", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const elsewhere = nonRepoDir();
+    try {
+      const aliceStart = await r.runSd(["sidequest", "start", "feat", "--owner", "alice"]);
+      assert.equal(aliceStart.status, 0, `start for alice failed: ${aliceStart.stderr || aliceStart.stdout}`);
+      const bobStart = await r.runSd(["sidequest", "start", "other", "--owner", "bob"]);
+      assert.equal(bobStart.status, 0, `start for bob failed: ${bobStart.stderr || bobStart.stdout}`);
+
+      const abandon = await r.runSdIn(elsewhere, ["sidequest", "abandon", "feat", "--owner", "alice"]);
+      assert.equal(abandon.status, 0, `abandon --owner from outside a repo failed: ${abandon.stderr || abandon.stdout}`);
+
+      const after = await r.runSdIn(elsewhere, ["sidequest", "list"]);
+      assert.equal(after.status, 0, "list outside a repo still succeeds after owner-scoped abandon");
+      const listed = JSON.parse(after.stdout) as { data: Array<{ name: string }> };
+      assert.ok(!listed.data.some((d) => d.name === "feat"), "abandon --owner removes the matching owned sidequest");
+      assert.ok(listed.data.some((d) => d.name === "other"), "abandon --owner leaves other owned sidequests intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
 });

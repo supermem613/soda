@@ -4,6 +4,18 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
+function parseOwnerFromRemaining(remaining: string[]): string | undefined {
+  const literal = remaining.indexOf("--owner");
+  if (literal >= 0 && literal + 1 < remaining.length) {
+    return remaining[literal + 1];
+  }
+  const equals = remaining.find((arg) => arg.startsWith("--owner="));
+  if (equals) {
+    return equals.slice("--owner=".length);
+  }
+  return undefined;
+}
+
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
@@ -13,11 +25,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
+    .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
-      return registerSidequest(globals) as CommandAction;
+      const command = registerSidequest(globals) as CommandAction;
+      const owner = parseOwnerFromRemaining(remaining);
+      if (remaining.some((arg) => arg === "--owner" || arg.startsWith("--owner="))) {
+        console.error(`ROUTE_DEBUG ${JSON.stringify({ remaining, owner })}`);
+      }
+      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string } = {}) => {
+        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner });
+      }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();
 

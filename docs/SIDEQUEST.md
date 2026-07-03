@@ -143,7 +143,7 @@ sd config set sidequest.setup off                # default off for this repo
 
 ```bash
 # On main (the default stream). Fork a sidequest at the current HEAD.
-sd sidequest start feature-x
+sd sidequest start feature-x --owner worker-a
 # -> creates refs/sd/streams/feature-x at HEAD,
 #    git worktree add --detach <root>/feature-x,
 #    registers the sidequest. The JSON "path" is where it lives.
@@ -231,14 +231,19 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
 - **`sd sidequest list`** reports each sidequest's name,
-  path, stream, origin stream, state, tip, **`originAhead`**, and **`repoRoot`**.
+  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, and **`repoRoot`**.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
-  `git rev-list <fork-base>..<origin-tip> --count`; no stored state. Run inside a
-  repo it scopes to that repo; run outside any repo it lists every sidequest.
-  Bare `sd sidequest` with no subcommand prints the subcommand help instead of
-  listing; use `sd sidequest list` for the JSON list.
+  `git rev-list <fork-base>..<origin-tip> --count`; no stored state. `owner` is
+  assigned once at `sd sidequest start --owner <id>`; `lastActivity` is derived on
+  read from the sidequest stream tip's committer time (optionally enriched by the
+  latest journal event timestamp), with no heartbeat and no stored liveness state.
+  Use `sd sidequest list --owner <id>` to scope the view or `sd sidequest abandon
+  <name> --owner <id>` for coordinator-driven reclamation. Run inside a repo it
+  scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
+  sidequest` with no subcommand prints the subcommand help instead of listing; use
+  `sd sidequest list` for the JSON list.
 
 ---
 

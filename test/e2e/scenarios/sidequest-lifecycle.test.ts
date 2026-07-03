@@ -557,4 +557,38 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
+  it("stores owners, reports lastActivity, and scopes list by owner", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const aliceStart = await r.runSd(["sidequest", "start", "feat", "--owner", "alice", "--root", root]);
+      assert.equal(aliceStart.status, 0, `start with owner failed: ${aliceStart.stderr || aliceStart.stdout}`);
+      const aliceStarted = JSON.parse(aliceStart.stdout) as { data: Array<{ name?: string; owner?: string }> };
+      const aliceEntry = aliceStarted.data.find((d) => d.name === "feat");
+      assert.ok(aliceEntry, "start reports the started sidequest");
+      assert.equal(aliceEntry!.owner, "alice", "start records the sidequest owner");
+
+      const bobStart = await r.runSd(["sidequest", "start", "other", "--owner", "bob", "--root", root]);
+      assert.equal(bobStart.status, 0, `start for the second owner failed: ${bobStart.stderr || bobStart.stdout}`);
+
+      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as {
+        data: Array<{ name?: string; owner?: string; lastActivity?: unknown }>;
+      };
+      const listedFeat = list.data.find((d) => d.name === "feat");
+      assert.ok(listedFeat, "list includes the alice-owned sidequest");
+      assert.equal(listedFeat!.owner, "alice", "list reports the owner for the sidequest");
+      assert.ok("lastActivity" in listedFeat!, "list reports a derived lastActivity");
+      assert.ok(listedFeat!.lastActivity !== undefined, "lastActivity is populated");
+
+      const scoped = JSON.parse((await r.runSd(["sidequest", "list", "--owner", "alice"])).stdout) as {
+        data: Array<{ name?: string; owner?: string }>;
+      };
+      assert.ok(scoped.data.some((d) => d.name === "feat"), "owner-scoped list includes alice's sidequest");
+      assert.ok(!scoped.data.some((d) => d.name === "other"), "owner-scoped list excludes bob's sidequest");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
 });
