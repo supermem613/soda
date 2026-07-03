@@ -72,6 +72,31 @@ describe("sd sidequest diagnose", () => {
     }
   });
 
+  it("refuses recover when sidequest worktree has uncommitted changes", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-recover-dirty-"));
+    try {
+      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const sqPath = JSON.parse(start.stdout).data[0].path as string;
+      const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+
+      const dirtyPath = path.join(sqPath, "dirty.txt");
+      fs.writeFileSync(dirtyPath, "dirty\n");
+
+      const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
+      assert.notEqual(recovered.status, 0, recovered.stderr || recovered.stdout);
+      const err = JSON.parse(recovered.stdout);
+      assert.match(err.error, /sidequest feat has uncommitted changes\./);
+      assert.match(err.hint, /Submit or revert them inside the sidequest first\./);
+
+      assert.equal(fs.readFileSync(dirtyPath, "utf8"), "dirty\n");
+    } finally {
+      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses finish when sidequest base metadata is stale", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-stale-"));
