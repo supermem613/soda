@@ -6,9 +6,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, TestRepoSnapshot, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo, TestRepoSnapshot } from "../harness.js";
 
 /** Produce a single edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
@@ -43,7 +41,7 @@ const makeStandardCarriedConflictRepo = (() => {
 })();
 
 describe("sd conflicts", () => {
-  it("lists the structured carried conflicts as JSON", { skip: skipAll }, async () => {
+  it("lists the structured carried conflicts as JSON", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       const out = await r.runSdRaw(["conflicts"]);
@@ -101,7 +99,7 @@ describe("sd conflicts", () => {
     }
   });
 
-  it("reports every owning changelist of a chunk-split conflicted file, not just the first seen", { skip: skipAll }, async () => {
+  it("reports every owning changelist of a chunk-split conflicted file, not just the first seen", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"], ["other.txt", "x\n", "c2"]] });
     try {
       // Stream with a disjoint commit.
@@ -145,7 +143,7 @@ describe("sd conflicts", () => {
 });
 
 describe("sd status / sd opened surface carried conflicts", () => {
-  it("sd status is not clean while a carried conflict outlives its opened entry", { skip: skipAll }, async () => {
+  it("sd status is not clean while a carried conflict outlives its opened entry", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // Resolve the file content back to HEAD by hand, but do NOT run `sd resolve`.
@@ -173,7 +171,7 @@ describe("sd status / sd opened surface carried conflicts", () => {
     }
   });
 
-  it("sd opened -c <cl> surfaces a conflict under the CL it was reopened into, not its stale owner", { skip: skipAll }, async () => {
+  it("sd opened -c <cl> surfaces a conflict under the CL it was reopened into, not its stale owner", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // Move the conflicted file into a new changelist after the conflict was
@@ -200,7 +198,7 @@ describe("sd status / sd opened surface carried conflicts", () => {
 });
 
 describe("sd submit refuses carried conflicts", () => {
-  it("refuses to submit a file whose worktree still holds conflict markers", { skip: skipAll }, async () => {
+  it("refuses to submit a file whose worktree still holds conflict markers", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // conf.txt is on feature-x with markers, owned by default CL.
@@ -219,7 +217,7 @@ describe("sd submit refuses carried conflicts", () => {
     }
   });
 
-  it("refuses to submit a hand-resolved file until sd resolve clears the record", { skip: skipAll }, async () => {
+  it("refuses to submit a hand-resolved file until sd resolve clears the record", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // User edits the markers away but forgets `sd resolve`, so the structured
@@ -234,7 +232,7 @@ describe("sd submit refuses carried conflicts", () => {
     }
   });
 
-  it("submits normally once sd resolve has cleared the conflict", { skip: skipAll }, async () => {
+  it("submits normally once sd resolve has cleared the conflict", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "RESOLVED\n");
@@ -250,7 +248,7 @@ describe("sd submit refuses carried conflicts", () => {
 });
 
 describe("sd pack / sd shelf save refuse carried conflicts", () => {
-  it("sd pack and sd shelf save refuse a CL holding an unresolved carried conflict", { skip: skipAll }, async () => {
+  it("sd pack and sd shelf save refuse a CL holding an unresolved carried conflict", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       const pack = await r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
@@ -272,7 +270,7 @@ describe("sd pack / sd shelf save refuse carried conflicts", () => {
     }
   });
 
-  it("sd pack succeeds once sd resolve has cleared the conflict", { skip: skipAll }, async () => {
+  it("sd pack succeeds once sd resolve has cleared the conflict", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "RESOLVED\n");
@@ -288,7 +286,7 @@ describe("sd pack / sd shelf save refuse carried conflicts", () => {
 });
 
 describe("sd resolve", () => {
-  it("clears a conflict once the user has removed the markers", { skip: skipAll }, async () => {
+  it("clears a conflict once the user has removed the markers", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // The user reconciles the file by hand (removes the markers).
@@ -304,7 +302,7 @@ describe("sd resolve", () => {
     }
   });
 
-  it("refuses to resolve a file that still contains conflict markers", { skip: skipAll }, async () => {
+  it("refuses to resolve a file that still contains conflict markers", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       const res = await r.runSdRaw(["resolve", "conf.txt"]);
@@ -315,7 +313,7 @@ describe("sd resolve", () => {
     }
   });
 
-  it("errors when the path has no recorded conflict", { skip: skipAll }, async () => {
+  it("errors when the path has no recorded conflict", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const res = await r.runSdRaw(["resolve", "a.txt"]);

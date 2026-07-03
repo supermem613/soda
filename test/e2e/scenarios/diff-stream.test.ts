@@ -9,9 +9,7 @@ import {
   buildStreamPreviewFileRecords,
 } from "../../../src/commands/diff.js";
 import { createPerfSink } from "../../../src/vdiff/perf.js";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface DiffRecord {
   kind?: string;
@@ -66,7 +64,7 @@ function commitFile(r: TestRepo, rel: string, content: string, message: string):
 }
 
 describe("diff / stream preview", () => {
-  it("supports current-stream shorthand when the preview base is the empty tree", { skip: skipAll }, async () => {
+  it("supports current-stream shorthand when the preview base is the empty tree", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const data = await diffData(r, ["--stream", "."]);
@@ -80,7 +78,7 @@ describe("diff / stream preview", () => {
     }
   });
 
-  it("builds stream preview manifest and file records for a stream preview", { skip: skipAll }, async () => {
+  it("builds stream preview manifest and file records for a stream preview", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -133,7 +131,7 @@ describe("diff / stream preview", () => {
     }
   });
 
-  it("emits read-only canonical records for an aggregate base-to-tip stream preview", { skip: skipAll }, async () => {
+  it("emits read-only canonical records for an aggregate base-to-tip stream preview", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -170,7 +168,7 @@ describe("diff / stream preview", () => {
     }
   });
 
-  it("overlays current pending files onto the aggregate stream preview", { skip: skipAll }, async () => {
+  it("overlays current pending files onto the aggregate stream preview", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-diff-")));
     try {
@@ -204,7 +202,7 @@ describe("diff / stream preview", () => {
     }
   });
 
-  it("writes standalone HTML for a stream preview with read-only canonical records", { skip: skipAll }, async () => {
+  it("writes standalone HTML for a stream preview with read-only canonical records", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-vdiff-")));
     try {

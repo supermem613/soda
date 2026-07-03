@@ -1,9 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -28,7 +26,7 @@ function parseJson(stdout: string): JsonEnvelope {
 }
 
 describe("apply", () => {
-  it("applies a packed edit into a newly minted pending changelist", { skip: skipAll }, async () => {
+  it("applies a packed edit into a newly minted pending changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "packed\n" });
@@ -60,7 +58,7 @@ describe("apply", () => {
     }
   });
 
-  it("applies a pack into an explicit pending changelist", { skip: skipAll }, async () => {
+  it("applies a pack into an explicit pending changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "packed\n" });

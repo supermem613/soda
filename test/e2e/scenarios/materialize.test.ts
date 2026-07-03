@@ -10,9 +10,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface MaterializeRecord {
   path?: string;
@@ -40,7 +38,7 @@ async function materialize(r: TestRepo, args: string[]): Promise<{ status: numbe
 }
 
 describe("sd materialize", () => {
-  it("returns base HEAD content and the CL-owned post-image for a whole-file edit", { skip: skipAll }, async () => {
+  it("returns base HEAD content and the CL-owned post-image for a whole-file edit", async () => {
     const r = new TestRepo({ seed: [["m.txt", "L1\nL2\nL3\n", "c1"]] });
     try {
       await r.open("edit", ["m.txt"], { content: "L1\nEDITED\nL3\n" });
@@ -60,7 +58,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("returns only the named CL's chunks in the post-image for a split file", { skip: skipAll }, async () => {
+  it("returns only the named CL's chunks in the post-image for a split file", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       // Edit two regions, then assign line 5 to a named CL. Default keeps line 1.
@@ -82,7 +80,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("reports a null base for an add and the worktree bytes as the post-image", { skip: skipAll }, async () => {
+  it("reports a null base for an add and the worktree bytes as the post-image", async () => {
     const r = new TestRepo({ seed: [["keep.txt", "x\n", "c1"]] });
     try {
       await r.open("add", ["new.txt"], { content: "brand new\n" });
@@ -96,7 +94,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("reports a null post-image for a delete and the HEAD content as base", { skip: skipAll }, async () => {
+  it("reports a null post-image for a delete and the HEAD content as base", async () => {
     const r = new TestRepo({ seed: [["gone.txt", "old content\n", "c1"]] });
     try {
       await r.open("delete", ["gone.txt"]);
@@ -110,7 +108,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("flags a binary file and omits content so the client gates instead of rendering text", { skip: skipAll }, async () => {
+  it("flags a binary file and omits content so the client gates instead of rendering text", async () => {
     const r = new TestRepo({ seed: [["data.bin", "seed\n", "c1"]] });
     try {
       r.writeBytes("data.bin", Buffer.from([0x00, 0x01, 0x02, 0x00, 0xff]));
@@ -126,7 +124,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("returns byte sizes and git blob shas for a binary file so the client can render a native delta", { skip: skipAll }, async () => {
+  it("returns byte sizes and git blob shas for a binary file so the client can render a native delta", async () => {
     const r = new TestRepo({ seed: [["data.bin", "seed\n", "c1"]] });
     try {
       const postBytes = Buffer.from([0x00, 0x01, 0x02, 0x00, 0xff, 0x00, 0x09]);
@@ -150,7 +148,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("reports null base metadata for a binary add and null post metadata for a binary delete", { skip: skipAll }, async () => {
+  it("reports null base metadata for a binary add and null post metadata for a binary delete", async () => {
     const r = new TestRepo({ seed: [["keep.txt", "x\n", "c1"]] });
     try {
       r.writeBytes("new.bin", Buffer.from([0x00, 0x01, 0x00]));
@@ -168,7 +166,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("emits SHA-256 git blob ids in a SHA-256 repo, not SHA-1", { skip: skipAll }, async () => {
+  it("emits SHA-256 git blob ids in a SHA-256 repo, not SHA-1", async () => {
     const r = new TestRepo({ objectFormat: "sha256", seed: [["data.bin", "seed\n", "c1"]] });
     try {
       r.writeBytes("data.bin", Buffer.from([0x00, 0x01, 0x02, 0x00, 0xff, 0x00]));
@@ -185,7 +183,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("errors when the changelist is unknown", { skip: skipAll }, async () => {
+  it("errors when the changelist is unknown", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["m.txt"], { content: "b\n" });
@@ -197,7 +195,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("errors when the file is not opened in the named changelist", { skip: skipAll }, async () => {
+  it("errors when the file is not opened in the named changelist", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\n", "c1"], ["other.txt", "z\n", "c2"]] });
     try {
       await r.open("edit", ["m.txt"], { content: "b\n" });
@@ -209,7 +207,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("errors when a non-delete opened file is missing from the worktree", { skip: skipAll }, async () => {
+  it("errors when a non-delete opened file is missing from the worktree", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\n", "c1"]] });
     try {
       await r.open("edit", ["m.txt"], { content: "A\nb\n" });
@@ -226,7 +224,7 @@ describe("sd materialize", () => {
     }
   });
 
-  it("gates a non-UTF-8 text file as not renderable instead of returning corrupted text", { skip: skipAll }, async () => {
+  it("gates a non-UTF-8 text file as not renderable instead of returning corrupted text", async () => {
     const r = new TestRepo({ seed: [["latin.txt", "a\n", "c1"]] });
     try {
       // 0x80 is a lone continuation byte: not valid UTF-8, but no NUL so soda's
@@ -243,11 +241,12 @@ describe("sd materialize", () => {
     }
   });
 
-  it("resolves the opened file by canonical path regardless of caller case (win32)", { skip: skipAll || process.platform !== "win32" }, async () => {
+  it("resolves the opened file by canonical path according to platform case rules", async () => {
     const r = new TestRepo({ seed: [["Cased.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["Cased.txt"], { content: "b\n" });
-      const { status, rec, stderr } = await materialize(r, ["cased.txt", "-c", "default"]);
+      const lookupPath = process.platform === "win32" ? "cased.txt" : "Cased.txt";
+      const { status, rec, stderr } = await materialize(r, [lookupPath, "-c", "default"]);
       assert.equal(status, 0, stderr);
       assert.equal(rec!.post, "b\n");
     } finally {

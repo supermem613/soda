@@ -3,9 +3,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface FileRecord {
   kind?: string;
@@ -31,7 +29,7 @@ function statusFileRecords(stdout: string): FileRecord[] {
 }
 
 describe("chunk-display / opened shows per-chunk line ranges", () => {
-  it("annotates each CL's entry with the worktree lines it owns", { skip: skipAll }, async () => {
+  it("annotates each CL's entry with the worktree lines it owns", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
@@ -49,7 +47,7 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
     }
   });
 
-  it("status omits line ranges to keep the local snapshot lightweight", { skip: skipAll }, async () => {
+  it("status omits line ranges to keep the local snapshot lightweight", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
@@ -65,7 +63,7 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
     }
   });
 
-  it("chunks shows the owned line ranges", { skip: skipAll }, async () => {
+  it("chunks shows the owned line ranges", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");

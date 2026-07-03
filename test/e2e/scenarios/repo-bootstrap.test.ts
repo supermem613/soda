@@ -3,9 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): Record<string, unknown> {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
@@ -16,7 +14,7 @@ function assertOkEnvelope(out: { status: number; stdout: string; stderr: string 
 }
 
 describe("repo bootstrap / memory mode", () => {
-  it("sd init creates a repo workspace in an empty directory", { skip: skipAll }, async () => {
+  it("sd init creates a repo workspace in an empty directory", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-repo-bootstrap-"));
     const repo = new TestRepo();
     const emptyDir = path.join(tempRoot, "empty-repo");
@@ -32,7 +30,7 @@ describe("repo bootstrap / memory mode", () => {
     }
   });
 
-  it("sd connect records origin and fetches a local bare MemoryPal remote", { skip: skipAll }, async () => {
+  it("sd connect records origin and fetches a local bare MemoryPal remote", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-repo-bootstrap-"));
     const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
     const remoteDir = path.join(tempRoot, "remote.git");
@@ -57,7 +55,7 @@ describe("repo bootstrap / memory mode", () => {
     }
   });
 
-  it("sd clone creates second working repos from the same local bare remote", { skip: skipAll }, async () => {
+  it("sd clone creates second working repos from the same local bare remote", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-repo-bootstrap-"));
     const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
     const remoteDir = path.join(tempRoot, "remote.git");

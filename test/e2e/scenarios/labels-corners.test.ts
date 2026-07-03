@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -23,7 +21,7 @@ function labelNames(envelope: JsonEnvelope): string[] {
 }
 
 describe("labels", () => {
-  it("lists the labels created in the repository", { skip: skipAll }, async () => {
+  it("lists the labels created in the repository", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
       await r.runSd(["label", "release-1"]);
@@ -42,7 +40,7 @@ describe("labels", () => {
     }
   });
 
-  it("filters labels by a pattern", { skip: skipAll }, async () => {
+  it("filters labels by a pattern", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
       await r.runSd(["label", "release-1"]);

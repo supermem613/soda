@@ -4,12 +4,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("meta commands are JSON-only", () => {
-  it("sd doctor emits the shared { ok, command, data } envelope", { skip: skipAll }, async () => {
+  it("sd doctor emits the shared { ok, command, data } envelope", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       const res = await r.runSdRaw(["doctor"]);
@@ -22,7 +20,7 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
-  it("sd doctor --text surfaces a JSON error envelope (no human opt-out)", { skip: skipAll }, async () => {
+  it("sd doctor --text surfaces a JSON error envelope (no human opt-out)", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       const res = await r.runSdRaw(["doctor", "--text"]);
@@ -36,7 +34,7 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
-  it("stamps schemaVersion and timingMs on every envelope (success, structured, raw, and both error paths)", { skip: skipAll }, async () => {
+  it("stamps schemaVersion and timingMs on every envelope (success, structured, raw, and both error paths)", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       // One case per emit site so a future missed site cannot pass silently:

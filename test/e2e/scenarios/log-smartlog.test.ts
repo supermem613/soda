@@ -2,9 +2,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface LogCommit {
   sha?: string;
@@ -29,7 +27,7 @@ async function smartlog(r: TestRepo): Promise<LogStream[]> {
 }
 
 describe("history / smartlog", () => {
-  it("reports each stream's commits ahead of its base, marking the current one", { skip: skipAll }, async () => {
+  it("reports each stream's commits ahead of its base, marking the current one", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -52,7 +50,7 @@ describe("history / smartlog", () => {
     }
   });
 
-  it("lists each stream's unpushed commits, newest first", { skip: skipAll }, async () => {
+  it("lists each stream's unpushed commits, newest first", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -73,7 +71,7 @@ describe("history / smartlog", () => {
     }
   });
 
-  it("includes the linear submitted tail", { skip: skipAll }, async () => {
+  it("includes the linear submitted tail", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "b\n" });

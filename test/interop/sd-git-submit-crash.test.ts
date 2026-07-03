@@ -2,9 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../e2e/harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../e2e/harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -67,7 +65,7 @@ async function triggerMutation(r: TestRepo): Promise<void> {
 }
 
 describe("submit cleanup recovery from durable-commit stale pending state", () => {
-  it("self-heals a committed-but-uncleaned changelist on the next mutating command", { skip: skipAll }, async () => {
+  it("self-heals a committed-but-uncleaned changelist on the next mutating command", async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     try {
       await openInCl(r, "cl1", "m.txt", "v2\n");
@@ -84,7 +82,7 @@ describe("submit cleanup recovery from durable-commit stale pending state", () =
     }
   });
 
-  it("prunes a stale entry that moved changelists after the durable commit", { skip: skipAll }, async () => {
+  it("prunes a stale entry that moved changelists after the durable commit", async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     try {
       await openInCl(r, "cl1", "m.txt", "v2\n");
@@ -100,7 +98,7 @@ describe("submit cleanup recovery from durable-commit stale pending state", () =
     }
   });
 
-  it("prunes a split file when HEAD contains the whole pending post-image", { skip: skipAll }, async () => {
+  it("prunes a split file when HEAD contains the whole pending post-image", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\n", "c1"]] });
     try {
       r.writeFile("m.txt", "A\nB\nC\n");
@@ -118,7 +116,7 @@ describe("submit cleanup recovery from durable-commit stale pending state", () =
     }
   });
 
-  it("keeps a file re-edited after the durable commit", { skip: skipAll }, async () => {
+  it("keeps a file re-edited after the durable commit", async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     try {
       await openInCl(r, "cl1", "m.txt", "v2\n");

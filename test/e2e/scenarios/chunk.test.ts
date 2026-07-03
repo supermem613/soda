@@ -3,16 +3,14 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function parseEnvelope(stdout: string): { data: Array<Record<string, unknown>>; error?: string; hint?: string } {
   return JSON.parse(stdout) as { data: Array<Record<string, unknown>>; error?: string; hint?: string };
 }
 
 describe("chunk / split one file across changelists", () => {
-  it("submits only the assigned chunk, leaving the rest for default", { skip: skipAll }, async () => {
+  it("submits only the assigned chunk, leaving the rest for default", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       // Two independent changes: line 2 (->B) and line 4 (->D).
@@ -41,7 +39,7 @@ describe("chunk / split one file across changelists", () => {
     }
   });
 
-  it("packs only the assigned chunk's bytes for the named CL", { skip: skipAll }, async () => {
+  it("packs only the assigned chunk's bytes for the named CL", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
@@ -69,7 +67,7 @@ describe("chunk / split one file across changelists", () => {
 });
 
 describe("chunk / guards", () => {
-  it("refuses a range with no changed lines", { skip: skipAll }, async () => {
+  it("refuses a range with no changed lines", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n");
@@ -83,7 +81,7 @@ describe("chunk / guards", () => {
     }
   });
 
-  it("refuses assigning chunks to the default changelist", { skip: skipAll }, async () => {
+  it("refuses assigning chunks to the default changelist", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n");

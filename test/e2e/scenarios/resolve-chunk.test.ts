@@ -8,9 +8,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface ChunkRecord {
   path?: string;
@@ -27,7 +25,7 @@ async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
 }
 
 describe("#per-chunk sd resolve --chunk", () => {
-  it("resolves two conflict regions independently, each toward a different side, then finalizes", { skip: skipAll }, async () => {
+  it("resolves two conflict regions independently, each toward a different side, then finalizes", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "L1\nAAA\nL2\nBBB\nL3\n", "c2"]] });
     try {
       // feature-a changes both middle lines one way.

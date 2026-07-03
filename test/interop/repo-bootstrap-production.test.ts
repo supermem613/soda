@@ -4,9 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
-const skipAll = process.env.SODA_TEST_PAL !== "production";
-
-describe("repo bootstrap production smoke", { skip: skipAll }, () => {
+describe("repo bootstrap production smoke", () => {
   it("refreshes the real git index for submitted paths that had unrelated staged content", async () => {
     const root = mkTempDir("soda-submit-index-refresh-");
     const home = mkTempDir("soda-bootstrap-home-");

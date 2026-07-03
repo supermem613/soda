@@ -3,9 +3,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -30,7 +28,7 @@ function historySubmitted(stdout: string): JsonRecord[] {
 }
 
 describe("files", () => {
-  it("lists tracked files matching a glob", { skip: skipAll }, async () => {
+  it("lists tracked files matching a glob", async () => {
     const r = new TestRepo({
       seed: [
         ["src/foo.ts", "x\n", "first"],
@@ -53,7 +51,7 @@ describe("files", () => {
 });
 
 describe("print", () => {
-  it("prints file contents at HEAD", { skip: skipAll }, async () => {
+  it("prints file contents at HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\nthere\n", "first"]] });
     try {
       const out = await r.runSd(["print", "a.txt"]);
@@ -67,7 +65,7 @@ describe("print", () => {
 });
 
 describe("describe", () => {
-  it("describes HEAD with description and file list", { skip: skipAll }, async () => {
+  it("describes HEAD with description and file list", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "initial commit message"]] });
     try {
       const out = await r.runSd(["describe", "HEAD"]);
@@ -83,7 +81,7 @@ describe("describe", () => {
 });
 
 describe("history", () => {
-  it("lists historical CLs with -m N limit", { skip: skipAll }, async () => {
+  it("lists historical CLs with -m N limit", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -102,7 +100,7 @@ describe("history", () => {
 });
 
 describe("opened / pending CL view", () => {
-  it("lists current pending CLs", { skip: skipAll }, async () => {
+  it("lists current pending CLs", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -120,7 +118,7 @@ describe("opened / pending CL view", () => {
 });
 
 describe("filelog", () => {
-  it("returns the per-file revision history", { skip: skipAll }, async () => {
+  it("returns the per-file revision history", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "v1\n", "first"],
@@ -143,7 +141,7 @@ describe("filelog", () => {
 });
 
 describe("shelf save + restore", () => {
-  it("round-trips a pending CL through shelf save/restore", { skip: skipAll }, async () => {
+  it("round-trips a pending CL through shelf save/restore", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const cl = await r.newCl("to shelve");
@@ -167,7 +165,7 @@ describe("shelf save + restore", () => {
 });
 
 describe("sync", () => {
-  it("sync with no args is a no-op when HEAD is current", { skip: skipAll }, async () => {
+  it("sync with no args is a no-op when HEAD is current", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["sync"]);
@@ -179,7 +177,7 @@ describe("sync", () => {
 });
 
 describe("help", () => {
-  it("sd help lists commands", { skip: skipAll }, async () => {
+  it("sd help lists commands", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["help"]);
@@ -190,7 +188,7 @@ describe("help", () => {
     }
   });
 
-  it("sd help <command> shows per-command help", { skip: skipAll }, async () => {
+  it("sd help <command> shows per-command help", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["help", "submit"]);

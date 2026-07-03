@@ -18,13 +18,11 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { buildContext } from "../../../src/context.js";
 import { handleVdiffAction } from "../../../src/commands/vdiff.js";
 import { buildMergeRecords } from "../../../src/vdiff/mergeRecords.js";
 import type { VdiffRecord } from "../../../src/vdiff/html.js";
-
-const skipAll = !distAvailable();
 
 /** Drive a TRUE stream<->origin/branch divergence on conf.txt's single line, so
  *  the recorded conflict carries currentRef (the stream) and otherRef
@@ -72,7 +70,7 @@ function str(rec: VdiffRecord, key: string): string {
 }
 
 describe("vdiff / 3-way merge surface", () => {
-  it("builds kind:merge + kind:mergeChunk records headed by side ref identities", { skip: skipAll }, async () => {
+  it("builds kind:merge + kind:mergeChunk records headed by side ref identities", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {
@@ -108,7 +106,7 @@ describe("vdiff / 3-way merge surface", () => {
     }
   });
 
-  it("resolveTakeChunk funnels through applyResolution: accepts the other side, clears the conflict", { skip: skipAll }, async () => {
+  it("resolveTakeChunk funnels through applyResolution: accepts the other side, clears the conflict", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {
@@ -136,7 +134,7 @@ describe("vdiff / 3-way merge surface", () => {
     }
   });
 
-  it("resolveTakeRef funnels through applyResolution: accepts the current side whole-file", { skip: skipAll }, async () => {
+  it("resolveTakeRef funnels through applyResolution: accepts the current side whole-file", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-merge-")));
     try {

@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -27,7 +25,7 @@ function blockedSubmit(res: { stdout: string }): string[] {
 }
 
 describe("sd shelf restore", () => {
-  it("restores a shelved edit into a target changelist", { skip: skipAll }, async () => {
+  it("restores a shelved edit into a target changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const src = await r.newCl("src");
@@ -51,7 +49,7 @@ describe("sd shelf restore", () => {
     }
   });
 
-  it("restores submit protection metadata into the target changelist", { skip: skipAll }, async () => {
+  it("restores submit protection metadata into the target changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const src = await r.newCl("protected-src");
@@ -76,7 +74,7 @@ describe("sd shelf restore", () => {
     }
   });
 
-  it("restores submit protection when a whole protected changelist shelf restores multiple files", { skip: skipAll }, async () => {
+  it("restores submit protection when a whole protected changelist shelf restores multiple files", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "first"],
@@ -110,7 +108,7 @@ describe("sd shelf restore", () => {
     }
   });
 
-  it("refuses to overwrite a dirty workspace file and leaves the file in place", { skip: skipAll }, async () => {
+  it("refuses to overwrite a dirty workspace file and leaves the file in place", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const src = await r.newCl("src");

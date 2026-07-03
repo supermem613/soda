@@ -1,15 +1,13 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<Record<string, unknown>>; error?: string; hint?: string } {
   return JSON.parse(res.stdout);
 }
 
 describe("sd describe", () => {
-  it("renders a commit summary and patch body for an existing changelist", { skip: skipAll }, async () => {
+  it("renders a commit summary and patch body for an existing changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       r.writeFile("a.txt", "changed\n");
@@ -31,7 +29,7 @@ describe("sd describe", () => {
     }
   });
 
-  it("reports unknown changelists as an error record", { skip: skipAll }, async () => {
+  it("reports unknown changelists as an error record", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const out = await r.runSd(["describe", "deadbeef"]);

@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -19,7 +17,7 @@ function data(stdout: string): JsonRecord[] {
 }
 
 describe("files / revisions and globs", () => {
-  it("lists the tracked files in the current checkout", { skip: skipAll }, async () => {
+  it("lists the tracked files in the current checkout", async () => {
     const r = new TestRepo({
       seed: [
         ["src/app.ts", "export const x = 1;\n", "seed app"],
@@ -36,7 +34,7 @@ describe("files / revisions and globs", () => {
     }
   });
 
-  it("supports a path glob pinned to an earlier revision", { skip: skipAll }, async () => {
+  it("supports a path glob pinned to an earlier revision", async () => {
     const r = new TestRepo({ seed: [["src/app.ts", "v1\n", "initial"]] });
     try {
       r.writeFile("src/app.ts", "v2\n");

@@ -17,16 +17,12 @@ import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
 // Only meaningful on the production PAL (real subprocess + real disk) with a
 // built dist. The husk is only unremovable where a process cwd pins its
 // directory: that is Windows semantics. On POSIX a cwd does not block rmdir, so
 // the pinned-dir scenarios are Windows-only.
-const onProduction = process.env.SODA_TEST_PAL === "production";
-const skipDist = !onProduction || !fs.existsSync(cliPath) ? "skipDist: production PAL with built dist/cli.js is required" : false;
-const skipAll = skipDist || (process.platform !== "win32" ? "skipWindows: pinned cwd removal only fails on Windows" : false);
-
 interface Fixture {
   /** Temp parent that holds the repo and the sidequest worktree root. */
   root: string;
@@ -110,7 +106,7 @@ function stopPinnedCwd(unpin: (() => void) | undefined): void {
 }
 
 describe("sd sidequest — orphaning when the worktree dir cannot be removed", () => {
-  it("folds the work and marks the sidequest orphaned (no rollback) when its dir is pinned, and refuses a double-merge", { skip: skipAll }, async () => {
+  it("folds the work and marks the sidequest orphaned (no rollback) when its dir is pinned, and refuses a double-merge", async () => {
     const fx = await setupRepo();
     const { repoDir, sqRoot, env } = fx;
     let unpin: (() => void) | undefined;
@@ -167,7 +163,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     }
   });
 
-  it("reclaims an orphaned husk in this workspace's registry on the next sidequest start", { skip: skipDist }, async () => {
+  it("reclaims an orphaned husk in this workspace's registry on the next sidequest start", async () => {
     const fx = await setupRepo();
     const { repoDir, home, sqRoot, env } = fx;
     try {
@@ -192,7 +188,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     }
   });
 
-  it("never fails start when an orphaned husk is still pinned and cannot be reclaimed", { skip: skipAll }, async () => {
+  it("never fails start when an orphaned husk is still pinned and cannot be reclaimed", async () => {
     const fx = await setupRepo();
     const { repoDir, home, sqRoot, env } = fx;
     let unpin: (() => void) | undefined;
@@ -215,7 +211,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
     }
   });
 
-  it("renders the orphaned state and its mergedCommit in the sidequest list", { skip: skipDist }, async () => {
+  it("renders the orphaned state and its mergedCommit in the sidequest list", async () => {
     const fx = await setupRepo();
     const { repoDir, home, sqRoot, env } = fx;
     try {

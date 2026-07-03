@@ -8,9 +8,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema } from "../../../src/registry.js";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function declaredSchema(command: string): string {
   const schema = buildSchema("1.0.0") as {
@@ -41,7 +39,7 @@ const objectCases: Array<{ command: string; args: string[]; keys: string[]; setu
 
 describe("schema shape: declared output.schema matches emitted shape", () => {
   for (const c of objectCases) {
-    it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, { skip: skipAll }, async () => {
+    it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
       try {
         c.setup?.(r);
@@ -61,7 +59,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     });
   }
 
-  it("status summary carries blockedSubmit at the summary level for protected changelists", { skip: skipAll }, async () => {
+  it("status summary carries blockedSubmit at the summary level for protected changelists", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const cl = "feature-x";
@@ -83,7 +81,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("status uses summary and null branch on named streams", { skip: skipAll }, async () => {
+  it("status uses summary and null branch on named streams", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const switched = await r.runSd(["stream", "feature-x"]);
@@ -100,7 +98,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("conflicts emits an array matching its declared schema", { skip: skipAll }, async () => {
+  it("conflicts emits an array matching its declared schema", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("conflicts");
@@ -115,7 +113,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
   // List-of-one-record commands: declared schema is `[{ ... }]`, data is an
   // array whose first record carries the named fields (notably the explicit
   // `paths` array that replaced the old string|string[] cardinality).
-  it("pack emits [{ cl, file, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
+  it("pack emits [{ cl, file, fileCount, paths }] matching its declared schema", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("pack");
@@ -133,7 +131,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
-  it("revert emits [{ cl, revertOf, paths }] for submitted-change inverses matching its declared schema", { skip: skipAll }, async () => {
+  it("revert emits [{ cl, revertOf, paths }] for submitted-change inverses matching its declared schema", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const declared = declaredSchema("revert");

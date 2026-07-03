@@ -2,11 +2,9 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
-const skipAll = process.env.SODA_TEST_PAL !== "production" || !fs.existsSync(cliPath);
-
-describe("sd doctor production interop", { skip: skipAll }, () => {
+describe("sd doctor production interop", () => {
   it("reports a healthy doctor result", async () => {
     const root = mkTempDir("soda-doctor-prod-");
     const home = mkTempDir("soda-doctor-home-");

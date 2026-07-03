@@ -3,12 +3,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("chunk-extra / unassign a chunk back to default", () => {
-  it("sd chunk -d returns the chunk to default", { skip: skipAll }, async () => {
+  it("sd chunk -d returns the chunk to default", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n4\n5\n");
@@ -27,7 +25,7 @@ describe("chunk-extra / unassign a chunk back to default", () => {
 });
 
 describe("chunk-extra / pure-deletion chunk", () => {
-  it("assigns and submits a deletion-only chunk", { skip: skipAll }, async () => {
+  it("assigns and submits a deletion-only chunk", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\n2\n4\n5\n"); // deleted line 3
@@ -45,7 +43,7 @@ describe("chunk-extra / pure-deletion chunk", () => {
 });
 
 describe("chunk-extra / fail loud on unresolvable assignment", () => {
-  it("warns when an assigned chunk no longer matches any change", { skip: skipAll }, async () => {
+  it("warns when an assigned chunk no longer matches any change", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\n4\n5\n");

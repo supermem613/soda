@@ -4,9 +4,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -29,7 +27,7 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("workspace / pending corruption", () => {
-  it("emits a loud error when pending.json is malformed rather than silently resetting", { skip: skipAll }, async () => {
+  it("emits a loud error when pending.json is malformed rather than silently resetting", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]); // create pending.json with real data
@@ -65,7 +63,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("does not leave .tmp.* leaks behind after successful writes", { skip: skipAll }, async () => {
+  it("does not leave .tmp.* leaks behind after successful writes", async () => {
     const r = new TestRepo({
       seed: Array.from({ length: 5 }, (_, i) => [`f${i}.txt`, `${i}\n`, `c${i}`] as [string, string, string]),
     });
@@ -81,7 +79,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("multiple readPending calls return independent objects", { skip: skipAll }, async () => {
+  it("multiple readPending calls return independent objects", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       // No pending.json exists. Two sd calls should both work and produce a
@@ -99,7 +97,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("ensures the .lock target is a stable path across calls", { skip: skipAll }, async () => {
+  it("ensures the .lock target is a stable path across calls", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -111,7 +109,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("preserves cross-CL bookkeeping after multiple submits and edits", { skip: skipAll }, async () => {
+  it("preserves cross-CL bookkeeping after multiple submits and edits", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -138,7 +136,7 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("preserves meta.json across many sd invocations", { skip: skipAll }, async () => {
+  it("preserves meta.json across many sd invocations", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["change", "bootstrap"]);

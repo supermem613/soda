@@ -4,12 +4,10 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("drift / initial", () => {
-  it("does not emit a drift warning on the first sd invocation", { skip: skipAll }, async () => {
+  it("does not emit a drift warning on the first sd invocation", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["opened"]);
@@ -23,7 +21,7 @@ describe("drift / initial", () => {
 });
 
 describe("drift / ff-rewound", () => {
-  it("warns on stderr when HEAD has been reset --hard backward", { skip: skipAll }, async () => {
+  it("warns on stderr when HEAD has been reset --hard backward", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -48,7 +46,7 @@ describe("drift / ff-rewound", () => {
 });
 
 describe("drift / rewrite (amend)", () => {
-  it("warns on stderr when HEAD is amended in place", { skip: skipAll }, async () => {
+  it("warns on stderr when HEAD is amended in place", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -71,7 +69,7 @@ describe("drift / rewrite (amend)", () => {
 });
 
 describe("drift / branch switch with missing path", () => {
-  it("classifies drift cleanly when an opened path doesn't exist on new HEAD", { skip: skipAll }, async () => {
+  it("classifies drift cleanly when an opened path doesn't exist on new HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Branch B adds extra.txt; opened against B; switch back to main.
@@ -98,7 +96,7 @@ describe("drift / branch switch with missing path", () => {
 });
 
 describe("drift / detached HEAD", () => {
-  it("handles detached HEAD via git checkout <sha> without crashing", { skip: skipAll }, async () => {
+  it("handles detached HEAD via git checkout <sha> without crashing", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -118,7 +116,7 @@ describe("drift / detached HEAD", () => {
 });
 
 describe("drift / missing ref", () => {
-  it("handles HEAD pointing at a deleted branch without crashing", { skip: skipAll }, async () => {
+  it("handles HEAD pointing at a deleted branch without crashing", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["opened"]);
@@ -147,7 +145,7 @@ describe("drift / missing ref", () => {
 });
 
 describe("drift / packed refs", () => {
-  it("resolves HEAD through packed-refs after git pack-refs --all", { skip: skipAll }, async () => {
+  it("resolves HEAD through packed-refs after git pack-refs --all", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -168,7 +166,7 @@ describe("drift / packed refs", () => {
 });
 
 describe("drift / corrupt state.json", () => {
-  it("recovers from a corrupt state.json rather than crashing", { skip: skipAll }, async () => {
+  it("recovers from a corrupt state.json rather than crashing", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["change", "bootstrap"]); // creates state.json

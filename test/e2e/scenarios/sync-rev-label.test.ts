@@ -2,9 +2,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -60,7 +58,7 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("sync / no longer does revision time-travel", () => {
-  it("rejects a bare @rev arg and points at sd rewind tree materialization", { skip: skipAll }, async () => {
+  it("rejects a bare @rev arg and points at sd rewind tree materialization", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "target\n" });
@@ -75,7 +73,7 @@ describe("sync / no longer does revision time-travel", () => {
     }
   });
 
-  it("rejects a <path>@rev arg and points at sd rewind", { skip: skipAll }, async () => {
+  it("rejects a <path>@rev arg and points at sd rewind", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "target\n" });
@@ -87,7 +85,7 @@ describe("sync / no longer does revision time-travel", () => {
     }
   });
 
-  it("rejects a bare path arg (sync takes no file arguments)", { skip: skipAll }, async () => {
+  it("rejects a bare path arg (sync takes no file arguments)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       const out = await r.runSd(["sync", "a.txt"]);
@@ -97,7 +95,7 @@ describe("sync / no longer does revision time-travel", () => {
     }
   });
 
-  it("help for sync no longer advertises a positional file/rev argument", { skip: skipAll }, async () => {
+  it("help for sync no longer advertises a positional file/rev argument", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       const out = await r.runSd(["help", "sync"]);
@@ -110,7 +108,7 @@ describe("sync / no longer does revision time-travel", () => {
 });
 
 describe("sync / preview", () => {
-  it("previews unqualified sync with opened files without requiring -f", { skip: skipAll }, async () => {
+  it("previews unqualified sync with opened files without requiring -f", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "pending edit\n" });
@@ -131,7 +129,7 @@ describe("sync / preview", () => {
 });
 
 describe("label / create + delete", () => {
-  it("creates a lightweight label at HEAD", { skip: skipAll }, async () => {
+  it("creates a lightweight label at HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["label", "release-alpha"]);
@@ -143,7 +141,7 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("creates an annotated label with -t", { skip: skipAll }, async () => {
+  it("creates an annotated label with -t", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["label", "-t", "GA release", "release-ga"]);
@@ -155,7 +153,7 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("deletes a label with -o", { skip: skipAll }, async () => {
+  it("deletes a label with -o", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["label", "tmp"]);
@@ -168,7 +166,7 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("lists labels via sd labels", { skip: skipAll }, async () => {
+  it("lists labels via sd labels", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["label", "alpha"]);
@@ -183,7 +181,7 @@ describe("label / create + delete", () => {
     }
   });
 
-  it("filters labels by pattern", { skip: skipAll }, async () => {
+  it("filters labels by pattern", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["label", "alpha"]);

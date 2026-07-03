@@ -1,9 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface DiffRecord {
   kind?: string;
@@ -46,7 +44,7 @@ async function applyPackedDefault(source: TestRepo, target: TestRepo, fileName: 
 }
 
 describe("sd diff changelist scope", () => {
-  it("sd diff -c <cl> diffs only files opened in that changelist", { skip: skipAll }, async () => {
+  it("sd diff -c <cl> diffs only files opened in that changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
       const cl = await r.newCl("review a only");
@@ -67,7 +65,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <submitted-sha> emits canonical committed bundle records", { skip: skipAll }, async () => {
+  it("sd diff -c <submitted-sha> emits canonical committed bundle records", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       const cl = await r.newCl("submitted a");
@@ -103,7 +101,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff with no file args groups opened files by changelist", { skip: skipAll }, async () => {
+  it("sd diff with no file args groups opened files by changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
       const cl = await r.newCl("review a only");
@@ -124,7 +122,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <cl> emits unified diffs for add and delete actions", { skip: skipAll }, async () => {
+  it("sd diff -c <cl> emits unified diffs for add and delete actions", async () => {
     const r = new TestRepo({ seed: [["gone.txt", "old\n", "gone seed"]] });
     try {
       const cl = await r.newCl("add delete");
@@ -145,7 +143,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff <file> keeps positional output flat", { skip: skipAll }, async () => {
+  it("sd diff <file> keeps positional output flat", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
     try {
       const cl = await r.newCl("review a only");
@@ -164,7 +162,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", { skip: skipAll }, async () => {
+  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       r.writeFile("a.txt", "a2\n");
@@ -191,7 +189,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff pending records include canonical full-content fields", { skip: skipAll }, async () => {
+  it("sd diff pending records include canonical full-content fields", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
       const cl = await r.newCl("pending content");
@@ -217,7 +215,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <applied-cl> diffs applied edit and delete records against HEAD", { skip: skipAll }, async () => {
+  it("sd diff -c <applied-cl> diffs applied edit and delete records against HEAD", async () => {
     const source = new TestRepo({ seed: [["edit.txt", "old\n", "edit seed"], ["gone.txt", "remove me\n", "delete seed"]] });
     const target = new TestRepo({ seed: [["edit.txt", "old\n", "edit seed"], ["gone.txt", "remove me\n", "delete seed"]] });
     try {
@@ -258,7 +256,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff with no file args includes applied changelists that use HEAD sentinels", { skip: skipAll }, async () => {
+  it("sd diff with no file args includes applied changelists that use HEAD sentinels", async () => {
     const source = new TestRepo({ seed: [["applied.txt", "source old\n", "applied seed"]] });
     const target = new TestRepo({ seed: [["applied.txt", "source old\n", "applied seed"], ["local.txt", "local old\n", "local seed"]] });
     try {
@@ -284,7 +282,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff -c <unknown> fails loudly", { skip: skipAll }, async () => {
+  it("sd diff -c <unknown> fails loudly", async () => {
     const r = new TestRepo();
     try {
       const out = await r.runSd(["diff", "-c", "12345"]);
@@ -297,7 +295,7 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff refuses a stale opened file with staged index changes", { skip: skipAll }, async () => {
+  it("sd diff refuses a stale opened file with staged index changes", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "base"]] });
     try {
       r.writeFile("f.txt", "worktree\n");

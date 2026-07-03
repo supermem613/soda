@@ -15,8 +15,6 @@ import os from "node:os";
 import path from "node:path";
 import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
-const skipAll = process.env.SODA_TEST_PAL !== "production";
-
 // Modules owned by the other worktree-route commands and the chunk/merge engines
 // they pull in. None are part of the status snapshot, so none may load when the
 // only command run is `sd status`.
@@ -53,7 +51,7 @@ function loadedDistModules(covDir: string): Set<string> {
   return loaded;
 }
 
-describe("sd status startup module graph", { skip: skipAll }, () => {
+describe("sd status startup module graph", () => {
   it("answers without loading the chunk / merge / diff engines", async () => {
     assert.ok(fs.existsSync(cliPath), "expected dist/cli.js to be available for production interop coverage");
 

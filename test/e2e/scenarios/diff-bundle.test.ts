@@ -9,11 +9,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../../src/vdiff/html.js";
-
-const skipAll = !distAvailable();
 
 interface BundleRef {
   kind?: string;
@@ -54,7 +52,7 @@ async function bundle(r: TestRepo): Promise<Rec[]> {
 }
 
 describe("diff bundle / content references", () => {
-  it("emits bundleRef records for large text content", { skip: skipAll }, async () => {
+  it("emits bundleRef records for large text content", async () => {
     const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
     try {
       await r.open("edit", ["large.txt"], { content: "seed\n" + "y".repeat(120000) + "\n" });
@@ -78,7 +76,7 @@ describe("diff bundle / content references", () => {
     }
   });
 
-  it("emits bundleRef records for binary content", { skip: skipAll }, async () => {
+  it("emits bundleRef records for binary content", async () => {
     const r = new TestRepo();
     try {
       r.writeBytes("bin.dat", Buffer.from([0, 1, 2, 3]));
@@ -105,7 +103,7 @@ describe("diff bundle / content references", () => {
     }
   });
 
-  it("renders offline vdiff HTML from a captured bundle without source-repo access", { skip: skipAll }, async () => {
+  it("renders offline vdiff HTML from a captured bundle without source-repo access", async () => {
     const r = new TestRepo({ seed: [["large.txt", "seed\n" + "x".repeat(120000) + "\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
     try {
@@ -133,7 +131,7 @@ describe("diff bundle / content references", () => {
 });
 
 describe("diff bundle / JSON default", () => {
-  it("carries a meta head record, per-file tiles, and per-chunk ownership in one stream", { skip: skipAll }, async () => {
+  it("carries a meta head record, per-file tiles, and per-chunk ownership in one stream", async () => {
     const r = new TestRepo({
       seed: [
         ["f.txt", "a\nb\nc\nd\ne\n", "c1"],
@@ -180,7 +178,7 @@ describe("diff bundle / JSON default", () => {
 });
 
 describe("diff bundle / JSON-only view carries patch text in file records", () => {
-  it("sd diff keeps the patch inside the structured bundle", { skip: skipAll }, async () => {
+  it("sd diff keeps the patch inside the structured bundle", async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       await r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });

@@ -5,9 +5,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -40,7 +38,7 @@ function hasChangelist(stdout: string, cl: string): boolean {
 }
 
 describe("submit / description requirements", () => {
-  it("refuses the default changelist without a real description", { skip: skipAll }, async () => {
+  it("refuses the default changelist without a real description", async () => {
     for (const args of [
       ["submit", "-c", "default"],
       ["submit", "-d", "default"],
@@ -61,7 +59,7 @@ describe("submit / description requirements", () => {
 });
 
 describe("change / -d delete", () => {
-  it("deletes an empty pending CL and prints 'Change <cl> deleted.'", { skip: skipAll }, async () => {
+  it("deletes an empty pending CL and prints 'Change <cl> deleted.'", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("to-delete");
@@ -79,7 +77,7 @@ describe("change / -d delete", () => {
     }
   });
 
-  it("refuses to delete a CL that still has opened files", { skip: skipAll }, async () => {
+  it("refuses to delete a CL that still has opened files", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("has-files");
@@ -96,7 +94,7 @@ describe("change / -d delete", () => {
     }
   });
 
-  it("refuses to delete a CL that has a shelf attached", { skip: skipAll }, async () => {
+  it("refuses to delete a CL that has a shelf attached", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("shelved");
@@ -114,7 +112,7 @@ describe("change / -d delete", () => {
     }
   });
 
-  it("refuses to delete the default CL", { skip: skipAll }, async () => {
+  it("refuses to delete the default CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const del = await r.runSd(["change", "-d", "default"]);
@@ -125,7 +123,7 @@ describe("change / -d delete", () => {
     }
   });
 
-  it("reports a clear error when the CL is unknown", { skip: skipAll }, async () => {
+  it("reports a clear error when the CL is unknown", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const del = await r.runSd(["change", "-d", "ffff.99"]);
@@ -138,7 +136,7 @@ describe("change / -d delete", () => {
 });
 
 describe("change / named CL create (sd change <name>)", () => {
-  it("creates a named pending CL and reports it created", { skip: skipAll }, async () => {
+  it("creates a named pending CL and reports it created", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["change", "fix-auth"]);
@@ -150,7 +148,7 @@ describe("change / named CL create (sd change <name>)", () => {
     }
   });
 
-  it("is idempotent: re-creating an existing named CL reports it exists", { skip: skipAll }, async () => {
+  it("is idempotent: re-creating an existing named CL reports it exists", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal((await r.runSd(["change", "step-1"])).status, 0);
@@ -165,7 +163,7 @@ describe("change / named CL create (sd change <name>)", () => {
     }
   });
 
-  it("rejects an invalid changelist name", { skip: skipAll }, async () => {
+  it("rejects an invalid changelist name", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["change", "../evil"]);
@@ -176,7 +174,7 @@ describe("change / named CL create (sd change <name>)", () => {
     }
   });
 
-  it("refuses a commit-sha-shaped CL name (lowercase, uppercase, mixed) and mints nothing", { skip: skipAll }, async () => {
+  it("refuses a commit-sha-shaped CL name (lowercase, uppercase, mixed) and mints nothing", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const shas = [
@@ -200,7 +198,7 @@ describe("change / named CL create (sd change <name>)", () => {
     }
   });
 
-  it("a named CL accepts files and submits as a git commit", { skip: skipAll }, async () => {
+  it("a named CL accepts files and submits as a git commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal((await r.runSd(["change", "feature-x"])).status, 0);
@@ -217,7 +215,7 @@ describe("change / named CL create (sd change <name>)", () => {
 });
 
 describe("change / create-and-reopen workflow", () => {
-  it("creates a named CL and moves a file off the default CL", { skip: skipAll }, async () => {
+  it("creates a named CL and moves a file off the default CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = "feature-x";
@@ -239,7 +237,7 @@ describe("change / create-and-reopen workflow", () => {
     }
   });
 
-  it("refuses to delete a named CL while it still owns an opened file", { skip: skipAll }, async () => {
+  it("refuses to delete a named CL while it still owns an opened file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = "feature-x";
@@ -256,7 +254,7 @@ describe("change / create-and-reopen workflow", () => {
 });
 
 describe("change / submit protection", () => {
-  it("reports submit-blocked in opened/status and rejects submit while blocked", { skip: skipAll }, async () => {
+  it("reports submit-blocked in opened/status and rejects submit while blocked", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = "feature-x";
@@ -293,7 +291,7 @@ describe("change / submit protection", () => {
     }
   });
 
-  it("unblocks a changelist with --allow-submit so submit can proceed", { skip: skipAll }, async () => {
+  it("unblocks a changelist with --allow-submit so submit can proceed", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = "feature-x";

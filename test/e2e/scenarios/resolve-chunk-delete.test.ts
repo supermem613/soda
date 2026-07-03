@@ -10,9 +10,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface ChunkRecord {
   path?: string;
@@ -46,7 +44,7 @@ async function deleteModifyRepo(): Promise<TestRepo> {
 }
 
 describe("#per-chunk delete/modify", () => {
-  it("reports the deleting side as absent and resolving toward it DELETES the file", { skip: skipAll }, async () => {
+  it("reports the deleting side as absent and resolving toward it DELETES the file", async () => {
     const r = await deleteModifyRepo();
     try {
       const recs = await chunks(r);
@@ -84,7 +82,7 @@ describe("#per-chunk delete/modify", () => {
     }
   });
 
-  it("resolving the same chunk toward the surviving side keeps its content", { skip: skipAll }, async () => {
+  it("resolving the same chunk toward the surviving side keeps its content", async () => {
     const r = await deleteModifyRepo();
     try {
       const c = (await chunks(r))[0];

@@ -4,9 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
-const skipAll = process.env.SODA_TEST_PAL !== "production";
-
-describe("update production smoke", { skip: skipAll }, () => {
+describe("update production smoke", () => {
   it("reports the self-update no-op result when this install is already current", async () => {
     assert.ok(fs.existsSync(cliPath), "expected dist/cli.js to be available for production interop coverage");
 

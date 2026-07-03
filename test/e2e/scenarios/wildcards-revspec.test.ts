@@ -4,12 +4,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("reopen / wildcards", () => {
-  it("moves every opened file matching a *.ext glob into a CL", { skip: skipAll }, async () => {
+  it("moves every opened file matching a *.ext glob into a CL", async () => {
     const r = new TestRepo({
       seed: [
         ["a.md", "a\n", "c1"],
@@ -35,7 +33,7 @@ describe("reopen / wildcards", () => {
     }
   });
 
-  it("expands a dir/... glob across nested opened files", { skip: skipAll }, async () => {
+  it("expands a dir/... glob across nested opened files", async () => {
     const r = new TestRepo({
       seed: [
         ["src/x.ts", "x\n", "c1"],
@@ -58,7 +56,7 @@ describe("reopen / wildcards", () => {
     }
   });
 
-  it("fails loudly when a wildcard matches no opened file", { skip: skipAll }, async () => {
+  it("fails loudly when a wildcard matches no opened file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -73,7 +71,7 @@ describe("reopen / wildcards", () => {
 });
 
 describe("revert / wildcards", () => {
-  it("reverts every opened file matching a glob, restoring content", { skip: skipAll }, async () => {
+  it("reverts every opened file matching a glob, restoring content", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -102,7 +100,7 @@ describe("revert / wildcards", () => {
     }
   });
 
-  it("scopes a wildcard revert to one CL with -c", { skip: skipAll }, async () => {
+  it("scopes a wildcard revert to one CL with -c", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -126,7 +124,7 @@ describe("revert / wildcards", () => {
 });
 
 describe("print / revspec", () => {
-  it("prints a path at an older revision with @<rev>", { skip: skipAll }, async () => {
+  it("prints a path at an older revision with @<rev>", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "c1"]] });
     try {
       r.externalCommit("a.txt", "two\n", "c2"); // HEAD now 'two', HEAD~1 is 'one'
@@ -144,7 +142,7 @@ describe("print / revspec", () => {
     }
   });
 
-  it("fails loudly on an unresolvable revision", { skip: skipAll }, async () => {
+  it("fails loudly on an unresolvable revision", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "c1"]] });
     try {
       const out = await r.runSd(["print", "a.txt@nosuchrev123"]);
@@ -157,7 +155,7 @@ describe("print / revspec", () => {
 });
 
 describe("files / revspec", () => {
-  it("lists the tree at @<rev>, not HEAD", { skip: skipAll }, async () => {
+  it("lists the tree at @<rev>, not HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.externalCommit("b.txt", "b\n", "c2"); // b.txt added only in HEAD
@@ -174,7 +172,7 @@ describe("files / revspec", () => {
     }
   });
 
-  it("fails loudly on an unresolvable revision", { skip: skipAll }, async () => {
+  it("fails loudly on an unresolvable revision", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const out = await r.runSd(["files", "...@nosuchrev123"]);

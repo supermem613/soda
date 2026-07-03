@@ -7,17 +7,15 @@ import { strict as assert } from "node:assert";
 import crypto from "node:crypto";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { buildPendingArchive } from "../../../src/pack/pending.js";
-
-const skipAll = !distAvailable();
 
 function wtNameOf(r: TestRepo): string {
   return path.basename(r.workspaceWorktreeDir());
 }
 
 describe("pack engine streams worktree facets", () => {
-  it("emits a file-backed changed facet for a whole-file add", { skip: skipAll }, async () => {
+  it("emits a file-backed changed facet for a whole-file add", async () => {
     const r = new TestRepo({ seed: [["seed.txt", "x\n", "c1"]] });
     try {
       await r.open("add", ["big.txt"], { content: "A".repeat(4096) + "\n" });
@@ -30,7 +28,7 @@ describe("pack engine streams worktree facets", () => {
     }
   });
 
-  it("keeps a chunk-split text edit buffer-backed (synthesized, not on disk)", { skip: skipAll }, async () => {
+  it("keeps a chunk-split text edit buffer-backed (synthesized, not on disk)", async () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       await r.open("edit", ["m.txt"], { content: "A\nb\nc\nd\nE\n" });
@@ -48,7 +46,7 @@ describe("pack engine streams worktree facets", () => {
     }
   });
 
-  it("round-trips a multi-megabyte streamed add byte-for-byte through pack + apply", { skip: skipAll }, async () => {
+  it("round-trips a multi-megabyte streamed add byte-for-byte through pack + apply", async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {

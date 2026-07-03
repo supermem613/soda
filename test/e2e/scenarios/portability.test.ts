@@ -4,9 +4,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function expectedGitAddBlob(r: TestRepo, rel: string): string {
   const scratchIndex = path.join(r.cwd, ".git", "soda-test-expected.index");
@@ -25,7 +23,7 @@ function expectedGitAddBlob(r: TestRepo, rel: string): string {
 }
 
 describe("portability / autocrlf", () => {
-  it("with core.autocrlf=true, submit stores the same blob git add would store", { skip: skipAll }, async () => {
+  it("with core.autocrlf=true, submit stores the same blob git add would store", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("core.autocrlf", "true");
@@ -44,7 +42,7 @@ describe("portability / autocrlf", () => {
 });
 
 describe("portability / clean filter", () => {
-  it("with a clean filter configured, submit stores the same blob git add would store", { skip: skipAll }, async () => {
+  it("with a clean filter configured, submit stores the same blob git add would store", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const filterScript = "upper-filter.cjs";
@@ -72,7 +70,7 @@ describe("portability / clean filter", () => {
 });
 
 describe("portability / gpgsign", () => {
-  it("with commit.gpgsign=true but no key, submit succeeds via commit-tree", { skip: skipAll }, async () => {
+  it("with commit.gpgsign=true but no key, submit succeeds via commit-tree", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("commit.gpgsign", "true");
@@ -90,7 +88,7 @@ describe("portability / gpgsign", () => {
 });
 
 describe("portability / global gitconfig isolation", () => {
-  it("test repo never reads the developer's global gitconfig", { skip: skipAll }, () => {
+  it("test repo never reads the developer's global gitconfig", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       // Sanity: GIT_CONFIG_GLOBAL is set to a non-existent path in our env.

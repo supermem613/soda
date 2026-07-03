@@ -6,12 +6,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("drift / no-op fast path", () => {
-  it("does not warn when nothing moved HEAD", { skip: skipAll }, async () => {
+  it("does not warn when nothing moved HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["status"]); // priming run
@@ -25,7 +23,7 @@ describe("drift / no-op fast path", () => {
 });
 
 describe("drift / external commit (ff-advanced, silent)", () => {
-  it("is silent on the next sd invocation after an external ff-only git commit", { skip: skipAll }, async () => {
+  it("is silent on the next sd invocation after an external ff-only git commit", async () => {
     // Why silent: ff-advance is the common case (someone did `git pull` or
     // committed in another window). Soda has already auto-refreshed
     // lastKnownHEAD by the time this assertion runs. There is nothing the
@@ -44,7 +42,7 @@ describe("drift / external commit (ff-advanced, silent)", () => {
     }
   });
 
-  it("stays silent on subsequent invocations too", { skip: skipAll }, async () => {
+  it("stays silent on subsequent invocations too", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["opened"]);
@@ -60,7 +58,7 @@ describe("drift / external commit (ff-advanced, silent)", () => {
 });
 
 describe("drift / preserved opened files", () => {
-  it("keeps opened-file tracking across external git movement", { skip: skipAll }, async () => {
+  it("keeps opened-file tracking across external git movement", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -76,7 +74,7 @@ describe("drift / preserved opened files", () => {
 });
 
 describe("drift / ff-only merge of side branch (silent)", () => {
-  it("is silent when a side branch ff-merges back into main", { skip: skipAll }, async () => {
+  it("is silent when a side branch ff-merges back into main", async () => {
     // Net effect on main is an ff-advance, so this is still benign.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -97,7 +95,7 @@ describe("drift / ff-only merge of side branch (silent)", () => {
 });
 
 describe("drift / ff-rewound (warns)", () => {
-  it("warns when HEAD is reset backward to an earlier commit", { skip: skipAll }, async () => {
+  it("warns when HEAD is reset backward to an earlier commit", async () => {
     // ff-rewound is risky: opened-file refs may reference state that no
     // longer exists in history. The user needs to know before they submit.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -117,7 +115,7 @@ describe("drift / ff-rewound (warns)", () => {
 });
 
 describe("drift / branch switch with divergence (warns)", () => {
-  it("warns when HEAD jumps sideways onto a divergent branch", { skip: skipAll }, async () => {
+  it("warns when HEAD jumps sideways onto a divergent branch", async () => {
     // Real divergence: not an ancestor in either direction. Pending edits
     // would land on the wrong line of history if the user submits.
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
@@ -141,7 +139,7 @@ describe("drift / branch switch with divergence (warns)", () => {
 });
 
 describe("drift / sd submit does not self-trigger drift", () => {
-  it("the invocation after submit must not warn about the submit's own commit", { skip: skipAll }, async () => {
+  it("the invocation after submit must not warn about the submit's own commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "modified\n" });
@@ -156,7 +154,7 @@ describe("drift / sd submit does not self-trigger drift", () => {
 });
 
 describe("drift / fast path is cheap (no extra git spawn)", () => {
-  it("two sd status invocations in a row complete quickly", { skip: skipAll }, async () => {
+  it("two sd status invocations in a row complete quickly", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.runSd(["status"]);

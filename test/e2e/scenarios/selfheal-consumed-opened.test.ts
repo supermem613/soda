@@ -10,9 +10,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 async function openedFile(r: TestRepo, name: string): Promise<{ path?: string; cl?: string; action?: string } | undefined> {
   const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
@@ -24,7 +22,7 @@ async function openedFile(r: TestRepo, name: string): Promise<{ path?: string; c
 }
 
 describe("self-heal retires opened entries already consumed by HEAD", () => {
-  it("retires an opened edit whose change landed in HEAD out of band", { skip: skipAll }, async () => {
+  it("retires an opened edit whose change landed in HEAD out of band", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "v2\n" });
@@ -46,7 +44,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
     }
   });
 
-  it("retires an opened add once the path is committed to HEAD", { skip: skipAll }, async () => {
+  it("retires an opened add once the path is committed to HEAD", async () => {
     const r = new TestRepo({ seed: [["base.txt", "b\n", "c1"]] });
     try {
       r.writeFile("new.txt", "n\n");
@@ -68,7 +66,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
     }
   });
 
-  it("retires an opened delete once the deletion is committed to HEAD", { skip: skipAll }, async () => {
+  it("retires an opened delete once the deletion is committed to HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
     try {
       fs.rmSync(path.join(r.cwd, "a.txt"));
@@ -94,7 +92,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
 });
 
 describe("self-heal preserves entries that still represent real work", () => {
-  it("preserves an opened-but-unchanged edit when HEAD advances for another file", { skip: skipAll }, async () => {
+  it("preserves an opened-but-unchanged edit when HEAD advances for another file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"], ["b.txt", "b1\n", "c1"]] });
     try {
       // Open a.txt for edit, promote to cl1, then restore the worktree so it is
@@ -114,7 +112,7 @@ describe("self-heal preserves entries that still represent real work", () => {
     }
   });
 
-  it("preserves a pending edit that still differs from HEAD", { skip: skipAll }, async () => {
+  it("preserves a pending edit that still differs from HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"], ["b.txt", "b1\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "v2\n" });
@@ -129,7 +127,7 @@ describe("self-heal preserves entries that still represent real work", () => {
     }
   });
 
-  it("preserves a pending add not yet in HEAD", { skip: skipAll }, async () => {
+  it("preserves a pending add not yet in HEAD", async () => {
     const r = new TestRepo({ seed: [["base.txt", "b\n", "c1"]] });
     try {
       r.writeFile("new.txt", "n\n");

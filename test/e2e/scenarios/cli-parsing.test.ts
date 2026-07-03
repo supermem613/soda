@@ -2,12 +2,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("cli / empty argv", () => {
-  it("running `sd` bare shows help-like output and exits non-zero", { skip: skipAll }, async () => {
+  it("running `sd` bare shows help-like output and exits non-zero", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd([]);
@@ -21,7 +19,7 @@ describe("cli / empty argv", () => {
 });
 
 describe("cli / --version", () => {
-  it("`sd --version` prints a version and exits 0", { skip: skipAll }, async () => {
+  it("`sd --version` prints a version and exits 0", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["--version"]);
@@ -34,7 +32,7 @@ describe("cli / --version", () => {
 });
 
 describe("cli / help garbage", () => {
-  it("`sd help <unknown>` produces a clear error", { skip: skipAll }, async () => {
+  it("`sd help <unknown>` produces a clear error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["help", "florpwidget"]);
@@ -47,7 +45,7 @@ describe("cli / help garbage", () => {
 });
 
 describe("cli / unknown flag", () => {
-  it("`sd opened --florp` produces an unknown-flag error", { skip: skipAll }, async () => {
+  it("`sd opened --florp` produces an unknown-flag error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["opened", "--florp"]);
@@ -61,7 +59,7 @@ describe("cli / unknown flag", () => {
 });
 
 describe("cli / unknown command", () => {
-  it("`sd florp` produces a clear unknown-command error and lists commands or hints", { skip: skipAll }, async () => {
+  it("`sd florp` produces a clear unknown-command error and lists commands or hints", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["florp"]);
@@ -74,7 +72,7 @@ describe("cli / unknown command", () => {
 });
 
 describe("cli / double-dash passthrough", () => {
-  it("`sd reopen -c side -- --weird-name.txt` treats --weird-name.txt as a positional", { skip: skipAll }, async () => {
+  it("`sd reopen -c side -- --weird-name.txt` treats --weird-name.txt as a positional", async () => {
     const r = new TestRepo({ seed: [["--weird-name.txt", "weird\n", "first"]] });
     try {
       // Make the flag-named file a real working-tree change so auto-discovery

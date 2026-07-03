@@ -9,9 +9,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function initBareRemote(repo: TestRepo, parentDir: string, branch = "main"): string {
   const remote = path.join(parentDir, "remote.git");
@@ -44,7 +42,7 @@ function advanceRemoteBranch(remote: string, branch: string, rel: string, conten
 }
 
 describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
-  it("carries a clean pending default-CL edit across the rebase instead of refusing", { skip: skipAll }, async () => {
+  it("carries a clean pending default-CL edit across the rebase instead of refusing", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["carry.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream and give it a commit (edits base.txt).
@@ -91,7 +89,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("materializes a conflicting pending edit as worktree markers and reports it, without aborting", { skip: skipAll }, async () => {
+  it("materializes a conflicting pending edit as worktree markers and reports it, without aborting", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream with a disjoint commit.
@@ -135,7 +133,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves both sides of an add/add carry conflict (lossless)", { skip: skipAll }, async () => {
+  it("preserves both sides of an add/add carry conflict (lossless)", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -166,7 +164,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves the rebased side of a delete/modify carry conflict (lossless)", { skip: skipAll }, async () => {
+  it("preserves the rebased side of a delete/modify carry conflict (lossless)", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["del.txt", "orig\nmore\n", "c2"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -197,7 +195,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("re-merges an unresolved conflict from its stored sides so repeated pulls do not nest markers", { skip: skipAll }, async () => {
+  it("re-merges an unresolved conflict from its stored sides so repeated pulls do not nest markers", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-nest-")));
     try {
@@ -239,7 +237,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("preserves edits the user made into the markered file across a later pull", { skip: skipAll }, async () => {
+  it("preserves edits the user made into the markered file across a later pull", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-edit-")));
     try {
@@ -275,7 +273,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("treats an identical add/add as a clean carry, not a conflict", { skip: skipAll }, async () => {
+  it("treats an identical add/add as a clean carry, not a conflict", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -300,7 +298,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     }
   });
 
-  it("keeps a named-CL chunk assignment across a clean carry", { skip: skipAll }, async () => {
+  it("keeps a named-CL chunk assignment across a clean carry", async () => {
     const r = new TestRepo({
       seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"], ["other.txt", "x\n", "c2"]],
     });

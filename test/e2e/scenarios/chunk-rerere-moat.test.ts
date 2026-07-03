@@ -12,9 +12,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function runMemGit(repo: TestRepo, args: string[], context: string): void {
   const result = repo.runGit(args);
@@ -57,7 +55,7 @@ async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
 }
 
 describe("#per-chunk rerere across merges", () => {
-  it("auto-resolves a recurring chunk in a later merge whose whole-file triple differs", { skip: skipAll }, async () => {
+  it("auto-resolves a recurring chunk in a later merge whose whole-file triple differs", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-chunk-moat-")));
     let up: TestRepo | undefined;

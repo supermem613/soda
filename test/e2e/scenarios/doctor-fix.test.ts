@@ -8,9 +8,6 @@ import { worktreeName } from "../../../src/git/head.js";
 import { pendingPath, repoWorkspaceDir, findRepoRoot } from "../../../src/workspace/paths.js";
 import { TestRepo } from "../harness.js";
 
-const DIST_CLI = path.resolve("dist/cli.js");
-const skipDist = fs.existsSync(DIST_CLI) ? false : "dist not built; run npm run build";
-
 interface DoctorRecord {
   name: string;
   ok: boolean;
@@ -72,7 +69,7 @@ function writeStreamsState(repo: TestRepo, content: unknown): void {
 }
 
 describe("sd doctor health checks", () => {
-  it("omits healthy semantic recovery diagnostics", { skip: skipDist }, async () => {
+  it("omits healthy semantic recovery diagnostics", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const read = await r.runSd(["doctor"]);
@@ -84,7 +81,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", { skip: skipDist }, async () => {
+  it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const start = await r.runSd(["sidequest", "start", "broken-worktree"]);
@@ -115,7 +112,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("ignores broken active sidequests that belong to a different repo", { skip: skipDist }, async () => {
+  it("ignores broken active sidequests that belong to a different repo", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
@@ -166,7 +163,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("runs stream diagnostics and repair from the top-level doctor command", { skip: skipDist }, async () => {
+  it("runs stream diagnostics and repair from the top-level doctor command", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       writeStreamsState(r, {
@@ -198,7 +195,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("reports structural problems in both the profile and repo .sd locations without fixing them", { skip: skipDist }, async () => {
+  it("reports structural problems in both the profile and repo .sd locations without fixing them", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
@@ -226,7 +223,7 @@ describe("sd doctor health checks", () => {
     }
   });
 
-  it("repairs structural issues and broken empty sidequest bookkeeping", { skip: skipDist }, async () => {
+  it("repairs structural issues and broken empty sidequest bookkeeping", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, ".sd"), { recursive: true });
@@ -288,7 +285,7 @@ describe("sd doctor health checks", () => {
 });
 
 describe("sd doctor stale opened repair", () => {
-  it("reports safe stale opened metadata without mutating it and repairs only the safe entries under --fix", { skip: skipDist }, async () => {
+  it("reports safe stale opened metadata without mutating it and repairs only the safe entries under --fix", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const pendingFile = pendingStatePath(r);
@@ -350,7 +347,7 @@ describe("sd doctor stale opened repair", () => {
 });
 
 describe("sd doctor --fix sidequest root reclaim", () => {
-  it("flags a stray sidequest-root dir on read, then reclaims it under --fix", { skip: skipDist }, async () => {
+  it("flags a stray sidequest-root dir on read, then reclaims it under --fix", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {

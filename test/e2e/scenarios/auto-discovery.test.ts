@@ -13,9 +13,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable, canSymlink } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo, canSymlink } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -77,7 +75,7 @@ function pendingSnapshot(repoRoot: string): string {
 }
 
 describe("auto-discovery / basic detection", () => {
-  it("an untracked file shows in sd opened as 'add' in default change", { skip: skipAll }, async () => {
+  it("an untracked file shows in sd opened as 'add' in default change", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "new content\n");
@@ -89,7 +87,7 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("a modified tracked file shows in sd opened as 'edit'", { skip: skipAll }, async () => {
+  it("a modified tracked file shows in sd opened as 'edit'", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -101,7 +99,7 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("a tracked file deleted from worktree shows in sd opened as 'delete'", { skip: skipAll }, async () => {
+  it("a tracked file deleted from worktree shows in sd opened as 'delete'", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
@@ -113,7 +111,7 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("multiple workspace changes all appear in sd opened with correct actions", { skip: skipAll }, async () => {
+  it("multiple workspace changes all appear in sd opened with correct actions", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "f1"], ["b.txt", "b\n", "f2"], ["c.txt", "c\n", "f3"]] });
     try {
       r.writeFile("a.txt", "modified\n");
@@ -129,7 +127,7 @@ describe("auto-discovery / basic detection", () => {
     }
   });
 
-  it("repeated sd opened invocations are idempotent (same output)", { skip: skipAll }, async () => {
+  it("repeated sd opened invocations are idempotent (same output)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -149,7 +147,7 @@ describe("auto-discovery / basic detection", () => {
 });
 
 describe("auto-discovery / sd opened shows ALL CLs by default", () => {
-  it("sd opened (no flags) lists files in numbered CLs alongside default", { skip: skipAll }, async () => {
+  it("sd opened (no flags) lists files in numbered CLs alongside default", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       // Promote b.txt to a numbered CL via explicit reopen -c.
@@ -169,7 +167,7 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
     }
   });
 
-  it("sd opened -c <cl> still scopes to that CL", { skip: skipAll }, async () => {
+  it("sd opened -c <cl> still scopes to that CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("b.txt", "v2\n");
@@ -187,7 +185,7 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
 });
 
 describe("auto-discovery / cleanup", () => {
-  it("modify then git restore removes the auto entry from sd opened", { skip: skipAll }, async () => {
+  it("modify then git restore removes the auto entry from sd opened", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -202,7 +200,7 @@ describe("auto-discovery / cleanup", () => {
     }
   });
 
-  it("untracked then rm removes the auto entry from sd opened", { skip: skipAll }, async () => {
+  it("untracked then rm removes the auto entry from sd opened", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
@@ -216,7 +214,7 @@ describe("auto-discovery / cleanup", () => {
     }
   });
 
-  it("modify then git restore then re-modify shows entry again", { skip: skipAll }, async () => {
+  it("modify then git restore then re-modify shows entry again", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -229,7 +227,7 @@ describe("auto-discovery / cleanup", () => {
     }
   });
 
-  it("changing action (modify then rm) updates the entry", { skip: skipAll }, async () => {
+  it("changing action (modify then rm) updates the entry", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -245,7 +243,7 @@ describe("auto-discovery / cleanup", () => {
 });
 
 describe("auto-discovery / explicit promotion preserves entries", () => {
-  it("sd reopen -c <cl> on an auto entry clears auto; git restore no longer drops it", { skip: skipAll }, async () => {
+  it("sd reopen -c <cl> on an auto entry clears auto; git restore no longer drops it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -262,7 +260,7 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
     }
   });
 
-  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", { skip: skipAll }, async () => {
+  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
@@ -278,7 +276,7 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
 });
 
 describe("auto-discovery / explicit-in-numbered wins over auto", () => {
-  it("a file explicitly in a numbered CL is NOT also auto-discovered into default", { skip: skipAll }, async () => {
+  it("a file explicitly in a numbered CL is NOT also auto-discovered into default", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -298,7 +296,7 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
 });
 
 describe("auto-discovery / submit picks up auto entries", () => {
-  it("sd submit -d <msg> with only auto-discovered files commits successfully", { skip: skipAll }, async () => {
+  it("sd submit -d <msg> with only auto-discovered files commits successfully", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -313,7 +311,7 @@ describe("auto-discovery / submit picks up auto entries", () => {
     }
   });
 
-  it("sd submit -c <cl> only submits explicit files in that CL, not auto defaults", { skip: skipAll }, async () => {
+  it("sd submit -c <cl> only submits explicit files in that CL, not auto defaults", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -334,7 +332,7 @@ describe("auto-discovery / submit picks up auto entries", () => {
 });
 
 describe("auto-discovery / revert plays nicely", () => {
-  it("sd revert <file> on auto-edit restores workspace and removes entry", { skip: skipAll }, async () => {
+  it("sd revert <file> on auto-edit restores workspace and removes entry", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -349,7 +347,7 @@ describe("auto-discovery / revert plays nicely", () => {
     }
   });
 
-  it("sd revert <file> on auto-add (untracked) deletes the file", { skip: skipAll }, async () => {
+  it("sd revert <file> on auto-add (untracked) deletes the file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
@@ -364,7 +362,7 @@ describe("auto-discovery / revert plays nicely", () => {
     }
   });
 
-  it("sd revert <file> on auto-delete (rm'd file) restores it from HEAD", { skip: skipAll }, async () => {
+  it("sd revert <file> on auto-delete (rm'd file) restores it from HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       fs.unlinkSync(path.join(r.cwd, "a.txt"));
@@ -379,7 +377,7 @@ describe("auto-discovery / revert plays nicely", () => {
     }
   });
 
-  it("sd revert -a reverts all auto + explicit entries", { skip: skipAll }, async () => {
+  it("sd revert -a reverts all auto + explicit entries", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -401,7 +399,7 @@ describe("auto-discovery / revert plays nicely", () => {
 });
 
 describe("auto-discovery / path safety", () => {
-  it("modifications inside .git/ are not auto-discovered", { skip: skipAll }, async () => {
+  it("modifications inside .git/ are not auto-discovered", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       fs.writeFileSync(path.join(r.cwd, ".git", "junk.txt"), "should-not-appear\n");
@@ -413,7 +411,7 @@ describe("auto-discovery / path safety", () => {
     }
   });
 
-  it("gitignored files are not auto-discovered", { skip: skipAll }, async () => {
+  it("gitignored files are not auto-discovered", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile(".gitignore", "ignored.txt\n");
@@ -428,7 +426,7 @@ describe("auto-discovery / path safety", () => {
     }
   });
 
-  it("untracked directories themselves do not appear as entries", { skip: skipAll }, async () => {
+  it("untracked directories themselves do not appear as entries", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       fs.mkdirSync(path.join(r.cwd, "newdir"));
@@ -444,7 +442,7 @@ describe("auto-discovery / path safety", () => {
 });
 
 describe("auto-discovery / edge cases", () => {
-  it("unmerged conflict files are skipped with a stderr warning", { skip: skipAll }, async () => {
+  it("unmerged conflict files are skipped with a stderr warning", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       // Create a merge conflict on a.txt.
@@ -469,7 +467,7 @@ describe("auto-discovery / edge cases", () => {
     }
   });
 
-  it("explicit numbered CL entry plus modification of a DIFFERENT file: both shown, no dup", { skip: skipAll }, async () => {
+  it("explicit numbered CL entry plus modification of a DIFFERENT file: both shown, no dup", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -484,7 +482,7 @@ describe("auto-discovery / edge cases", () => {
     }
   });
 
-  it("symlink to a regular file is auto-discovered as add", { skip: skipAll }, async () => {
+  it("symlink to a regular file is auto-discovered as add", async () => {
     const r = new TestRepo({ seed: [["a.txt", "target\n", "first"]] });
     try {
       if (!canSymlink(r)) {
@@ -500,7 +498,7 @@ describe("auto-discovery / edge cases", () => {
 });
 
 describe("auto-discovery / stale explicit opened diagnostics", () => {
-  it("stale explicit opened records are reported on read surfaces without mutating pending state", { skip: skipAll }, async () => {
+  it("stale explicit opened records are reported on read surfaces without mutating pending state", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -548,7 +546,7 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
 });
 
 describe("auto-discovery / no spurious writes", () => {
-  it("dirty workspace: sd opened reports auto-discovered files without modifying pending.json", { skip: skipAll }, async () => {
+  it("dirty workspace: sd opened reports auto-discovered files without modifying pending.json", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
@@ -565,7 +563,7 @@ describe("auto-discovery / no spurious writes", () => {
     }
   });
 
-  it("dirty workspace: sd diff renders auto-discovered files without modifying pending.json", { skip: skipAll }, async () => {
+  it("dirty workspace: sd diff renders auto-discovered files without modifying pending.json", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");

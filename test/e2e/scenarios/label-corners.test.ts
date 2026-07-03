@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -17,7 +15,7 @@ function parseJson(stdout: string): JsonEnvelope {
 }
 
 describe("label", () => {
-  it("creates a lightweight tag at HEAD", { skip: skipAll }, async () => {
+  it("creates a lightweight tag at HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
       const out = await r.runSd(["label", "release-1"]);
@@ -39,7 +37,7 @@ describe("label", () => {
     }
   });
 
-  it("creates an annotated tag and deletes it", { skip: skipAll }, async () => {
+  it("creates an annotated tag and deletes it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
       const create = await r.runSd(["label", "-t", "release message", "release-2"]);

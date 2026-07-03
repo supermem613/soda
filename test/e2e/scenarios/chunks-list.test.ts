@@ -5,9 +5,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface ChunkRecord {
   path: string;
@@ -28,7 +26,7 @@ async function chunksOf(r: TestRepo, args: string[] = []): Promise<ChunkRecord[]
 }
 
 describe("chunks / structured read", () => {
-  it("reports each change chunk with its worktree range and owning CL", { skip: skipAll }, async () => {
+  it("reports each change chunk with its worktree range and owning CL", async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       // Two separated change chunks: line 2 (b->B) and line 4 (d->D), with an
@@ -60,7 +58,7 @@ describe("chunks / structured read", () => {
     }
   });
 
-  it("round-trips: a reported chunk range feeds straight back into sd chunk", { skip: skipAll }, async () => {
+  it("round-trips: a reported chunk range feeds straight back into sd chunk", async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "c1"]] });
     try {
       await r.open("edit", ["f.txt"], { content: "a\nB\nc\nD\ne\n" });
@@ -79,7 +77,7 @@ describe("chunks / structured read", () => {
     }
   });
 
-  it("filters to a single file when given a path", { skip: skipAll }, async () => {
+  it("filters to a single file when given a path", async () => {
     const r = new TestRepo({
       seed: [
         ["f.txt", "a\nb\n", "c1"],
@@ -98,7 +96,7 @@ describe("chunks / structured read", () => {
     }
   });
 
-  it("lists chunks across all opened text files when unfiltered", { skip: skipAll }, async () => {
+  it("lists chunks across all opened text files when unfiltered", async () => {
     const r = new TestRepo({
       seed: [
         ["f.txt", "a\nb\n", "c1"],

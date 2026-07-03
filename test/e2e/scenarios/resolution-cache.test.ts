@@ -13,9 +13,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 /**
  * Round 1: teach the cache. feature-a and feature-b diverge conf.txt over the
@@ -64,7 +62,7 @@ async function forkRecurringPair(r: TestRepo): Promise<{ tipC: string; tipD: str
 }
 
 describe("#moat resolution cache (rerere)", () => {
-  it("auto-applies a cached resolution so a recurring identical conflict needs no resolve and finalizes", { skip: skipAll }, async () => {
+  it("auto-applies a cached resolution so a recurring identical conflict needs no resolve and finalizes", async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
     });
@@ -110,7 +108,7 @@ describe("#moat resolution cache (rerere)", () => {
     }
   });
 
-  it("commits the cached resolution from the durable merge tree even if the worktree bytes are lost before finalize", { skip: skipAll }, async () => {
+  it("commits the cached resolution from the durable merge tree even if the worktree bytes are lost before finalize", async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
     });

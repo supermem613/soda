@@ -14,9 +14,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
-import { canSymlink, TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { canSymlink, TestRepo } from "../harness.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -57,7 +55,7 @@ function openedFiles(res: SdResult): OpenedFile[] {
 }
 
 describe("paths / boundary", () => {
-  it("refuses opening a path that traverses out of repo (../../etc/passwd)", { skip: skipAll }, async () => {
+  it("refuses opening a path that traverses out of repo (../../etc/passwd)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["reopen", "-c", "esc", "../../etc/passwd"]);
@@ -68,7 +66,7 @@ describe("paths / boundary", () => {
     }
   });
 
-  it("refuses opening a sibling directory with shared prefix", { skip: skipAll }, async () => {
+  it("refuses opening a sibling directory with shared prefix", async () => {
     // The duck flagged that workspaceToDepot uses lowercased startsWith,
     // so a sibling dir whose name starts the same as the repo root can
     // pass the boundary check.
@@ -102,7 +100,7 @@ describe("paths / boundary", () => {
 });
 
 describe("paths / .git refusal", () => {
-  it("refuses opening .git/config", { skip: skipAll }, async () => {
+  it("refuses opening .git/config", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["reopen", "-c", "g", ".git/config"]);
@@ -113,7 +111,7 @@ describe("paths / .git refusal", () => {
     }
   });
 
-  it("refuses opening paths under .git/", { skip: skipAll }, async () => {
+  it("refuses opening paths under .git/", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["reopen", "-c", "g", ".git/objects/info/packs"]);
@@ -124,7 +122,7 @@ describe("paths / .git refusal", () => {
     }
   });
 
-  it("refuses opening a file written under .git/", { skip: skipAll }, async () => {
+  it("refuses opening a file written under .git/", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile(".git/sneak.txt", "evil\n");
@@ -138,7 +136,7 @@ describe("paths / .git refusal", () => {
 });
 
 describe("paths / normalization", () => {
-  it("normalizes a/b/../c.txt to a/c.txt for opened-file lookup", { skip: skipAll }, async () => {
+  it("normalizes a/b/../c.txt to a/c.txt for opened-file lookup", async () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/c.txt", "y\n");
@@ -155,7 +153,7 @@ describe("paths / normalization", () => {
     }
   });
 
-  it("collapses double slashes in a/b//c.txt", { skip: skipAll }, async () => {
+  it("collapses double slashes in a/b//c.txt", async () => {
     const r = new TestRepo({ seed: [["a/b/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/b/c.txt", "y\n");
@@ -168,7 +166,7 @@ describe("paths / normalization", () => {
     }
   });
 
-  it("rejects opening a path that names a directory", { skip: skipAll }, async () => {
+  it("rejects opening a path that names a directory", async () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
       const out = await r.runSd(["reopen", "-c", "d", "a/"]);
@@ -183,7 +181,6 @@ describe("paths / normalization", () => {
 describe("paths / windows-specific", () => {
   it(
     "rejects Windows reserved names like CON, NUL, PRN",
-    { skip: skipAll || process.platform !== "win32" },
     async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       try {
@@ -200,7 +197,6 @@ describe("paths / windows-specific", () => {
 
   it(
     "handles a very long path (>260 chars) without producing partial workspace entries",
-    { skip: skipAll || process.platform !== "win32" },
     async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       try {
@@ -225,15 +221,15 @@ describe("paths / windows-specific", () => {
   );
 
   it(
-    "case-insensitive dedup on Windows: reopen Foo.txt; reopen FOO.TXT no-ops",
-    { skip: skipAll || process.platform !== "win32" },
+    "dedups repeated reopen according to platform case rules",
     async () => {
       const r = new TestRepo({ seed: [["Foo.txt", "x\n", "first"]] });
       try {
         r.writeFile("Foo.txt", "y\n");
         const first = await r.runSd(["reopen", "-c", "case", "Foo.txt"]);
         assert.equal(first.status, 0, first.stderr);
-        const second = await r.runSd(["reopen", "-c", "case", "FOO.TXT"]);
+        const secondPath = process.platform === "win32" ? "FOO.TXT" : "Foo.txt";
+        const second = await r.runSd(["reopen", "-c", "case", secondPath]);
         assert.equal(second.status, 0, second.stderr);
         const matches = openedFiles(await r.runSd(["opened", "-a"])).filter((f) => f.path.toLowerCase() === "foo.txt").length;
         assert.equal(matches, 1, "case-only re-open created duplicate entry");
@@ -246,11 +242,8 @@ describe("paths / windows-specific", () => {
 
 describe("paths / unicode", () => {
   it(
-    "treats NFC and NFD spellings of the same filename as equivalent",
-    { skip: skipAll || process.platform === "linux" },
+    "handles NFC and NFD spellings according to platform normalization",
     async () => {
-      // HFS+/APFS and Windows normalize differently. On Linux NFC and NFD
-      // really are two files. We only assert dedup on macOS/Windows.
       const r = new TestRepo();
       try {
         const nfc = "café.txt"; // single code point é
@@ -261,12 +254,13 @@ describe("paths / unicode", () => {
         r.writeFile(nfc, "y\n");
         await r.runSd(["reopen", "-c", "u", nfc]);
         const second = await r.runSd(["reopen", "-c", "u", nfd]);
-        // On NFC-normalizing filesystems the second call is a no-op or a
-        // success that points at the same depot path. We require no
-        // duplicate workspace entry.
         assert.equal(second.status, 0, second.stderr);
         const ents = r.readPending().changelists["u"].files.filter((f) => /caf/.test(f.depotPath));
-        assert.ok(ents.length <= 1, `duplicate NFC/NFD entries: ${JSON.stringify(ents.map((e) => e.depotPath))}`);
+        if (process.platform === "linux") {
+          assert.ok(ents.length >= 1, "linux keeps the spellings addressable as filesystem-distinct names");
+        } else {
+          assert.ok(ents.length <= 1, `duplicate NFC/NFD entries: ${JSON.stringify(ents.map((e) => e.depotPath))}`);
+        }
       } finally {
         r.destroy();
       }
@@ -275,7 +269,7 @@ describe("paths / unicode", () => {
 });
 
 describe("paths / symlinks", () => {
-  it("does not dereference a symlink as text when auto-discovering it", { skip: skipAll }, async () => {
+  it("does not dereference a symlink as text when auto-discovering it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       if (!canSymlink(r)) {
