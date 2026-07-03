@@ -142,6 +142,72 @@ fast-forward unless you pass `-f`, so in-progress edits are never clobbered.
 This is the friction removal eidos and agents rely on to keep a shared
 append-only branch converged.
 
+## Send a contained task to a sidequest
+
+The loop above runs **in place**: the agent edits the main checkout and stacks
+packs in `default`. When a task should be **isolated** — a contained feature, or
+a speculative approach you want off to one side and then folded back in one clean
+step or thrown away — send it to a **sidequest** instead. A sidequest is a named,
+disposable linked worktree bound to its own stream; it shares the git object
+store and `.sd/`, so starting it and folding it back are cheap local operations
+that never touch a remote.
+
+```bash
+# From the origin worktree. Forks a stream at the current HEAD and checks it out
+# in its own directory. It does NOT carry pending edits — commit or shelf first.
+sd sidequest start feature-x
+
+# Work in the sidequest dir with the normal loop. An agent uses the returned
+# path as its cwd, then packs per step and submits onto the sidequest stream.
+cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
+# ...edit files; sd pack default -o "$STEPS/NN-slug.dpk"; sd submit -d "..."
+
+# Fold back, refresh-first. Run finish from the ORIGIN worktree.
+cd <origin-repo>
+sd sidequest finish feature-x --dry-run   # preview; also tells you if it is stale
+sd sidequest finish feature-x             # 2-parent local merge commit, then prunes it
+```
+
+If the origin moved while the sidequest ran, `finish` refuses until you refresh.
+`sd sidequest refresh feature-x` brings the origin changes into the sidequest and
+records any conflicts to resolve there (see [Resolve conflicts](#resolve-conflicts))
+before you finish. Use `sd sidequest abandon feature-x` to drop the whole thing
+without folding it back.
+
+Inside an active sidequest, `sd push` / `sd pull` / `sd sync` are blocked by the
+stream lock: finish from the origin first, then publish from there.
+
+Full lifecycle, git mechanics, and where sidequests live: [`SIDEQUEST.md`](./SIDEQUEST.md).
+
+## Resolve conflicts
+
+soda never resolves a conflict by silently picking a side. A conflicting
+operation — a stream `sd merge`, a `sd pull` / `sd sync` that diverged, or a
+sidequest `refresh` / `finish` — records **first-class conflict state** and stops
+with your work intact. (A plain append-only or disjoint divergence still
+auto-unions per the reconcile rules above; this state is what a *true* same-path
+content conflict produces.) You resolve, then continue; nothing lands half-merged.
+
+```bash
+# After the operation reports a conflicted status:
+sd conflicts --chunks                       # one record per conflict region
+sd resolve <path> --current                 # or --incoming | --base
+sd resolve <path> --chunk <id> --incoming   # take just one region
+sd continue                                 # finalizes once everything is resolved
+```
+
+- Sides use stable role names: `current` (the side you are on), `incoming` (the
+  side being folded in), and `base` (the common ancestor). Prefer the role flags
+  in automation; they stay stable across operation types.
+- `sd continue` refuses while any file or chunk is still unresolved — there is no
+  partial finalize.
+- `sd abort` discards the operation and restores the pre-transaction worktree, so
+  the source work is never lost. For a sidequest refresh, abort leaves the
+  sidequest intact and the origin untouched.
+
+The full conflict model, per-operation transaction contract, and side-ref
+semantics are in [`CONFLICTS.md`](./CONFLICTS.md).
+
 ## Inspect state
 
 ```bash
@@ -211,4 +277,16 @@ cumulative-snapshot loop unless you specifically need per-step isolation.
 | Reconcile inbound only | `sd pull` |
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
+| Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
+| Resolve a conflict (any operation) | `sd conflicts --chunks`, `sd resolve <path> --current/--incoming/--base`, `sd continue` |
+| Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
+
+## Related docs
+
+- [`SIDEQUEST.md`](./SIDEQUEST.md) — sidequest lifecycle, git mechanics, and layout.
+- [`CONFLICTS.md`](./CONFLICTS.md) — first-class conflict model and per-operation transaction contract.
+- [`STREAMS.md`](./STREAMS.md) — the stream model sidequests and reconcile build on.
+- [`PACK-FORMAT.md`](./PACK-FORMAT.md) — the `.dpk` archive contract.
+- [`SCENARIOS.md`](./SCENARIOS.md) — the north-star scenarios these workflows serve.
+- [`MULTI-AGENT.md`](./MULTI-AGENT.md) — running many agents on one repo (roles, isolation, fold-back).
