@@ -12,19 +12,18 @@ export interface SidequestSubcommand {
 }
 
 export const SIDEQUEST_SUBCOMMANDS: readonly SidequestSubcommand[] = [
-  { usage: "sd sidequest start <name>", summary: "Fork a stream off the current state into a linked worktree." },
-  { usage: "sd sidequest list", summary: "List active sidequests as JSON. Scopes to the current repo, or all repos when run outside one." },
+  { usage: "sd sidequest start <name> [--owner <id>]", summary: "Fork a stream off the current state into a linked worktree." },
+  { usage: "sd sidequest list [--owner <id>]", summary: "List active sidequests as JSON. Scopes to the current repo, or all repos when run outside one." },
   { usage: "sd sidequest finish [<name>] [--dry-run]", summary: "Fold the sidequest stream back into its origin. --dry-run previews the plan and review commands." },
   { usage: "sd sidequest refresh [<name>]", summary: "Bring current origin changes into the sidequest worktree before finishing." },
   { usage: "sd sidequest history", summary: "List finished (merged) sidequests from their finish receipts." },
   { usage: "sd sidequest inspect <mergeCommit|name>", summary: "Show the merge record for one finished sidequest." },
   { usage: "sd sidequest review <name|mergeCommit>", summary: "Emit review commands for an active or finished sidequest." },
-  { usage: "sd sidequest abandon <name> [-f]", summary: "Remove a sidequest without finishing. -f discards uncommitted work." },
+  { usage: "sd sidequest abandon <name> [--owner <id>] [-f]", summary: "Remove a sidequest without finishing. -f discards uncommitted work." },
   { usage: "sd sidequest path <name>", summary: "Print the sidequest worktree absolute path." },
   { usage: "sd sidequest diagnose [<name>]", summary: "Report sidequest invariants and origin drift." },
   { usage: "sd sidequest recover <name> --to <tip>", summary: "Reset a sidequest stream and worktree to a known-good tip." },
 ];
-
 interface SidequestOption {
   flag: string;
   summary: string;
@@ -32,6 +31,7 @@ interface SidequestOption {
 
 const SIDEQUEST_OPTIONS: readonly SidequestOption[] = [
   { flag: "--root <dir>", summary: "start: directory to create the sidequest worktree under." },
+  { flag: "--owner <id>", summary: "start/list/abandon: assign or filter by owner id." },
   { flag: "--to <tip>", summary: "recover: reset the sidequest stream to this known-good tip." },
   { flag: "--dry-run", summary: "finish: report the finish plan without mutating." },
   { flag: "-f", summary: "abandon: force even if the sidequest has uncommitted work." },

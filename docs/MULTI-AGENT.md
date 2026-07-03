@@ -188,10 +188,10 @@ credential layer.
 
 ## Sidequest ownership and liveness
 
-Each sidequest records an **`owner`** — a short id the coordinator assigns at
-`sd sidequest start --owner <id>`. soda stores and reports it; it never interprets
-it. This is written **once** at start (the registry is already written then), so it
-adds **no per-command writes**.
+Shipped behavior: each sidequest records an **`owner`** — a short id the
+coordinator assigns at `sd sidequest start --owner <id>`. soda stores and reports
+it; it never interprets it. This is written **once** at start (the registry is
+already written then), so it adds **no per-command writes**.
 
 Liveness is **derived on read, never stored and never heartbeated** (a heartbeat
 would mean periodic writes, against soda's cheap-common-path design). `sd sidequest
@@ -277,14 +277,13 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   a *bounded retry* (~10s worst case) then fail, not a fair FIFO queue. A busy
   swarm can see finish failures rather than clean queueing; there is no
   backpressure signal.
-- 🚧 **Decided — agent identity:** add a sidequest **`owner`** field (set once at
-  `start --owner`, no interpretation). Per-op actor tagging on the journal is
-  **deferred** until swarm debugging needs it. Today there is still no `actor`
-  concept in soda.
-- 🚧 **Decided — liveness / reclamation:** derive `lastActivity` on read (stream
-  tip time, journal-enriched); no heartbeat, timer, or expiry in soda; the reclaim
-  trigger is the coordinator's. Today `SidequestEntry` still has only `createdAt`,
-  so the `owner` field and derived `lastActivity` are the net-new work. See
+- ✅ **Shipped — sidequest owner:** a sidequest **`owner`** field is stored once at
+  `start --owner` and surfaced in `sd sidequest list` / `abandon --owner`; soda
+  never interprets it. Per-op actor tagging on the journal is **deferred** until
+  swarm debugging needs it. Today there is still no `actor` concept in soda.
+- ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
+  read (stream tip time, journal-enriched); there is no heartbeat, timer, or
+  expiry in soda, and reclamation remains coordinator-owned. See
   [Sidequest ownership and liveness](#sidequest-ownership-and-liveness).
 - ✅ **Decided — no roles in soda:** capability enforcement lives *outside* soda —
   topology (built) + OS credential isolation (deployment) + `sd-mcp` allow-lists
@@ -297,17 +296,17 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 
 ## Net-new soda work
 
-The finalized model needs surprisingly little from soda itself — the isolation,
-locking, conflict, and CAS primitives are already built. The actual code to write:
+The finalized model uses the shipped sidequest ownership and liveness behavior:
 
-1. **Sidequest `owner`.** Add `--owner <id>` to `sd sidequest start`, store it once
-   on the `SidequestEntry`, and report it from `sd sidequest list`. soda stores and
-   reports the id; it never interprets it.
+1. **Sidequest `owner`.** `sd sidequest start --owner <id>` stores it once on the
+   sidequest entry and reports it from `sd sidequest list`; soda stores and reports
+   the id but never interprets it.
 2. **Derived `lastActivity` in `sd sidequest list`.** A read-time projection from
    the sidequest stream tip's committer time, optionally enriched by the latest
    journal event `ts`. No new stored state, no heartbeat.
 3. **`--owner` scope on `sd sidequest list` / `abandon`.** So a coordinator can
-   find and bulk-reclaim a dead agent's lines.
+   find and bulk-reclaim a dead agent's lines without introducing any soda timer
+   or auto-expiry.
 
 Everything else is a **separate track**, not soda core:
 
