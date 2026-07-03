@@ -65,6 +65,12 @@ function pendingStatePath(repo: TestRepo): string {
   return pendingPath(workspaceDir, worktreeName(repoRoot));
 }
 
+function writeStreamsState(repo: TestRepo, content: unknown): void {
+  const workspaceDir = path.join(repo.cwd, ".sd");
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(content, null, 2)}\n`, "utf8");
+}
+
 describe("sd doctor health checks", () => {
   it("omits healthy semantic recovery diagnostics", { skip: skipDist }, async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
@@ -104,6 +110,89 @@ describe("sd doctor health checks", () => {
       const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
       assert.deepEqual(afterRegistry, beforeRegistry, "plain doctor does not mutate the global sidequest registry");
       assert.ok(fs.existsSync(worktreePath), "plain doctor does not remove the sidequest worktree directory");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("ignores broken active sidequests that belong to a different repo", { skip: skipDist }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const registryPath = path.join(r.home, ".sd", "sidequests.json");
+      const unrelatedRepo = path.join(r.home, "other-repo");
+      const unrelatedWorktree = path.join(r.home, ".sd", "sidequests", "other-broken");
+      fs.mkdirSync(path.join(unrelatedRepo, ".git"), { recursive: true });
+      fs.mkdirSync(unrelatedWorktree, { recursive: true });
+      fs.writeFileSync(path.join(unrelatedWorktree, "keep.txt"), "not this repo\n", "utf8");
+      fs.writeFileSync(
+        registryPath,
+        JSON.stringify(
+          {
+            version: 2,
+            sidequests: {
+              "other-broken": {
+                name: "other-broken",
+                path: unrelatedWorktree,
+                wtName: "other-broken",
+                originWtName: "main",
+                repoRoot: unrelatedRepo,
+                stream: "other-broken",
+                originStream: "main",
+                originRef: "refs/heads/main",
+                baseSha: "deadbeef",
+                state: "active",
+                createdAt: new Date(0).toISOString(),
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 0, read.stdout);
+      const record = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "sidequest-integrity");
+      assert.equal(record, undefined, "doctor does not report unrelated repo sidequest integrity failures");
+
+      const fix = await r.runSd(["doctor", "--fix"]);
+      assert.equal(fix.status, 0, fix.stdout);
+      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
+      assert.ok(afterRegistry.sidequests["other-broken"], "doctor --fix leaves unrelated repo sidequest bookkeeping untouched");
+      assert.ok(fs.existsSync(unrelatedWorktree), "doctor --fix leaves unrelated repo sidequest files untouched");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("runs stream diagnostics and repair from the top-level doctor command", { skip: skipDist }, async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      writeStreamsState(r, {
+        version: 2,
+        streams: {
+          default: {
+            name: "default",
+            createdAt: new Date(0).toISOString(),
+          },
+        },
+        bindings: {
+          main: "default",
+        },
+      });
+
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 1, read.stdout);
+      const schemaRecord = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "streams-schema");
+      assert.ok(schemaRecord, "top-level doctor reports the legacy streams schema");
+      assert.equal(schemaRecord!.ok, false);
+
+      const fix = await r.runSd(["doctor", "--fix"]);
+      assert.equal(fix.status, 0, fix.stdout);
+      const persisted = JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      assert.equal(persisted.schemaVersion, 3);
+      assert.equal("version" in persisted, false);
     } finally {
       r.destroy();
     }

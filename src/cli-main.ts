@@ -77,18 +77,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       };
     }));
 
-  const doctorStreams = new Command("streams");
-  doctorStreams
-    .description("Diagnose stream identity and binding drift")
-    .option("--fix", "repair stream bindings and schema drift")
-    .action(lazyAction(async () => {
-      const { doctorStreamsCommand } = await import("./commands/doctor.js");
-      return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { fix?: boolean };
-        return doctorStreamsCommand({ fix: opts.fix === true }, globals);
-      };
-    }));
-  doctor.addCommand(doctorStreams);
   program.addCommand(doctor);
 
   program
