@@ -97,6 +97,10 @@ async function writeRepoConfig(repo: Repo, name: string): Promise<void> {
 }
 
 async function newWorld(baseContent: string): Promise<World> {
+  return newWorldWithFiles([["log.jsonl", baseContent]]);
+}
+
+async function newWorldWithFiles(files: Array<[string, string]>): Promise<World> {
   const root = mkTempDir("soda-sync-");
   const remote = path.join(root, "remote.git");
   const homes: string[] = [];
@@ -113,8 +117,11 @@ async function newWorld(baseContent: string): Promise<World> {
   assert.equal(connectRes.status, 0, `seed connect failed: ${connectRes.stderr || connectRes.stdout}`);
 
   await writeRepoConfig(seed, "seed");
-  fs.writeFileSync(path.join(seed.dir, "log.jsonl"), baseContent);
-  assert.equal((await git(["add", "log.jsonl"], seed.dir, seed.env)).status, 0);
+  for (const [rel, content] of files) {
+    fs.mkdirSync(path.dirname(path.join(seed.dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(seed.dir, rel), content);
+  }
+  assert.equal((await git(["add", "."], seed.dir, seed.env)).status, 0);
   assert.equal((await git(["commit", "-qm", "base"], seed.dir, seed.env)).status, 0);
   assert.equal((await git(["push", "-q", "origin", "main"], seed.dir, seed.env)).status, 0);
 
@@ -241,6 +248,105 @@ if (process.env.SODA_TEST_PAL === "production") {
         const remoteAfterContinue = await remoteTip(w.remote, w.env);
         assert.notEqual(remoteAfterContinue, remoteAfterA, "continue publishes the resolved sync merge");
         assert.equal(await remoteLog(w.remote, w.env), "A-edit\n");
+      } finally {
+        cleanup(w.root, [...w.homes, ...homes]);
+      }
+    });
+
+    it("auto-merges a clean same-path package-lock pull without opening unrelated local files", async () => {
+      const baseLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const localLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const remoteLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const expectedMergedLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+      const w = await newWorldWithFiles([
+        ["docs/auth.md", "base auth\n"],
+        ["package-lock.json", baseLock],
+        ["package.json", "{\n  \"version\": \"1.0.0\"\n}\n"],
+        ["src/auth/gh.ts", "export const auth = 'base'\n"],
+        ["src/commands/login.ts", "export const login = 'base'\n"],
+        ["test/unit/gh.test.ts", "export const testName = 'base'\n"],
+      ]);
+      const homes: string[] = [];
+      const a = await makeClone(w.root, w.remote, "a", homes);
+      const b = await makeClone(w.root, w.remote, "b", homes);
+      try {
+        fs.writeFileSync(path.join(b.dir, "docs/auth.md"), "base auth\nlocal auth docs\n");
+        fs.writeFileSync(path.join(b.dir, "package.json"), "{\n  \"version\": \"1.1.0\"\n}\n");
+        fs.writeFileSync(path.join(b.dir, "src/auth/gh.ts"), "export const auth = 'base'\nexport const workflow = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "src/commands/login.ts"), "export const login = 'base'\nexport const loginScope = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "test/unit/gh.test.ts"), "export const testName = 'base'\nexport const workflowTest = 'local'\n");
+        fs.writeFileSync(path.join(b.dir, "package-lock.json"), localLock);
+        assert.equal((await git(["add", "."], b.dir, b.env)).status, 0);
+        assert.equal((await git(["commit", "-qm", "local workflow changes"], b.dir, b.env)).status, 0);
+
+        fs.writeFileSync(path.join(a.dir, "package-lock.json"), remoteLock);
+        assert.equal((await git(["commit", "-qam", "remote lock"], a.dir, a.env)).status, 0);
+        assert.equal((await sd(["sync"], a.dir, a.env)).status, 0);
+
+        const pull = await sd(["pull"], b.dir, b.env);
+        assert.equal(pull.status, 0, `pull should auto-merge the lockfile: ${pull.stderr || pull.stdout}`);
+        const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+        assert.equal(pullEnvelope.ok, true);
+        const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(pullData?.status, "reconciled");
+
+        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+        assert.deepEqual(conflicts.data, [], "clean same-path merge must not create conflict records");
+
+        const opened = assertSingleJsonEnvelope((await sd(["opened"], b.dir, b.env)).stdout);
+        const openedFiles = ((opened.data as { changelists?: Array<{ files?: Array<{ path?: string }> }> }).changelists ?? [])
+          .flatMap((cl) => cl.files ?? [])
+          .map((file) => file.path);
+        assert.deepEqual(openedFiles, [], "pull must not leave byte-identical local files opened");
+        assert.equal(fs.readFileSync(path.join(b.dir, "package-lock.json"), "utf8"), expectedMergedLock);
       } finally {
         cleanup(w.root, [...w.homes, ...homes]);
       }

@@ -7,6 +7,7 @@ import {
   resolveCommit,
   isAncestor,
 } from "./plumbing.js";
+import { mergeTips } from "../merge/mergeTips.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -557,6 +558,13 @@ function planReconcile(
       continue;
     }
 
+    const merged = tryCleanMerge(b, o, t, cwd);
+    if (merged) {
+      plan.unioned.push({ path: p, content: merged.content, mode: merged.mode });
+      plan.unionedPaths.push(p);
+      continue;
+    }
+
     plan.conflicts.push(p);
   }
 
@@ -588,6 +596,26 @@ function tryAppendUnion(
     return null;
   }
   return Buffer.concat([theirsBuf, oursBuf.subarray(baseBuf.length)]);
+}
+
+function tryCleanMerge(
+  base: TreeEntry | null,
+  ours: TreeEntry | null,
+  theirs: TreeEntry | null,
+  cwd: string,
+): { content: Buffer; mode: string } | null {
+  if (!base || !ours || !theirs) {
+    return null;
+  }
+  const outcome = mergeTips(cwd, {
+    base: catBlob(base.sha, cwd),
+    ours: catBlob(ours.sha, cwd),
+    theirs: catBlob(theirs.sha, cwd),
+  });
+  if (outcome.kind !== "clean-write") {
+    return null;
+  }
+  return { content: outcome.bytes, mode: theirs.mode ?? ours.mode };
 }
 
 interface BuildMergedArgs {
