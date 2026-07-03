@@ -129,8 +129,8 @@ Commands:
 
   == Sidequests ==
   - sidequest [options] [op] [name]
-    Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree
-    bound to a stream; remote pull/push/sync are blocked while active)
+    Start, list, finish, refresh, inspect/review, abandon, or locate a sidequest (a disposable
+    local worktree bound to a stream; remote pull/push/sync are blocked while active)
 
   == Setup and help ==
   - config [options] [op] [args...]

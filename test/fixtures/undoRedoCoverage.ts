@@ -52,6 +52,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "revert", reason: "Revert creates a new pending changelist from a submitted change and is not part of the current undo/redo cycle." },
       { command: "chunk", reason: "Chunk ownership edits are changelist bookkeeping and are not part of the current undo/redo cycle." },
       { command: "resolve", reason: "Merge-conflict resolution mutates carried conflict state and is not part of the current undo/redo cycle." },
+      { command: "reword", reason: "Reword mutates changelist or commit metadata and is not part of the current undo/redo cycle." },
       { command: "continue", reason: "Merge-conflict continuation advances a conflict transaction and is not part of the current undo/redo cycle." },
       { command: "abort", reason: "Merge-conflict abort restores pre-transaction state and is not part of the current undo/redo cycle." },
       { command: "merge", reason: "Merge operations reconcile stream-level state and are not part of the current undo/redo cycle." },
