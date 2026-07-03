@@ -62,6 +62,14 @@ export async function runReadCommand(
   return runCommandWithContextMode(name, globals, false, fn);
 }
 
+function startPerfSpan(perf: SdGlobalOpts["perf"], name: string): (() => void) | undefined {
+  if (!perf) {
+    return undefined;
+  }
+  perf.startSpan(name);
+  return () => perf.endSpan(name);
+}
+
 async function runCommandWithContextMode(
   name: string,
   globals: SdGlobalOpts,
@@ -73,17 +81,23 @@ async function runCommandWithContextMode(
   globals.journalEventId = capture?.eventId;
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   let ctx: SdContext;
+  let finishBuildContext: (() => void) | undefined;
   try {
+    finishBuildContext = startPerfSpan(globals.perf, "runtime:build-context");
     ctx = await buildContext({ cwd: process.cwd(), globals, mutate: mutateContext });
   } catch (err) {
+    finishBuildContext?.();
     return handleError(name, err, capture, io);
   }
+  finishBuildContext?.();
 
   if (ctx.reconcileReport.message) {
     io.err(`${ctx.reconcileReport.message}\n`);
   }
  
+  let finishCommand: (() => void) | undefined;
   try {
+    finishCommand = startPerfSpan(globals.perf, "runtime:command");
     const rs = await fn(ctx);
     const out = formatResultOrStructured(rs);
     io.out(out);
@@ -91,8 +105,10 @@ async function runCommandWithContextMode(
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
+    finishCommand?.();
     return handleError(name, err, capture, io);
   }
+  finishCommand?.();
 }
 
 /**

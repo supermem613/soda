@@ -3,9 +3,10 @@ import path from "node:path";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
-import { buildDiffResultSet } from "./diff.js";
+import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer } from "../vdiff/server.js";
+import { createPerfSink, type PerfRecorder } from "../vdiff/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
@@ -26,101 +27,163 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string }) => {
-    const capturedDiffPath = cmdOpts.fromDiff;
-    if (capturedDiffPath || cmdOpts.stdin) {
-      try {
-        const bundle = cmdOpts.stdin
-          ? readDiffJson(await readStdin(), "stdin")
-          : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
-        const rs = cmdOpts.html
-          ? writeHtmlResult(cmdOpts.html, bundle)
-          : await serveResult(() => bundle);
-        process.stdout.write(formatResult(rs));
-      } catch (err) {
-        handleStandaloneError(err, globals);
-      }
-      return;
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; perf?: string }) => {
+    const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+    const perf = cmdOpts.perf ? createPerfSink({ enabled: true, reportPath: cmdOpts.perf }) : undefined;
+    const previousPerf = globals.perf;
+    if (perf) {
+      globals.perf = perf;
     }
-
-    return runCommand("vdiff", globals, async (ctx) => {
-      // The full bundle inlines every file's content. Static --html and the
-      // read-only committed/stream previews use it; the live pending window pages
-      // file bodies in from /file instead so it boots on the cheap manifest.
-      const getBundle = async () => enrichVdiffMeta([
-        ...resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true })),
-        ...buildMergeRecords(ctx),
-      ], ctx);
-      if (cmdOpts.html) {
-        return writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot);
+    const finishBoot = startPerfMilestone(perf, "boot", { html: Boolean(cmdOpts.html), fromDiff: Boolean(capturedDiffPath), stream: Boolean(cmdOpts.stream) });
+    const finishStream = cmdOpts.stream ? startPerfMilestone(perf, "stream", { stream: cmdOpts.stream }) : undefined;
+    try {
+      if (capturedDiffPath || cmdOpts.stdin) {
+        try {
+          const bundle = cmdOpts.stdin
+            ? readDiffJson(await readStdin(), "stdin")
+            : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
+          const rs = cmdOpts.html
+            ? writeHtmlResult(cmdOpts.html, bundle, process.cwd(), perf)
+            : await serveResult(() => bundle, undefined, undefined, undefined, perf, cmdOpts.perf);
+          process.stdout.write(formatResult(rs));
+        } catch (err) {
+          handleStandaloneError(err, globals);
+        }
+        return;
       }
 
-      // Committed/stream previews are read-only and not the common path; their
-      // file set is not the pending set, so they keep the inline full bundle and
-      // no /file provider. The everyday pending window gets the cheap manifest
-      // plus lazy per-file loading.
-      const previewMode = Boolean(cmdOpts.c || cmdOpts.stream);
-      const getManifest = async (): Promise<VdiffRecord[]> => {
-        if (previewMode) {
-          return getBundle();
+      return await runCommand("vdiff", globals, async (ctx) => {
+        // The full bundle inlines every file's content. Static --html and the
+        // read-only committed/stream previews use it; the live pending window pages
+        // file bodies in from /file instead so it boots on the cheap manifest.
+        const getBundle = async () => {
+          const finishGetBundle = startPerfMilestone(perf, "vdiff:get-bundle");
+          try {
+            const finishDiffResultSet = startPerfMilestone(perf, "vdiff:diff-result-set");
+            let diffRecords: VdiffRecord[];
+            try {
+              diffRecords = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true, perf }));
+            } finally {
+              finishDiffResultSet?.();
+            }
+
+            const finishMergeRecords = startPerfMilestone(perf, "vdiff:merge-records");
+            let mergeRecords: VdiffRecord[];
+            try {
+              mergeRecords = buildMergeRecords(ctx);
+            } finally {
+              finishMergeRecords?.();
+            }
+
+            const finishEnrichMeta = startPerfMilestone(perf, "vdiff:enrich-meta");
+            try {
+              return enrichVdiffMeta([...diffRecords, ...mergeRecords], ctx);
+            } finally {
+              finishEnrichMeta?.();
+            }
+          } finally {
+            finishGetBundle?.();
+          }
+        };
+        if (cmdOpts.html) {
+          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot, perf);
+          return rs;
         }
-        const pending = readPending(ctx.workspaceDir, ctx.wtName);
-        const head = readHeadDirect(ctx.repoRoot).sha ?? "";
-        return enrichVdiffMeta([
-          { kind: "meta", head },
-          ...manifestFileRecords(pending),
-          ...buildMergeRecords(ctx),
-        ], ctx);
-      };
-      const getFile = previewMode
-        ? undefined
-        : async (_filePath: string, cl: string): Promise<VdiffRecord[]> => {
-          // One /file call computes a whole changelist, so return EVERY file in
-          // that cl (expanded to full context) rather than just the requested
-          // path. The client caches them all, so a click on any sibling in the
-          // same cl is instant and a background prefetch is one call per cl.
-          const records = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
-          return expandVdiffRecords(records).filter((record) => record.kind === "file");
-        };
-      const getBlame = previewMode
-        ? undefined
-        : async (filePath: string, cl: string, side: string): Promise<unknown> => {
-          const files = await getFile?.(filePath, cl);
-          const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
-          if (!record || record.kind !== "file") {
-            throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
+
+        // Committed previews are read-only and not the common path, so they keep
+        // the inline full bundle and no /file provider. Pending and live stream
+        // windows get cheap manifests plus lazy per-file loading.
+        const committedPreviewMode = Boolean(cmdOpts.c);
+        const getManifest = async (): Promise<VdiffRecord[]> => {
+          if (committedPreviewMode) {
+            return getBundle();
           }
-          const content = selectBlameContent(record, side);
-          if (typeof content !== "string") {
-            throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
+          if (cmdOpts.stream) {
+            return enrichVdiffMeta(await buildStreamPreviewManifestRecords(ctx, cmdOpts.stream, perf), ctx);
           }
-          const repoRelPath = path.isAbsolute(filePath)
-            ? repoRelative(filePath, ctx)
-            : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
-          return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
+          const pending = readPending(ctx.workspaceDir, ctx.wtName);
+          const head = readHeadDirect(ctx.repoRoot).sha ?? "";
+          return enrichVdiffMeta([
+            { kind: "meta", head },
+            ...manifestFileRecords(pending),
+            ...buildMergeRecords(ctx),
+          ], ctx);
         };
-      return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame);
-    });
+        const getFile = committedPreviewMode
+          ? undefined
+          : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
+            const requestedPath = path.isAbsolute(filePath) ? repoRelative(filePath, ctx) : filePath;
+            if (cmdOpts.stream) {
+              return [await buildStreamPreviewFileRecords(ctx, cmdOpts.stream, requestedPath, perf)];
+            }
+            const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
+            return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
+          };
+        const getBlame = committedPreviewMode || cmdOpts.stream
+          ? undefined
+          : async (filePath: string, cl: string, side: string): Promise<unknown> => {
+            const files = await getFile?.(filePath, cl);
+            const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
+            if (!record || record.kind !== "file") {
+              throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
+            }
+            const content = selectBlameContent(record, side);
+            if (typeof content !== "string") {
+              throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
+            }
+            const repoRelPath = path.isAbsolute(filePath)
+              ? repoRelative(filePath, ctx)
+              : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
+            return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
+          };
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, cmdOpts.perf);
+      });
+    } finally {
+      if (perf) {
+        globals.perf = previousPerf;
+      }
+      finishBoot?.();
+      finishStream?.();
+      if (perf && cmdOpts.perf) {
+        perf.writeReport(cmdOpts.perf);
+      }
+    }
   };
 }
 
-function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.cwd()): ResultSet {
-  const outPath = path.resolve(cwd, htmlPath);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  const normalizedBundle = resolveContentReferences(bundle);
-  fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle), "utf8");
+function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.cwd(), perf?: PerfRecorder): ResultSet {
+  const finishBundle = startPerfMilestone(perf, "bundle", { htmlPath });
+  try {
+    const outPath = path.resolve(cwd, htmlPath);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    const finishResolveContent = startPerfMilestone(perf, "vdiff:resolve-content-references");
+    let normalizedBundle: VdiffRecord[];
+    try {
+      normalizedBundle = resolveContentReferences(bundle);
+    } finally {
+      finishResolveContent?.();
+    }
+    const finishHtmlWrite = startPerfMilestone(perf, "vdiff:html-write");
+    try {
+      fs.writeFileSync(outPath, renderVdiffHtml(normalizedBundle, undefined, { perfEnabled: Boolean(perf) }), "utf8");
+    } finally {
+      finishHtmlWrite?.();
+    }
 
-  const displayPath = path.relative(cwd, outPath).split(path.sep).join("/") || outPath;
-  const rs = new ResultSet("vdiff");
-  rs.addRecord(
-    [
-      { tag: "path", value: displayPath },
-      { tag: "mode", value: "html" },
-      { tag: "recordCount", value: bundle.length },
-    ],
-    `${displayPath} - visual diff written`,
-  );
-  return rs;
+    const displayPath = path.relative(cwd, outPath).split(path.sep).join("/") || outPath;
+    const rs = new ResultSet("vdiff");
+    rs.addRecord(
+      [
+        { tag: "path", value: displayPath },
+        { tag: "mode", value: "html" },
+        { tag: "recordCount", value: bundle.length },
+      ],
+      `${displayPath} - visual diff written`,
+    );
+    return rs;
+  } finally {
+    finishBundle?.();
+  }
 }
 
 // Kill switch for the launch/load path. `true` uses the progressive launcher:
@@ -135,10 +198,12 @@ async function serveResult(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
+  perf?: PerfRecorder,
+  reportPath?: string,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame)
-    : serveLegacy(getBundle, handleAction, getFile, getBlame);
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, reportPath)
+    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf, reportPath);
 }
 
 async function serveProgressive(
@@ -146,6 +211,8 @@ async function serveProgressive(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
+  perf?: PerfRecorder,
+  reportPath?: string,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -166,19 +233,31 @@ async function serveProgressive(
     return getBundle();
   };
 
+  const finishServer = startPerfMilestone(perf, "server", { mode: "progressive" });
+  const finishWindow = startPerfMilestone(perf, "window", { mode: "progressive" });
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
     shellFirst: true,
     getFile,
     getBlame,
+    perf,
   });
   installShutdown(server);
 
   // Open the window first: it paints the empty shell immediately while the diff
   // computes in parallel for the client's /data fetch.
-  const windowLaunch = await launchVdiffWindow(server.url);
-  const seed = await computeFirst();
-  return windowResult(server.url, windowLaunch, seed.length);
+  try {
+    const windowLaunch = await launchVdiffWindow(server.url);
+    const seed = await computeFirst();
+    const rs = windowResult(server.url, windowLaunch, seed.length);
+    if (perf && reportPath) {
+      perf.writeReport(reportPath);
+    }
+    return rs;
+  } finally {
+    finishWindow?.();
+    finishServer?.();
+  }
 }
 
 async function serveLegacy(
@@ -186,6 +265,8 @@ async function serveLegacy(
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
+  perf?: PerfRecorder,
+  reportPath?: string,
 ): Promise<ResultSet> {
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
@@ -198,14 +279,26 @@ async function serveLegacy(
     }
     return getBundle();
   };
+  const finishServer = startPerfMilestone(perf, "server", { mode: "legacy" });
+  const finishWindow = startPerfMilestone(perf, "window", { mode: "legacy" });
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
     getFile,
     getBlame,
+    perf,
   });
   installShutdown(server);
-  const windowLaunch = await launchVdiffWindow(server.url);
-  return windowResult(server.url, windowLaunch, seed.length);
+  try {
+    const windowLaunch = await launchVdiffWindow(server.url);
+    const rs = windowResult(server.url, windowLaunch, seed.length);
+    if (perf && reportPath) {
+      perf.writeReport(reportPath);
+    }
+    return rs;
+  } finally {
+    finishWindow?.();
+    finishServer?.();
+  }
 }
 
 // Lifetime is gated on the page heartbeat (server self-close) and Ctrl+C, never
@@ -239,6 +332,15 @@ function windowMessage(url: string, windowLaunch: VdiffWindowLaunch): string {
   }
   const reason = `Could not open an app window: ${windowLaunch.error ?? "unknown error"}`;
   return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;
+}
+
+function startPerfMilestone(perf: PerfRecorder | undefined, name: string, payload?: unknown): (() => void) | undefined {
+  if (!perf) {
+    return undefined;
+  }
+  perf.recordEvent(name, payload);
+  perf.startSpan(name, payload);
+  return () => perf.endSpan(name, payload);
 }
 
 export async function handleVdiffAction(

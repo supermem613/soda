@@ -1,0 +1,154 @@
+import path from "node:path";
+import { fs } from "../platform/hostFs.js";
+
+export interface PerfPayloadValue {
+  [key: string]: unknown;
+}
+
+export interface PerfPhase {
+  name: string;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  payload?: unknown;
+}
+
+export interface PerfEvent {
+  name: string;
+  payload?: unknown;
+}
+
+export interface PerfRecorder {
+  startSpan(name: string, payload?: unknown): void;
+  endSpan(name: string, payload?: unknown): void;
+  recordEvent(name: string, payload?: unknown): void;
+  toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
+  writeReport(path?: string): string | undefined;
+}
+
+export interface CreatePerfSinkOptions {
+  enabled?: boolean;
+  reportPath?: string;
+}
+
+export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
+  if (!options.enabled) {
+    return undefined;
+  }
+  return new PerfRecorderImpl(options.reportPath);
+}
+
+class PerfRecorderImpl implements PerfRecorder {
+  private readonly phases: PerfPhase[] = [];
+  private readonly events: PerfEvent[] = [];
+  private readonly activeSpans: Array<{ name: string; phase: PerfPhase }> = [];
+  private readonly reportPath?: string;
+
+  constructor(reportPath?: string) {
+    this.reportPath = reportPath;
+  }
+
+  startSpan(name: string, payload?: unknown): void {
+    const phase: PerfPhase = {
+      name,
+      startMs: Date.now(),
+      endMs: Date.now(),
+      durationMs: 0,
+      payload: normalizePayload(payload),
+    };
+    this.phases.push(phase);
+    this.activeSpans.push({ name, phase });
+  }
+
+  endSpan(name: string, payload?: unknown): void {
+    for (let i = this.activeSpans.length - 1; i >= 0; i -= 1) {
+      const active = this.activeSpans[i];
+      if (active.name !== name) {
+        continue;
+      }
+      const endMs = Date.now();
+      active.phase.endMs = endMs;
+      active.phase.durationMs = Math.max(0, endMs - active.phase.startMs);
+      active.phase.payload = mergePayload(active.phase.payload, payload);
+      this.activeSpans.splice(i, 1);
+      return;
+    }
+    const endMs = Date.now();
+    this.phases.push({
+      name,
+      startMs: endMs,
+      endMs,
+      durationMs: 0,
+      payload: normalizePayload(payload),
+    });
+  }
+
+  recordEvent(name: string, payload?: unknown): void {
+    const existing = this.events.find((event) => event.name === name);
+    if (existing) {
+      existing.payload = mergePayload(existing.payload, payload);
+      return;
+    }
+    this.events.push({ name, payload: normalizePayload(payload) });
+  }
+
+  toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] } {
+    return {
+      schemaVersion: 1,
+      phases: this.phases.map((phase) => ({ ...phase, payload: clonePayload(phase.payload) })),
+      events: this.events.map((event) => ({ ...event, payload: clonePayload(event.payload) })),
+    };
+  }
+
+  writeReport(reportPath?: string): string | undefined {
+    const targetPath = reportPath ?? this.reportPath;
+    if (!targetPath) {
+      return undefined;
+    }
+    const absolutePath = path.resolve(targetPath);
+    fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+    fs.writeFileSync(absolutePath, JSON.stringify(this.toJSON(), null, 2), "utf8");
+    return absolutePath;
+  }
+}
+
+function normalizePayload(payload: unknown): unknown {
+  if (isPlainObject(payload)) {
+    return { ...payload };
+  }
+  if (Array.isArray(payload)) {
+    return [...payload];
+  }
+  return payload;
+}
+
+function clonePayload(payload: unknown): unknown {
+  if (isPlainObject(payload)) {
+    return { ...payload };
+  }
+  if (Array.isArray(payload)) {
+    return [...payload];
+  }
+  return payload;
+}
+
+function mergePayload(existing: unknown, incoming: unknown): unknown {
+  if (incoming === undefined) {
+    return existing;
+  }
+  if (existing === undefined) {
+    return normalizePayload(incoming);
+  }
+  if (isPlainObject(existing) && isPlainObject(incoming)) {
+    const merged: PerfPayloadValue = { ...existing };
+    for (const [key, value] of Object.entries(incoming)) {
+      merged[key] = value;
+    }
+    return merged;
+  }
+  return normalizePayload(incoming);
+}
+
+function isPlainObject(value: unknown): value is PerfPayloadValue {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

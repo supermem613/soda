@@ -70,6 +70,26 @@ describe("vdiff / toolbar controls", () => {
     }
   });
 
+  it("ships browser perf hooks behind a perfEnabled gate", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /perfEnabled/, "the client script includes a perfEnabled gate");
+    assert.match(html, /clientPerfEvent/, "the client script exposes a clientPerfEvent helper");
+    assert.match(html, /clientPerfSpan/, "the client script exposes a clientPerfSpan helper");
+    for (const [eventName, message] of [
+      ["data-load", "data load perf events are emitted behind the gate"],
+      ["file-fetch", "file fetch perf events are emitted behind the gate"],
+      ["cache-hit", "cache hit perf events are emitted behind the gate"],
+      ["cache-miss", "cache miss perf events are emitted behind the gate"],
+      ["active-file-render", "active file render perf events are emitted behind the gate"],
+    ] as const) {
+      assert.match(
+        html,
+        new RegExp(`if\\s*\\(\\s*perfEnabled\\s*\\)[\\s\\S]*?clientPerfEvent\\(\\s*["']${eventName}["']`, "s"),
+        message,
+      );
+    }
+  });
+
   it("renders the context control as a Changes/All segmented toggle, not a switch", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /data-ctx-mode="changes" class="seg-btn ctx-btn active"[^>]*>Changes/, "Changes is the default segment");
@@ -213,6 +233,8 @@ describe("vdiff / lazy file loading", () => {
     assert.match(html, /liveFileUrl/, "the client computes a per-file URL");
     assert.match(html, /'\/file'/, "the client targets the /file route");
     assert.match(html, /loadFileBody/, "the client lazily loads a file body on selection");
+    assert.match(html, /function ensureFileLoaded\(f\)[\s\S]*?var key=fileKey\(f\)[\s\S]*?\(liveFileUrl\|\|'\/file'\)[\s\S]*?path=/, "the per-file loader fetches /file with the selected file path");
+    assert.match(html, /if\(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody\(activeFile\)&&!loadedFiles\[fileKey\(activeFile\)\]\)/, "unchanged refresh preserves a cached active file body");
   });
 
   it("projects pending changelists to lightweight file rows with no content", () => {

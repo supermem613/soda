@@ -23,6 +23,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
+    .option("--perf <file>", "write a performance report and enable perf instrumentation")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("../commands/vdiff.js");
       return registerVdiff(globals) as CommandAction;

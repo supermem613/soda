@@ -16,9 +16,11 @@ const SODA_FAVICON_SVG =
 const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
 
 
-export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff"): string {
+export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
+  const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
+  const perfEnabledLiteral = perfEnabled ? "true" : "false";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -214,6 +216,9 @@ button.active{border-color:var(--accent);color:var(--accent)}
 <div id="toast"></div>
 <script>
 (function(){
+var perfEnabled=${perfEnabledLiteral};
+var perfEventBatch=[];
+var livePerfUrl=location.protocol.indexOf('http')===0?'/perf'+location.search:'';
 var data=[];
 var files=[];
 var meta={};
@@ -242,7 +247,7 @@ var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.searc
 var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
 var liveBlameUrl=location.protocol.indexOf('http')===0?'/blame'+location.search:'';
 var loadedFiles={};
-var inflightCls={};
+var inflightFiles={};
 var prefetchGen=0;
 var displayedFileKey='';
 var displayedFileSig='';
@@ -251,6 +256,27 @@ var blameCache={};
 var blameRequestToken=0;
 var blameToggleEl=document.getElementById('blame-toggle');
 
+function clientPerfEvent(name,payload){
+  if(!perfEnabled)return;
+  perfEventBatch.push({name:name,payload:payload});
+  flushPerfBatch();
+}
+
+function clientPerfSpan(name,payload){
+  if(!perfEnabled)return function(){ };
+  var startedAt=Date.now();
+  return function(endPayload){
+    clientPerfEvent(name,{startMs:startedAt,endMs:Date.now(),durationMs:Date.now()-startedAt,payload:payload,endPayload:endPayload});
+  };
+}
+
+function flushPerfBatch(){
+  if(!perfEnabled||!perfEventBatch.length||!livePerfUrl)return;
+  var pending=perfEventBatch.slice();
+  perfEventBatch=[];
+  fetch(livePerfUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({events:pending}),cache:'no-store'}).catch(function(){});
+}
+ 
 function updateBlameToggle(){
   if(!blameToggleEl)return;
   var unavailable=!liveBlameUrl;
@@ -263,6 +289,7 @@ function updateBlameToggle(){
 }
 
 function setData(nextData,opts){
+  if(perfEnabled){clientPerfEvent('data-load',{source:'bundle',count:Array.isArray(nextData)?nextData.length:0});}
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
   data=Array.isArray(nextData)?nextData:[];
@@ -273,7 +300,7 @@ function setData(nextData,opts){
   // in-flight loads; a newer generation supersedes background prefetches so they
   // never write stale content. The active file re-fetches fresh.
   loadedFiles={};
-  inflightCls={};
+  inflightFiles={};
   prefetchGen++;
   files=data.filter(function(r){return r.kind==='file';});
   merges=data.filter(function(r){return r.kind==='merge';});
@@ -539,60 +566,64 @@ function recordBodySig(f){
   return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
 }
 
-// Load an entire changelist's file bodies in one request and cache them all.
-// Deduped per cl so the active-file load and the background prefetch never fetch
-// the same cl twice. Stores are guarded by the prefetch generation so a stale
-// response from a superseded bundle is dropped.
-function ensureClLoaded(cl){
+// Load one file body per request. Stores are guarded by the prefetch generation
+// so a stale response from a superseded bundle is dropped.
+function ensureFileLoaded(f){
   if(!liveFileUrl)return Promise.resolve();
-  if(inflightCls[cl])return inflightCls[cl];
-  var sample=files.find(function(f){return String(f.cl||'default')===cl;});
-  if(!sample)return Promise.resolve();
-  if(loadedFiles[fileKey(sample)])return Promise.resolve();
+  var key=fileKey(f);
+  var path=String(f.path||'');
+  var cl=String(f.cl||'default');
+  if(recordHasBody(f)||loadedFiles[key]){
+    if(perfEnabled){clientPerfEvent('cache-hit',{path:path,cl:cl});}
+    return Promise.resolve();
+  }
+  if(inflightFiles[key])return inflightFiles[key];
+  if(perfEnabled){
+    clientPerfEvent('cache-miss',{path:path,cl:cl});
+    clientPerfEvent('file-fetch',{path:path,cl:cl});
+    clientPerfEvent('file-fetch-start',{path:path,cl:cl});
+  }
   var gen=prefetchGen;
-  var url=liveFileUrl+'&path='+encodeURIComponent(String(sample.path||''))+'&cl='+encodeURIComponent(cl);
+  var url=(liveFileUrl||'/file')+'&path='+encodeURIComponent(String(f.path||''))+'&cl='+encodeURIComponent(String(f.cl||'default'));
   var p=fetch(url,{cache:'no-store'})
     .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
     .then(function(payload){
       var recs=payload&&Array.isArray(payload.data)?payload.data:[];
-      if(gen===prefetchGen){
-        for(var i=0;i<recs.length;i++){
-          if(recs[i].kind==='file')loadedFiles[fileKey(recs[i])]=recs[i];
+      var record=null;
+      for(var i=0;i<recs.length;i++){
+        if(recs[i]&&recs[i].kind==='file'){
+          record=recs[i];
+          break;
         }
       }
+      if(gen===prefetchGen&&record)loadedFiles[key]=record;
+      if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'ok'});} 
+    })
+    .catch(function(){
+      if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'error'});} 
+      throw new Error('load failed');
     });
-  p['catch'](function(){}).then(function(){if(inflightCls[cl]===p)delete inflightCls[cl];});
-  inflightCls[cl]=p;
+  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];});
+  inflightFiles[key]=p;
   return p;
 }
 
-// Warm the cache for every changelist in the background so a click on any file
-// is instant. One fetch per cl (not per file), low concurrency, generation
-// guarded so a refresh that changes the bundle abandons the old prefetch.
+// Warm the cache for every file in the background so a click on any file is
+// instant. Low concurrency, generation guarded so a refresh that changes the
+// bundle abandons the old prefetch.
 function prefetchFiles(){
   if(!liveFileUrl)return;
-  var seen={},cls=[];
+  var queue=[];
   for(var i=0;i<files.length;i++){
-    var cl=String(files[i].cl||'default');
-    if(seen[cl])continue;
     if(recordHasBody(files[i])||loadedFiles[fileKey(files[i])])continue;
-    seen[cl]=true;cls.push(cl);
+    queue.push(files[i]);
   }
   var gen=prefetchGen,idx=0,conc=2;
   function next(){
-    if(gen!==prefetchGen||idx>=cls.length)return;
-    ensureClLoaded(cls[idx++])['catch'](function(){}).then(function(){if(gen===prefetchGen)next();});
+    if(gen!==prefetchGen||idx>=queue.length)return;
+    ensureFileLoaded(queue[idx++])['catch'](function(){}).then(function(){if(gen===prefetchGen)next();});
   }
   for(var c=0;c<conc;c++)next();
-}
-
-// Forget one changelist's cached bodies so its files refetch fresh, while leaving
-// other prefetched changelists warm.
-function dropClCache(cl){
-  for(var i=0;i<files.length;i++){
-    if(String(files[i].cl||'default')===cl)delete loadedFiles[fileKey(files[i])];
-  }
-  delete inflightCls[cl];
 }
 
 function loadFileBody(f){
@@ -601,7 +632,7 @@ function loadFileBody(f){
   // Only flash a loading state when switching files; a same-file refresh keeps
   // the current body until the fresh one arrives.
   if(displayedFileKey!==key)content.innerHTML='<div id="empty">Loading '+esc(String(f.path||''))+'\u2026</div>';
-  ensureClLoaded(String(f.cl||'default'))
+  ensureFileLoaded(f)
     .then(function(){
       var rec=loadedFiles[key]||f;
       // Render only if this file is still the active selection, and only when the
@@ -755,6 +786,8 @@ function renderFileBody(f){
   content.innerHTML='';
   var lang=detectLang(String(f.path||''));
   var blameData=blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'?blameCache[buildBlameCacheKey(f,recordBodySig(f))]||null:null;
+  if(perfEnabled){clientPerfEvent('active-file-render',{path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode});}
+  var finishPerfSpan=perfEnabled?clientPerfSpan('active-file-render',{path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode}):function(){};
   if(viewMode==='split'){
     if(blameEnabled&&liveBlameUrl&&!activeMergePath){
       var unsupported=document.createElement('div');
@@ -767,6 +800,7 @@ function renderFileBody(f){
     content.appendChild(renderUnified(f,lang,blameData));
   }
   applyCtxVisibility();
+  finishPerfSpan({path:String(f.path||''),cl:String(f.cl||'default'),viewMode:viewMode});
   if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){ensureBlameForFile(f);}
 }
 
@@ -1340,15 +1374,14 @@ function refreshData(silent){
     .then(function(payload){
       var next=Array.isArray(payload.data)?payload.data:[];
       var nextSignature=JSON.stringify(next);
+      if(perfEnabled)clientPerfEvent('data-load',{source:'client',recordCount:next.length});
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
         toast('Updated');
       }else{
-        // The file list is unchanged, but the active file's content may have
-        // changed on disk. Drop just its changelist so it re-pulls fresh while
-        // the other prefetched changelists stay warm.
-        if(liveFileUrl&&activeFile&&!activeMergePath){
-          dropClCache(String(activeFile.cl||'default'));
+        // Unchanged refresh preserves any cached active file body. It only
+        // lazily fetches the active file if it was never loaded.
+        if(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody(activeFile)&&!loadedFiles[fileKey(activeFile)]){
           loadFileBody(activeFile);
         }
         if(!silent)toast('No changes');
@@ -1614,7 +1647,11 @@ function loadInitial(){
   document.getElementById('pane-content').innerHTML='<div id="empty">Loading diff\u2026</div>';
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){if(!res.ok)throw new Error('load failed');return res.json();})
-    .then(function(payload){setData(Array.isArray(payload.data)?payload.data:[],{preserveActive:false});})
+    .then(function(payload){
+      var next=Array.isArray(payload.data)?payload.data:[];
+      if(perfEnabled)clientPerfEvent('data-load',{source:'client',recordCount:next.length});
+      setData(next,{preserveActive:false});
+    })
     .catch(function(){document.getElementById('pane-content').innerHTML='<div id="empty">Could not load diff data</div>';});
 }
 setData(JSON.parse(document.getElementById('sd-vdiff-data').textContent||'[]'),{preserveActive:false});

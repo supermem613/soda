@@ -182,6 +182,55 @@ describe("vdiff server lifecycle", () => {
     }
   });
 
+  it("does not expose /perf until perf is enabled", async () => {
+    const server = await startVdiffServer(() => records);
+    try {
+      const url = new URL(server.url);
+      url.pathname = "/perf";
+      const res = await fetch(url);
+      assert.equal(res.status, 404, "/perf is absent until perf is enabled");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("surfaces perf batches only when perf is enabled and token-gated", async () => {
+    const server = await startVdiffServer(() => records, undefined, { perf: true });
+    try {
+      const disabledUrl = new URL(server.url);
+      disabledUrl.pathname = "/perf";
+      disabledUrl.searchParams.delete("token");
+      const disabledRes = await fetch(disabledUrl);
+      assert.equal(disabledRes.status, 403, "/perf is token-gated when enabled");
+
+      const perfUrl = new URL(server.url);
+      perfUrl.pathname = "/perf";
+      const deniedUrl = new URL(perfUrl);
+      deniedUrl.searchParams.delete("token");
+      const deniedRes = await fetch(deniedUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ events: [{ name: "client:load", source: "client", payload: { path: "f.txt" } }] }),
+      });
+      assert.equal(deniedRes.status, 403, "/perf POSTs are token-gated");
+
+      const acceptedRes = await fetch(perfUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ events: [{ name: "client:load", source: "client", payload: { path: "f.txt" } }] }),
+      });
+      assert.equal(acceptedRes.status, 200, "/perf accepts client perf batches");
+
+      const readRes = await fetch(perfUrl);
+      assert.equal(readRes.status, 200, "/perf exposes recorded perf events");
+      const payload = await readRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(payload.ok, true);
+      assert.ok(payload.data.some((event) => event.name === "client:load" && event.source === "client"), "GET /perf exposes the posted client perf event");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("maps target-side blame to the rendered new content by default", () => {
     const record: VdiffRecord = { kind: "file", path: "f.txt", oldContent: "before", newContent: "after" };
     assert.equal(selectBlameContent(record, "target"), "after");
