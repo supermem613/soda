@@ -1,0 +1,101 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+
+export interface RunResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+export const cliPath = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+
+function sanitizeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized = { ...env };
+  delete sanitized.NODE_OPTIONS;
+  return sanitized;
+}
+
+export function makeEnv(home: string): NodeJS.ProcessEnv {
+  return sanitizeEnv({
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: path.join(home, "AppData", "Local"),
+    // Force git to ignore the developer's global config so per-user hooks,
+    // signing keys, or templateDir do not leak in.
+    GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig-empty"),
+    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+  });
+}
+
+export function mkTempDir(prefix: string): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+// Run a real subprocess off the test thread via a Worker so spawnSync never
+// blocks the node:test reporter.
+export function runProcess(command: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(
+      String.raw`
+        const { parentPort, workerData } = require("node:worker_threads");
+        const { spawnSync } = require("node:child_process");
+
+        const { command, args, cwd, env } = workerData;
+        const result = spawnSync(command, args, {
+          cwd,
+          env,
+          encoding: "utf8",
+        });
+
+        parentPort.postMessage({
+          status: result.status ?? -1,
+          stdout: result.stdout ?? "",
+          stderr: result.stderr ?? "",
+        });
+      `,
+      {
+        eval: true,
+        execArgv: [],
+        workerData: { command, args, cwd, env: sanitizeEnv(env) },
+      },
+    );
+
+    worker.on("message", (message) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      void worker.terminate();
+      resolve(message as RunResult);
+    });
+
+    worker.on("error", (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      void worker.terminate();
+      reject(error);
+    });
+
+    worker.on("exit", (code) => {
+      if (!settled && code !== 0) {
+        settled = true;
+        reject(new Error(`worker exited with code ${code}`));
+      }
+    });
+  });
+}
+
+export async function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+  return runProcess("git", args, cwd, env);
+}
+
+export async function runSd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+  return runProcess(process.execPath, [cliPath, ...args], cwd, env);
+}

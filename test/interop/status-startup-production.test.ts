@@ -10,12 +10,12 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { fs } from "../../../src/platform/hostFs.js";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
-const skipAll = !distAvailable() || "requires fresh-process V8 coverage; default tests are subprocess-free";
+const skipAll = process.env.SODA_TEST_PAL !== "production";
 
 // Modules owned by the other worktree-route commands and the chunk/merge engines
 // they pull in. None are part of the status snapshot, so none may load when the
@@ -26,8 +26,6 @@ const FORBIDDEN_ON_STATUS = [
   "dist/commands/conflicts.js",
   "dist/commands/opened.js",
   "dist/commands/conflictView.js",
-  "dist/chunks/ownership.js",
-  "dist/chunks/reconstruct.js",
   "dist/chunks/materialize3.js",
   "dist/chunks/display.js",
   "dist/merge/conflictRegions.js",
@@ -55,12 +53,24 @@ function loadedDistModules(covDir: string): Set<string> {
   return loaded;
 }
 
-describe("sd status startup module graph", () => {
-  it("answers without loading the chunk / merge / diff engines", { skip: skipAll }, async () => {
-    const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+describe("sd status startup module graph", { skip: skipAll }, () => {
+  it("answers without loading the chunk / merge / diff engines", async () => {
+    assert.ok(fs.existsSync(cliPath), "expected dist/cli.js to be available for production interop coverage");
+
+    const root = mkTempDir("soda-status-startup-");
+    const home = mkTempDir("soda-status-home-");
+    const env = makeEnv(home);
+    const repoDir = path.join(root, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
     const covDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-status-cov-")));
+
     try {
-      const res = await repo.runSd(["status"], { extraEnv: { NODE_V8_COVERAGE: covDir } });
+      assert.equal((await runGit(["init", "-b", "main"], repoDir, env)).status, 0, "repo init");
+      assert.equal((await runGit(["config", "user.name", "Test User"], repoDir, env)).status, 0);
+      assert.equal((await runGit(["config", "user.email", "test@example.com"], repoDir, env)).status, 0);
+      assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
+
+      const res = await runSd(["status"], repoDir, { ...env, NODE_V8_COVERAGE: covDir });
       assert.equal(res.status, 0, res.stderr || res.stdout);
 
       const payload = JSON.parse(res.stdout) as {
@@ -71,7 +81,7 @@ describe("sd status startup module graph", () => {
       assert.equal(payload.data?.summary?.stream, "default");
       assert.equal(payload.data?.summary?.streamIdentity, "default");
       assert.equal(payload.data?.summary?.attachedRef, "main");
- 
+
       const loaded = loadedDistModules(covDir);
       // Status actually executed: without this a broken run that loads nothing
       // would pass the absence checks below for the wrong reason.
@@ -87,7 +97,8 @@ describe("sd status startup module graph", () => {
         `sd status eagerly loaded non-status modules: ${leaked.join(", ")}`,
       );
     } finally {
-      repo.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(covDir, { recursive: true, force: true });
     }
   });

@@ -40,7 +40,7 @@ function createOutputCapture() {
   };
 }
 
-type SyntheticStatus = "pass" | "fail" | "skip";
+type SyntheticStatus = "pass" | "fail";
 
 type SyntheticTestTiming = {
   file: string;
@@ -56,7 +56,6 @@ type SyntheticRunResult = {
   tests: number;
   pass: number;
   fail: number;
-  skipped: number;
   testTimings: SyntheticTestTiming[];
   durationMs: number;
 };
@@ -89,12 +88,11 @@ function writeTestFile(testDir: string, name: string, body: readonly string[]): 
 function passResult(file: string, name: string, durationMs = 12): SyntheticRunResult {
   return {
     file,
-    stdout: `TAP version 13\nok 1 - ${name}\n  ---\n  duration_ms: ${durationMs}\n  type: 'test'\n# tests 1\n# pass 1\n# fail 0\n# skipped 0`,
+    stdout: `TAP version 13\nok 1 - ${name}\n  ---\n  duration_ms: ${durationMs}\n  type: 'test'\n# tests 1\n# pass 1\n# fail 0`,
     code: 0,
     tests: 1,
     pass: 1,
     fail: 0,
-    skipped: 0,
     testTimings: [{ file, name, durationMs, status: "pass" }],
     durationMs,
   };
@@ -109,12 +107,11 @@ function timedPassResult(file: string): SyntheticRunResult {
   }));
   return {
     file,
-    stdout: "TAP version 13\n# tests 12\n# pass 12\n# fail 0\n# skipped 0",
+    stdout: "TAP version 13\n# tests 12\n# pass 12\n# fail 0",
     code: 0,
     tests: 12,
     pass: 12,
     fail: 0,
-    skipped: 0,
     testTimings: timings,
     durationMs: 121,
   };
@@ -123,12 +120,11 @@ function timedPassResult(file: string): SyntheticRunResult {
 function failResult(file: string): SyntheticRunResult {
   return {
     file,
-    stdout: `TAP version 13\nnot ok 1 - fails\n  ---\n  duration_ms: 15\n  location: '${file}:7:3'\n  message: 'boom'\n  type: 'test'\n# tests 1\n# pass 0\n# fail 1\n# skipped 0`,
+    stdout: `TAP version 13\nnot ok 1 - fails\n  ---\n  duration_ms: 15\n  location: '${file}:7:3'\n  message: 'boom'\n  type: 'test'\n# tests 1\n# pass 0\n# fail 1`,
     code: 1,
     tests: 1,
     pass: 0,
     fail: 1,
-    skipped: 0,
     testTimings: [{ file, name: "fails", durationMs: 15, status: "fail" }],
     durationMs: 16,
   };
@@ -161,7 +157,7 @@ describe("test runner", () => {
     const run = await runRunner(["--mode", "default", syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
 
     assert.equal(run.status, 0, run.stderr || run.stdout);
-    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
+    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
   });
 
   it("runs e2e files in a worker without in-file node:test concurrency", async () => {
@@ -219,6 +215,33 @@ describe("test runner", () => {
     assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
 
+  it("fails a test file that emits a node:test skip event", async () => {
+    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-skip-${process.pid}`);
+    const testFile = path.join(testDir, "skip-event.test.ts");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(
+      testFile,
+      [
+        'import { test } from "node:test";',
+        'test("temporary skip", { skip: "not allowed" }, () => {});',
+        "",
+      ].join(os.EOL),
+    );
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner(["--mode", "default", rel]);
+      const plain = stripAnsi(run.stdout);
+
+      assert.equal(run.status, 1, run.stderr || run.stdout);
+      assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+      assert.match(plain, /not ok\s+\d+\s+-\s+skipped tests are not supported/m);
+      assert.match(plain, /skipped tests are not supported/);
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
   it("emits a quiet colored pass summary without raw TAP on success", async () => {
     const rel = "test/unit/synthetic-pass.test.ts";
     const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
@@ -226,7 +249,7 @@ describe("test runner", () => {
 
     assert.equal(run.status, 0, run.stderr || run.stdout);
     assert.match(run.stdout, coloredPassRegex);
-    assert.match(plain, /^PASS tests=1 files=1 pass=1 fail=0 skip=0 durationMs=\d+$/m);
+    assert.match(plain, /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
     assert.doesNotMatch(plain, new RegExp(`^PASS ${escapeRegex(rel)}\\b`, "m"));
     assert.doesNotMatch(plain, /(^|\n)ok\s+\d+\s+-/m);
     assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
@@ -249,14 +272,12 @@ describe("test runner", () => {
       assert.equal(report.totals.tests, 1);
       assert.equal(report.totals.pass, 1);
       assert.equal(report.totals.fail, 0);
-      assert.equal(report.totals.skipped, 0);
       assert.deepEqual(report.patterns, [rel]);
       assert.equal(report.files[0].file, rel);
       assert.equal(report.files[0].code, 0);
       assert.equal(report.files[0].tests, 1);
       assert.equal(report.files[0].pass, 1);
       assert.equal(report.files[0].fail, 0);
-      assert.equal(report.files[0].skipped, 0);
       assert.equal(report.files[0].testTimings[0].name, "records report data");
       assert.equal(report.files[0].testTimings[0].status, "pass");
       assert.equal(report.slowFiles[0].file, rel);

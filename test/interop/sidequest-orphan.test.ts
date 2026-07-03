@@ -14,13 +14,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
-
-const cliPath = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
 // Only meaningful on the production PAL (real subprocess + real disk) with a
 // built dist. The husk is only unremovable where a process cwd pins its
@@ -29,94 +26,6 @@ const cliPath = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 const onProduction = process.env.SODA_TEST_PAL === "production";
 const skipDist = !onProduction || !fs.existsSync(cliPath);
 const skipAll = skipDist || process.platform !== "win32";
-
-interface RunResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
-
-function makeEnv(home: string): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: path.join(home, "AppData", "Local"),
-    // Force git to ignore the developer's global config so per-user hooks,
-    // signing keys, or templateDir do not leak in.
-    GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig-empty"),
-    GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
-  };
-}
-
-function mkTempDir(prefix: string): string {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-}
-
-// Run a real subprocess off the test thread via a Worker so spawnSync never
-// blocks the node:test reporter. Mirrors repo-bootstrap-production.test.ts.
-function runProcess(command: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const worker = new Worker(
-      String.raw`
-        const { parentPort, workerData } = require("node:worker_threads");
-        const { spawnSync } = require("node:child_process");
-
-        const { command, args, cwd, env } = workerData;
-        const result = spawnSync(command, args, {
-          cwd,
-          env,
-          encoding: "utf8",
-        });
-
-        parentPort.postMessage({
-          status: result.status ?? -1,
-          stdout: result.stdout ?? "",
-          stderr: result.stderr ?? "",
-        });
-      `,
-      {
-        eval: true,
-        execArgv: [],
-        workerData: { command, args, cwd, env },
-      },
-    );
-
-    worker.on("message", (message) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      void worker.terminate();
-      resolve(message as RunResult);
-    });
-
-    worker.on("error", (error) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      void worker.terminate();
-      reject(error);
-    });
-
-    worker.on("exit", (code) => {
-      if (!settled && code !== 0) {
-        settled = true;
-        reject(new Error(`worker exited with code ${code}`));
-      }
-    });
-  });
-}
-
-function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
-  return runProcess("git", args, cwd, env);
-}
-
-function runSd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
-  return runProcess(process.execPath, [cliPath, ...args], cwd, env);
-}
 
 interface Fixture {
   /** Temp parent that holds the repo and the sidequest worktree root. */
@@ -176,12 +85,23 @@ function markOrphaned(home: string, name: string): void {
   fs.writeFileSync(p, JSON.stringify(reg, null, 2) + "\n");
 }
 
-/** Pin `dir` as the current process cwd so removal is blocked on Windows. */
-function pinCwd(dir: string): () => void {
-  const previous = process.cwd();
-  process.chdir(dir);
+/** Hold `dir` as a child process cwd so removal is blocked on Windows. */
+function pinCwd(dir: string, env: NodeJS.ProcessEnv): () => void {
+  const pinScript = [
+    "const net = require('node:net');",
+    "const server = net.createServer();",
+    "server.listen(0);",
+    "process.on('SIGTERM', () => server.close(() => process.exit(0)));",
+  ].join("\n");
+  const child = spawn(process.execPath, ["-e", pinScript], {
+    cwd: dir,
+    env,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
   return () => {
-    process.chdir(previous);
+    child.kill();
   };
 }
 
@@ -206,7 +126,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       const featTip = (await runGit(["rev-parse", "refs/sd/streams/feat"], repoDir, env)).stdout.trim();
 
       // Pin the sidequest dir so `git worktree remove` cannot rmdir it.
-      unpin = pinCwd(sqPath);
+      unpin = pinCwd(sqPath, env);
 
       const finish = await runSd(["sidequest", "finish", "feat"], repoDir, env);
       assert.equal(finish.status, 0, `finish must succeed even when the dir is pinned: ${finish.stderr || finish.stdout}`);
@@ -281,7 +201,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const ghostPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       markOrphaned(home, "ghost");
-      unpin = pinCwd(ghostPath);
+      unpin = pinCwd(ghostPath, env);
 
       const fresh = await runSd(["sidequest", "start", "fresh", "--root", sqRoot], repoDir, env);
       assert.equal(fresh.status, 0, "start succeeds even though the orphaned husk is still pinned");

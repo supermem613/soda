@@ -17,15 +17,9 @@ const CORPUS = path.resolve(HERE, "..", "test", "golden", "corpus");
 
 const filter = process.argv[2];
 let updated = 0;
-let skipped = 0;
 
 for (const sc of scenarios) {
   if (filter && !sc.name.includes(filter)) {
-    continue;
-  }
-  if (sc.skip) {
-    console.log(`SKIP ${sc.name}: ${sc.skip}`);
-    skipped++;
     continue;
   }
   const dir = path.join(CORPUS, sc.name);
@@ -61,4 +55,4 @@ for (const sc of scenarios) {
   }
 }
 
-console.log(`\nDone. ${updated} updated, ${skipped} skipped.`);
+console.log(`\nDone. ${updated} updated.`);

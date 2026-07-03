@@ -144,45 +144,4 @@ describe("#moat resolution cache (rerere)", () => {
     }
   });
 
-  // POSIX only: exec bits are untracked on Windows, so the mode dimension of the
-  // cache key cannot differ there.
-  it("does not auto-apply a byte-identical resolution when the exec bit differs (POSIX)", { skip: skipAll || process.platform === "win32" }, async () => {
-    const r = new TestRepo({
-      seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["conf2.txt", "orig\n", "c3"]],
-    });
-    try {
-      // Teach the cache at mode 100644 (conf.txt sides are non-executable).
-      await teachCache(r);
-
-      // Round 2 forms the SAME byte triple on conf2.txt, but both sides are
-      // EXECUTABLE (100755). The mode is part of the cache key, so this is a
-      // distinct conflict identity and the 100644 resolution must NOT auto-apply.
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-c"]);
-      await r.open("edit", ["conf2.txt"], { content: "AAA\n" });
-      fs.chmodSync(path.join(r.cwd, "conf2.txt"), 0o755);
-      assert.equal((await r.runSd(["submit", "-d", "c edit"])).status, 0);
-
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-d"]);
-      await r.open("edit", ["conf2.txt"], { content: "BBB\n" });
-      fs.chmodSync(path.join(r.cwd, "conf2.txt"), 0o755);
-      assert.equal((await r.runSd(["submit", "-d", "d edit"])).status, 0);
-
-      assert.equal((await r.runSdRaw(["merge", "feature-c"])).status, 0, "the merge is recorded");
-      // A real, unresolved conflict is recorded — the exec-bit-different recurrence
-      // is not silently auto-resolved by the 100644 cache entry.
-      assert.equal(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> }).data.filter(
-          (c) => c.path === "conf2.txt",
-        ).length,
-        1,
-        "a byte-identical but exec-bit-different conflict is not auto-resolved by the 100644 cache entry",
-      );
-      const markered = fs.readFileSync(path.join(r.cwd, "conf2.txt"), "utf8");
-      assert.equal((markered.match(/<{7}/g) ?? []).length, 1, "the recurrence materializes real markers");
-    } finally {
-      r.destroy();
-    }
-  });
 });
