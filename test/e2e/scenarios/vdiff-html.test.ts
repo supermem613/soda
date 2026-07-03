@@ -407,6 +407,11 @@ describe("vdiff / standalone HTML", () => {
         "vdiff:stream-preview:overlay-pending",
         "vdiff:stream-preview:sort-targets",
         "vdiff:stream-preview:render-targets",
+        "vdiff:render-targets:setup",
+        "vdiff:render-targets:diff-body",
+        "vdiff:render-targets:chunk-only",
+        "vdiff:render-targets:count-lines",
+        "vdiff:render-targets:content-fields",
       ];
       for (const name of expectedStreamPreviewSubspans) {
         const span = spans.find((candidate) => candidate.name === name);
