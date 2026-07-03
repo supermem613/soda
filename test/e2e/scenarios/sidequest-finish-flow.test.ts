@@ -281,4 +281,74 @@ describe("sd sidequest finish flow", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("routes review commands for an active sidequest", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+
+      const review = JSON.parse((await r.runSd(["sidequest", "review", "feat"])).stdout).data[0];
+      assert.equal(review.status, "active", "review reports an active sidequest");
+      assert.equal(review.name, "feat", "review returns the sidequest name");
+      assert.deepEqual(
+        review.reviewCommands,
+        ["sd diff --stream feat", "sd vdiff --stream feat"],
+        "review returns stream review commands",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("routes review commands for a finished sidequest by name and merge commit", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      const mergeCommit = finishResult.receipt.mergeCommit;
+
+      const reviewByName = JSON.parse((await r.runSd(["sidequest", "review", "feat"])).stdout).data[0];
+      assert.equal(reviewByName.status, "finished", "review by name reports a finished sidequest");
+      assert.equal(reviewByName.mergeCommit, mergeCommit, "review by name returns the merge commit");
+      assert.equal(reviewByName.name, "feat", "review by name returns the sidequest name");
+      assert.deepEqual(
+        reviewByName.reviewCommands,
+        [
+          `sd diff -c ${mergeCommit}`,
+          `sd vdiff -c ${mergeCommit}`,
+          `sd sidequest inspect ${mergeCommit}`,
+        ],
+        "review by name returns merge-based review commands",
+      );
+
+      const reviewByCommit = JSON.parse((await r.runSd(["sidequest", "review", mergeCommit])).stdout).data[0];
+      assert.equal(reviewByCommit.status, "finished", "review by merge commit reports a finished sidequest");
+      assert.equal(reviewByCommit.mergeCommit, mergeCommit, "review by merge commit returns the merge commit");
+      assert.equal(reviewByCommit.name, "feat", "review by merge commit returns the sidequest name");
+      assert.deepEqual(
+        reviewByCommit.reviewCommands,
+        [
+          `sd diff -c ${mergeCommit}`,
+          `sd vdiff -c ${mergeCommit}`,
+          `sd sidequest inspect ${mergeCommit}`,
+        ],
+        "review by merge commit returns merge-based review commands",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

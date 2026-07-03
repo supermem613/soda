@@ -65,6 +65,9 @@ export function registerSidequest(globals: SdGlobalOpts) {
     if (verb === "inspect") {
       return runCommand("sidequest", globals, async (ctx) => inspectSidequest(ctx, name));
     }
+    if (verb === "review") {
+      return runCommand("sidequest", globals, async (ctx) => reviewSidequest(ctx, name));
+    }
     return runGlobalCommand("sidequest", globals, async (gctx) => {
       if (gctx.repoRoot) {
         await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot));
@@ -86,7 +89,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -364,14 +367,7 @@ function inspectSidequest(ctx: SdContext, target: string | undefined): Structure
     throw new SodaError({ sdMessage: "soda: 'sd sidequest inspect' needs a merge commit or sidequest name." });
   }
   const normalized = target.trim();
-  const records = discoverFinishedSidequestRecords(ctx.repoRoot);
-  const resolvedCommit = pal.history.resolveCommit(normalized, ctx.repoRoot);
-  const hit = records.find((record) => {
-    if (resolvedCommit && record.mergeCommit === resolvedCommit) {
-      return true;
-    }
-    return record.name === normalized;
-  });
+  const hit = resolveFinishedSidequestRecord(ctx.repoRoot, normalized);
   if (!hit) {
     throw new SodaError({
       sdMessage: `soda: no finished sidequest found for ${normalized}.`,
@@ -379,6 +375,51 @@ function inspectSidequest(ctx: SdContext, target: string | undefined): Structure
     });
   }
   return structured("sidequest", [hit]);
+}
+
+function reviewSidequest(ctx: SdContext, target: string | undefined): StructuredResult {
+  if (!target) {
+    throw new SodaError({ sdMessage: "soda: 'sd sidequest review' needs a sidequest name or merge commit." });
+  }
+  const normalized = target.trim();
+  const here = mainRepoRootOf(ctx.repoRoot);
+  const entry = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find(
+    (candidate) => samePath(candidate.repoRoot, here) && candidate.name === normalized && candidate.state === "active",
+  );
+  if (entry) {
+    return structured("sidequest", [{ status: "active", name: entry.name, reviewCommands: reviewCommandsForStream(entry.name) }]);
+  }
+  const hit = resolveFinishedSidequestRecord(ctx.repoRoot, normalized);
+  if (!hit) {
+    throw new SodaError({
+      sdMessage: `soda: no sidequest found for ${normalized}.`,
+      hint: "Run 'sd sidequest history' to list finished sidequests or 'sd sidequest' to list active ones.",
+    });
+  }
+  return structured("sidequest", [{ status: "finished", mergeCommit: hit.mergeCommit, name: hit.name, reviewCommands: hit.reviewCommands }]);
+}
+
+function resolveFinishedSidequestRecord(repoRoot: string, target: string): {
+  mergeCommit: string;
+  name: string;
+  base: string;
+  tip: string;
+  stream: string;
+  originStream: string | null;
+  originRef: string | null;
+  reviewCommands: string[];
+} | null {
+  const normalized = target.trim();
+  const records = discoverFinishedSidequestRecords(repoRoot);
+  const resolvedCommit = pal.history.resolveCommit(normalized, repoRoot);
+  return (
+    records.find((record) => {
+      if (resolvedCommit && record.mergeCommit === resolvedCommit) {
+        return true;
+      }
+      return record.name === normalized;
+    }) ?? null
+  );
 }
 
 function listSidequests(gctx: GlobalCtx): ResultSet {
@@ -1151,6 +1192,10 @@ function reviewCommandsForCommit(commit: string | null): string[] {
     return ["sd diff -c", "sd vdiff -c", "sd sidequest inspect"];
   }
   return [`sd diff -c ${commit}`, `sd vdiff -c ${commit}`, `sd sidequest inspect ${commit}`];
+}
+
+function reviewCommandsForStream(stream: string): string[] {
+  return [`sd diff --stream ${stream}`, `sd vdiff --stream ${stream}`];
 }
 
 function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string): string {
