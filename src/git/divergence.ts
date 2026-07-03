@@ -21,8 +21,10 @@ import type { ProgressEvent } from "../cli/progress.js";
  * The append-union is the reason this exists: eidos and agent per-turn change
  * logs are append-only stores. git's default working-tree merge treats two
  * concurrent appends as a textual conflict and stalls (REPO_NOT_READY). Tree
- * level union plus a fast-forward compare-and-swap push removes that friction
- * without ever entering a working-tree merge.
+ * level union plus a fast-forward compare-and-swap push removes that friction.
+ * True same-path conflicts are surfaced to the command layer with both tips so
+ * soda can record a guided conflict transaction instead of falling back to
+ * manual reconciliation.
  *
  * Two callers, one engine:
  *   - `sd pull`  (publish=false): reconcile inbound and fast-forward the local
@@ -51,12 +53,23 @@ export type ReconcileErrorCode =
 export class ReconcileError extends Error {
   readonly code: ReconcileErrorCode;
   readonly paths: string[];
+  readonly ours?: string;
+  readonly theirs?: string;
+  readonly base?: string;
 
-  constructor(code: ReconcileErrorCode, message: string, paths: string[] = []) {
+  constructor(
+    code: ReconcileErrorCode,
+    message: string,
+    paths: string[] = [],
+    details: { ours?: string; theirs?: string; base?: string } = {},
+  ) {
     super(message);
     this.name = "ReconcileError";
     this.code = code;
     this.paths = paths;
+    this.ours = details.ours;
+    this.theirs = details.theirs;
+    this.base = details.base;
   }
 }
 
@@ -285,6 +298,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
         "conflict",
         `sd ${label}: aborting on ${plan.conflicts.length} conflicting path(s).`,
         plan.conflicts,
+        { ours, theirs, base },
       );
     }
  

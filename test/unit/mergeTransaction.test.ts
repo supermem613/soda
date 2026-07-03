@@ -32,6 +32,16 @@ function sample(): MergeTransaction {
   };
 }
 
+function defaultBranchSample(origin: "pull" | "sync-step"): MergeTransaction {
+  return {
+    ...sample(),
+    id: `${origin}-default-branch`,
+    origin,
+    targetRef: "refs/heads/main",
+    remote: { name: "origin", branch: "main", observedTip: "2222222222222222222222222222222222222222" },
+  };
+}
+
 describe("merge transaction sidecar (versioned)", () => {
   it("returns null when absent and reports existence", () => {
     const dir = tmpWorkspace();
@@ -53,6 +63,26 @@ describe("merge transaction sidecar (versioned)", () => {
       assert.equal(read!.partialTree, "3333333333333333333333333333333333333333");
       assert.deepEqual(read!.conflictPaths, ["src/a.ts"]);
       assert.equal(read!.remote?.observedTip, "2222222222222222222222222222222222222222");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips default-branch pull and sync-step finalizer metadata", () => {
+    const dir = tmpWorkspace();
+    try {
+      writeMergeTransactionDirect(dir, "pull-wt", defaultBranchSample("pull"));
+      writeMergeTransactionDirect(dir, "sync-wt", defaultBranchSample("sync-step"));
+
+      const pull = readMergeTransaction(dir, "pull-wt");
+      assert.equal(pull?.origin, "pull");
+      assert.equal(pull?.targetRef, "refs/heads/main");
+      assert.equal(pull?.remote?.branch, "main");
+
+      const sync = readMergeTransaction(dir, "sync-wt");
+      assert.equal(sync?.origin, "sync-step");
+      assert.equal(sync?.targetRef, "refs/heads/main");
+      assert.equal(sync?.remote?.observedTip, sync?.incomingCommit);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

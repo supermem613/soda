@@ -181,13 +181,14 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     }
   };
 
-  const result = await withLock(ctx.workspaceDir, async () => {
-    ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
-    const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
-    if (fs.existsSync(idxPath)) {
-      fs.rmSync(idxPath, { force: true });
-    }
-    try {
+  let result: ReconcileOutcome;
+  try {
+    result = await withLock(ctx.workspaceDir, async () => {
+      ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+      const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+      if (fs.existsSync(idxPath)) {
+        fs.rmSync(idxPath, { force: true });
+      }
       return await reconcileBranch({
         repoRoot: ctx.repoRoot,
         branch,
@@ -200,10 +201,13 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
         worktreeGuard,
         onProgress: opts.onProgress,
       });
-    } catch (err) {
-      throw mapReconcileError(err, label);
+    });
+  } catch (err) {
+    if (err instanceof ReconcileError && err.code === "conflict" && err.ours && err.theirs) {
+      return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, err.ours, err.theirs);
     }
-  });
+    throw mapReconcileError(err, label);
+  }
 
   // Keep the drift detector aligned with the advanced branch ref so the next
   // sd invocation does not flag this reconcile as external drift.
@@ -785,6 +789,77 @@ async function recordBranchDivergence(
       { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
       { tag: "stream", value: stream },
       { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: upstream },
+      { tag: "current", value: ours },
+      { tag: "incoming", value: theirs },
+      { tag: "conflicts", value: records.length },
+    ],
+    summary,
+  );
+  for (const c of records) {
+    rs.addRecord(
+      [
+        { tag: "path", value: c.path },
+        { tag: "status", value: "unresolved" },
+      ],
+      c.path,
+    );
+  }
+  return rs;
+}
+
+async function recordDefaultBranchDivergence(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  branch: string,
+  remote: string,
+  target: string,
+  ours: string,
+  theirs: string,
+): Promise<ResultSet> {
+  const upstream = `${remote}/${target}`;
+  const origin: ConflictOrigin = opts.publish ? "sync-step" : "pull";
+  const currentRef: SideRef = {
+    ref: branch,
+    name: `branch ${branch}`,
+    kind: "branch",
+    location: "local",
+    current: true,
+    commit: ours,
+  };
+  const otherRef: SideRef = {
+    ref: upstream,
+    name: upstream,
+    kind: "remote-branch",
+    location: "remote",
+    current: false,
+    commit: theirs,
+  };
+
+  const { conflicts: records } = await recordMerge(ctx, {
+    ours,
+    theirs,
+    origin,
+    currentRef,
+    otherRef,
+    targetRef: `refs/heads/${branch}`,
+    remote: { name: remote, branch: target, observedTip: theirs },
+    label: opts.label,
+    force: opts.force,
+  });
+
+  const rs = new ResultSet(opts.label);
+  const nextCommand = opts.publish ? "sd continue" : "sd continue";
+  const summary =
+    records.length > 0
+      ? `${branch} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
+        `Resolve each file, then '${nextCommand}' to finalize the merge.`
+      : `${branch} and ${upstream} diverged with no conflicts. Run '${nextCommand}' to finalize the merge.`;
+  rs.addRecord(
+    [
+      { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
+      { tag: "branch", value: branch },
       { tag: "remote", value: remote },
       { tag: "upstream", value: upstream },
       { tag: "current", value: ours },
