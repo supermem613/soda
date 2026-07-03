@@ -151,6 +151,22 @@ function stripAnsi(value: string): string {
   return value.replace(ansiRegex, "");
 }
 
+function listTestSources(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "test-results") {
+      continue;
+    }
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listTestSources(abs));
+    } else if (entry.isFile() && abs.endsWith(".ts")) {
+      out.push(abs);
+    }
+  }
+  return out;
+}
+
 describe("test runner", () => {
   it("can exercise reporting without spawning worker fixtures", async () => {
     const syntheticFile = "test/unit/synthetic-runner.test.ts";
@@ -231,6 +247,18 @@ describe("test runner", () => {
     );
  
     assert.deepEqual(files, ["test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"]);
+  });
+
+  it("keeps scheduling requirements out of node:test skip options", () => {
+    const offenders = listTestSources(path.join(REPO_ROOT, "test"))
+      .map((abs) => path.relative(REPO_ROOT, abs).split(path.sep).join("/"))
+      .filter((rel) => rel !== "test/unit/test-runner.test.ts")
+      .filter((rel) => {
+        const source = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+        return source.includes("{ skip:");
+      });
+
+    assert.deepEqual(offenders, [], "move platform, PAL, dist, and fixture scheduling into runner metadata instead of node:test skip options");
   });
 
   it("fails a test file that emits a node:test skip event", async () => {

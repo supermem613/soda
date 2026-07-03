@@ -24,8 +24,6 @@ import { scenarios } from "./scenarios.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.join(HERE, "corpus");
 
-const skipAll = !distAvailable();
-
 describe("golden corpus", () => {
   for (const sc of scenarios) {
     const dir = path.join(CORPUS, sc.name);
@@ -33,16 +31,9 @@ describe("golden corpus", () => {
     const expectedStderrPath = path.join(dir, "stderr.txt");
     const expectedExitPath = path.join(dir, "exit-code.txt");
 
-    const hasGolden = fs.existsSync(expectedStdoutPath);
-    const reason = !distAvailable()
-      ? "dist missing"
-      : !hasGolden
-        ? `no golden captured at ${path.relative(process.cwd(), expectedStdoutPath)}`
-        : "";
-
-    const opts = reason ? { skip: reason } : {};
-
-    it(sc.name, opts, async () => {
+    it(sc.name, async () => {
+      assert.ok(distAvailable(), "dist missing");
+      assert.ok(fs.existsSync(expectedStdoutPath), `no golden captured at ${path.relative(process.cwd(), expectedStdoutPath)}`);
       const { repo, result } = await sc.run();
       try {
         const normCtx = { cwd: repo.cwd, home: repo.home };
@@ -69,7 +60,7 @@ describe("golden corpus", () => {
     });
   }
 
-  it("at least one golden scenario is registered", { skip: skipAll }, () => {
+  it("at least one golden scenario is registered", () => {
     assert.ok(scenarios.length > 0, "no golden scenarios registered");
   });
 });

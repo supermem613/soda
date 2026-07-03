@@ -13,9 +13,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 /**
  * Build two local streams that diverge on the same line over a common base:
@@ -40,7 +38,7 @@ async function divergentStreams(r: TestRepo): Promise<{ tipA: string; tipB: stri
 }
 
 describe("#1 sd merge <stream> — local stream merge", () => {
-  it("records a conflict + transaction, leaves the source unchanged, blocks submit, and finalizes a 2-parent merge", { skip: skipAll }, async () => {
+  it("records a conflict + transaction, leaves the source unchanged, blocks submit, and finalizes a 2-parent merge", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-merge-stream-")));
     try {
@@ -113,7 +111,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     }
   });
 
-  it("records a clean (disjoint) merge with no conflicts and finalizes a 2-parent commit", { skip: skipAll }, async () => {
+  it("records a clean (disjoint) merge with no conflicts and finalizes a 2-parent commit", async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["other.txt", "x\n", "c3"]],
     });
@@ -157,7 +155,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     }
   });
 
-  it("refuses to switch streams while a merge transaction is open", { skip: skipAll }, async () => {
+  it("refuses to switch streams while a merge transaction is open", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await divergentStreams(r);
@@ -180,7 +178,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     }
   });
 
-  it("preserves new work the user opens on a clean merged path before finalize", { skip: skipAll }, async () => {
+  it("preserves new work the user opens on a clean merged path before finalize", async () => {
     const r = new TestRepo({
       seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["other.txt", "x\n", "c3"]],
     });

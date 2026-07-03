@@ -13,9 +13,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 /** A throwaway directory guaranteed not to be inside any git repo. */
 function nonRepoDir(): string {
@@ -23,7 +21,7 @@ function nonRepoDir(): string {
 }
 
 describe("sd sidequest — global, repo-free verbs", () => {
-  it("defaults a started sidequest's worktree into the global ~/.sd/sidequests dir", { skip: skipAll }, async () => {
+  it("defaults a started sidequest's worktree into the global ~/.sd/sidequests dir", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const start = await r.runSd(["sidequest", "start", "feat"]);
@@ -41,7 +39,7 @@ describe("sd sidequest — global, repo-free verbs", () => {
     }
   });
 
-  it("lists, locates, and abandons sidequests from outside any repo", { skip: skipAll }, async () => {
+  it("lists, locates, and abandons sidequests from outside any repo", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const elsewhere = nonRepoDir();
     try {
@@ -86,7 +84,7 @@ describe("sd sidequest — global, repo-free verbs", () => {
     }
   });
 
-  it("rejects a sidequest name already in use anywhere (global uniqueness)", { skip: skipAll }, async () => {
+  it("rejects a sidequest name already in use anywhere (global uniqueness)", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       assert.equal((await r.runSd(["sidequest", "start", "feat"])).status, 0, "first start with a fresh name succeeds");

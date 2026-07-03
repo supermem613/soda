@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
-const skipAll = process.env.SODA_TEST_PAL !== "production";
 const blameModulePath = fileURLToPath(new URL("../../dist/vdiff/blame.js", import.meta.url));
 
 interface WorkerResult {
@@ -106,7 +105,7 @@ function runRealGitBlameProof(): Promise<WorkerResult> {
   });
 }
 
-describe("vdiff blame interop", { skip: skipAll }, () => {
+describe("vdiff blame interop", () => {
   it("blames rendered content against a real git repo with synthetic all-zero records", async () => {
     const { baseCommit, records } = await runRealGitBlameProof();
     assert.equal(records.length, 2, "rendered content should yield one blame record per line");

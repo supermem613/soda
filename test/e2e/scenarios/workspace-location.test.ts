@@ -7,12 +7,10 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("workspace location / in-repo .sd", () => {
-  it("stores pending state under <repo>/.sd, not ~/.sd", { skip: skipAll }, async () => {
+  it("stores pending state under <repo>/.sd, not ~/.sd", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"]); // forces auto-discovery to persist the open
@@ -27,7 +25,7 @@ describe("workspace location / in-repo .sd", () => {
     }
   });
 
-  it("keeps shelves under <repo>/.sd/shelves", { skip: skipAll }, async () => {
+  it("keeps shelves under <repo>/.sd/shelves", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const cl = await r.newCl("side");
@@ -46,7 +44,7 @@ describe("workspace location / in-repo .sd", () => {
     }
   });
 
-  it("adds /.sd/ to .git/info/exclude so it is never untracked", { skip: skipAll }, async () => {
+  it("adds /.sd/ to .git/info/exclude so it is never untracked", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["change", "bootstrap"]); // mutating commands bootstrap the workspace

@@ -4,12 +4,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("output format / JSON is the only format", () => {
-  it("status emits a JSON envelope with a stream-neutral summary", { skip: skipAll }, async () => {
+  it("status emits a JSON envelope with a stream-neutral summary", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
@@ -27,7 +25,7 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("opened emits a changelist-nested file JSON stream", { skip: skipAll }, async () => {
+  it("opened emits a changelist-nested file JSON stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -50,7 +48,7 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("a SodaError surfaces as a JSON error envelope", { skip: skipAll }, async () => {
+  it("a SodaError surfaces as a JSON error envelope", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSdRaw(["submit", "-d", "nothing"]);
@@ -64,7 +62,7 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("a removed format flag like --text surfaces as a JSON error envelope", { skip: skipAll }, async () => {
+  it("a removed format flag like --text surfaces as a JSON error envelope", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSdRaw(["--text", "status"]);
@@ -78,7 +76,7 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
-  it("the removed prompt command surfaces as a shared command error", { skip: skipAll }, async () => {
+  it("the removed prompt command surfaces as a shared command error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSdRaw(["prompt"]);

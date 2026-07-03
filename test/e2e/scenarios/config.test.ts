@@ -3,11 +3,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { readArchive } from "../../../src/pack/zip.js";
 import { decodeManifest } from "../../../src/pack/manifest.js";
-
-const skipAll = !distAvailable();
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -23,7 +21,7 @@ function first(res: { stdout: string }): JsonRecord {
 }
 
 describe("sd config", () => {
-  it("writes workspace config and reports origins", { skip: skipAll }, async () => {
+  it("writes workspace config and reports origins", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const set = await r.runSd(["config", "set", "pack.client", "WORKSPACE-CLIENT"]);
@@ -45,7 +43,7 @@ describe("sd config", () => {
     }
   });
 
-  it("lets workspace config override profile config", { skip: skipAll }, async () => {
+  it("lets workspace config override profile config", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       assert.equal((await r.runSd(["config", "set", "user.name", "Profile User", "--profile"])).status, 0);
@@ -63,7 +61,7 @@ describe("sd config", () => {
     }
   });
 
-  it("bootstraps missing values from git and can migrate them into profile config", { skip: skipAll }, async () => {
+  it("bootstraps missing values from git and can migrate them into profile config", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       r.setGitConfig("user.name", "Git User");
@@ -88,7 +86,7 @@ describe("sd config", () => {
     }
   });
 
-  it("uses resolved config in pack metadata", { skip: skipAll }, async () => {
+  it("uses resolved config in pack metadata", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       assert.equal((await r.runSd(["config", "set", "user.name", "Pack User"])).status, 0);
@@ -109,7 +107,7 @@ describe("sd config", () => {
     }
   });
 
-  it("uses resolved config for submit identity", { skip: skipAll }, async () => {
+  it("uses resolved config for submit identity", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       assert.equal((await r.runSd(["config", "set", "user.name", "Submit User"])).status, 0);
@@ -125,7 +123,7 @@ describe("sd config", () => {
     }
   });
 
-  it("rejects empty config values before they reach pack or submit", { skip: skipAll }, async () => {
+  it("rejects empty config values before they reach pack or submit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const result = await r.runSd(["config", "set", "user.name", ""]);
@@ -136,7 +134,7 @@ describe("sd config", () => {
     }
   });
 
-  it("ignores empty Git bootstrap values instead of treating the origin as the value", { skip: skipAll }, async () => {
+  it("ignores empty Git bootstrap values instead of treating the origin as the value", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       r.setGitConfig("user.name", "");

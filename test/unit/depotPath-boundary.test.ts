@@ -23,10 +23,10 @@ describe("depotPath / boundary", () => {
     );
   });
 
-  it("preserves windows case-insensitivity for legitimate in-repo paths", { skip: process.platform !== "win32" }, () => {
-    // c:\workspace\repo (lowercase) vs C:\WORKSPACE\REPO\src\f.ts (uppercase)
-    const upper = "C:\\WORKSPACE\\REPO\\src\\f.ts";
-    const out = workspaceToDepot(upper, "c:\\workspace\\repo");
+  it("preserves platform case rules for legitimate in-repo paths", () => {
+    const upper = process.platform === "win32" ? "C:\\WORKSPACE\\REPO\\src\\f.ts" : "/workspace/repo/src/f.ts";
+    const root = process.platform === "win32" ? "c:\\workspace\\repo" : "/workspace/repo";
+    const out = workspaceToDepot(upper, root);
     // Either: resolves cleanly (case-insensitive) or rejects with a clear
     // error. What MUST NOT happen: ../something escape.
     assert.doesNotMatch(out, /\.\.\//, `case mismatch produced escape: ${out}`);

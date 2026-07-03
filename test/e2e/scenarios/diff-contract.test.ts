@@ -8,9 +8,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface DiffRecord {
   kind?: string;
@@ -143,7 +141,7 @@ function assertContentTypes(content: DiffContent | undefined, label: string): vo
 }
 
 describe("diff contract / grouped file tiles", () => {
-  it("an edit tile carries kind plus the nine grouped fields with correct types", { skip: skipAll }, async () => {
+  it("an edit tile carries kind plus the nine grouped fields with correct types", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\ntwo\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "one\nTWO\n" });
@@ -162,7 +160,7 @@ describe("diff contract / grouped file tiles", () => {
     }
   });
 
-  it("an add tile reports additions only", { skip: skipAll }, async () => {
+  it("an add tile reports additions only", async () => {
     const r = new TestRepo({ seed: [["seed.txt", "x\n", "c1"]] });
     try {
       await r.open("add", ["new.txt"], { content: "alpha\nbeta\n" });
@@ -179,7 +177,7 @@ describe("diff contract / grouped file tiles", () => {
     }
   });
 
-  it("a delete tile reports deletions only", { skip: skipAll }, async () => {
+  it("a delete tile reports deletions only", async () => {
     const r = new TestRepo({ seed: [["gone.txt", "p\nq\nr\n", "c1"]] });
     try {
       await r.open("delete", ["gone.txt"]);
@@ -196,7 +194,7 @@ describe("diff contract / grouped file tiles", () => {
     }
   });
 
-  it("a binary edit keeps the field shape with zero line counts", { skip: skipAll }, async () => {
+  it("a binary edit keeps the field shape with zero line counts", async () => {
     const r = new TestRepo();
     try {
       r.writeBytes("b.bin", Buffer.from([0, 1, 2, 0, 255, 10]));
@@ -218,7 +216,7 @@ describe("diff contract / grouped file tiles", () => {
     }
   });
 
-  it("multi-CL diff tags every tile with its owning CL", { skip: skipAll }, async () => {
+  it("multi-CL diff tags every tile with its owning CL", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -240,7 +238,7 @@ describe("diff contract / grouped file tiles", () => {
 });
 
 describe("diff contract / explicit-file tiles", () => {
-  it("an explicit-file tile omits the cl field but keeps the visual-diff bundle", { skip: skipAll }, async () => {
+  it("an explicit-file tile omits the cl field but keeps the visual-diff bundle", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "ONE\n" });

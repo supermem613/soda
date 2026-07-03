@@ -9,9 +9,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function assertGitOk(result: { status: number; stdout: string; stderr: string }, context: string): void {
   assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
@@ -35,7 +33,7 @@ function fetchAndReset(repo: TestRepo, remoteName: string, branch: string): void
 }
 
 describe("pull / stream rebase (B-1)", () => {
-  it("rebases a named stream onto the advanced default branch tip", { skip: skipAll }, async () => {
+  it("rebases a named stream onto the advanced default branch tip", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       const x = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -73,7 +71,7 @@ describe("pull / stream rebase (B-1)", () => {
     }
   });
 
-  it("is a no-op when the stream is already on the latest default tip", { skip: skipAll }, async () => {
+  it("is a no-op when the stream is already on the latest default tip", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -95,7 +93,7 @@ describe("pull / stream rebase (B-1)", () => {
 });
 
 describe("pull / stream rebase over a remote (B-2)", () => {
-  it("fetches, advances the local default, then rebases the stream onto it", { skip: skipAll }, async () => {
+  it("fetches, advances the local default, then rebases the stream onto it", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2-")));
     const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
@@ -146,7 +144,7 @@ describe("pull / stream rebase over a remote (B-2)", () => {
 });
 
 describe("pull / stream rebase conflict (B-3)", () => {
-  it("surfaces a conflicted status with the unmerged paths and leaves the stream tip untouched", { skip: skipAll }, async () => {
+  it("surfaces a conflicted status with the unmerged paths and leaves the stream tip untouched", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       // Fork a stream at c1 and change base.txt on it.
@@ -190,7 +188,7 @@ describe("pull / stream rebase conflict (B-3)", () => {
 });
 
 describe("pull / sync stream semantics (Shadow hardening)", () => {
-  it("refuses sd sync on a named stream instead of silently rebasing without publishing", { skip: skipAll }, async () => {
+  it("refuses sd sync on a named stream instead of silently rebasing without publishing", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -211,7 +209,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("honors a non-origin remote (-r) when fetching the default for a stream rebase", { skip: skipAll }, async () => {
+  it("honors a non-origin remote (-r) when fetching the default for a stream rebase", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2r-")));
     const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
@@ -255,7 +253,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("preview reflects the advanced remote default without moving any refs", { skip: skipAll }, async () => {
+  it("preview reflects the advanced remote default without moving any refs", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2n-")));
     const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
@@ -298,7 +296,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
     }
   });
 
-  it("carries a pending opened file across a pull that fast-forwards from a remote", { skip: skipAll }, async () => {
+  it("carries a pending opened file across a pull that fast-forwards from a remote", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2g-")));
     const up = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });

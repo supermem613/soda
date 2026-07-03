@@ -18,9 +18,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { canSymlink, TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { canSymlink, TestRepo } from "../harness.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -35,7 +33,7 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
 }
 
 describe("submit / index safety", () => {
-  it("preserves user-staged unrelated changes in .git/index", { skip: skipAll }, async () => {
+  it("preserves user-staged unrelated changes in .git/index", async () => {
     // The user may have run `git add other.txt` independently of soda. Submit
     // must not blow that away when refreshing the index after the commit.
     // With auto-discovery, the unrelated change also surfaces as an auto
@@ -76,7 +74,7 @@ describe("submit / index safety", () => {
 });
 
 describe("submit / filters", () => {
-  it("matches git path filters when hashing submitted worktree bytes", { skip: skipAll }, async () => {
+  it("matches git path filters when hashing submitted worktree bytes", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.setGitConfig("core.autocrlf", "input");
@@ -93,7 +91,7 @@ describe("submit / filters", () => {
 });
 
 describe("submit / file shapes", () => {
-  it("submits a binary file with NUL bytes byte-for-byte", { skip: skipAll }, async () => {
+  it("submits a binary file with NUL bytes byte-for-byte", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const payload = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x7f, 0x00, 0x80]);
@@ -113,7 +111,7 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it("submits a zero-byte file", { skip: skipAll }, async () => {
+  it("submits a zero-byte file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeBytes("empty.txt", Buffer.alloc(0));
@@ -126,7 +124,7 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it("preserves absence of trailing newline", { skip: skipAll }, async () => {
+  it("preserves absence of trailing newline", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeBytes("no-nl.txt", Buffer.from("no-newline-here", "utf8"));
@@ -139,7 +137,7 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it("preserves CRLF bytes exactly when autocrlf is off", { skip: skipAll }, async () => {
+  it("preserves CRLF bytes exactly when autocrlf is off", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.setGitConfig("core.autocrlf", "false");
@@ -153,7 +151,7 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it("submits a 5 MB file without truncation", { skip: skipAll }, async () => {
+  it("submits a 5 MB file without truncation", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const big = Buffer.alloc(5 * 1024 * 1024, 0x41); // 5 MB of 'A'
@@ -170,7 +168,7 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it("refuses to submit a symlink (no dereference)", { skip: skipAll }, async () => {
+  it("refuses to submit a symlink (no dereference)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       if (!canSymlink(r)) {
@@ -197,7 +195,7 @@ describe("submit / file shapes", () => {
 });
 
 describe("submit / cross-CL", () => {
-  it("submit of default preserves a side-CL delete on a different file", { skip: skipAll }, async () => {
+  it("submit of default preserves a side-CL delete on a different file", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -226,7 +224,7 @@ describe("submit / cross-CL", () => {
     }
   });
 
-  it("reopen never duplicates a file across two CLs", { skip: skipAll }, async () => {
+  it("reopen never duplicates a file across two CLs", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "a-mod\n" });
@@ -244,7 +242,7 @@ describe("submit / cross-CL", () => {
 });
 
 describe("submit / paths", () => {
-  it("submits unicode filename and a name with spaces", { skip: skipAll }, async () => {
+  it("submits unicode filename and a name with spaces", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       r.writeFile("café résumé.txt", "café\n");
@@ -260,7 +258,7 @@ describe("submit / paths", () => {
 });
 
 describe("submit / description", () => {
-  it("preserves a description with newlines, quotes, and shell metacharacters", { skip: skipAll }, async () => {
+  it("preserves a description with newlines, quotes, and shell metacharacters", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "new\n" });
@@ -277,7 +275,7 @@ describe("submit / description", () => {
 });
 
 describe("submit / first commit", () => {
-  it("submit on unborn HEAD creates a parentless first commit", { skip: skipAll }, async () => {
+  it("submit on unborn HEAD creates a parentless first commit", async () => {
     const r = new TestRepo(); // no seed; HEAD is unborn
     try {
       r.writeFile("first.txt", "first\n");
@@ -295,7 +293,7 @@ describe("submit / first commit", () => {
 });
 
 describe("submit / refused states", () => {
-  it("submit on detached HEAD is refused with a clear error", { skip: skipAll }, async () => {
+  it("submit on detached HEAD is refused with a clear error", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a1\n", "c1"],
@@ -316,7 +314,7 @@ describe("submit / refused states", () => {
 });
 
 describe("submit / cleanup", () => {
-  it("path-specific cleanup leaves other entries in the same CL intact", { skip: skipAll }, async () => {
+  it("path-specific cleanup leaves other entries in the same CL intact", async () => {
     // We can't easily race the snapshot/cleanup window from an e2e test
     // without instrumentation. Instead simulate the post-condition: after
     // submit, only the submitted depot paths should be removed from the
@@ -348,7 +346,7 @@ describe("submit / cleanup", () => {
 });
 
 describe("submit / recovery", () => {
-  it("reports stale user-index entries consistently with git status", { skip: skipAll }, async () => {
+  it("reports stale user-index entries consistently with git status", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "submitted\n" });
@@ -368,7 +366,7 @@ describe("submit / recovery", () => {
     }
   });
 
-  it("CAS update-ref failure leaves pending entries intact (retryable)", { skip: skipAll }, async () => {
+  it("CAS update-ref failure leaves pending entries intact (retryable)", async () => {
     // Race the CAS window: read HEAD via .git/HEAD ourselves, then advance
     // the branch externally to a different sha so soda's CAS pre-check
     // (revParse current ref vs head.sha snapshot) fails.

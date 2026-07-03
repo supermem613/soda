@@ -8,11 +8,9 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { buildContext } from "../../../src/context.js";
 import { handleVdiffAction } from "../../../src/commands/vdiff.js";
-
-const skipAll = !distAvailable();
 
 /** Produce a real edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
@@ -76,7 +74,7 @@ function dropMarkersToTheirs(r: TestRepo, p: string): void {
 }
 
 describe("durable carry recovery re-materializes the conflict view", () => {
-  it("sd pull -n preserves and sd pull restores the markers from the record after an interrupted reconcile", { skip: skipAll }, async () => {
+  it("sd pull -n preserves and sd pull restores the markers from the record after an interrupted reconcile", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -99,7 +97,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("sd resolve re-materializes and refuses instead of silently accepting the base", { skip: skipAll }, async () => {
+  it("sd resolve re-materializes and refuses instead of silently accepting the base", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -119,7 +117,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("does not re-materialize a genuine resolution that differs from the base", { skip: skipAll }, async () => {
+  it("does not re-materialize a genuine resolution that differs from the base", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -136,7 +134,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
     }
   });
 
-  it("lets the user accept the base verbatim on a completed conflict without a heal loop", { skip: skipAll }, async () => {
+  it("lets the user accept the base verbatim on a completed conflict without a heal loop", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r); // viewFlushed:true after a completed pull
@@ -163,7 +161,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
 });
 
 describe("durable carry journal recovery (case 1)", () => {
-  it("sd pull recovers the carried edit from the journal when no record was written", { skip: skipAll }, async () => {
+  it("sd pull recovers the carried edit from the journal when no record was written", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -192,7 +190,7 @@ describe("durable carry journal recovery (case 1)", () => {
     }
   });
 
-  it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", { skip: skipAll }, async () => {
+  it("re-opens a clean-restored default-CL carry after recovery so it is not stranded", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
       // Bootstrap the workspace, then plant a pre-record crash journal for a
@@ -242,7 +240,7 @@ describe("durable carry journal recovery (case 1)", () => {
     }
   });
 
-  it("refuses every worktree/ref mutator while a carry journal is present", { skip: skipAll }, async () => {
+  it("refuses every worktree/ref mutator while a carry journal is present", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);
@@ -266,7 +264,7 @@ describe("durable carry journal recovery (case 1)", () => {
     }
   });
 
-  it("vdiff revertCl refuses while a carry journal is present (guard lives in revertOpenedFiles)", { skip: skipAll }, async () => {
+  it("vdiff revertCl refuses while a carry journal is present (guard lives in revertOpenedFiles)", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await makeConflict(r);

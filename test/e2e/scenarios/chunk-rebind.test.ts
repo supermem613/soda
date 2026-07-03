@@ -3,12 +3,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("chunk-rebind / line-shift survival", () => {
-  it("keeps a later chunk owned after an earlier insertion chunk is submitted", { skip: skipAll }, async () => {
+  it("keeps a later chunk owned after an earlier insertion chunk is submitted", async () => {
     // HEAD: 1..5. Worktree inserts INS after line 2 (cl-a) and changes 4->D
     // (cl-b). Worktree: 1,2,INS,3,D,5.
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });

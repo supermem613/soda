@@ -12,9 +12,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
@@ -38,7 +36,7 @@ function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {
-  it("repairs a missing current stream binding before starting a sidequest", { skip: skipAll }, async () => {
+  it("repairs a missing current stream binding before starting a sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -69,7 +67,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", { skip: skipAll }, async () => {
+  it("starts a sidequest, finishes its work as a 2-parent local merge with no remote, then prunes", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -145,7 +143,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to abandon a sidequest with uncommitted work unless forced, then prunes on -f", { skip: skipAll }, async () => {
+  it("refuses to abandon a sidequest with uncommitted work unless forced, then prunes on -f", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -175,7 +173,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", { skip: skipAll }, async () => {
+  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -198,7 +196,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses stream switches from inside a sidequest", { skip: skipAll }, async () => {
+  it("refuses stream switches from inside a sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -238,7 +236,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses local-only publish and reconcile commands from inside an active sidequest", { skip: skipAll }, async () => {
+  it("refuses local-only publish and reconcile commands from inside an active sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -289,7 +287,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", { skip: skipAll }, async () => {
+  it("refuses to finish a sidequest with raw uncommitted edits not yet discovered by sd", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -313,7 +311,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("prints a sidequest's worktree path with 'sidequest path' (the cd helper)", { skip: skipAll }, async () => {
+  it("prints a sidequest's worktree path with 'sidequest path' (the cd helper)", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -336,7 +334,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("reports how far the origin has advanced since the fork point via 'list' originAhead", { skip: skipAll }, async () => {
+  it("reports how far the origin has advanced since the fork point via 'list' originAhead", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -360,7 +358,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("resolves a sidequest whose repoRoot is the same repo under a different path spelling", { skip: skipAll }, async () => {
+  it("resolves a sidequest whose repoRoot is the same repo under a different path spelling", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -378,7 +376,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("finishes the single sidequest of the current worktree when no name is given", { skip: skipAll }, async () => {
+  it("finishes the single sidequest of the current worktree when no name is given", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -402,7 +400,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish when the origin worktree switched off the line the sidequest started on", { skip: skipAll }, async () => {
+  it("refuses to finish when the origin worktree switched off the line the sidequest started on", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -432,7 +430,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("emits conflicts as a nested array when refreshing a divergent sidequest", { skip: skipAll }, async () => {
+  it("emits conflicts as a nested array when refreshing a divergent sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -468,7 +466,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refreshes a sidequest cleanly after origin advancement and updates its baseSha", { skip: skipAll }, async () => {
+  it("refreshes a sidequest cleanly after origin advancement and updates its baseSha", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -505,7 +503,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("reports conflicts for a refresh and leaves the stream/base unchanged", { skip: skipAll }, async () => {
+  it("reports conflicts for a refresh and leaves the stream/base unchanged", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -539,7 +537,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refreshes the current sidequest when invoked without a name from inside the sidequest", { skip: skipAll }, async () => {
+  it("refreshes the current sidequest when invoked without a name from inside the sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {

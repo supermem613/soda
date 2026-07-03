@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface HistoryCommit {
   sha?: string;
@@ -32,7 +30,7 @@ interface HistoryPayload {
 }
 
 describe("history", () => {
-  it("combines smartlog streams and a bounded submitted tail in one payload", { skip: skipAll }, async () => {
+  it("combines smartlog streams and a bounded submitted tail in one payload", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);

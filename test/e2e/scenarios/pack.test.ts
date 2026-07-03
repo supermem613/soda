@@ -28,8 +28,6 @@ import { TestRepo } from "../harness.js";
 import { readArchive } from "../../../src/pack/zip.js";
 import { decodeManifest } from "../../../src/pack/manifest.js";
 
-const skipAll = false;
-
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
 
@@ -58,7 +56,7 @@ async function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): Promise<st
 }
 
 describe("sd pack / basic", () => {
-  it("packs a single-file pending edit", { skip: skipAll }, async () => {
+  it("packs a single-file pending edit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "v2\n" });
@@ -71,7 +69,7 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("refuses to pack a CL with no files", { skip: skipAll }, async () => {
+  it("refuses to pack a CL with no files", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const result = await r.runSd(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
@@ -82,7 +80,7 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs a numbered pending CL with mixed actions", { skip: skipAll }, async () => {
+  it("packs a numbered pending CL with mixed actions", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a1\n", "init a"],
@@ -103,7 +101,7 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs a submitted CL", { skip: skipAll }, async () => {
+  it("packs a submitted CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "a2\n" });
@@ -120,7 +118,7 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs binary files without mangling", { skip: skipAll }, async () => {
+  it("packs binary files without mangling", async () => {
     const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
     try {
       const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
@@ -136,7 +134,7 @@ describe("sd pack / basic", () => {
 });
 
 describe("sd pack / apply round-trip", () => {
-  it("round-trips a single edit between two clones", { skip: skipAll }, async () => {
+  it("round-trips a single edit between two clones", async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
@@ -159,7 +157,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips an add", { skip: skipAll }, async () => {
+  it("round-trips an add", async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
@@ -178,7 +176,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a delete", { skip: skipAll }, async () => {
+  it("round-trips a delete", async () => {
     const a = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     const b = new TestRepo({ seed: [["doomed.txt", "bye\n", "init"]] });
     try {
@@ -197,7 +195,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a binary file byte-for-byte", { skip: skipAll }, async () => {
+  it("round-trips a binary file byte-for-byte", async () => {
     const a = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["img.bin", "v1\n", "init"]] });
     try {
@@ -223,7 +221,7 @@ describe("sd pack / apply round-trip", () => {
     }
   });
 
-  it("round-trips a multi-file mixed CL", { skip: skipAll }, async () => {
+  it("round-trips a multi-file mixed CL", async () => {
     const a = new TestRepo({
       seed: [
         ["a.txt", "a1\n", "init a"],
@@ -261,7 +259,7 @@ describe("sd pack / apply round-trip", () => {
 });
 
 describe("sd apply / refusals", () => {
-  it("refuses to apply when same-path content is staged in the git index", { skip: skipAll }, async () => {
+  it("refuses to apply when same-path content is staged in the git index", async () => {
     const a = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
@@ -286,7 +284,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply when target file is already opened", { skip: skipAll }, async () => {
+  it("refuses to apply when target file is already opened", async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
@@ -308,7 +306,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply add when target already exists", { skip: skipAll }, async () => {
+  it("refuses to apply add when target already exists", async () => {
     const a = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
@@ -330,7 +328,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply edit when base-rev mismatches; -f bypasses", { skip: skipAll }, async () => {
+  it("refuses to apply edit when base-rev mismatches; -f bypasses", async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
@@ -355,7 +353,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply edit when target does not exist", { skip: skipAll }, async () => {
+  it("refuses to apply edit when target does not exist", async () => {
     const a = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     const b = new TestRepo({ seed: [["seed.txt", "s\n", "init"]] });
     try {
@@ -372,7 +370,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses a corrupt archive (missing _MANIFEST)", { skip: skipAll }, async () => {
+  it("refuses a corrupt archive (missing _MANIFEST)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const bogus = path.join(r.cwd, "bogus.dpk");
@@ -394,7 +392,7 @@ describe("sd apply / refusals", () => {
     }
   });
 
-  it("refuses to apply a non-existent .dpk file", { skip: skipAll }, async () => {
+  it("refuses to apply a non-existent .dpk file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const ap = await r.runSd(["apply", path.join(r.cwd, "nope.dpk")]);
@@ -407,7 +405,7 @@ describe("sd apply / refusals", () => {
 });
 
 describe("sd pack / output stability", () => {
-  it("emits deterministic seqno order via lexicographic sort", { skip: skipAll }, async () => {
+  it("emits deterministic seqno order via lexicographic sort", async () => {
     const r = new TestRepo({
       seed: [
         ["zeta.txt", "z\n", "init z"],
@@ -445,7 +443,7 @@ describe("sd apply -c <cl>", () => {
     return { dpk: stash, cleanup: () => src.destroy() };
   }
 
-  it("applies into default, fresh named, and existing pending CL targets", { skip: skipAll }, async () => {
+  it("applies into default, fresh named, and existing pending CL targets", async () => {
     const src = await makeSourceDpk();
     try {
       const defaultTarget = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
@@ -516,7 +514,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses a commit sha as a -c apply target (not a pending CL)", { skip: skipAll }, async () => {
+  it("refuses a commit sha as a -c apply target (not a pending CL)", async () => {
     const src = await makeSourceDpk();
     const dst = new TestRepo({
       seed: [
@@ -542,7 +540,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses an UPPERCASE / mixed-case commit-sha as a -c apply target and mints nothing", { skip: skipAll }, async () => {
+  it("refuses an UPPERCASE / mixed-case commit-sha as a -c apply target and mints nothing", async () => {
     const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
@@ -567,7 +565,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("refuses a malformed -c value", { skip: skipAll }, async () => {
+  it("refuses a malformed -c value", async () => {
     const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {
@@ -580,7 +578,7 @@ describe("sd apply -c <cl>", () => {
     }
   });
 
-  it("defaults still mint a fresh CL when -c is omitted", { skip: skipAll }, async () => {
+  it("defaults still mint a fresh CL when -c is omitted", async () => {
     const src = await makeSourceDpk();
     const dst = new TestRepo({ seed: [["payload.txt", "v1\n", "init"]] });
     try {

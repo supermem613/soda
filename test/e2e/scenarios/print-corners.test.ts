@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -19,7 +17,7 @@ function data(stdout: string): JsonRecord[] {
 }
 
 describe("print / current contents and history", () => {
-  it("prints the current contents of a tracked file", { skip: skipAll }, async () => {
+  it("prints the current contents of a tracked file", async () => {
     const r = new TestRepo({ seed: [["notes.txt", "draft\n", "seed notes"]] });
     try {
       const out = await r.runSd(["print", "notes.txt"]);
@@ -32,7 +30,7 @@ describe("print / current contents and history", () => {
     }
   });
 
-  it("prints a file from an earlier revision with a revspec", { skip: skipAll }, async () => {
+  it("prints a file from an earlier revision with a revspec", async () => {
     const r = new TestRepo({ seed: [["notes.txt", "draft\n", "seed notes"]] });
     try {
       r.writeFile("notes.txt", "updated\n");

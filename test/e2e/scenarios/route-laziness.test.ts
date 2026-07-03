@@ -55,7 +55,8 @@ async function distModulesLoadedByImporting(routeFile: string): Promise<Set<stri
 
 describe("cli route modules load their commands lazily", () => {
   for (const route of ROUTES) {
-    it(`importing the ${route} route pulls in no command module`, { skip: !distBuilt }, async () => {
+    it(`importing the ${route} route pulls in no command module`, async () => {
+      assert.ok(distBuilt, "dist route modules missing; run npm run build");
       const loaded = await distModulesLoadedByImporting(path.join(DIST_ROUTES, `${route}.js`));
       // The route module itself loaded: otherwise the emptiness check below
       // would pass for the wrong reason.

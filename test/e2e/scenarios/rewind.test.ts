@@ -1,9 +1,7 @@
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 
@@ -29,7 +27,7 @@ function errorOf(res: SdResult): string {
 }
 
 describe("sd rewind", () => {
-  it("defaults a single-file rewind to HEAD when no rev is supplied", { skip: skipAll }, async () => {
+  it("defaults a single-file rewind to HEAD when no rev is supplied", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       r.writeFile("a.txt", "work\n");
@@ -48,7 +46,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("expands . and ... across all tracked files, with and without @rev", { skip: skipAll }, async () => {
+  it("expands . and ... across all tracked files, with and without @rev", async () => {
     for (const spec of [".", "..."]) {
       const r = new TestRepo({
         seed: [
@@ -87,7 +85,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("expands dir/ and glob pathspecs across matched tracked files, with and without @rev", { skip: skipAll }, async () => {
+  it("expands dir/ and glob pathspecs across matched tracked files, with and without @rev", async () => {
     for (const [spec, expected] of [
       ["src/", ["src/a.ts", "src/b.ts"]],
       ["*.ts", ["a.ts", "b.ts"]],
@@ -148,7 +146,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("shows the full matched set in preview mode", { skip: skipAll }, async () => {
+  it("shows the full matched set in preview mode", async () => {
     const r = new TestRepo({
       seed: [
         ["src/a.ts", "one\n", "c1"],
@@ -169,7 +167,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("refuses a multi-file rewind when any matched file is opened without -f and leaves all matches unchanged", { skip: skipAll }, async () => {
+  it("refuses a multi-file rewind when any matched file is opened without -f and leaves all matches unchanged", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base-a\n", "c1"], ["b.txt", "base-b\n", "c2"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "work-a\n" });
@@ -185,7 +183,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("expands a bare directory path without a trailing slash", { skip: skipAll }, async () => {
+  it("expands a bare directory path without a trailing slash", async () => {
     const r = new TestRepo({
       seed: [
         ["src/a.ts", "base-a\n", "c1"],
@@ -211,7 +209,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("resolves relative paths from a subdirectory for ordinary files and dot scopes", { skip: skipAll }, async () => {
+  it("resolves relative paths from a subdirectory for ordinary files and dot scopes", async () => {
     const r = new TestRepo({
       seed: [
         ["sub/alpha.txt", "base-a\n", "c1"],
@@ -243,7 +241,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("rewinds only the named file after a prior mass rewind", { skip: skipAll }, async () => {
+  it("rewinds only the named file after a prior mass rewind", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "base-a\n", "c1"],
@@ -274,7 +272,7 @@ describe("sd rewind", () => {
     }
   });
 
-  it("refuses a per-file rewind when the file is opened without -f", { skip: skipAll }, async () => {
+  it("refuses a per-file rewind when the file is opened without -f", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "work\n" });

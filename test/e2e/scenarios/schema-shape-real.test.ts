@@ -4,9 +4,7 @@ import { fs } from "../../../src/platform/hostFs.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { buildSchema } from "../../../src/registry.js";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function declaredSchema(command: string): string {
   const schema = buildSchema("1.0.0") as {
@@ -25,7 +23,7 @@ function dataOf(res: { status: number; stdout: string; stderr: string }, command
 }
 
 describe("schema shape: declared output.schema matches emitted shape (real)", () => {
-  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", { skip: skipAll }, async () => {
+  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-schema-shape-"));
     const dpkPath = path.join(tempDir, "p.dpk");
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });

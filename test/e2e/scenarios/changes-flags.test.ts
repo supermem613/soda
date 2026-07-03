@@ -2,9 +2,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface HistoryPayload {
   ok: boolean;
@@ -25,7 +23,7 @@ function submitted(stdout: string): Array<Record<string, unknown>> {
 }
 
 describe("history submitted tail / -m", () => {
-  it("respects -m count limit", { skip: skipAll }, async () => {
+  it("respects -m count limit", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -42,7 +40,7 @@ describe("history submitted tail / -m", () => {
     }
   });
 
-  it("does not filter history by the old -u author option", { skip: skipAll }, async () => {
+  it("does not filter history by the old -u author option", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Set a distinctive identity for one of the commits.

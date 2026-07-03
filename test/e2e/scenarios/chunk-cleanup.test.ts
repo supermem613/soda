@@ -4,12 +4,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("chunk-cleanup / submit prunes the submitted CL's assignments", () => {
-  it("does not let a stale assignment claim a later identical change", { skip: skipAll }, async () => {
+  it("does not let a stale assignment claim a later identical change", async () => {
     // Two lines share the content "2". Change the first to B and assign it to
     // cl-a, then submit cl-a.
     const r = new TestRepo({ seed: [["f.txt", "x\n2\n3\n2\n5\n", "init"]] });
@@ -36,7 +34,7 @@ describe("chunk-cleanup / submit prunes the submitted CL's assignments", () => {
 });
 
 describe("chunk-cleanup / revert prunes assignments", () => {
-  it("revert -a clears chunk ownership so re-edits go to default", { skip: skipAll }, async () => {
+  it("revert -a clears chunk ownership so re-edits go to default", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n2\n3\n2\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "x\nB\n3\n2\n5\n");
@@ -61,7 +59,7 @@ describe("chunk-cleanup / revert prunes assignments", () => {
 });
 
 describe("chunk-cleanup / change -d clears assignments", () => {
-  it("deleting a changelist removes its chunk assignments", { skip: skipAll }, async () => {
+  it("deleting a changelist removes its chunk assignments", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");

@@ -8,9 +8,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -61,7 +59,7 @@ function hasOpenedFile(stdout: string, pathName: string): boolean {
 }
 
 describe("fails outside a git repo", () => {
-  it("fails outside any git repo with a clear error", { skip: skipAll }, async () => {
+  it("fails outside any git repo with a clear error", async () => {
     const r = new TestRepo();
     try {
       // brand-new repo created in constructor; rip out .git to leave a bare dir
@@ -76,7 +74,7 @@ describe("fails outside a git repo", () => {
 });
 
 describe("opened", () => {
-  it("returns the canonical empty message when nothing is open", { skip: skipAll }, async () => {
+  it("returns the canonical empty message when nothing is open", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["opened"]);
@@ -89,7 +87,7 @@ describe("opened", () => {
 });
 
 describe("revert", () => {
-  it("removes a file from the pending CL and restores the workspace", { skip: skipAll }, async () => {
+  it("removes a file from the pending CL and restores the workspace", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "DIRTY\n" });
@@ -104,7 +102,7 @@ describe("revert", () => {
 });
 
 describe("diff", () => {
-  it("shows unified diff between have and workspace for edited file", { skip: skipAll }, async () => {
+  it("shows unified diff between have and workspace for edited file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "hello\nworld\n" });
@@ -120,7 +118,7 @@ describe("diff", () => {
 });
 
 describe("submit", () => {
-  it("submits the default CL, advances HEAD, and produces a git commit", { skip: skipAll }, async () => {
+  it("submits the default CL, advances HEAD, and produces a git commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const headBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -137,7 +135,7 @@ describe("submit", () => {
     }
   });
 
-  it("submitting an add creates the new file in the next commit", { skip: skipAll }, async () => {
+  it("submitting an add creates the new file in the next commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("add", ["new.txt"], { content: "fresh\n" });
@@ -150,7 +148,7 @@ describe("submit", () => {
     }
   });
 
-  it("submitting a delete removes the file in the next commit", { skip: skipAll }, async () => {
+  it("submitting a delete removes the file in the next commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"], ["b.txt", "b\n", "second"]] });
     try {
       await r.open("delete", ["a.txt"]);
@@ -163,7 +161,7 @@ describe("submit", () => {
     }
   });
 
-  it("submit with no pending files fails clearly", { skip: skipAll }, async () => {
+  it("submit with no pending files fails clearly", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const submit = await r.runSd(["submit", "-d", "nothing"]);
@@ -174,7 +172,7 @@ describe("submit", () => {
     }
   });
 
-  it("submitting a named CL deletes the submitted CL", { skip: skipAll }, async () => {
+  it("submitting a named CL deletes the submitted CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("submit target");
@@ -192,7 +190,7 @@ describe("submit", () => {
     }
   });
 
-  it("submit renumbers the default CL to a real CL", { skip: skipAll }, async () => {
+  it("submit renumbers the default CL to a real CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "modified\n" });
@@ -209,7 +207,7 @@ describe("submit", () => {
     }
   });
 
-  it("submitting default CL preserves WIP in other CLs", { skip: skipAll }, async () => {
+  it("submitting default CL preserves WIP in other CLs", async () => {
     // Regression: previously `sd submit` ran `git read-tree --reset -u`
     // against the real .git/index, which clobbered worktree files that
     // belonged to OTHER pending CLs because the new commit's tree had

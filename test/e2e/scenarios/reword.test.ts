@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface CommitSummary {
   sha: string;
@@ -28,7 +26,7 @@ function readCommitSummary(repo: TestRepo, rev: string): CommitSummary {
 }
 
 describe("sd reword", () => {
-  it("rewords pending changelist descriptions before submit", { skip: skipAll }, async () => {
+  it("rewords pending changelist descriptions before submit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "updated\n" });
@@ -47,7 +45,7 @@ describe("sd reword", () => {
     }
   });
 
-  it("rewords HEAD commits without changing tree, parents, or author metadata", { skip: skipAll }, async () => {
+  it("rewords HEAD commits without changing tree, parents, or author metadata", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "first\n" });
@@ -77,7 +75,7 @@ describe("sd reword", () => {
     }
   });
 
-  it("rejects rewording an ancestor commit because MVP is HEAD-only", { skip: skipAll }, async () => {
+  it("rejects rewording an ancestor commit because MVP is HEAD-only", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "first\n" });
@@ -92,7 +90,7 @@ describe("sd reword", () => {
     }
   });
 
-  it("rejects rewording a commit already reachable from a remote-tracking ref", { skip: skipAll }, async () => {
+  it("rejects rewording a commit already reachable from a remote-tracking ref", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "first\n" });

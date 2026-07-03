@@ -4,9 +4,7 @@
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -46,7 +44,7 @@ async function seedAndSubmit(r: TestRepo, edits: Array<{ rel: string; content: s
 }
 
 describe("revert / content restore", () => {
-  it("reverts an edit and restores HEAD content byte-exact", { skip: skipAll }, async () => {
+  it("reverts an edit and restores HEAD content byte-exact", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "DIRTY\n" });
@@ -60,7 +58,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("reverts an add by removing the file from disk", { skip: skipAll }, async () => {
+  it("reverts an add by removing the file from disk", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("add", ["new.txt"], { content: "fresh\n" });
@@ -72,7 +70,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("revert . at repo root targets opened files under cwd", { skip: skipAll }, async () => {
+  it("revert . at repo root targets opened files under cwd", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"], ["sub/b.txt", "world\n", "second"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "A\n" });
@@ -88,7 +86,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("revert . from a subdirectory only targets opened files under that cwd", { skip: skipAll }, async () => {
+  it("revert . from a subdirectory only targets opened files under that cwd", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"], ["sub/b.txt", "world\n", "second"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "A\n" });
@@ -105,7 +103,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("explicit revert un-opens a stale opened edit with no have-revision when the worktree already matches HEAD", { skip: skipAll }, async () => {
+  it("explicit revert un-opens a stale opened edit with no have-revision when the worktree already matches HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       r.writeFile("a.txt", "hello\n");
@@ -144,7 +142,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("reverts a delete by restoring file content from HEAD", { skip: skipAll }, async () => {
+  it("reverts a delete by restoring file content from HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       const del = await r.open("delete", ["a.txt"]);
@@ -158,7 +156,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("reverts a binary edit byte-exactly", { skip: skipAll }, async () => {
+  it("reverts a binary edit byte-exactly", async () => {
     const r = new TestRepo();
     try {
       const original = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x7f]);
@@ -179,7 +177,7 @@ describe("revert / content restore", () => {
 });
 
 describe("revert / submitted changes", () => {
-  it("revert <commit> opens an inverse pending CL", { skip: skipAll }, async () => {
+  it("revert <commit> opens an inverse pending CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
@@ -195,7 +193,7 @@ describe("revert / submitted changes", () => {
     }
   });
 
-  it("refuses submitted-change revert when same-path content is staged in the git index", { skip: skipAll }, async () => {
+  it("refuses submitted-change revert when same-path content is staged in the git index", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
@@ -217,7 +215,7 @@ describe("revert / submitted changes", () => {
     }
   });
 
-  it("reverting an edit restores parent content and opens for edit in a new CL", { skip: skipAll }, async () => {
+  it("reverting an edit restores parent content and opens for edit in a new CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {
       const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
@@ -233,7 +231,7 @@ describe("revert / submitted changes", () => {
     }
   });
 
-  it("reverting an add removes the file and opens it for delete in a new CL", { skip: skipAll }, async () => {
+  it("reverting an add removes the file and opens it for delete in a new CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       const change = await seedAndSubmit(r, [{ rel: "new.txt", content: "hello\n" }], "add new");
@@ -249,7 +247,7 @@ describe("revert / submitted changes", () => {
     }
   });
 
-  it("reverting a delete restores the file from parent and opens for add", { skip: skipAll }, async () => {
+  it("reverting a delete restores the file from parent and opens for add", async () => {
     const r = new TestRepo({ seed: [["a.txt", "orig\n", "init"]] });
     try {
       const change = await seedAndSubmit(r, [{ rel: "a.txt", content: null }], "rm a");
@@ -266,7 +264,7 @@ describe("revert / submitted changes", () => {
     }
   });
 
-  it("reverting mixed submitted changes opens the inverse action for each path", { skip: skipAll }, async () => {
+  it("reverting mixed submitted changes opens the inverse action for each path", async () => {
     const r = new TestRepo({
       seed: [
         ["keep.txt", "k\n", "c1"],
@@ -304,7 +302,7 @@ describe("revert / submitted changes", () => {
 });
 
 describe("revert / flags", () => {
-  it("revert -a reverts all opened files", { skip: skipAll }, async () => {
+  it("revert -a reverts all opened files", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -327,7 +325,7 @@ describe("revert / flags", () => {
     }
   });
 
-  it("revert -c <cl> only touches that CL's files", { skip: skipAll }, async () => {
+  it("revert -c <cl> only touches that CL's files", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -351,7 +349,7 @@ describe("revert / flags", () => {
 });
 
 describe("revert / errors", () => {
-  it("revert of a file that isn't opened reports a clear error", { skip: skipAll }, async () => {
+  it("revert of a file that isn't opened reports a clear error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const rev = await r.runSd(["revert", "a.txt"]);
@@ -364,7 +362,7 @@ describe("revert / errors", () => {
 });
 
 describe("revert / external mod", () => {
-  it("revert handles file modified externally between sd edit and sd revert", { skip: skipAll }, async () => {
+  it("revert handles file modified externally between sd edit and sd revert", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);

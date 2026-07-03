@@ -7,9 +7,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface StatusData {
   summary: Record<string, string | number | boolean | string[] | null>;
@@ -22,7 +20,7 @@ function parseStatus(stdout: string): { ok: boolean; command: string; data: Stat
 }
 
 describe("status / unified working-tree + CL view", () => {
-  it("reports the branch and a clean local snapshot", { skip: skipAll }, async () => {
+  it("reports the branch and a clean local snapshot", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const js = parseStatus((await r.runSdRaw(["status"])).stdout);
@@ -45,7 +43,7 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 
-  it("lists an external edit under the default changelist without mutating pending state", { skip: skipAll }, async () => {
+  it("lists an external edit under the default changelist without mutating pending state", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal((await r.runSd(["change", "kept"])).status, 0);
@@ -74,7 +72,7 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 
-  it("ignores stale default auto entries without mutating pending state", { skip: skipAll }, async () => {
+  it("ignores stale default auto entries without mutating pending state", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal((await r.open("edit", ["a.txt"], { content: "a2\n" })).status, 0);
@@ -95,7 +93,7 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 
-  it("collapses stale index delete plus worktree add for the same path into one edit", { skip: skipAll }, async () => {
+  it("collapses stale index delete plus worktree add for the same path into one edit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("a.txt", "a2\n");
@@ -117,7 +115,7 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 
-  it("groups a file under its named changelist", { skip: skipAll }, async () => {
+  it("groups a file under its named changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
@@ -135,7 +133,7 @@ describe("status / unified working-tree + CL view", () => {
     }
   });
 
-  it("reports ahead/behind against a tracked upstream", { skip: skipAll }, async () => {
+  it("reports ahead/behind against a tracked upstream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       // Make `main` track a local branch sitting at the first commit, then

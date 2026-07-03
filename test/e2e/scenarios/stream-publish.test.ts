@@ -10,9 +10,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 /** Create a bare remote, wire it as origin, and publish the seeded main. */
 function withOrigin(r: TestRepo): string {
@@ -91,7 +89,7 @@ function remoteTip(r: TestRepo, branch: string): string {
   return ls.split(/\s+/)[0] ?? "";
 }
 
-it("reads a schemaVersion streams registry without failing", { skip: skipAll }, async () => {
+it("reads a schemaVersion streams registry without failing", async () => {
   const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
   try {
     const workspaceDir = path.join(r.cwd, ".sd");
@@ -124,7 +122,7 @@ it("reads a schemaVersion streams registry without failing", { skip: skipAll }, 
 });
 
 describe("stream binding display (Phase C)", () => {
-  it("sd stream, status, and log show the bound remote branch", { skip: skipAll }, async () => {
+  it("sd stream, status, and log show the bound remote branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -144,7 +142,7 @@ describe("stream binding display (Phase C)", () => {
       r.destroy();
     }
   });
-  it("sd history smartlog shows the bound remote branch and unpushed depth vs it", { skip: skipAll }, async () => {
+  it("sd history smartlog shows the bound remote branch and unpushed depth vs it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -172,7 +170,7 @@ describe("stream binding display (Phase C)", () => {
 });
 
 describe("stream pull (Phase C)", () => {
-  it("bare sd pull fast-forwards the stream to integrate a commit made on the bound branch", { skip: skipAll }, async () => {
+  it("bare sd pull fast-forwards the stream to integrate a commit made on the bound branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
@@ -198,7 +196,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull <branch> adopts an existing remote branch into the current stream and binds it", { skip: skipAll }, async () => {
+  it("sd pull <branch> adopts an existing remote branch into the current stream and binds it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -221,7 +219,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, async () => {
+  it("sd pull <branch> on the default stream is rejected (no silent ignore)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -233,7 +231,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("does not lease-force an adopted branch after a local rewrite (lastPushedTip stays push-only)", { skip: skipAll }, async () => {
+  it("does not lease-force an adopted branch after a local rewrite (lastPushedTip stays push-only)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -261,7 +259,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("sd pull -r <remote> <missing> on a stream gives remote-aware push guidance", { skip: skipAll }, async () => {
+  it("sd pull -r <remote> <missing> on a stream gives remote-aware push guidance", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -282,7 +280,7 @@ describe("stream pull (Phase C)", () => {
     }
   });
 
-  it("seamless loop: push, remote advances, pull integrates, submit, push fast-forwards", { skip: skipAll }, async () => {
+  it("seamless loop: push, remote advances, pull integrates, submit, push fast-forwards", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
@@ -306,7 +304,7 @@ describe("stream pull (Phase C)", () => {
 });
 
 describe("stream publishing (Phase C)", () => {
-  it("sd push <branch> publishes the stream tip to a new remote branch and binds it", { skip: skipAll }, async () => {
+  it("sd push <branch> publishes the stream tip to a new remote branch and binds it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -332,7 +330,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push fast-forwards the already-bound branch", { skip: skipAll }, async () => {
+  it("bare sd push fast-forwards the already-bound branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -356,7 +354,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push on an unbound stream refuses with guidance", { skip: skipAll }, async () => {
+  it("bare sd push on an unbound stream refuses with guidance", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -372,7 +370,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push force-with-leases a locally-rewritten tip when the remote is untouched", { skip: skipAll }, async () => {
+  it("bare sd push force-with-leases a locally-rewritten tip when the remote is untouched", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -397,7 +395,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("bare sd push refuses when the remote advanced past the lease (the tagging case)", { skip: skipAll }, async () => {
+  it("bare sd push refuses when the remote advanced past the lease (the tagging case)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
@@ -423,7 +421,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push -n on a stream previews without creating the branch or binding", { skip: skipAll }, async () => {
+  it("sd push -n on a stream previews without creating the branch or binding", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -440,7 +438,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push -n on a diverged stream previews a refusal without erroring", { skip: skipAll }, async () => {
+  it("sd push -n on a diverged stream previews a refusal without erroring", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
@@ -469,7 +467,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push on the default stream uses the bound remote branch", { skip: skipAll }, async () => {
+  it("sd push on the default stream uses the bound remote branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -490,7 +488,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd sync on the default stream publishes local-ahead work and records published detail", { skip: skipAll }, async () => {
+  it("sd sync on the default stream publishes local-ahead work and records published detail", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -518,7 +516,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd push <branch> on the default stream is rejected (no silent ignore)", { skip: skipAll }, async () => {
+  it("sd push <branch> on the default stream is rejected (no silent ignore)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -530,7 +528,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("streams.json is schema 3, legacy files require doctor repair, and unknown versions fail loud", { skip: skipAll }, async () => {
+  it("streams.json is schema 3, legacy files require doctor repair, and unknown versions fail loud", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);

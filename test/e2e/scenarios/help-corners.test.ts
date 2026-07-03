@@ -1,8 +1,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 
-const skipAll = !distAvailable();
+
 const ESC = String.fromCharCode(27);
 
 async function withStderrTty<T>(isTTY: boolean, run: () => Promise<T>): Promise<T> {
@@ -20,7 +20,7 @@ async function withStderrTty<T>(isTTY: boolean, run: () => Promise<T>): Promise<
 }
 
 describe("help", () => {
-  it("resolves a known topic and exposes the command-specific help contract", { skip: skipAll }, async () => {
+  it("resolves a known topic and exposes the command-specific help contract", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["help", "update"]);
@@ -34,7 +34,7 @@ describe("help", () => {
     }
   });
 
-  it("captures help without terminal color even when process stderr is a TTY", { skip: skipAll }, async () => {
+  it("captures help without terminal color even when process stderr is a TTY", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await withStderrTty(true, () => r.runSd(["help"]));
@@ -47,7 +47,7 @@ describe("help", () => {
     }
   });
 
-  it("reports unknown help topics as operational errors", { skip: skipAll }, async () => {
+  it("reports unknown help topics as operational errors", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const out = await r.runSd(["help", "florpwidget"]);

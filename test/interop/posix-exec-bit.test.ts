@@ -2,9 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
-
-const skipAll = process.env.SODA_TEST_PAL !== "production" || process.platform === "win32" || !fs.existsSync(cliPath);
+import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 
 interface Fixture {
   root: string;
@@ -64,7 +62,7 @@ async function initRemoteWorktree(repoDir: string, env: NodeJS.ProcessEnv, remot
   return cwd;
 }
 
-describe("POSIX exec-bit real interop", { skip: skipAll }, () => {
+describe("POSIX exec-bit real interop", () => {
   it("keeps a clean merged path opened when the user reopens it with an exec-bit-only change", async () => {
     const fx = await setupRepo([
       ["base.txt", "L1\n", "c1"],

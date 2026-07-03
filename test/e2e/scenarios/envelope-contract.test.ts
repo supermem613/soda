@@ -7,9 +7,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema } from "../../../src/registry.js";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function declaredEnvelopes(): { success: string[]; error: string[] } {
   const schema = buildSchema("1.0.0") as {
@@ -19,7 +17,7 @@ function declaredEnvelopes(): { success: string[]; error: string[] } {
 }
 
 describe("envelope contract: schema declaration matches actual output", () => {
-  it("a success envelope has exactly the declared successEnvelope keys", { skip: skipAll }, async () => {
+  it("a success envelope has exactly the declared successEnvelope keys", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       const res = await r.runSd(["opened"]);
@@ -37,7 +35,7 @@ describe("envelope contract: schema declaration matches actual output", () => {
     }
   });
 
-  it("an error envelope has exactly the declared errorEnvelope keys", { skip: skipAll }, async () => {
+  it("an error envelope has exactly the declared errorEnvelope keys", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
       // A commander parse error routes through formatRawError, which always

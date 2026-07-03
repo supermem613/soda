@@ -4,11 +4,9 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { readShelf } from "../../../src/workspace/shelves.js";
-
-const skipAll = !distAvailable();
 
 interface DiffRecord {
   kind?: string;
@@ -25,7 +23,7 @@ function makeRepo(): TestRepo {
 }
 
 describe("chunk-full / submit drains across changelists", () => {
-  it("splits three changes across two named CLs and default, submitting each", { skip: skipAll }, async () => {
+  it("splits three changes across two named CLs and default, submitting each", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -49,7 +47,7 @@ describe("chunk-full / submit drains across changelists", () => {
 });
 
 describe("chunk-full / pack and apply round-trip", () => {
-  it("packs only a CL's chunk and applies it into a clean clone", { skip: skipAll }, async () => {
+  it("packs only a CL's chunk and applies it into a clean clone", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -71,7 +69,7 @@ describe("chunk-full / pack and apply round-trip", () => {
 });
 
 describe("chunk-full / shelve", () => {
-  it("shelve save captures and restores only a chunk-split CL's owned content", { skip: skipAll }, async () => {
+  it("shelve save captures and restores only a chunk-split CL's owned content", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -99,7 +97,7 @@ describe("chunk-full / shelve", () => {
 });
 
 describe("chunk-full / diff is chunk-scoped", () => {
-  it("sd diff -c shows only the changelist's chunk, not sibling chunks", { skip: skipAll }, async () => {
+  it("sd diff -c shows only the changelist's chunk, not sibling chunks", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -118,7 +116,7 @@ describe("chunk-full / diff is chunk-scoped", () => {
 });
 
 describe("chunk-full / revert is chunk-scoped", () => {
-  it("sd revert -c drops only that CL's chunk and keeps the others", { skip: skipAll }, async () => {
+  it("sd revert -c drops only that CL's chunk and keeps the others", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -134,7 +132,7 @@ describe("chunk-full / revert is chunk-scoped", () => {
 });
 
 describe("chunk-full / reassign a chunk between changelists", () => {
-  it("moving a chunk to another CL submits it under the new owner", { skip: skipAll }, async () => {
+  it("moving a chunk to another CL submits it under the new owner", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -153,7 +151,7 @@ describe("chunk-full / reassign a chunk between changelists", () => {
 });
 
 describe("chunk-full / stale ownership after a chunk moves away", () => {
-  it("diff, submit, and opened stop reporting stale ownership after the last chunk leaves a CL", { skip: skipAll }, async () => {
+  it("diff, submit, and opened stop reporting stale ownership after the last chunk leaves a CL", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -179,7 +177,7 @@ describe("chunk-full / stale ownership after a chunk moves away", () => {
     }
   });
 
-  it("revert -c on an emptied CL does not touch sibling chunks", { skip: skipAll }, async () => {
+  it("revert -c on an emptied CL does not touch sibling chunks", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");

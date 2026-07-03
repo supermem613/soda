@@ -1,15 +1,13 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<Record<string, unknown>> } {
   return JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
 }
 
 describe("sd shelf surface", () => {
-  it("lists, shows, and deletes shelves", { skip: skipAll }, async () => {
+  it("lists, shows, and deletes shelves", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {
       const src = await r.newCl("src");
@@ -39,7 +37,7 @@ describe("sd shelf surface", () => {
     }
   });
 
-  it("rejects legacy shelve and top-level unshelve surfaces", { skip: skipAll }, async () => {
+  it("rejects legacy shelve and top-level unshelve surfaces", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {
       const src = await r.newCl("src");

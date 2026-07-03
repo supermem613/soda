@@ -4,9 +4,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable, canSymlink } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo, canSymlink } from "../harness.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -21,7 +19,7 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
 }
 
 describe("shelf / action round-trips", () => {
-  it("shelf save of an add restores the file", { skip: skipAll }, async () => {
+  it("shelf save of an add restores the file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("add-src");
@@ -42,7 +40,7 @@ describe("shelf / action round-trips", () => {
     }
   });
 
-  it("shelf save of a delete restores as a re-delete entry", { skip: skipAll }, async () => {
+  it("shelf save of a delete restores as a re-delete entry", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("del-src");
@@ -64,7 +62,7 @@ describe("shelf / action round-trips", () => {
 });
 
 describe("shelve / binary", () => {
-  it("shelf saves and restores a binary file byte-exact", { skip: skipAll }, async () => {
+  it("shelf saves and restores a binary file byte-exact", async () => {
     const r = new TestRepo({ seed: [["bin.dat", "init\n", "first"]] });
     try {
       const src = await r.newCl("bin-src");
@@ -87,7 +85,7 @@ describe("shelve / binary", () => {
 });
 
 describe("shelf restore / atomicity", () => {
-  it("shelf restore of a multi-file CL does not silently overwrite a dirty workspace file", { skip: skipAll }, async () => {
+  it("shelf restore of a multi-file CL does not silently overwrite a dirty workspace file", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -122,7 +120,7 @@ describe("shelf restore / atomicity", () => {
 });
 
 describe("shelf / empty CL", () => {
-  it("rejects shelf save of an empty CL with a specific error", { skip: skipAll }, async () => {
+  it("rejects shelf save of an empty CL with a specific error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("empty");
@@ -136,7 +134,7 @@ describe("shelf / empty CL", () => {
 });
 
 describe("shelf restore / overwrite refusal", () => {
-  it("refuses to restore a shelf when the workspace file has real WIP", { skip: skipAll }, async () => {
+  it("refuses to restore a shelf when the workspace file has real WIP", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("wip-src");
@@ -157,7 +155,7 @@ describe("shelf restore / overwrite refusal", () => {
 });
 
 describe("shelf restore / three-way guard", () => {
-  it("allows shelf restore when workspace is pristine at have-rev even if shelf differs", { skip: skipAll }, async () => {
+  it("allows shelf restore when workspace is pristine at have-rev even if shelf differs", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("pristine-src");
@@ -175,7 +173,7 @@ describe("shelf restore / three-way guard", () => {
     }
   });
 
-  it("is a no-op when workspace already matches the shelf content", { skip: skipAll }, async () => {
+  it("is a no-op when workspace already matches the shelf content", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("match-src");
@@ -191,7 +189,7 @@ describe("shelf restore / three-way guard", () => {
     }
   });
 
-  it("refuses dirty workspace whose content differs from both shelf and have", { skip: skipAll }, async () => {
+  it("refuses dirty workspace whose content differs from both shelf and have", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("dirty-src");
@@ -212,7 +210,7 @@ describe("shelf restore / three-way guard", () => {
 });
 
 describe("shelf restore / HEAD advanced past basis", () => {
-  it("handles shelf restore when HEAD advanced past the shelf basis", { skip: skipAll }, async () => {
+  it("handles shelf restore when HEAD advanced past the shelf basis", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("head-src");
@@ -236,7 +234,7 @@ describe("shelf restore / HEAD advanced past basis", () => {
 });
 
 describe("shelve / file added since shelf", () => {
-  it("shelf restore restores a saved add even when have-rev doesn't contain the path", { skip: skipAll }, async () => {
+  it("shelf restore restores a saved add even when have-rev doesn't contain the path", async () => {
     const r = new TestRepo({ seed: [["seed.txt", "seed\n", "first"]] });
     try {
       const src = await r.newCl("addshelf-src");
@@ -255,7 +253,7 @@ describe("shelve / file added since shelf", () => {
 });
 
 describe("shelve / symlink", () => {
-  it("either round-trips a symlink intentionally or refuses with a clear message", { skip: skipAll }, async () => {
+  it("either round-trips a symlink intentionally or refuses with a clear message", async () => {
     const r = new TestRepo({ seed: [["target.txt", "target\n", "first"]] });
     if (!canSymlink(r)) {
       r.destroy();

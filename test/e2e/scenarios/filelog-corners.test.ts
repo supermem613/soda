@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface FilelogRevision {
   cl: string;
@@ -20,7 +18,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: { 
 }
 
 describe("sd filelog", () => {
-  it("shows the latest revisions for a tracked file in newest-first order", { skip: skipAll }, async () => {
+  it("shows the latest revisions for a tracked file in newest-first order", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "one"]] });
     try {
       r.writeFile("a.txt", "two\n");
@@ -45,7 +43,7 @@ describe("sd filelog", () => {
     }
   });
 
-  it("honors the -m limit for file history", { skip: skipAll }, async () => {
+  it("honors the -m limit for file history", async () => {
     const r = new TestRepo({ seed: [["a.txt", "one\n", "one"]] });
     try {
       r.writeFile("a.txt", "two\n");

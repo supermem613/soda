@@ -7,9 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 interface StreamRecord {
   name: string;
@@ -25,7 +23,7 @@ async function streams(r: TestRepo): Promise<StreamRecord[]> {
 }
 
 describe("stream / list", () => {
-  it("lists a default stream marked current on a fresh repo", { skip: skipAll }, async () => {
+  it("lists a default stream marked current on a fresh repo", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const list = await streams(r);
@@ -37,7 +35,7 @@ describe("stream / list", () => {
     }
   });
 
-  it("repairs a missing current stream binding before listing", { skip: skipAll }, async () => {
+  it("repairs a missing current stream binding before listing", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const p = path.join(r.cwd, ".sd", "streams.json");
@@ -68,7 +66,7 @@ describe("stream / list", () => {
 });
 
 describe("stream / git anchoring (slice 2)", () => {
-  it("switching to a named stream detaches HEAD at refs/sd/streams/<name> = current commit", { skip: skipAll }, async () => {
+  it("switching to a named stream detaches HEAD at refs/sd/streams/<name> = current commit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const before = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -91,7 +89,7 @@ describe("stream / git anchoring (slice 2)", () => {
     }
   });
 
-  it("switching back to default reattaches HEAD to the base branch", { skip: skipAll }, async () => {
+  it("switching back to default reattaches HEAD to the base branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const branch = r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
@@ -108,7 +106,7 @@ describe("stream / git anchoring (slice 2)", () => {
     }
   });
 
-  it("submit on a named stream advances the stream ref, not the base branch", { skip: skipAll }, async () => {
+  it("submit on a named stream advances the stream ref, not the base branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const baseBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
@@ -131,7 +129,7 @@ describe("stream / git anchoring (slice 2)", () => {
     }
   });
 
-  it("refuses to switch to a different-tip stream while files are opened", { skip: skipAll }, async () => {
+  it("refuses to switch to a different-tip stream while files are opened", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Advance feature-x to a tip ahead of main.
@@ -156,7 +154,7 @@ describe("stream / git anchoring (slice 2)", () => {
     }
   });
 
-  it("allows starting a new stream while files are opened (no worktree move)", { skip: skipAll }, async () => {
+  it("allows starting a new stream while files are opened (no worktree move)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "wip\n" });
@@ -170,7 +168,7 @@ describe("stream / git anchoring (slice 2)", () => {
 });
 
 describe("stream / create + switch", () => {
-  it("creates a named stream and makes it current", { skip: skipAll }, async () => {
+  it("creates a named stream and makes it current", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const created = await r.runSd(["stream", "feature-x"]);
@@ -186,7 +184,7 @@ describe("stream / create + switch", () => {
     }
   });
 
-  it("switching to an existing stream does not duplicate it", { skip: skipAll }, async () => {
+  it("switching to an existing stream does not duplicate it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]); // create + switch
@@ -205,7 +203,7 @@ describe("stream / create + switch", () => {
 });
 
 describe("stream / status awareness", () => {
-  it("sd status reports the current stream when on a named stream", { skip: skipAll }, async () => {
+  it("sd status reports the current stream when on a named stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -226,7 +224,7 @@ describe("stream / status awareness", () => {
     }
   });
 
-  it("sd status refuses a legacy stream schema and points to doctor repair", { skip: skipAll }, async () => {
+  it("sd status refuses a legacy stream schema and points to doctor repair", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const p = path.join(r.cwd, ".sd", "streams.json");
@@ -258,7 +256,7 @@ describe("stream / status awareness", () => {
     }
   });
 
-  it("sd status refuses mixed stream schema markers and points to doctor repair", { skip: skipAll }, async () => {
+  it("sd status refuses mixed stream schema markers and points to doctor repair", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const p = path.join(r.cwd, ".sd", "streams.json");
@@ -293,7 +291,7 @@ describe("stream / status awareness", () => {
 });
 
 describe("stream / delete", () => {
-  it("deletes a named stream and removes its ref", { skip: skipAll }, async () => {
+  it("deletes a named stream and removes its ref", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -312,7 +310,7 @@ describe("stream / delete", () => {
     }
   });
 
-  it("refuses to delete the current stream", { skip: skipAll }, async () => {
+  it("refuses to delete the current stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]); // current
@@ -324,7 +322,7 @@ describe("stream / delete", () => {
     }
   });
 
-  it("refuses to delete the default stream", { skip: skipAll }, async () => {
+  it("refuses to delete the default stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const del = await r.runSd(["stream", "-d", "default"]);

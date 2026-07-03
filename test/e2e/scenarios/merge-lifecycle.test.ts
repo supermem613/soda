@@ -8,9 +8,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 /** Two local streams diverging on conf.txt (feature-a=AAA, feature-b=BBB),
  *  worktree left on feature-b. Returns the two tips. */
@@ -28,7 +26,7 @@ async function divergentStreams(r: TestRepo): Promise<{ tipA: string; tipB: stri
 }
 
 describe("sd merge lifecycle — --abort / --continue", () => {
-  it("--abort restores the pre-merge worktree, clears the conflict + transaction, and moves no stream", { skip: skipAll }, async () => {
+  it("--abort restores the pre-merge worktree, clears the conflict + transaction, and moves no stream", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       const { tipA, tipB } = await divergentStreams(r);
@@ -61,7 +59,7 @@ describe("sd merge lifecycle — --abort / --continue", () => {
     }
   });
 
-  it("--abort with no merge in progress is a clear error", { skip: skipAll }, async () => {
+  it("--abort with no merge in progress is a clear error", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -73,7 +71,7 @@ describe("sd merge lifecycle — --abort / --continue", () => {
     }
   });
 
-  it("--continue finalizes the resolved merge as a 2-parent commit, like submit", { skip: skipAll }, async () => {
+  it("--continue finalizes the resolved merge as a 2-parent commit, like submit", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       const { tipA, tipB } = await divergentStreams(r);
@@ -99,7 +97,7 @@ describe("sd merge lifecycle — --abort / --continue", () => {
     }
   });
 
-  it("--continue refuses while conflicts remain unresolved", { skip: skipAll }, async () => {
+  it("--continue refuses while conflicts remain unresolved", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await divergentStreams(r);
@@ -112,7 +110,7 @@ describe("sd merge lifecycle — --abort / --continue", () => {
     }
   });
 
-  it("rejects conflicting modes (a stream plus --abort/--continue)", { skip: skipAll }, async () => {
+  it("rejects conflicting modes (a stream plus --abort/--continue)", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -124,7 +122,7 @@ describe("sd merge lifecycle — --abort / --continue", () => {
     }
   });
 
-  it("--continue on a vanished transaction errors and never submits unrelated pending work", { skip: skipAll }, async () => {
+  it("--continue on a vanished transaction errors and never submits unrelated pending work", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["other.txt", "x\n", "c3"]] });
     try {
       await divergentStreams(r);

@@ -2,12 +2,10 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 describe("reopen / basic", () => {
-  it("moves a file from default CL into a numbered CL", { skip: skipAll }, async () => {
+  it("moves a file from default CL into a numbered CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]); // default CL
@@ -29,7 +27,7 @@ describe("reopen / basic", () => {
     }
   });
 
-  it("no-ops when target CL is the file's current CL", { skip: skipAll }, async () => {
+  it("no-ops when target CL is the file's current CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const sideCl = await r.newCl("side");
@@ -46,7 +44,7 @@ describe("reopen / basic", () => {
     }
   });
 
-  it("moves into the default CL when -c default is used", { skip: skipAll }, async () => {
+  it("moves into the default CL when -c default is used", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const sideCl = await r.newCl("side");
@@ -59,7 +57,7 @@ describe("reopen / basic", () => {
     }
   });
 
-  it("moves multiple files in one call", { skip: skipAll }, async () => {
+  it("moves multiple files in one call", async () => {
     const r = new TestRepo({
       seed: [
         ["a.txt", "a\n", "c1"],
@@ -81,7 +79,7 @@ describe("reopen / basic", () => {
 });
 
 describe("reopen / errors", () => {
-  it("refuses without -c", { skip: skipAll }, async () => {
+  it("refuses without -c", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
@@ -93,7 +91,7 @@ describe("reopen / errors", () => {
     }
   });
 
-  it("refuses when file is not opened", { skip: skipAll }, async () => {
+  it("refuses when file is not opened", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("side");

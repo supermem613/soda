@@ -21,9 +21,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function gitIn(repo: TestRepo, cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
   const prevCwd = repo.cwd;
@@ -128,7 +126,7 @@ function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteB
 }
 
 describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", () => {
-  it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", { skip: skipAll }, async () => {
+  it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-")));
     try {
@@ -216,7 +214,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("refuses the default placeholder description when finalizing a pending merge", { skip: skipAll }, async () => {
+  it("refuses the default placeholder description when finalizing a pending merge", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-desc-")));
     try {
@@ -233,7 +231,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", { skip: skipAll }, async () => {
+  it("is crash-safe: a kill between the record write and the marker flush heals to a single-level conflict", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-crash-")));
     try {
@@ -274,7 +272,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("binds an unbound stream when 'sd pull <branch>' diverges, then finalizes the 2-parent merge", { skip: skipAll }, async () => {
+  it("binds an unbound stream when 'sd pull <branch>' diverges, then finalizes the 2-parent merge", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-bind-")));
     try {
@@ -323,7 +321,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("sd pull on the default stream uses the bound remote branch", { skip: skipAll }, async () => {
+  it("sd pull on the default stream uses the bound remote branch", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-default-bind-")));
     try {
@@ -354,7 +352,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("finalizes over the recorded incoming tip even if the remote advances mid-resolve; push then refuses the moved remote", { skip: skipAll }, async () => {
+  it("finalizes over the recorded incoming tip even if the remote advances mid-resolve; push then refuses the moved remote", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-cas-")));
     try {
@@ -394,7 +392,7 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
-  it("refuses a divergent pull while files are opened, then records the merge once they are reverted", { skip: skipAll }, async () => {
+  it("refuses a divergent pull while files are opened, then records the merge once they are reverted", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-opened-")));
     try {

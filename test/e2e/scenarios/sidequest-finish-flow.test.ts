@@ -3,16 +3,14 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { TestRepo, distAvailable } from "../harness.js";
-
-const skipAll = !distAvailable();
+import { TestRepo } from "../harness.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-finish-")));
 }
 
 describe("sd sidequest finish flow", () => {
-  it("reports a non-mutating dry-run plan before finishing a sidequest", { skip: skipAll }, async () => {
+  it("reports a non-mutating dry-run plan before finishing a sidequest", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -45,7 +43,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("finishes when the sidequest index has a stale no-content-diff entry", { skip: skipAll }, async () => {
+  it("finishes when the sidequest index has a stale no-content-diff entry", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -68,7 +66,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("refuses to finish a stale sidequest before touching the origin", { skip: skipAll }, async () => {
+  it("refuses to finish a stale sidequest before touching the origin", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -93,7 +91,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("refresh brings stale conflicts into the sidequest, and abort restores the sidequest", { skip: skipAll }, async () => {
+  it("refresh brings stale conflicts into the sidequest, and abort restores the sidequest", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -126,7 +124,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("continues a resolved refresh, then finish lands cleanly and prunes the sidequest", { skip: skipAll }, async () => {
+  it("continues a resolved refresh, then finish lands cleanly and prunes the sidequest", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -176,7 +174,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("records structured trailers on the finished sidequest merge commit", { skip: skipAll }, async () => {
+  it("records structured trailers on the finished sidequest merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -205,7 +203,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("discovers a finished sidequest in history from trailer metadata", { skip: skipAll }, async () => {
+  it("discovers a finished sidequest in history from trailer metadata", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -230,7 +228,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("inspects a finished sidequest by merge commit and name", { skip: skipAll }, async () => {
+  it("inspects a finished sidequest by merge commit and name", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -282,7 +280,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("routes review commands for an active sidequest", { skip: skipAll }, async () => {
+  it("routes review commands for an active sidequest", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -303,7 +301,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("routes review commands for a finished sidequest by name and merge commit", { skip: skipAll }, async () => {
+  it("routes review commands for a finished sidequest by name and merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {

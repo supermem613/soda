@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { TestRepo, distAvailable } from "../harness.js";
+import { TestRepo } from "../harness.js";
 import { runCli } from "../../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../../src/platform/host.js";
 import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
@@ -17,7 +17,6 @@ import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 import { startVdiffServer } from "../../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
-const skipAll = !distAvailable();
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 async function runCliInProcess(cwd: string, args: string[], home: string, input?: string): Promise<{ status: number; stdout: string; stderr: string }> {
@@ -106,7 +105,7 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 }
 
 describe("vdiff / standalone HTML", () => {
-  it("writes a self-contained visual diff surface with embedded bundle data", { skip: skipAll }, async () => {
+  it("writes a self-contained visual diff surface with embedded bundle data", async () => {
     const r = new TestRepo({
       seed: [
         ["src/app.ts", "const alpha = 1;\nconst beta = 2;\nconst gamma = 3;\nconst delta = 4;\nexport const done = true;\n", "seed"],
@@ -194,7 +193,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML from pending records with canonical full-content fields", { skip: skipAll }, async () => {
+  it("renders standalone HTML from pending records with canonical full-content fields", async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
       const cl = await r.newCl("pending content");
@@ -223,7 +222,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML for committed bundles as read-only canonical records", { skip: skipAll }, async () => {
+  it("renders standalone HTML for committed bundles as read-only canonical records", async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
       const cl = await r.newCl("committed content");
@@ -252,7 +251,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders standalone HTML for stream canonical bundles as read-only when metadata is present", { skip: skipAll }, async () => {
+  it("renders standalone HTML for stream canonical bundles as read-only when metadata is present", async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
       const cl = await r.newCl("stream content");
@@ -286,14 +285,14 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("documents the app-window launcher without serve-only switches", { skip: skipAll }, async () => {
+  it("documents the app-window launcher without serve-only switches", async () => {
     const out = await runCliInProcess(here, ["schema"], os.homedir());
     assert.equal(out.status, 0, out.stderr || out.stdout);
     assert.doesNotMatch(out.stdout, /--no-window/);
     assert.doesNotMatch(out.stdout, /--no-open/);
   });
 
-  it("renders captured sd diff JSON without a checkout or workspace", { skip: skipAll }, async () => {
+  it("renders captured sd diff JSON without a checkout or workspace", async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-offline-")));
     try {
@@ -320,7 +319,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("renders captured sd diff JSON from stdin", { skip: skipAll }, async () => {
+  it("renders captured sd diff JSON from stdin", async () => {
     const r = new TestRepo({ seed: [["f.txt", "a\nb\nc\n", "seed"]] });
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-stdin-")));
     try {
@@ -341,7 +340,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("preserves the sd diff hint when captured JSON has the wrong envelope", { skip: skipAll }, async () => {
+  it("preserves the sd diff hint when captured JSON has the wrong envelope", async () => {
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-bad-diff-")));
     try {
       const diffFile = path.join(offlineDir, "not-diff.json");
@@ -358,7 +357,7 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("serves a live localhost surface with actions", { skip: skipAll, timeout: 10_000 }, async () => {
+  it("serves a live localhost surface with actions", { timeout: 10_000 }, async () => {
     let records: VdiffRecord[] = [
       { kind: "meta", head: "abc123" },
       { kind: "file", path: "f.txt", action: "edit", cl: "default", oldPath: "f.txt", newPath: "f.txt", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
