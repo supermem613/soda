@@ -533,6 +533,17 @@ export class TestRepo {
       return;
     }
 
+    // Help and usage screens are text-exempt for every command and never route
+    // through runCommand, so they legitimately produce no journal record.
+    for (const arg of args) {
+      if (arg === "--") {
+        break;
+      }
+      if (arg === "help" || arg === "--help" || arg === "-h") {
+        return;
+      }
+    }
+
     // Resolve the journal dir the way the product does, not as `cwd/.sd`: a
     // command run inside a linked worktree (a sidequest) records into the SHARED
     // main-repo `.sd`, and a global verb run outside any repo records into the

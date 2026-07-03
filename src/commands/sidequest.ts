@@ -21,6 +21,8 @@ import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
+import { productionHost } from "../platform/host.js";
+import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -29,7 +31,8 @@ import type { SdContext, GlobalCtx } from "../context.js";
  *
  *   sd sidequest start <name>    fork a stream off the current state and check it
  *                                out as a linked git worktree (no caller switch).
- *   sd sidequest                 list sidequests (the bare form).
+ *   sd sidequest                 print the subcommand help (the bare form).
+ *   sd sidequest list            list active sidequests as JSON.
  *   sd sidequest finish [<name>] merge the sidequest stream back into its origin
  *                                stream/branch as a 2-parent commit, then prune.
  *                                With no name, finish the lone sidequest of the
@@ -45,7 +48,16 @@ import type { SdContext, GlobalCtx } from "../context.js";
  */
 export function registerSidequest(globals: SdGlobalOpts) {
   return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean }) => {
-    const verb = op ?? "list";
+    const verb = op ?? "help";
+    if (verb === "help") {
+      const io = globals.host ?? productionHost;
+      io.err(renderSidequestHelp());
+      // Bare `sd sidequest` is a usage surface: it shows help and performs no
+      // operation. Exit like bare `sd` and `--help` so the run never trips the
+      // journal sentinel forensics for a command that legitimately did not
+      // journal.
+      io.exit(1);
+    }
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
