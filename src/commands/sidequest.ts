@@ -601,6 +601,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   const stale = Boolean(originTip && originTip !== entry.baseSha);
   if (dryRun) {
     const streamTip = safeStreamTip(entry);
+    const tipCommit = streamTip ?? entry.baseSha;
     return structured("sidequest", [{
       status: "planned",
       name: entry.name,
@@ -608,6 +609,12 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
       stale,
       current: originTip,
       incoming: streamTip,
+      base: entry.baseSha,
+      tip: tipCommit,
+      review: {
+        diffCommand: `sd diff --stream ${entry.name}`,
+        vdiffCommand: `sd vdiff --stream ${entry.name}`,
+      },
       next: stale ? [`sd sidequest refresh ${entry.name}`] : [`sd sidequest finish ${entry.name}`],
     }]);
   }
@@ -1022,6 +1029,13 @@ async function pruneSidequest(
   return "orphaned";
 }
 
+function reviewCommandsForCommit(commit: string | null): string[] {
+  if (!commit) {
+    return ["sd diff -c", "sd vdiff -c", "sd sidequest inspect"];
+  }
+  return [`sd diff -c ${commit}`, `sd vdiff -c ${commit}`, `sd sidequest inspect ${commit}`];
+}
+
 function finishResult(
   name: string,
   commit: string | null,
@@ -1031,6 +1045,7 @@ function finishResult(
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
   // explicit array (never a cardinality-varying scalar, OUTPUT.md s7); it is the
   // two merged tips, or empty when there was nothing to fold.
+  const mergeCommit = commit ?? "";
   return structured("sidequest", [
     {
       status: "finished",
@@ -1038,6 +1053,11 @@ function finishResult(
       commit,
       parents: parents ?? [],
       pruned,
+      receipt: {
+        mergeCommit,
+        parents: parents ?? [],
+        reviewCommands: reviewCommandsForCommit(commit),
+      },
     },
   ]);
 }

@@ -31,6 +31,11 @@ describe("sd sidequest finish flow", () => {
       assert.equal(plan.name, "feat");
       assert.equal(plan.stale, false);
       assert.deepEqual(plan.next, ["sd sidequest finish feat"]);
+      assert.ok(plan.review, "dry-run includes review metadata");
+      assert.equal(plan.review.diffCommand, "sd diff --stream feat", "dry-run review diff command");
+      assert.equal(plan.review.vdiffCommand, "sd vdiff --stream feat", "dry-run review vdiff command");
+      assert.ok(plan.base, "dry-run includes a sidequest base");
+      assert.ok(plan.tip, "dry-run includes a sidequest tip");
       const afterList = JSON.parse((await r.runSd(["sidequest"])).stdout).data[0];
       assert.deepEqual(afterList, beforeList, "dry-run leaves sidequest registry state unchanged");
       assert.ok(fs.existsSync(sqPath), "dry-run leaves the sidequest worktree intact");
@@ -148,7 +153,21 @@ describe("sd sidequest finish flow", () => {
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
-      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "finish lands the refreshed sidequest");
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      assert.equal(finishResult.status, "finished", "finish lands the refreshed sidequest");
+      assert.ok(finishResult.receipt, "finish output includes a receipt");
+      assert.ok(finishResult.receipt.mergeCommit, "finish receipt includes a merge commit");
+      assert.ok(Array.isArray(finishResult.receipt.parents), "finish receipt includes parents");
+      const mergeCommit = finishResult.receipt.mergeCommit;
+      assert.deepEqual(
+        finishResult.receipt.reviewCommands,
+        [
+          `sd diff -c ${mergeCommit}`,
+          `sd vdiff -c ${mergeCommit}`,
+          `sd sidequest inspect ${mergeCommit}`,
+        ],
+        "finish receipt includes review commands",
+      );
       assert.ok(!fs.existsSync(sqPath), "continue prunes the sidequest worktree");
       assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data.length, 0, "continue deletes the sidequest registry entry");
     } finally {
