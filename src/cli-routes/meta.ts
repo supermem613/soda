@@ -28,7 +28,7 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
-  const doctor = program
+  program
     .command("doctor")
     .description("Health check: verify environment and configuration")
     .option("--fix", "reclaim stray sidequest worktree dirs not backed by a live sidequest")
@@ -37,18 +37,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return ((...args: unknown[]) => {
         const opts = extractCommandOpts(args) as { fix?: boolean };
         return doctorCommand({ fix: opts.fix === true }, globals);
-      }) as CommandAction;
-    }));
-
-  doctor
-    .command("streams")
-    .description("Diagnose stream identity and binding drift")
-    .option("--fix", "repair stream bindings and schema drift")
-    .action(lazyAction(async () => {
-      const { doctorStreamsCommand } = await import("../commands/doctor.js");
-      return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { fix?: boolean };
-        return doctorStreamsCommand({ fix: opts.fix === true }, globals);
       }) as CommandAction;
     }));
 

@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { formatResult } from "../formatters/index.js";
-import { beginJournalCapture, writeJournalEnd } from "../runtime.js";
+import { writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
 import { worktreeName } from "../git/head.js";
@@ -248,7 +248,13 @@ async function checkRepoSdStructure(globals: SdGlobalOpts, fix: boolean): Promis
 
 async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
-  const audit = auditBrokenSidequests(homeDir);
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "sidequest-integrity", ok: true, detail: "not in a repo; skipped" };
+  }
+  const audit = auditBrokenSidequests(homeDir, { repoRoot });
   if (!fix) {
     if (audit.issues.length === 0) {
       return { name: "sidequest-integrity", ok: true, detail: "no broken active sidequest worktree bookkeeping" };
@@ -502,12 +508,19 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
   let schemaInfo = inspectStreamsFile(workspaceDir);
-  let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: schemaInfo.legacySchemaVersion !== null });
+  if (schemaInfo.parsed === null) {
+    return [];
+  }
+  let diagnostics: ReturnType<typeof resolveStreamIdentity>["diagnostics"] = [];
 
-  if (fix) {
-    await repairStreamIdentityDrift(workspaceDir, wtName, resolution);
-    resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: true });
-    schemaInfo = inspectStreamsFile(workspaceDir);
+  if (fix || schemaInfo.legacySchemaVersion === null) {
+    let resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: fix });
+    if (fix) {
+      await repairStreamIdentityDrift(workspaceDir, wtName, resolution);
+      resolution = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { migrate: true, ensureDefaultStream: true });
+      schemaInfo = inspectStreamsFile(workspaceDir);
+    }
+    diagnostics = resolution.diagnostics;
   }
 
   const records: CheckResult[] = [];
@@ -517,7 +530,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
     detail: schemaInfo.legacySchemaVersion === null
       ? "workspace streams.json schema is current"
       : `workspace streams.json uses legacy schema version ${schemaInfo.legacySchemaVersion}`,
-    hint: schemaInfo.legacySchemaVersion === null ? undefined : "run `sd doctor streams --fix` to migrate the stream store",
+    hint: schemaInfo.legacySchemaVersion === null ? undefined : "run `sd doctor --fix` to migrate the stream store",
   });
 
   const checkKinds = [
@@ -530,41 +543,16 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
   ] as const;
 
   for (const checkKind of checkKinds) {
-    const diagnostic = resolution.diagnostics.find((entry) => entry.kind === checkKind.kind);
+    const diagnostic = diagnostics.find((entry) => entry.kind === checkKind.kind);
     records.push({
       name: checkKind.name,
       ok: !diagnostic,
       detail: diagnostic ? diagnostic.message : `no ${checkKind.kind.replace(/-/g, " ")} issue detected`,
-      hint: diagnostic ? (fix ? undefined : "run `sd doctor streams --fix` to repair the stream binding") : undefined,
+      hint: diagnostic ? (fix ? undefined : "run `sd doctor --fix` to repair the stream binding") : undefined,
     });
   }
 
   return records;
-}
-
-export async function doctorStreamsCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
-  const io = globals.host ?? productionHost;
-  const fix = opts.fix === true;
-  const capture = fix ? beginJournalCapture("doctor streams", globals, { force: true }) : null;
-  const results = await runStreamDiagnostics(globals, fix);
-  const allOk = results.every((result) => result.ok);
-  const rs = new ResultSet("doctor streams");
-  for (const result of results) {
-    const fields = [
-      { tag: "name", value: result.name },
-      { tag: "ok", value: result.ok },
-      { tag: "detail", value: result.detail },
-    ];
-    if (result.hint) {
-      fields.push({ tag: "hint", value: result.hint });
-    }
-    rs.addRecord(fields);
-  }
-  const out = formatResult(rs);
-  io.out(out);
-  const exitCode = allOk ? 0 : 1;
-  writeJournalEnd(capture, { status: allOk ? "ok" : "error", exitCode, outputPreview: out });
-  io.setExitCode(exitCode);
 }
 
 export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts): Promise<void> {
@@ -575,7 +563,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   // state it is removing, especially retired journal trees that caused bloat.
   const capture = null;
 
-  const results = await runChecks(globals, fix);
+  const results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix)];
 
   // JSON-only, on the shared { ok, command, data } envelope. One record per
   // check so a generic agent consumer parses doctor like any other command.
