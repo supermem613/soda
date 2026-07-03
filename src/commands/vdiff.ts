@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
-import { buildDiffResultSet } from "./diff.js";
+import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer } from "../vdiff/server.js";
 import { createPerfSink, type PerfRecorder } from "../vdiff/perf.js";
@@ -90,14 +90,16 @@ export function registerVdiff(globals: SdGlobalOpts) {
           return rs;
         }
 
-        // Committed/stream previews are read-only and not the common path; their
-        // file set is not the pending set, so they keep the inline full bundle and
-        // no /file provider. The everyday pending window gets the cheap manifest
-        // plus lazy per-file loading.
-        const previewMode = Boolean(cmdOpts.c || cmdOpts.stream);
+        // Committed previews are read-only and not the common path, so they keep
+        // the inline full bundle and no /file provider. Pending and live stream
+        // windows get cheap manifests plus lazy per-file loading.
+        const committedPreviewMode = Boolean(cmdOpts.c);
         const getManifest = async (): Promise<VdiffRecord[]> => {
-          if (previewMode) {
+          if (committedPreviewMode) {
             return getBundle();
+          }
+          if (cmdOpts.stream) {
+            return enrichVdiffMeta(await buildStreamPreviewManifestRecords(ctx, cmdOpts.stream, perf), ctx);
           }
           const pending = readPending(ctx.workspaceDir, ctx.wtName);
           const head = readHeadDirect(ctx.repoRoot).sha ?? "";
@@ -107,14 +109,17 @@ export function registerVdiff(globals: SdGlobalOpts) {
             ...buildMergeRecords(ctx),
           ], ctx);
         };
-        const getFile = previewMode
+        const getFile = committedPreviewMode
           ? undefined
           : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
             const requestedPath = path.isAbsolute(filePath) ? repoRelative(filePath, ctx) : filePath;
+            if (cmdOpts.stream) {
+              return [await buildStreamPreviewFileRecords(ctx, cmdOpts.stream, requestedPath, perf)];
+            }
             const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
             return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
           };
-        const getBlame = previewMode
+        const getBlame = committedPreviewMode || cmdOpts.stream
           ? undefined
           : async (filePath: string, cl: string, side: string): Promise<unknown> => {
             const files = await getFile?.(filePath, cl);

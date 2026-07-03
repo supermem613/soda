@@ -3,6 +3,12 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import { buildContext } from "../../../src/context.js";
+import {
+  buildStreamPreviewManifestRecords,
+  buildStreamPreviewFileRecords,
+} from "../../../src/commands/diff.js";
+import { createPerfSink } from "../../../src/vdiff/perf.js";
 import { TestRepo, distAvailable } from "../harness.js";
 
 const skipAll = !distAvailable();
@@ -45,6 +51,14 @@ function fileRecord(data: DiffRecord[], pathName: string): DiffRecord {
   return rec!;
 }
 
+function stringField(record: Record<string, unknown>, field: string): string {
+  const value = record[field];
+  if (typeof value !== "string") {
+    throw new Error(`${field} is not a string`);
+  }
+  return value;
+}
+
 function commitFile(r: TestRepo, rel: string, content: string, message: string): void {
   r.writeFile(rel, content);
   r.runGit(["add", rel]);
@@ -61,6 +75,59 @@ describe("diff / stream preview", () => {
       assert.equal(file.action, "add", "current stream preview can diff from an empty-tree base");
       assert.equal(file.cl, "default", "current-stream shorthand resolves default stream labels");
       assert.match(file.diff ?? "", /\+base/, "current stream preview renders committed content");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("builds stream preview manifest and file records for a stream preview", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const baseSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      r.runGit(["update-ref", "refs/heads/feature", baseSha]);
+      r.runGit(["checkout", "feature"]);
+      commitFile(r, "f.txt", "feature\n", "feature change");
+
+      r.runGit(["checkout", "main"]);
+      commitFile(r, "f.txt", "default\n", "default change");
+
+      const ctx = await buildContext({
+        cwd: r.cwd,
+        globals: { workingDir: r.cwd },
+        mutate: false,
+      });
+
+      const perf = createPerfSink({ enabled: true });
+      assert.ok(perf, "perf sink is enabled");
+      const manifest = await buildStreamPreviewManifestRecords(ctx, "feature", perf);
+      assert.ok(Array.isArray(manifest), "stream preview manifest records are returned as an array");
+      const meta = manifest.find((record) => record.kind === "meta");
+      const fileRows = manifest.filter((record) => record.kind === "file");
+
+      assert.ok(meta, "stream preview manifest includes a meta row");
+      assert.equal(meta.readOnly, true, "stream preview manifest rows are read-only");
+      assert.equal("diff" in meta, false, "stream preview manifest rows omit diff content");
+      assert.equal("oldContent" in meta, false, "stream preview manifest rows omit old content");
+      assert.equal("newContent" in meta, false, "stream preview manifest rows omit new content");
+      assert.equal(fileRows.length, 1, "stream preview manifest includes a single file row");
+      assert.equal(fileRows[0].path, "f.txt", "stream preview manifest tracks the changed file");
+      assert.equal(fileRows[0].readOnly, true, "stream preview manifest file rows are read-only");
+      assert.equal("diff" in fileRows[0], false, "stream preview manifest file rows omit diff content");
+      assert.equal("oldContent" in fileRows[0], false, "stream preview manifest file rows omit old content");
+      assert.equal("newContent" in fileRows[0], false, "stream preview manifest file rows omit new content");
+      const manifestSpanNames = perf.toJSON().phases.map((phase) => phase.name);
+      assert.ok(!manifestSpanNames.includes("vdiff:history:read-old-blobs"), "stream preview manifest does not read old blob bodies");
+      assert.ok(!manifestSpanNames.includes("vdiff:history:read-new-blobs"), "stream preview manifest does not read new blob bodies");
+
+      const fileRecord = await buildStreamPreviewFileRecords(ctx, "feature", "f.txt");
+      assert.equal(fileRecord.kind, "file", "stream preview file records include a file row");
+      assert.equal(fileRecord.path, "f.txt", "stream preview file records track the requested path");
+      assert.equal(fileRecord.action, "edit", "stream preview file records describe an edit");
+      assert.equal(fileRecord.readOnly, true, "stream preview file records are read-only");
+      assert.equal(fileRecord.oldContent, "base\n", "stream preview file records include the base content");
+      assert.equal(fileRecord.newContent, "feature\n", "stream preview file records include the stream tip content");
+      assert.match(stringField(fileRecord, "diff"), /-base/, "stream preview file records include a diff anchored to the stream base");
+      assert.match(stringField(fileRecord, "diff"), /\+feature/, "stream preview file records include a diff anchored to the stream tip");
     } finally {
       r.destroy();
     }

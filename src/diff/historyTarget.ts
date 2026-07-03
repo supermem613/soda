@@ -15,6 +15,28 @@ export interface HistoryDiffItem {
   newBlob: Buffer | null;
 }
 
+export interface HistoryDiffManifestItem {
+  repoRel: string;
+  status: "A" | "M" | "D";
+  action: PackAction;
+  type: PackType;
+}
+
+export async function enumerateCommittedHistoryManifestItems(
+  repoRoot: string,
+  baseTree: string,
+  tipTree: string,
+  perf?: PerfRecorder,
+): Promise<HistoryDiffManifestItem[]> {
+  const items = await readNameStatusItems(repoRoot, baseTree, tipTree, perf);
+  return items.map((item) => ({
+    repoRel: item.repoRel,
+    status: item.status,
+    action: actionForStatus(item.status),
+    type: "text",
+  }));
+}
+
 export async function readBatchedBlobContents(
   repoRoot: string,
   treeish: string,
@@ -29,16 +51,7 @@ export async function enumerateCommittedHistoryItems(
   tipTree: string,
   perf?: PerfRecorder,
 ): Promise<HistoryDiffItem[]> {
-  const items = await runPerfSpanAsync(perf, "vdiff:history:name-status", async () => {
-    const diff = pal.diff.nameStatusZBetween(baseTree, tipTree, repoRoot);
-    if (diff.status !== 0) {
-      throw new SodaError({ sdMessage: `soda: diff ${baseTree} ${tipTree} failed: ${diff.stderr.trim()}` });
-    }
-
-    const items = parseDiffNameStatusZ(diff.stdout);
-    items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
-    return items;
-  });
+  const items = await readNameStatusItems(repoRoot, baseTree, tipTree, perf);
 
   const oldPaths: string[] = [];
   const newPaths: string[] = [];
@@ -61,22 +74,19 @@ export async function enumerateCommittedHistoryItems(
   return runPerfSpanAsync(perf, "vdiff:history:build-items", async () => {
     const out: HistoryDiffItem[] = [];
     for (const item of items) {
-      let action: PackAction;
       let ocd: string;
       let baseRev: number;
+      const action = actionForStatus(item.status);
       switch (item.status) {
         case "A":
-          action = "add";
           ocd = "_c_";
           baseRev = 0;
           break;
         case "M":
-          action = "edit";
           ocd = "oc_";
           baseRev = 1;
           break;
         case "D":
-          action = "delete";
           baseRev = 1;
           ocd = "o__";
           break;
@@ -111,6 +121,35 @@ export async function enumerateCommittedHistoryItems(
 interface DiffItem {
   status: "A" | "M" | "D";
   repoRel: string;
+}
+
+async function readNameStatusItems(
+  repoRoot: string,
+  baseTree: string,
+  tipTree: string,
+  perf?: PerfRecorder,
+): Promise<DiffItem[]> {
+  return runPerfSpanAsync(perf, "vdiff:history:name-status", async () => {
+    const diff = pal.diff.nameStatusZBetween(baseTree, tipTree, repoRoot);
+    if (diff.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: diff ${baseTree} ${tipTree} failed: ${diff.stderr.trim()}` });
+    }
+
+    const items = parseDiffNameStatusZ(diff.stdout);
+    items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+    return items;
+  });
+}
+
+function actionForStatus(status: "A" | "M" | "D"): PackAction {
+  switch (status) {
+    case "A":
+      return "add";
+    case "M":
+      return "edit";
+    case "D":
+      return "delete";
+  }
 }
 
 async function runPerfSpanAsync<T>(perf: PerfRecorder | undefined, name: string, callback: () => Promise<T>): Promise<T> {
