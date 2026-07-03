@@ -223,7 +223,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
-    .option("--bundle <file>", "deprecated alias for --from-diff")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("./commands/vdiff.js");
@@ -555,7 +554,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   };
   // exitOverride / configureOutput are per-command and are NOT inherited by
   // subcommands, so apply them to the root and every subcommand. Otherwise a
-  // subcommand parse error (e.g. `sd doctor --text`) would exit silently instead
+  // subcommand parse error from a removed format flag would exit silently instead
   // of surfacing the JSON error envelope.
   program.exitOverride();
   program.configureOutput(jsonOutput);

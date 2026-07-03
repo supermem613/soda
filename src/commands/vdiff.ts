@@ -26,8 +26,8 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
-    const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+  return async (cmdOpts: { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string }) => {
+    const capturedDiffPath = cmdOpts.fromDiff;
     if (capturedDiffPath || cmdOpts.stdin) {
       try {
         const bundle = cmdOpts.stdin

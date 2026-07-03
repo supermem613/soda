@@ -60,7 +60,7 @@ function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
 }
 
 describe("sync / no longer does revision time-travel", () => {
-  it("rejects a bare @rev arg and points at sd restore tree materialization", { skip: skipAll }, async () => {
+  it("rejects a bare @rev arg and points at sd rewind tree materialization", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "target\n" });
@@ -69,19 +69,19 @@ describe("sync / no longer does revision time-travel", () => {
       assert.equal((await r.runSd(["submit", "-d", "tip"])).status, 0);
 
       const out = await r.runSd(["sync", `@${cl1}`]);
-      assert.match(parseError(out).error, /restore \.\.\./i);
+      assert.match(parseError(out).error, /rewind \.\.\./i);
     } finally {
       r.destroy();
     }
   });
 
-  it("rejects a <path>@rev arg and points at sd restore", { skip: skipAll }, async () => {
+  it("rejects a <path>@rev arg and points at sd rewind", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "target\n" });
       const cl1 = submittedChange(await r.runSd(["submit", "-d", "target"]));
       const out = await r.runSd(["sync", `a.txt@${cl1}`]);
-      assert.match(parseError(out).error, /restore/i);
+      assert.match(parseError(out).error, /rewind/i);
     } finally {
       r.destroy();
     }
@@ -91,7 +91,7 @@ describe("sync / no longer does revision time-travel", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
     try {
       const out = await r.runSd(["sync", "a.txt"]);
-      assert.match(parseError(out).error, /goto|restore|no .*argument|takes no/i);
+      assert.match(parseError(out).error, /goto|rewind|no .*argument|takes no/i);
     } finally {
       r.destroy();
     }
