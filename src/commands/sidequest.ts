@@ -16,6 +16,7 @@ import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
+import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
@@ -128,16 +129,15 @@ function parseOwnerFromArgv(argv: string[]): string | undefined {
   return undefined;
 }
 
-function samePath(a: string, b: string): boolean {
-  const canonical = (p: string): string => {
-    const resolved = path.resolve(p);
-    try {
-      return fs.realpathSync.native(resolved);
-    } catch {
-      return resolved;
-    }
-  };
-  return canonical(a) === canonical(b);
+/**
+ * True when `entry` belongs to the repo whose identity is `hereIdentity`. An
+ * entry carries its origin repo's identity, captured at start. Identity is never
+ * derived from the raw repoRoot path (that is the fragile compare this class
+ * fixed), so an entry without a stored identity simply does not match; repair a
+ * stale registry with `sd doctor --fix`.
+ */
+function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
+  return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
 }
 
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
@@ -232,6 +232,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     wtName,
     originWtName: ctx.wtName,
     repoRoot: mainRepoRootOf(ctx.repoRoot),
+    repoIdentity: repoIdentity(mainRepoRootOf(ctx.repoRoot)),
     stream: name,
     originStream,
     originRef,
@@ -489,8 +490,9 @@ function reviewSidequest(ctx: SdContext, target: string | undefined): Structured
   }
   const normalized = target.trim();
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const entry = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find(
-    (candidate) => samePath(candidate.repoRoot, here) && candidate.name === normalized && candidate.state === "active",
+    (candidate) => belongsToRepo(candidate, hereIdentity) && candidate.name === normalized && candidate.state === "active",
   );
   if (entry) {
     return structured("sidequest", [{ status: "active", name: entry.name, reviewCommands: reviewCommandsForStream(entry.name) }]);
@@ -533,7 +535,10 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
-  const scoped = gctx.mainRepoRoot ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!)) : all;
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
+  const scoped = gctx.mainRepoRoot
+    ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
+    : all;
   const filtered = owner ? scoped.filter((e) => e.owner === owner) : scoped;
   const rs = new ResultSet("sidequest");
   for (const e of filtered.sort((a, b) => a.name.localeCompare(b.name))) {
@@ -560,10 +565,11 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
 function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): StructuredResult {
   const registry = readGlobalSidequests(gctx.homeDir);
   const all = Object.values(registry.sidequests);
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
   const scoped = name
     ? all.filter((e) => e.name === name)
     : gctx.mainRepoRoot
-      ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!))
+      ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
       : all;
   if (name && scoped.length === 0) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
@@ -693,14 +699,15 @@ function pathSidequest(name: string, homeDir: string): ResultSet {
 function resolveRefreshTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
   const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || !samePath(entry.repoRoot, here)) {
+    if (!entry || !belongsToRepo(entry, hereIdentity)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
-  const mine = Object.values(registry.sidequests).filter((e) => samePath(e.repoRoot, here) && e.wtName === ctx.wtName);
+  const mine = Object.values(registry.sidequests).filter((e) => belongsToRepo(e, hereIdentity) && e.wtName === ctx.wtName);
   if (mine.length === 1) {
     return mine[0];
   }
@@ -797,15 +804,16 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
 function resolveFinishTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
   const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || !samePath(entry.repoRoot, here)) {
+    if (!entry || !belongsToRepo(entry, hereIdentity)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
   const mine = Object.values(registry.sidequests).filter(
-    (e) => samePath(e.repoRoot, here) && e.originWtName === ctx.wtName,
+    (e) => belongsToRepo(e, hereIdentity) && e.originWtName === ctx.wtName,
   );
   if (mine.length === 1) {
     return mine[0];
@@ -1037,7 +1045,10 @@ function sidequestContext(ctx: SdContext, entry: SidequestEntry): SdContext {
 async function abandonSidequest(name: string | undefined, force: boolean, homeDir: string, owner: string | undefined, mainRepoRoot: string | null): Promise<ResultSet> {
   const registry = readGlobalSidequests(homeDir);
   const all = Object.values(registry.sidequests);
-  const scoped = mainRepoRoot ? all.filter((entry) => samePath(entry.repoRoot, mainRepoRoot)) : all;
+  const hereIdentity = mainRepoRoot ? tryRepoIdentity(mainRepoRoot) : null;
+  const scoped = mainRepoRoot
+    ? (hereIdentity ? all.filter((entry) => belongsToRepo(entry, hereIdentity)) : [])
+    : all;
   const matches = owner && !name ? scoped.filter((entry) => entry.owner === owner) : name ? [registry.sidequests[name]] : [];
 
   if (owner && !name) {
@@ -1100,8 +1111,9 @@ async function abandonSidequest(name: string | undefined, force: boolean, homeDi
 
 function sidequestByName(ctx: SdContext, name: string, state: SidequestEntry["state"]): SidequestEntry {
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const hit = readGlobalSidequests(ctx.homeDir).sidequests[name];
-  if (!hit || !samePath(hit.repoRoot, here) || hit.state !== state) {
+  if (!hit || !belongsToRepo(hit, hereIdentity) || hit.state !== state) {
     throw new SodaError({
       sdMessage: "soda: could not find the sidequest for this finish transaction.",
       hint: "Run 'sd sidequest diagnose' to inspect sidequest state.",
@@ -1116,8 +1128,9 @@ export function sidequestNameForTransaction(ctx: SdContext, txn: { sidequest?: {
     return txn.sidequest.name;
   }
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const hit = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find((entry) => {
-    if (!samePath(entry.repoRoot, here) || entry.state !== state) {
+    if (!belongsToRepo(entry, hereIdentity) || entry.state !== state) {
       return false;
     }
     return `refs/sd/streams/${entry.stream}` === txn.targetRef || safeStreamTip(entry) === txn.incomingCommit;

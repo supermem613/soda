@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { profileBlackboxDir, profileDir, profileSidequestsRoot } from "../config/paths.js";
 import { worktreeListPorcelain } from "../git/ops.js";
-import { findRepoRoot, repoWorkspaceDir, shelvesRoot, worktreesRoot } from "../workspace/paths.js";
+import { findRepoRoot, gitInterlockHooksDir, repoWorkspaceDir, shelvesRoot, worktreesRoot } from "../workspace/paths.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import type { SidequestEntry } from "../domain/types.js";
 
@@ -201,7 +201,11 @@ export function auditRepoSd(repoRoot?: string): RepoSdAudit {
   } catch {
     return { root: null, available: false, issues: [] };
   }
-  const canonicalDirs = [path.basename(worktreesRoot(workspaceDir)), path.basename(shelvesRoot(workspaceDir))];
+  const canonicalDirs = [
+    path.basename(worktreesRoot(workspaceDir)),
+    path.basename(shelvesRoot(workspaceDir)),
+    path.basename(gitInterlockHooksDir(workspaceDir)),
+  ];
   return {
     root: workspaceDir,
     available: true,

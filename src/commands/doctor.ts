@@ -10,10 +10,12 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { ensureRepoIdentity } from "../workspace/repoIdentity.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
+import { inspectGitInterlock, installGitInterlock } from "../git/interlock.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -288,12 +290,59 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
+    await checkRepoIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
     await checkStaleOpened(globals, fix),
+    await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals),
   ];
   return checks;
+}
+
+/**
+ * Every soda workspace must carry a durable repo identity (`.sd/repo-id`), the
+ * path- and history-independent id sidequest resolution matches on. A workspace
+ * created before that schema is missing it; `--fix` mints one. Skipped when not
+ * in a repo or when the repo has no `.sd` workspace yet (nothing to initialize).
+ */
+async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "repo-identity", ok: true, detail: "not in a repo; skipped" };
+  }
+  let workspaceDir: string;
+  try {
+    workspaceDir = repoWorkspaceDir(repoRoot);
+  } catch {
+    return { name: "repo-identity", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "repo-identity", ok: true, detail: "no soda workspace yet; nothing to initialize" };
+  }
+  const idFile = path.join(workspaceDir, "repo-id");
+  const present = fs.existsSync(idFile) && fs.readFileSync(idFile, "utf8").trim().length > 0;
+  if (present) {
+    return { name: "repo-identity", ok: true, detail: "repo identity is initialized" };
+  }
+  if (fix) {
+    const identity = ensureRepoIdentity(repoRoot);
+    return {
+      name: "repo-identity",
+      ok: true,
+      detail: `initialized repo identity ${identity}`,
+      records: [{ recordType: "fix", name: "repo-identity", ok: true, path: idFile, detail: "minted missing repo identity", fixStatus: "fixed" }],
+    };
+  }
+  return {
+    name: "repo-identity",
+    ok: false,
+    detail: "repo identity file .sd/repo-id is missing",
+    hint: "run `sd doctor --fix` to initialize it",
+    records: [{ recordType: "issue", name: "repo-identity", ok: false, path: idFile, detail: "repo identity file .sd/repo-id is missing", action: "run `sd doctor --fix` to initialize it" }],
+  };
 }
 
 /**
@@ -393,6 +442,108 @@ function recommendRecoverySidequest(sq: import("./recoveryScan.js").RecoverySide
   return sq.mergedCommit
     ? `the merged work is safe at ${sq.mergedCommit}; inspect it with \`sd sidequest inspect ${sq.mergedCommit}\`, then abandon the husk with \`sd sidequest abandon ${sq.name}\``
     : `recover the stream with \`sd sidequest recover ${sq.name} --to <known-good-commit>\``;
+}
+
+async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "git-interlock", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const inspection = inspectGitInterlock(repoRoot);
+  if (inspection.healthy) {
+    return { name: "git-interlock", ok: true, detail: "git interlock hooks are healthy" };
+  }
+
+  if (!fix) {
+    let detail = "managed git interlock hooks are missing or stale";
+    let hint = "run `sd doctor --fix` to recreate the managed git interlock hooks";
+    if (inspection.status === "missing-core-hooks-path") {
+      detail = "git interlock hooks are not configured; core.hooksPath is unset";
+      hint = "run `sd doctor --fix` to install the managed git interlock hooks";
+    } else if (inspection.status === "developer-disabled") {
+      detail = inspection.developerDisabledReason
+        ? `git interlock hooks are disabled by a developer (${inspection.developerDisabledReason})`
+        : "git interlock hooks are disabled by a developer";
+      hint = "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`";
+    } else if (inspection.status === "user-owned-hooks-path") {
+      detail = `git interlock hooks are configured to a user-owned hooksPath (${inspection.configuredHooksPath})`;
+      hint = "reconfigure core.hooksPath to the soda-managed hooks directory or move the managed hooks into that path";
+    }
+
+    return {
+      name: "git-interlock",
+      ok: false,
+      detail,
+      hint,
+      records: [{
+        recordType: "issue",
+        name: "git-interlock",
+        ok: false,
+        issueKind: inspection.status,
+        path: inspection.hooksDir,
+        detail: inspection.status === "user-owned-hooks-path"
+          ? `core.hooksPath is set to ${inspection.configuredHooksPath}`
+          : inspection.status === "developer-disabled"
+            ? `developer-disabled marker at ${inspection.hooksDir}`
+            : "managed git interlock hooks need repair",
+        action: "run sd doctor --fix",
+        hint,
+      }],
+    };
+  }
+
+  if (inspection.status === "developer-disabled") {
+    return {
+      name: "git-interlock",
+      ok: false,
+      detail: inspection.developerDisabledReason
+        ? `git interlock hooks are disabled by a developer (${inspection.developerDisabledReason})`
+        : "git interlock hooks are disabled by a developer",
+      hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`",
+      records: [{
+        recordType: "issue",
+        name: "git-interlock",
+        ok: false,
+        issueKind: inspection.status,
+        path: inspection.hooksDir,
+        detail: `developer-disabled marker at ${inspection.hooksDir}`,
+        action: "re-enable with sd dev git-interlock enable",
+        hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`",
+      }],
+    };
+  }
+
+  const repaired = installGitInterlock(repoRoot);
+  if (repaired.healthy) {
+    return {
+      name: "git-interlock",
+      ok: true,
+      detail: "git interlock hooks restored",
+    };
+  }
+
+  return {
+    name: "git-interlock",
+    ok: false,
+    detail: `git interlock repair could not be applied: ${repaired.status}`,
+    hint: repaired.status === "user-owned-hooks-path"
+      ? "core.hooksPath is user-owned; leaving it unchanged"
+      : "manual action required",
+    records: [{
+      recordType: "issue",
+      name: "git-interlock",
+      ok: false,
+      issueKind: repaired.status,
+      path: repaired.hooksDir,
+      detail: repaired.status === "user-owned-hooks-path"
+        ? `core.hooksPath is still set to ${repaired.configuredHooksPath}`
+        : "managed git interlock hooks could not be repaired",
+      action: repaired.status === "user-owned-hooks-path" ? "manual action required" : "run sd doctor --fix",
+    }],
+  };
 }
 
 async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult> {

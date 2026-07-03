@@ -427,6 +427,14 @@ export interface SidequestEntry {
    * stream registry, and per-worktree state from outside any repo.
    */
   repoRoot: string;
+  /**
+   * Canonical, path-spelling-independent identity of the origin repo (the
+   * root-commit SHA form produced by `repoIdentity`). This is how a sidequest
+   * is matched to the repo you are in; `repoRoot` is only a human-readable
+   * backlink and must never be compared as a raw path. Optional so entries
+   * written before this field can still be read; `sd sidequest` backfills them.
+   */
+  repoIdentity?: string;
   stream: string;
   originStream: string;
   originRef: string;
