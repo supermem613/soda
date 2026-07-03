@@ -3,8 +3,11 @@
   "interop": [
     "test/interop/sidequest-orphan.test.ts",
     "test/interop/sidequest-refresh-interop.test.ts",
+    "test/interop/doctor-production.test.ts",
+    "test/interop/repo-bootstrap-production.test.ts",
     "test/interop/status-startup-production.test.ts",
     "test/interop/update-production.test.ts",
+    "test/interop/vdiff-blame.test.ts",
     "test/interop/posix-exec-bit.test.ts",
     "test/interop/sd-git-real-fixtures.test.ts",
     "test/interop/sd-git-concurrency.test.ts",
@@ -13,5 +16,10 @@
     "test/interop/git-assumptions-guard.test.ts",
     "test/interop/sd-git-sync-contention.test.ts",
     "test/interop/sd-git-sync-two-way.test.ts"
-  ]
+  ],
+  "platformExcludes": {
+    "win32": [
+      "test/interop/posix-exec-bit.test.ts"
+    ]
+  }
 }

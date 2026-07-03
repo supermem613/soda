@@ -63,16 +63,8 @@ const style = {
 *   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
 */
 export function resolveRouting(opts, env = process.env) {
-  let interopFiles = new Set();
-  try {
-    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    const interopEntries = opts.precompiled ? precompiledPatterns(manifest.interop ?? []) : manifest.interop ?? [];
-    interopFiles = new Set(interopEntries);
-  } catch (err) {
-    if (!(err && err.code === "ENOENT")) {
-      throw err;
-    }
-  }
+  const manifest = readPalManifest(opts);
+  const interopFiles = new Set(manifest.interop);
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
@@ -93,6 +85,32 @@ export function resolveRouting(opts, env = process.env) {
   };
   const label = forced ? `${forced} (forced)` : opts.mode ?? envPal;
   return { label, palFor };
+}
+
+function readPalManifest(opts, platform = process.platform) {
+  try {
+    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
+    const normalizeEntries = (entries) => opts.precompiled ? precompiledPatterns(entries ?? []) : entries ?? [];
+    return {
+      interop: normalizeEntries(manifest.interop),
+      platformExcludes: normalizeEntries(manifest.platformExcludes?.[platform]),
+    };
+  } catch (err) {
+    if (!(err && err.code === "ENOENT")) {
+      throw err;
+    }
+  }
+  return { interop: [], platformExcludes: [] };
+}
+
+export function filterRunnableFiles(files, opts, platform = process.platform) {
+  const manifest = readPalManifest(opts, platform);
+  const platformExcludes = new Set(manifest.platformExcludes);
+  if (opts.mode === "default") {
+    const interop = new Set(manifest.interop);
+    return files.filter((file) => !interop.has(file.split("\\").join("/")) && !platformExcludes.has(file.split("\\").join("/")));
+  }
+  return files.filter((file) => !platformExcludes.has(file.split("\\").join("/")));
 }
 
 function usage(log = console.log) {
@@ -630,13 +648,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
     const discoveredFiles = discover(filePatterns);
-    let allFiles = discoveredFiles;
-    if (opts.mode === "default") {
-      const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-      const interopEntries = opts.precompiled ? precompiledPatterns(manifest.interop ?? []) : manifest.interop ?? [];
-      const interop = new Set(interopEntries);
-      allFiles = discoveredFiles.filter((file) => !interop.has(file.split("\\").join("/")));
-    }
+    const allFiles = filterRunnableFiles(discoveredFiles, opts);
 
     if (allFiles.length === 0) {
       error(`No test files found matching: ${opts.patterns.join(", ")}`);

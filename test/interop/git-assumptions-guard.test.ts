@@ -15,7 +15,7 @@ import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
 // fast-forward compare-and-swap, which is exactly the mechanism under test.
 // These tests prove:
 //   1. Two divergent append-only edits union with zero loss.
-//   2. A true same-path conflict aborts and changes nothing.
+//   2. A true same-path conflict records a transaction and publishes nothing.
 //   3. N concurrent appenders all land under real contention (the friction
 //      removal that motivates the command).
 //   4. The raw git mechanism rejects a divergent append, the red baseline.
@@ -190,7 +190,7 @@ if (process.env.SODA_TEST_PAL === "production") {
       }
     });
 
-    it("aborts on a true same-path conflict and changes nothing", async () => {
+    it("records a true same-path conflict transaction and publishes nothing", async () => {
       const w = await newWorld("shared\n");
       const homes: string[] = [];
       const a = await makeClone(w.root, w.remote, "a", homes);
@@ -207,10 +207,22 @@ if (process.env.SODA_TEST_PAL === "production") {
         const bTipBefore = (await git(["rev-parse", "main"], b.dir, b.env)).stdout.trim();
 
         const rb = await sd(["sync"], b.dir, b.env);
-        assert.notEqual(rb.status, 0, "B sync must abort on conflict");
-        const rbErr = JSON.parse(rb.stdout).error;
-        assert.match(rbErr, /conflict/i);
-        assert.match(rbErr, /log\.jsonl/);
+        assert.equal(rb.status, 0, `B sync must record a conflict transaction: ${rb.stderr || rb.stdout}`);
+        const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+        assert.equal(rbEnvelope.ok, true);
+        const rbData = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.equal(rbData?.status, "conflicted");
+        assert.equal(rbData?.conflicts, 1);
+        assert.match(JSON.stringify(rbEnvelope), /log\.jsonl/);
+
+        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+        assert.equal(conflicts.ok, true);
+        assert.equal(conflicts.data?.length, 1, "one conflict record is available through sd conflicts");
+        assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
+
+        const markered = fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8");
+        assert.match(markered, /A-edit/, "incoming side is preserved in conflict markers");
+        assert.match(markered, /B-edit/, "current side is preserved in conflict markers");
 
         assert.equal(await remoteTip(w.remote, w.env), remoteAfterA, "remote moved on abort");
         assert.equal(

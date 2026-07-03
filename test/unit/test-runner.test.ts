@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { filterRunnableFiles, nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -219,7 +219,18 @@ describe("test runner", () => {
     const routing = resolveRouting({ mode: "ci", precompiled: true });
  
     assert.equal(routing.palFor("test/interop/sidequest-orphan.test.js"), "production");
+    assert.equal(routing.palFor("test/interop/doctor-production.test.js"), "production");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
+  });
+ 
+  it("excludes platform-incompatible files before CI scheduling", () => {
+    const files = filterRunnableFiles(
+      ["test/interop/posix-exec-bit.test.js", "test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"],
+      { mode: "ci", precompiled: true },
+      "win32",
+    );
+ 
+    assert.deepEqual(files, ["test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"]);
   });
 
   it("fails a test file that emits a node:test skip event", async () => {

@@ -10,7 +10,15 @@ export interface RunResult {
   stderr: string;
 }
 
-export const cliPath = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+function repoRootFromSupportModule(): string {
+  const moduleRoot = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
+  if (path.basename(moduleRoot) === "compiled" && path.basename(path.dirname(moduleRoot)) === "test-results") {
+    return path.dirname(path.dirname(moduleRoot));
+  }
+  return moduleRoot;
+}
+
+export const cliPath = path.join(repoRootFromSupportModule(), "dist", "cli.js");
 
 function sanitizeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized = { ...env };

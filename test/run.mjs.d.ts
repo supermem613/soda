@@ -42,5 +42,6 @@ declare module "*.mjs" {
     label: string;
     palFor(file: string): "memory" | "production";
   };
+  export function filterRunnableFiles(files: readonly string[], opts: RunnerRoutingOptions, platform?: NodeJS.Platform): string[];
   export function runRunnerInProcess(args?: readonly string[], options?: RunnerOptions): Promise<RunnerResult>;
 }
