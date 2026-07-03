@@ -113,7 +113,7 @@ function hookBody(blockedVerb: string, guidance: string): string {
     "fi",
     "",
     `echo 'soda: raw git ${blockedVerb} blocked in this sd-powered repo' >&2`,
-    `echo 'Use \"${guidance}\" instead.' >&2`,
+    `echo 'Use "${guidance}" instead.' >&2`,
     "exit 1",
     "",
   ].join("\n");
@@ -130,10 +130,6 @@ function inspectDeveloperDisabledState(hooksDir: string): { disabled: boolean; r
     }
   }
   return { disabled: false, reason: null, markerPath: null };
-}
-
-function isDeveloperDisabled(hooksDir: string): boolean {
-  return inspectDeveloperDisabledState(hooksDir).disabled;
 }
 
 function writeDeveloperDisabledMarker(hooksDir: string, reason: string): void {
