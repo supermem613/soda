@@ -227,7 +227,7 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
       reg.sidequests.ghost.mergedCommit = merged;
       fs.writeFileSync(p, JSON.stringify(reg, null, 2) + "\n");
 
-      const list = await runSd(["sidequest"], repoDir, env);
+      const list = await runSd(["sidequest", "list"], repoDir, env);
       assert.equal(list.status, 0, `list failed: ${list.stderr || list.stdout}`);
       const rec = (JSON.parse(list.stdout) as { data: Array<{ name: string; state: string; mergedCommit: string | null }> }).data.find(
         (d) => d.name === "ghost",

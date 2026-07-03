@@ -2,13 +2,14 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
-  program
+  const sidequestCmd = program
     .command("sidequest [op] [name]")
-    .description("Start, list, diagnose, recover, finish, refresh, inspect or review sidequests, or abandon/locate a sidequest; finish --dry-run reports stream review commands and a successful finish emits a receipt with commit review commands")
+    .description("Manage sidequests (disposable local worktrees bound to a stream). Run `sd sidequest` for the subcommand list.")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
@@ -18,6 +19,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       const { registerSidequest } = await import("../commands/sidequest.js");
       return registerSidequest(globals) as CommandAction;
     }));
+  sidequestCmd.helpInformation = () => renderSidequestHelp();
 
   await parseRouteProgram(program, remaining, globals);
 }
