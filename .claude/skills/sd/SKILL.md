@@ -11,6 +11,12 @@ git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
 bypass when `sd` has no command for the job.
 
+sd-powered repos install managed local hooks under `.sd/git-hooks` so raw
+`git commit` and `git push` fail with guidance to use `sd submit` or `sd push`.
+`sd doctor --fix` restores missing managed hooks. `sd uninit` is the clean
+public off-ramp: it removes the managed hook config and the repo `.sd/`
+workspace so the checkout returns to plain Git.
+
 soda command output is **JSON-only** — parse the `data` field. The only text
 exceptions are `sd help` and `--help` usage screens.
 

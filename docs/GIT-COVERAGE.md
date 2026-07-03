@@ -6,8 +6,11 @@ says to. This is the inverse of [`ROADMAP.md`](../ROADMAP.md): the roadmap lists
 `sd` command and its status; this file starts from the git workflow you already
 know and tells you the `sd` way, how complete it is, and where the seams are.
 
-`sd` wraps git, so plain `git` always still works inside an `sd` workspace.
-"Drop to git" below is a supported bypass, not a failure mode.
+`sd` wraps git, but an sd-powered repo installs managed local hooks that block
+raw `git commit` and `git push` with errors pointing to `sd submit` and
+`sd push`. Read-only Git inspection and the raw bypasses below still work.
+Run `sd uninit` to remove the managed hooks and repo `.sd/` workspace when you
+want the checkout to return to plain Git.
 
 ## Legend
 
@@ -35,8 +38,8 @@ working tree.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git clone <url>` | `git clone <url>`, then run `sd` inside | 🔁 raw git. soda has no `clone`; clone with git, then the workspace is sd-ready. |
-| `git init` | `git init` | 🔁 raw git. |
+| `git clone <url>` | `git clone <url>`, then run `sd` inside | 🟡 raw Git clone, then first `sd` use bootstraps `.sd/` and the managed interlock hooks. |
+| `git init` | `sd init [path]` | ✅ Initializes the Git repo through soda. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |
 
@@ -60,7 +63,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | `git diff` | `sd diff` | ✅ Opened-file diff, grouped by changelist. Each JSON record carries `path`, `action`, `cl`, `oldPath`, `newPath`, `format`, `additions`, `deletions`, and chunk-only `diff` text, so an agent reads the structured answer instead of parsing text. No `-du` / `-dn` / `-dc` format switches by design; the structured record replaces them. |
 | `git diff --name-only` | `sd diff` (read the `path` fields) | ✅ The `path` of each record is the changed-file list; no separate flag. |
 | `git diff --numstat` | `sd diff` (read `additions` / `deletions`) | ✅ Per-file added and deleted line counts are fields on each record. |
-| `git commit -m "…"` | `sd submit -d "…"` | ✅ Commits the opened changelist with a compare-and-swap HEAD advance. |
+| `git commit -m "…"` | `sd submit -d "…"` | ✅ Commits the opened changelist with a compare-and-swap HEAD advance. Raw `git commit` is blocked by the managed interlock in sd-powered repos. |
 | `git commit --amend` | `git commit --amend` | 🔁 raw git. |
 | `git add -p` (hunk staging) | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ Assign a file's changed lines (a chunk) to a changelist. A superset of git's single-index hunk staging: the same file's chunks can live in several pending CLs at once. Content-anchored, so ownership survives line shifts. Read current ownership with `sd chunks` (see [`DIFF.md`](./DIFF.md)). |
 
@@ -109,7 +112,7 @@ that git's working-tree merge cannot express without false conflicts.
 | --- | --- | --- |
 | `git fetch` | folded into `sd pull` / `sd sync` | 🟡 No fetch-only verb. The fetch is folded into the reconcile verbs: `sd pull` fetches then fast-forwards the workspace; `sd sync` fetches then publishes. For a pure fetch that touches nothing else, run `git fetch`. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
-| `git push` (publish) | `sd push` | ✅ Plain fast-forward publish. Fails loudly when the upstream advanced, telling you to `sd pull` or `sd sync` first. |
+| `git push` (publish) | `sd push` | ✅ Plain fast-forward publish. Fails loudly when the upstream advanced, telling you to `sd pull` or `sd sync` first. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ The super-set: pull then push in one step, with a contention-retried compare-and-swap. |
 
 The union is the point. When several agents or machines append to the same file
@@ -216,10 +219,10 @@ etc.). The roadmap enumerates the specific host-level verbs (`user`, `group`,
 ## The raw-git bypass list
 
 These git workflows have no `sd` verb. Run them with plain `git`; the `sd`
-workspace is unaffected. None of these are planned as `sd` surfaces except where
-the roadmap marks them ❌ (planned) rather than a permanent bypass.
+workspace metadata is unaffected. None of these are planned as `sd` surfaces
+except where the roadmap marks them ❌ (planned) rather than a permanent bypass.
 
-`git clone` · `git init` · `git config` · `git remote` · `git commit --amend` ·
+`git clone` · `git config` · `git remote` · `git commit --amend` ·
 `git add -p` · `git merge` · `git rebase` · `git cherry-pick` · `git reset` ·
 `git clean` · `git blame` · `git grep` · `git bisect` · `git reflog` ·
 `git worktree` · `git sparse-checkout` · `git submodule` · `git lfs` ·

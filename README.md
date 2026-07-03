@@ -11,13 +11,16 @@ revisable steps, often across machines, often appending to shared files. git's
 single index, branch ceremony, and abort-on-conflict reconcile all fight that
 workflow. `soda` replaces the daily surface with a stream-first default model
 that fits it, and keeps git underneath as the storage and interop boundary
-(commits, branches, PRs on the remote).
+(commits, branches, PRs on the remote). In an sd-powered repo, raw Git commit
+and push are guarded so agents get a clear error that points them back to
+`sd submit` or `sd push`.
 
 `soda` is an independent, clean-room project written from scratch in TypeScript
 and released under MIT. It is **not** derived from, built on, or distributing
 any Microsoft-owned source. The working tree is a normal git repo: `soda` adds
-exactly one ignored `.sd/` workspace directory and writes no commits, trailers, or
-hooks of its own.
+one ignored `.sd/` workspace directory and installs repo-local managed Git hooks
+for the raw-Git interlock. `sd uninit` removes the managed hooks and repo
+workspace when you want to return the checkout to plain Git.
 
 ## 0.7.0 release notes and migration
 
@@ -100,11 +103,14 @@ replay it later — without ever rewriting git history. The `.dpk` format is
 documented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
 contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
-### Your repo stays plain git
+### Your repo stays plain git, with a managed raw-Git guard
 
 Everything `soda` needs that git cannot express lives in a single gitignored
-`.sd/` directory next to `.git`. Run `git` against the repo and it behaves
-exactly as it always has.
+`.sd/` directory next to `.git`. On first use, `soda` also points
+`core.hooksPath` at `.sd/git-hooks` so raw `git commit` and `git push` fail with
+agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
+inspection still works. `sd doctor` reports and repairs missing managed hooks;
+`sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
 ---
 
@@ -161,7 +167,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-44 commands. Grouped by the primitive they serve. `sd schema` is the
+45 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 ### Changelists & chunks
@@ -233,7 +239,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
-| `sd help [<command>]` / `sd schema` / `sd doctor` / `sd update` | Help text, machine-readable catalog, environment check, and self-update via `npm`. |
+| `sd help [<command>]` / `sd schema` / `sd doctor` / `sd uninit` / `sd update` | Help text, machine-readable catalog, environment check and repair, clean repo off-ramp, and self-update via `npm`. |
 
 ### Packs & shelves
 
@@ -274,6 +280,7 @@ the repo root, a sibling of `.git`:
   meta.json              # clonePrefix, originUrl, firstCommitSha, timestamps
   streams.json           # schemaVersion 3: current stream + explicit current bindings
   cl-counter             # monotonically incrementing pending CL number
+  git-hooks/            # managed hooks that block raw git commit and push
   shelves/<cl>.dpk      # DPK archive per shelved CL (no git stash, no refs)
   worktrees/<wt>/
     pending.json         # named pending CLs (default + numbered)
@@ -289,10 +296,14 @@ worktree shares one `.sd` while keeping its own per-worktree state under
 per-clone and uncommitted, so it never shows up as untracked and never touches
 the shared `.gitignore`.
 
-The git history itself is untouched: soda adds exactly one ignored `.sd/`
-directory and writes no commits, trailers, or hooks. Run `git` against the repo
-and it behaves exactly the way it always has. (Caveat: `git clean -fdx` / `-X`
-removes ignored files and would delete `.sd/`; plain `git clean -fd` is safe.)
+The git history itself is untouched: soda writes no commits or trailers until
+you run `sd submit`. It does install managed local hooks under `.sd/git-hooks`
+and sets `core.hooksPath` to protect the daily loop from raw `git commit` and
+`git push`. Run `sd uninit` to remove that hook config and the repo `.sd/`
+workspace cleanly. Deleting `.sd/` by hand also removes the hooks, but Git does
+not warn about the stale `core.hooksPath`; use `sd uninit` for the clean path.
+(Caveat: `git clean -fdx` / `-X` removes ignored files and would delete `.sd/`;
+plain `git clean -fd` is safe.)
 
 User-wide settings live separately in the profile at `~/.sd/config.json`.
 Effective config resolves as built-in defaults, profile, workspace, then any

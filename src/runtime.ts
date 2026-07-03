@@ -39,7 +39,7 @@ export interface JournalCapture {
   undoWarningIssued?: boolean;
 }
 
-const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "opened", "diff", "journal"]);
+const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "opened", "diff", "journal", "uninit"]);
 
 /**
  * Standardized command runner. Builds context, runs the command, formats

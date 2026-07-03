@@ -37,6 +37,20 @@ export interface GitInterlockDeveloperInspection {
   hooksDir: string;
 }
 
+export interface GitInterlockUninstallItem {
+  kind: "core.hooksPath" | "hook";
+  path: string | null;
+  status: "removed" | "retained" | "skipped";
+  reason?: string;
+  error?: string;
+}
+
+export interface GitInterlockUninstallReport {
+  repoRoot: string;
+  hooksDir: string;
+  items: GitInterlockUninstallItem[];
+}
+
 function normalizeHooksPath(hooksPath: string, repoRoot: string): string {
   const trimmed = hooksPath.trim();
   if (!trimmed) {
@@ -234,6 +248,51 @@ export function enableDeveloperGitInterlock(repoRoot: string): GitInterlockDevel
 export const disableGitInterlockForDeveloper = disableDeveloperGitInterlock;
 export const enableGitInterlockForDeveloper = enableDeveloperGitInterlock;
 export const inspectGitInterlockDeveloperStatus = inspectDeveloperGitInterlock;
+
+export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallReport {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  const items: GitInterlockUninstallItem[] = [];
+
+  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
+  if (configuredHooksPath && isManaged) {
+    const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
+    if (result.status !== 0 && result.status !== 5) {
+      throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+    }
+    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed" });
+  } else if (configuredHooksPath) {
+    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "user-owned hooks path" });
+  } else {
+    items.push({ kind: "core.hooksPath", path: null, status: "skipped", reason: "no configured hooks path" });
+  }
+
+  for (const hookName of REQUIRED_HOOKS) {
+    const hookPath = path.join(hooksDir, hookName);
+    if (!fs.existsSync(hookPath)) {
+      items.push({ kind: "hook", path: hookPath, status: "skipped", reason: "missing" });
+      continue;
+    }
+    try {
+      const body = fs.readFileSync(hookPath, "utf8");
+      if (body !== expectedHookBody(hookName)) {
+        items.push({ kind: "hook", path: hookPath, status: "retained", reason: "not soda-managed" });
+        continue;
+      }
+    } catch (err) {
+      throw new Error(`could not inspect managed hook ${hookPath}: ${(err as Error).message}`);
+    }
+    try {
+      fs.rmSync(hookPath, { force: true });
+      items.push({ kind: "hook", path: hookPath, status: "removed" });
+    } catch (err) {
+      throw new Error(`could not remove managed hook ${hookPath}: ${(err as Error).message}`);
+    }
+  }
+
+  return { repoRoot: resolvedRepoRoot, hooksDir, items };
+}
 
 export function installGitInterlock(repoRoot: string): GitInterlockInspection {
   const resolvedRepoRoot = path.resolve(repoRoot);

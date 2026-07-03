@@ -296,6 +296,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerInit(globals) as CommandAction;
     }));
   program
+    .command("uninit")
+    .description("Remove soda-managed git interlock state and the repo workspace")
+    .action(lazyAction(async () => {
+      const { registerUninit } = await import("./commands/uninit.js");
+      return registerUninit(globals) as CommandAction;
+    }));
+  program
     .command("connect <remote> [path]")
     .description("Connect an existing repository to a local or bare remote")
     .action(lazyAction(async () => {
