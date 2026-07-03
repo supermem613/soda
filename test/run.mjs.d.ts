@@ -17,7 +17,7 @@ declare module "*.mjs" {
     file: string;
     name: string;
     durationMs: number;
-    status: "pass" | "fail" | "skip";
+    status: "pass" | "fail";
   }
 
   export interface RunnerFileResult {
@@ -27,7 +27,6 @@ declare module "*.mjs" {
     tests: number;
     pass: number;
     fail: number;
-    skipped: number;
     testTimings: readonly RunnerTestTiming[];
     durationMs: number;
   }

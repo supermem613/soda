@@ -523,7 +523,7 @@ export class TestRepo {
 
   spawnSdRaw(_args: string[]): DisabledChildProcess {
     throw new Error(
-      "spawnSdRaw is disabled in the no-subprocess test harness; subprocess-only interop tests must be skipped in this mode",
+      "spawnSdRaw is disabled in the no-subprocess test harness; subprocess-only interop tests must run through production routing",
     );
   }
 
