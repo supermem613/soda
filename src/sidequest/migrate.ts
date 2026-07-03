@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { pal } from "../git/pal.js";
 import { mainGitDir } from "../git/head.js";
+import { repoIdentity } from "../workspace/repoIdentity.js";
 import { profileSidequestsRoot } from "../config/paths.js";
 import {
   legacyRepoSidequestsPath,
@@ -88,7 +89,7 @@ export async function migrateRepoSidequests(repoRoot: string, workspaceDir: stri
       continue;
     }
     const relocatedPath = tryRelocateWorktree(mainRepoRoot, e);
-    folded[name] = { ...e, repoRoot: mainRepoRoot, path: relocatedPath };
+    folded[name] = { ...e, repoRoot: mainRepoRoot, repoIdentity: repoIdentity(mainRepoRoot), path: relocatedPath };
   }
 
   if (Object.keys(folded).length > 0) {
