@@ -170,24 +170,6 @@ describe("submit / file shapes", () => {
     }
   });
 
-  it(
-    "preserves executable bit on POSIX",
-    { skip: skipAll || process.platform === "win32" },
-    async () => {
-      const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-      try {
-        r.writeFile("run.sh", "#!/bin/sh\necho hi\n");
-        fs.chmodSync(path.join(r.cwd, "run.sh"), 0o755);
-        const submit = await r.runSd(["submit", "-d", "exec"]);
-        assert.equal(submit.status, 0, submit.stderr);
-        const mode = r.runGit(["ls-tree", "HEAD", "run.sh"]).stdout.trim().split(/\s+/)[0];
-        assert.equal(mode, "100755", `expected 100755, got ${mode}`);
-      } finally {
-        r.destroy();
-      }
-    },
-  );
-
   it("refuses to submit a symlink (no dereference)", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {

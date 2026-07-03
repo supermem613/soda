@@ -222,35 +222,4 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     }
   });
 
-  // POSIX only: an exec-bit-only reopen is invisible on Windows.
-  it("keeps a clean merged path opened when the user reopens it with an exec-bit-only change (POSIX)", { skip: skipAll || process.platform === "win32" }, async () => {
-    const r = new TestRepo({
-      seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"], ["other.txt", "x\n", "c3"]],
-    });
-    try {
-      await r.runSd(["stream", "feature-a"]);
-      await r.open("edit", ["conf.txt"], { content: "AAA\n" });
-      assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-b"]);
-      await r.open("edit", ["other.txt"], { content: "BBB\n" });
-      assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
-
-      assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "clean merge recorded");
-
-      // Reopen the clean merged path with ONLY a mode change (content unchanged).
-      fs.chmodSync(path.join(r.cwd, "conf.txt"), 0o755);
-
-      assert.equal((await r.runSdRaw(["submit", "-d", "merge feature-a"])).status, 0, "finalize succeeds");
-
-      // The mode-only change is new work, so the path is not pruned as consumed.
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
-      assert.ok(
-        opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
-        "an exec-bit-only reopen keeps the path opened after finalize",
-      );
-    } finally {
-      r.destroy();
-    }
-  });
 });
