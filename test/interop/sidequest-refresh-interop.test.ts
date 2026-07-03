@@ -105,7 +105,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         assert.equal(
           refresh.status,
           0,
-          `refresh must resolve the sidequest by identity, not path spelling: ${refresh.stderr || refresh.stdout}`,
+          `refresh must resolve the sidequest by identity, not path spelling. registry entry=${JSON.stringify(registry.sidequests.solo)} refresh=${refresh.stderr || refresh.stdout}`,
         );
         assert.equal(JSON.parse(refresh.stdout).data[0].status, "up-to-date", "refresh targets the sidequest in the same repo");
       } finally {
