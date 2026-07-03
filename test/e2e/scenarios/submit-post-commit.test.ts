@@ -8,7 +8,7 @@ import { TestRepo } from "../harness.js";
 interface SubmitEnvelope {
   ok: boolean;
   command: "submit";
-  data?: Array<{ commit?: string; submittedChange?: string }>;
+  data?: Array<{ commit?: string; submittedChange?: string; alreadySubmitted?: boolean }>;
 }
 
 async function waitForHeadChange(repo: TestRepo, before: string): Promise<string> {
@@ -47,6 +47,28 @@ describe("submit after durable commit", () => {
       assert.match(res.stderr, /post-commit cleanup failed/);
     } finally {
       fs.rmSync(barrierPath(repo.workspaceRepoDir(), "submit-barrier"), { force: true });
+      repo.destroy();
+    }
+  });
+
+  it("reports success when the changelist was already consumed into HEAD before submit commits", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
+    try {
+      const open = await repo.open("edit", ["a.txt"], { content: "changed\n" });
+      assert.equal(open.status, 0, open.stderr || open.stdout);
+
+      repo.runGit(["add", "a.txt"]);
+      repo.runGit(["commit", "-qm", "external consume"]);
+      const consumedHead = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const res = await repo.runSd(["submit", "-d", "already consumed"]);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const payload = JSON.parse(res.stdout) as SubmitEnvelope;
+      assert.equal(payload.ok, true);
+      assert.equal(payload.command, "submit");
+      assert.equal(payload.data?.[0]?.commit, consumedHead);
+      assert.equal(payload.data?.[0]?.alreadySubmitted, true);
+    } finally {
       repo.destroy();
     }
   });

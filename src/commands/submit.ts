@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { ResultSet } from "../domain/ResultSet.js";
+import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
@@ -104,6 +104,10 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
+    const alreadySubmitted = alreadySubmittedFromSelfHeal(ctx, cl);
+    if (alreadySubmitted) {
+      return alreadySubmitted;
+    }
     throw new SodaError({
       sdMessage: `soda: changelist ${cl} has no files to submit.`,
     });
@@ -380,19 +384,43 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     );
   }
 
-  const rs = new ResultSet("submit");
-  const fields = [
+  return submitSuccessResult(cl, submittedAs, result.files, false, cleanupError);
+}
+
+function alreadySubmittedFromSelfHeal(ctx: SdContext, cl: string): ResultSet | null {
+  if (!ctx.staleOpenedRepair.removed.some((entry) => entry.clName === cl)) {
+    return null;
+  }
+  const head = readHeadDirect(ctx.repoRoot).sha;
+  if (!head) {
+    return null;
+  }
+  return submitSuccessResult(cl, head, [], true, null);
+}
+
+function submitSuccessResult(
+  cl: string,
+  submittedAs: string,
+  files: string[],
+  alreadySubmitted: boolean,
+  cleanupError: string | null,
+): ResultSet {
+  const fields: ResultField[] = [
     { tag: "submittedChange", value: submittedAs },
-    { tag: "commit", value: result.newSha },
+    { tag: "commit", value: submittedAs },
   ];
+  if (alreadySubmitted) {
+    fields.push({ tag: "alreadySubmitted", value: true });
+  }
   if (cleanupError !== null) {
     fields.push({ tag: "cleanupError", value: cleanupError });
   }
+  const rs = new ResultSet("submit");
   rs.addRecord(
     fields,
-    `Submitting change ${cl}.\nLocking ${result.files.length} file(s).` +
-          result.files.map((f) => `\n${f}#head - submitted`).join("") +
-          `\nChange ${cl} submitted as ${result.newSha}.`,
+    `Submitting change ${cl}.\nLocking ${files.length} file(s).` +
+          files.map((f) => `\n${f}#head - submitted`).join("") +
+          `\nChange ${cl} submitted as ${submittedAs}.`,
   );
   return rs;
 }

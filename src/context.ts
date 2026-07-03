@@ -5,7 +5,7 @@ import { firstCommit, originUrl } from "./git/plumbing.js";
 import { ensureRepoBootstrapped, readMeta } from "./workspace/repoMeta.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
-import { retireConsumedOpened } from "./reconcile/selfHeal.js";
+import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
 import { productionHost } from "./platform/host.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 
@@ -27,6 +27,7 @@ export interface SdContext {
   globals: SdGlobalOpts;
   homeDir: string;
   reconcileReport: ReconcileReport;
+  staleOpenedRepair: StaleOpenedRepairResult;
 }
 
 export interface BuildContextOpts {
@@ -75,20 +76,20 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     ? await reconcile(workspaceDir, wtName, repoRoot)
     : { drift: "none" as const, before: head.sha ?? null, after: head.sha ?? null, message: null };
 
-  if (mutate) {
-    // Auto-discovery: walk git status and mirror working-tree changes into
-    // the workspace's default changelist. Explicit user-promised entries
-    // are preserved across reconciles.
-    await autoDiscoverPending(workspaceDir, wtName, repoRoot);
-  }
-
   // Self-heal: retire any opened entry whose change is already fully in HEAD so
   // it does not linger as a phantom open. Most importantly this recovers a
   // `sd submit` that crashed between its durable commit and its pending cleanup.
   // It is self-gating: a clean workspace short-circuits before any lock or git
   // spawn, and a live submit is deferred to so we never race its cleanup window.
+  const staleOpenedRepair = mutate
+    ? await retireConsumedOpened(workspaceDir, wtName, repoRoot)
+    : { removed: [], retained: [] };
+
   if (mutate) {
-    await retireConsumedOpened(workspaceDir, wtName, repoRoot);
+    // Auto-discovery: walk git status and mirror working-tree changes into
+    // the workspace's default changelist. Explicit user-promised entries
+    // are preserved across reconciles.
+    await autoDiscoverPending(workspaceDir, wtName, repoRoot);
   }
 
   return {
@@ -99,6 +100,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     globals: opts.globals,
     homeDir: (opts.globals.host ?? productionHost).homeDir(),
     reconcileReport,
+    staleOpenedRepair,
   };
 }
 
