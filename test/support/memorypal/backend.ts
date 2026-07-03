@@ -394,6 +394,8 @@ export class MemGitBackend {
         return this.revParse(repo, argv);
       case "rev-list":
         return this.revList(repo, argv);
+      case "branch":
+        return this.branch(repo, argv);
       case "merge-base":
         return this.mergeBase(repo, argv);
       case "ls-tree":
@@ -621,6 +623,7 @@ export class MemGitBackend {
       if (!a || !b) {
         return fail("", 128);
       }
+
       const ancestor = repo.isAncestor(a, b);
       if (process.env.MEMGIT_DEBUG === "1") {
         fs.appendFileSync(path.join(process.cwd(), "memgit-debug.log"), JSON.stringify({ a, b, ancestor }) + "\n");
@@ -635,6 +638,20 @@ export class MemGitBackend {
     }
     const base = repo.mergeBase(a, b);
     return base ? ok(base + "\n") : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+  }
+
+  private branch(repo: MemGitRepo, args: string[]): BackendResult {
+    if (args[1] !== "-r" || args[2] !== "--contains" || !args[3]) {
+      return fail("memgit: only 'branch -r --contains <commit>' is supported\n", 128);
+    }
+    const sha = repo.resolveRevToCommit(args[3]);
+    if (!sha) {
+      return fail(`fatal: malformed object name ${args[3]}\n`, 128);
+    }
+    const refs = repo.refsByPrefix("refs/remotes/")
+      .filter((ref) => repo.isAncestor(sha, ref.oid))
+      .map((ref) => `  ${ref.name.replace(/^refs\/remotes\//, "")}`);
+    return ok(refs.length > 0 ? `${refs.join("\n")}\n` : "");
   }
 
   private lsTree(repo: MemGitRepo, args: string[]): BackendResult {
@@ -1961,4 +1978,3 @@ export class MemGitBackend {
     return `${d.toUTCString()} +0000`;
   }
 }
-
