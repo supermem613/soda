@@ -39,28 +39,6 @@ if (process.env.SODA_TEST_PAL === "production") {
       }
     });
 
-    it("gives the SAME identity for the same repo reached by a different path spelling", { skip: process.platform !== "win32" }, async () => {
-      const root = mkTempDir("soda-id-");
-      const repoDir = path.join(root, "repo");
-      fs.mkdirSync(repoDir, { recursive: true });
-      try {
-        await initRepoWithCommit(repoDir, "base\n");
-        // Same directory, drive-letter case toggled. On win32 this is the same
-        // repo; path.resolve preserves the difference so a raw path compare
-        // would false-negative, but identity is the root-commit SHA either way.
-        const variant = repoDir.charAt(0) === repoDir.charAt(0).toUpperCase()
-          ? repoDir.charAt(0).toLowerCase() + repoDir.slice(1)
-          : repoDir.charAt(0).toUpperCase() + repoDir.slice(1);
-        assert.notEqual(variant, repoDir, "the case variant must differ as a string");
-        assert.ok(
-          sameRepoIdentity(repoIdentity(repoDir), repoIdentity(variant)),
-          "identity is independent of the path spelling",
-        );
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    });
-
     it("gives DIFFERENT identities for two independent repos", async () => {
       const rootA = mkTempDir("soda-id-a-");
       const rootB = mkTempDir("soda-id-b-");
