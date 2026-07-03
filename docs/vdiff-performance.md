@@ -1,0 +1,16 @@
+# vdiff performance reporting
+
+`sd vdiff` can optionally gather performance data when you pass `--perf <file>`.
+
+- The capability is opt-in. By default, `sd vdiff` does not write a perf report and does not POST client perf events unless `--perf` is supplied.
+- The feature is controlled by the CLI flag only. It does not read any environment variables.
+- In live mode, the `/perf` route is token gated. Perf data is accepted only when the request carries a valid token.
+- Client-side perf events are emitted only when `perfEnabled` is true, which is enabled by `--perf`.
+- Server-side route spans are recorded for vdiff request handling and included in the generated report.
+- The report is written as JSON. The top-level object contains:
+  - `schemaVersion`: currently `1`
+  - `phases`: timed spans with `name`, `startMs`, `endMs`, `durationMs`, and optional `payload`
+  - `events`: instant events with `name` and optional `payload`
+- Example commands:
+  - `sd vdiff --stream . --perf <file>`
+  - `sd vdiff --stream . --html <file> --perf <file>`
