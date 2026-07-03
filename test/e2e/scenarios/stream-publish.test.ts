@@ -508,8 +508,9 @@ describe("stream publishing (Phase C)", () => {
       assert.equal(syncRecord.published, true);
       assert.match(r.runGit(["ls-remote", "origin", "main"]).stdout, new RegExp(`^${tip}\\b`), "sync published the bound branch");
 
-      assert.equal(typeof syncRecord.eventId, "string");
-      const journal = await r.runSdRaw(["journal", syncRecord.eventId]);
+      const eventId = syncRecord.eventId;
+      assert.ok(typeof eventId === "string", "sync emitted an event id");
+      const journal = await r.runSdRaw(["journal", eventId]);
       assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
       assert.equal(findNestedValue(JSON.parse(journal.stdout), "published"), true);
     } finally {
