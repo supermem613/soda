@@ -56,7 +56,18 @@ layering unrelated attempts into `default` after a verified state exists.
 
 Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
 Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>` from
-the origin worktree first; push, if wanted, happens later from origin.
+the origin worktree first; push, if wanted, happens later from origin after the sidequest is
+finished.
+
+For sidequest discovery and review, use the built-in sidequest workflow:
+- `sd sidequest` to list active sidequests.
+- `sd sidequest path <name>` to locate an active sidequest.
+- `sd sidequest review <name>` to review an active sidequest.
+- `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
+- When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
+  created for that sidequest.
+- `sd sidequest history` for recent finished sidequests.
+- `sd sidequest inspect <mergeCommit|name>` to inspect finished sidequests.
 
 For read-only archaeology on any commit by SHA, see
 [Inspecting history](references/history-inspection.md). Never fall back to raw

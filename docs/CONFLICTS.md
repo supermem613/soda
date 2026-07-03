@@ -47,6 +47,14 @@ transaction.
 The normal sidequest path is refresh-first, so user-facing content conflicts
 should be absorbed inside `sd sidequest refresh`, not during finish.
 
+Before a sidequest finish, preview the fold with `sd sidequest finish <name> --dry-run`.
+That preview exposes the stream preview commands so you can confirm what would be
+folded back before you land it. After a successful finish, inspect the resulting
+merge commit with `sd sidequest inspect <mergeCommit>` or review it with
+`sd diff -c <mergeCommit>` / `sd vdiff -c <mergeCommit>`. The finish receipt is
+how you recover the merge commit, and after finish that merge commit is the single
+source of truth.
+
 ## Reading conflicts
 
 ```text
