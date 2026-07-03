@@ -84,6 +84,58 @@ registry of which sidequests exist went global.
 
 ---
 
+## Dependency auto-setup on start ✅
+
+Because the working-tree checkout only materializes **git-tracked** files, and
+`node_modules/` is gitignored, a fresh sidequest worktree starts with **no
+installed dependencies**. Tools resolved from `node_modules/.bin` (eslint, tsc,
+the build) would fail with "not recognized" until you installed by hand.
+
+To make the worktree usable immediately, `sd sidequest start` runs a
+**best-effort dependency bootstrap** right after the sidequest is registered. It
+detects the project's package manager from the checkout and runs a
+**noninteractive** install:
+
+| Detected in the worktree root | Action |
+| --- | --- |
+| `rush.json` | **Skipped** with a hint; Rush installs are heavyweight and environment-specific, so soda never auto-runs them. Run `rush install`/`rush update` yourself. |
+| `packageManager` field in `package.json` | Honored (`yarn`/`pnpm`/`npm`). |
+| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
+| `yarn.lock` | `yarn install --immutable` |
+| `package-lock.json` / `npm-shrinkwrap.json` | `npm ci --no-audit --no-fund` |
+| `package.json` only | `npm install --no-audit --no-fund` |
+| none of the above | Skipped silently (not a Node project). |
+
+The outcome is reported on the start record as `bootstrapStatus`
+(`installed` / `skipped` / `failed`) with `bootstrapCommand`, `bootstrapReason`,
+and any `bootstrapHint` or `bootstrapNodeWarning`, and is persisted on the
+sidequest entry so a failed or interrupted install stays visible.
+
+**Contract, stated honestly:**
+
+- It is **best-effort**. A failed or timed-out install **never** rolls back the
+  sidequest — the worktree stays and the failure is reported so you can rerun the
+  install manually.
+- Installing populates `node_modules/.bin`, so `npm run lint` / `npm test` work.
+  A bare `eslint` on your shell `PATH` still needs the package runner.
+- Install runs the project's `postinstall` scripts, i.e. repo code. This is fine
+  for trusted repos; it is a deliberate consequence of installing.
+- If a `.nvmrc` / `.node-version` requests a different Node major than the one
+  running, soda warns but does not switch Node.
+
+Control it per invocation or by config:
+
+```bash
+sd sidequest start feature-x --setup off       # skip bootstrap for this start
+sd sidequest start feature-x --setup install    # force install; fail loud if undetectable
+sd config set sidequest.setup off                # default off for this repo
+```
+
+`sidequest.setup` accepts `auto` (default), `install`, or `off`. See
+[`CONFIG.md`](./CONFIG.md).
+
+---
+
 ## Lifecycle walkthrough ✅
 
 ```bash

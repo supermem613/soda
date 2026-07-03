@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runSidequestSetup } from "../../src/sidequest/setup.ts";
-import { setGitBackend } from "../../src/platform/proc.ts";
+import { runSidequestSetup } from "../../src/sidequest/setup.js";
+import { setGitBackend } from "../../src/platform/proc.js";
 
 function withBackend(status: number, fn: (calls: Array<{ tool: string; args: string[]; cwd: string }>) => void) {
   const calls: Array<{ tool: string; args: string[]; cwd: string }> = [];
