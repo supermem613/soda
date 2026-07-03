@@ -59,6 +59,15 @@ export function registerSidequest(globals: SdGlobalOpts) {
         return refreshSidequest(ctx, name);
       });
     }
+    if (verb === "history") {
+      return runCommand("sidequest", globals, async (ctx) => historySidequests(ctx));
+    }
+    if (verb === "inspect") {
+      return runCommand("sidequest", globals, async (ctx) => inspectSidequest(ctx, name));
+    }
+    if (verb === "review") {
+      return runCommand("sidequest", globals, async (ctx) => reviewSidequest(ctx, name));
+    }
     return runGlobalCommand("sidequest", globals, async (gctx) => {
       if (gctx.repoRoot) {
         await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot));
@@ -80,7 +89,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -263,6 +272,154 @@ function safeStreamTip(entry: SidequestEntry): string | null {
   } catch {
     return null;
   }
+}
+
+function discoverFinishedSidequestRecords(repoRoot: string): Array<{
+  mergeCommit: string;
+  name: string;
+  base: string;
+  tip: string;
+  stream: string;
+  originStream: string | null;
+  originRef: string | null;
+  reviewCommands: string[];
+}> {
+  const out = pal.commit.logFormat(["--all", "--format=%H%x09%B"], repoRoot);
+  if (out.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: could not inspect sidequest history in ${repoRoot}: ${out.stderr.trim()}` });
+  }
+
+  const records: Array<{
+    mergeCommit: string;
+    name: string;
+    base: string;
+    tip: string;
+    stream: string;
+    originStream: string | null;
+    originRef: string | null;
+    reviewCommands: string[];
+  }> = [];
+  const blocks = splitCommitLogBlocks(out.stdout);
+  for (const block of blocks) {
+    const sep = block.indexOf("\t");
+    if (sep < 0) {
+      continue;
+    }
+    const mergeCommit = block.slice(0, sep).trim();
+    const message = block.slice(sep + 1);
+    const trailers = new Map<string, string>();
+    for (const line of message.split(/\n/)) {
+      const trailer = line.match(/^([A-Za-z0-9.-]+):\s*(.*)$/);
+      if (trailer && trailer[1].startsWith("Sidequest-")) {
+        trailers.set(trailer[1], trailer[2].trim());
+      }
+    }
+
+    const name = trailers.get("Sidequest-Name");
+    const base = trailers.get("Sidequest-Base");
+    const tip = trailers.get("Sidequest-Tip");
+    const stream = trailers.get("Sidequest-Stream");
+    if (!name || !base || !tip || !stream || !mergeCommit) {
+      continue;
+    }
+
+    records.push({
+      mergeCommit,
+      name,
+      base,
+      tip,
+      stream,
+      originStream: trailers.get("Sidequest-Origin-Stream") ?? null,
+      originRef: trailers.get("Sidequest-Origin-Ref") ?? null,
+      reviewCommands: reviewCommandsForCommit(mergeCommit),
+    });
+  }
+  return records;
+}
+
+function splitCommitLogBlocks(stdout: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  for (const line of stdout.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")) {
+    if (/^[0-9a-f]{40}\t/.test(line)) {
+      if (current.length > 0) {
+        blocks.push(current.join("\n"));
+      }
+      current = [line];
+      continue;
+    }
+    if (current.length > 0) {
+      current.push(line);
+    }
+  }
+  if (current.length > 0) {
+    blocks.push(current.join("\n"));
+  }
+  return blocks;
+}
+
+function historySidequests(ctx: SdContext): StructuredResult {
+  return structured("sidequest", discoverFinishedSidequestRecords(ctx.repoRoot));
+}
+
+function inspectSidequest(ctx: SdContext, target: string | undefined): StructuredResult {
+  if (!target) {
+    throw new SodaError({ sdMessage: "soda: 'sd sidequest inspect' needs a merge commit or sidequest name." });
+  }
+  const normalized = target.trim();
+  const hit = resolveFinishedSidequestRecord(ctx.repoRoot, normalized);
+  if (!hit) {
+    throw new SodaError({
+      sdMessage: `soda: no finished sidequest found for ${normalized}.`,
+      hint: "Run 'sd sidequest history' to list finished sidequests.",
+    });
+  }
+  return structured("sidequest", [hit]);
+}
+
+function reviewSidequest(ctx: SdContext, target: string | undefined): StructuredResult {
+  if (!target) {
+    throw new SodaError({ sdMessage: "soda: 'sd sidequest review' needs a sidequest name or merge commit." });
+  }
+  const normalized = target.trim();
+  const here = mainRepoRootOf(ctx.repoRoot);
+  const entry = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find(
+    (candidate) => samePath(candidate.repoRoot, here) && candidate.name === normalized && candidate.state === "active",
+  );
+  if (entry) {
+    return structured("sidequest", [{ status: "active", name: entry.name, reviewCommands: reviewCommandsForStream(entry.name) }]);
+  }
+  const hit = resolveFinishedSidequestRecord(ctx.repoRoot, normalized);
+  if (!hit) {
+    throw new SodaError({
+      sdMessage: `soda: no sidequest found for ${normalized}.`,
+      hint: "Run 'sd sidequest history' to list finished sidequests or 'sd sidequest' to list active ones.",
+    });
+  }
+  return structured("sidequest", [{ status: "finished", mergeCommit: hit.mergeCommit, name: hit.name, reviewCommands: hit.reviewCommands }]);
+}
+
+function resolveFinishedSidequestRecord(repoRoot: string, target: string): {
+  mergeCommit: string;
+  name: string;
+  base: string;
+  tip: string;
+  stream: string;
+  originStream: string | null;
+  originRef: string | null;
+  reviewCommands: string[];
+} | null {
+  const normalized = target.trim();
+  const records = discoverFinishedSidequestRecords(repoRoot);
+  const resolvedCommit = pal.history.resolveCommit(normalized, repoRoot);
+  return (
+    records.find((record) => {
+      if (resolvedCommit && record.mergeCommit === resolvedCommit) {
+        return true;
+      }
+      return record.name === normalized;
+    }) ?? null
+  );
 }
 
 function listSidequests(gctx: GlobalCtx): ResultSet {
@@ -601,6 +758,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   const stale = Boolean(originTip && originTip !== entry.baseSha);
   if (dryRun) {
     const streamTip = safeStreamTip(entry);
+    const tipCommit = streamTip ?? entry.baseSha;
     return structured("sidequest", [{
       status: "planned",
       name: entry.name,
@@ -608,6 +766,12 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
       stale,
       current: originTip,
       incoming: streamTip,
+      base: entry.baseSha,
+      tip: tipCommit,
+      review: {
+        diffCommand: `sd diff --stream ${entry.name}`,
+        vdiffCommand: `sd vdiff --stream ${entry.name}`,
+      },
       next: stale ? [`sd sidequest refresh ${entry.name}`] : [`sd sidequest finish ${entry.name}`],
     }]);
   }
@@ -716,7 +880,8 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
 
   // Clean merge: finalize the 2-parent commit now. The attached-branch guard in
   // finalizeMerge keeps HEAD attached when the target is the default branch.
-  await finalizeMerge(ctx, { d: `Finish sidequest ${entry.name} into ${currentRef.name}` });
+  const finishDescription = buildFinishSidequestDescription(entry, currentRef.name, theirs);
+  await finalizeMerge(ctx, { d: finishDescription });
   const mergeCommit = revParse("HEAD", ctx.repoRoot);
 
   // Prune under a source lease: the stream-ref delete is a CAS to the tip we
@@ -1022,6 +1187,30 @@ async function pruneSidequest(
   return "orphaned";
 }
 
+function reviewCommandsForCommit(commit: string | null): string[] {
+  if (!commit) {
+    return ["sd diff -c", "sd vdiff -c", "sd sidequest inspect"];
+  }
+  return [`sd diff -c ${commit}`, `sd vdiff -c ${commit}`, `sd sidequest inspect ${commit}`];
+}
+
+function reviewCommandsForStream(stream: string): string[] {
+  return [`sd diff --stream ${stream}`, `sd vdiff --stream ${stream}`];
+}
+
+function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string): string {
+  return [
+    `Finish sidequest ${entry.name} into ${currentRefName}`,
+    "",
+    `Sidequest-Name: ${entry.name}`,
+    `Sidequest-Base: ${entry.baseSha}`,
+    `Sidequest-Tip: ${tip}`,
+    `Sidequest-Stream: ${entry.stream}`,
+    `Sidequest-Origin-Stream: ${entry.originStream}`,
+    `Sidequest-Origin-Ref: ${entry.originRef}`,
+  ].join("\n");
+}
+
 function finishResult(
   name: string,
   commit: string | null,
@@ -1031,6 +1220,7 @@ function finishResult(
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
   // explicit array (never a cardinality-varying scalar, OUTPUT.md s7); it is the
   // two merged tips, or empty when there was nothing to fold.
+  const mergeCommit = commit ?? "";
   return structured("sidequest", [
     {
       status: "finished",
@@ -1038,6 +1228,11 @@ function finishResult(
       commit,
       parents: parents ?? [],
       pruned,
+      receipt: {
+        mergeCommit,
+        parents: parents ?? [],
+        reviewCommands: reviewCommandsForCommit(commit),
+      },
     },
   ]);
 }

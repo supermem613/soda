@@ -508,7 +508,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("sidequest [op] [name]")
-    .description("Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
+    .description("Start, list, finish, refresh, inspect/review, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--dry-run", "finish: report the finish plan without mutating")

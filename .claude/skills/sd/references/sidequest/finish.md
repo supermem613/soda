@@ -19,6 +19,26 @@ sd sidequest finish <name>
 
 If `--dry-run` reports the sidequest is not stale, `sd sidequest finish <name>` can land directly.
 
+## Preview, review, and inspect after finish
+
+Preview the fold before you land it:
+
+```text
+sd sidequest finish <name> --dry-run
+```
+
+That preview exposes the stream preview commands so you can inspect the planned merge before finish. A successful finish emits a receipt that names the merge commit. After finish, review the fold with:
+
+```text
+sd diff -c <mergeCommit>
+sd vdiff -c <mergeCommit>
+sd sidequest inspect <mergeCommit>
+sd sidequest inspect <name>
+sd sidequest history
+```
+
+`sd sidequest history` lists recently finished sidequests using the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+
 ## Stale sidequest rule
 
 `sd sidequest finish <name>` refuses before mutating the origin when the origin has advanced since the sidequest fork point. That is intentional. Run refresh first so conflicts are recorded inside the sidequest worktree.
