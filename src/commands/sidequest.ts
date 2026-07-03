@@ -511,6 +511,7 @@ async function recoverSidequest(name: string, to: string | undefined, homeDir: s
   if (!tip) {
     throw new SodaError({ sdMessage: `soda: recovery tip ${to} is not a commit in ${entry.repoRoot}.` });
   }
+  assertSidequestClean(entry, "recover");
   const originTip = revParse(entry.originRef, entry.repoRoot);
   const mergeBase = originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || entry.baseSha : entry.baseSha;
   const update = pal.refs.updateRef(`refs/sd/streams/${entry.stream}`, tip, entry.repoRoot);
