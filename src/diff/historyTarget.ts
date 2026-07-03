@@ -1,5 +1,6 @@
 import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
+import { readBlobsAtBatch } from "../git/plumbing.js";
 import { type PackAction, type PackType } from "../pack/manifest.js";
 
 export interface HistoryDiffItem {
@@ -11,6 +12,14 @@ export interface HistoryDiffItem {
   baseRev: number;
   oldBlob: Buffer | null;
   newBlob: Buffer | null;
+}
+
+export async function readBatchedBlobContents(
+  repoRoot: string,
+  treeish: string,
+  paths: string[],
+): Promise<Map<string, Buffer | null>> {
+  return readBlobsAtBatch(treeish, paths, repoRoot);
 }
 
 export async function enumerateCommittedHistoryItems(
@@ -25,6 +34,20 @@ export async function enumerateCommittedHistoryItems(
 
   const items = parseDiffNameStatusZ(diff.stdout);
   items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+
+  const oldPaths: string[] = [];
+  const newPaths: string[] = [];
+  for (const item of items) {
+    if (item.status !== "A") {
+      oldPaths.push(item.repoRel);
+    }
+    if (item.status !== "D") {
+      newPaths.push(item.repoRel);
+    }
+  }
+
+  const oldBlobsByPath = await readBatchedBlobContents(repoRoot, baseTree, oldPaths);
+  const newBlobsByPath = await readBatchedBlobContents(repoRoot, tipTree, newPaths);
 
   const out: HistoryDiffItem[] = [];
   for (const item of items) {
@@ -51,8 +74,8 @@ export async function enumerateCommittedHistoryItems(
         throw new SodaError({ sdMessage: `${item.repoRel} - unsupported diff status "${item.status}".` });
     }
 
-    const newBlob = action === "delete" ? null : await readBlobBuf(repoRoot, tipTree, item.repoRel);
-    const oldBlob = action === "add" ? null : await readBlobBuf(repoRoot, baseTree, item.repoRel);
+    const newBlob = action === "delete" ? null : newBlobsByPath.get(item.repoRel) ?? null;
+    const oldBlob = action === "add" ? null : oldBlobsByPath.get(item.repoRel) ?? null;
     const probe = newBlob ?? oldBlob ?? Buffer.alloc(0);
     const type: PackType = isBinaryBuf(probe) ? "binary" : "text";
     if (action === "delete" && type === "binary") {
@@ -90,14 +113,6 @@ function parseDiffNameStatusZ(stdout: string): DiffItem[] {
     }
   }
   return out;
-}
-
-async function readBlobBuf(repoRoot: string, treeish: string, repoRel: string): Promise<Buffer | null> {
-  const r = pal.objects.showBlob(`${treeish}:${repoRel}`, repoRoot);
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout;
 }
 
 function isBinaryBuf(buf: Buffer): boolean {

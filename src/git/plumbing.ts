@@ -220,6 +220,119 @@ export function lookupBlobsAtBatch(
   return out;
 }
 
+export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map<string, Buffer | null> {
+  const out = new Map<string, Buffer | null>();
+  if (paths.length === 0) {
+    return out;
+  }
+
+  for (const p of paths) {
+    out.set(p, null);
+  }
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const p of paths) {
+    if (p.includes("\n") || p.includes("\r")) {
+      continue;
+    }
+    if (seen.has(p)) {
+      continue;
+    }
+    seen.add(p);
+    unique.push(p);
+  }
+
+  if (unique.length === 0) {
+    return out;
+  }
+
+  const lsTree = git(["ls-tree", "-r", "-z", ref, "--", ...unique], { cwd });
+  if (lsTree.status !== 0) {
+    return out;
+  }
+
+  const pathToOid = new Map<string, string>();
+  const entries = lsTree.stdout.split("\0");
+  for (const entry of entries) {
+    if (!entry) {
+      continue;
+    }
+    const tab = entry.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    const meta = entry.slice(0, tab);
+    const repoRel = entry.slice(tab + 1);
+    const m = meta.match(/^\d+\s+blob\s+([0-9a-f]{40,64})$/);
+    if (!m) {
+      continue;
+    }
+    pathToOid.set(repoRel, m[1]);
+  }
+
+  const oids: Array<{ oid: string; path: string }> = [];
+  for (const p of unique) {
+    const oid = pathToOid.get(p);
+    if (!oid) {
+      continue;
+    }
+    oids.push({ oid, path: p });
+  }
+
+  if (oids.length === 0) {
+    return out;
+  }
+
+  const batch = gitBuf(["cat-file", "--batch"], { cwd, stdin: `${oids.map(({ oid }) => oid).join("\n")}\n` });
+  if (batch.status !== 0) {
+    return out;
+  }
+
+  const stdout = batch.stdout ?? Buffer.alloc(0);
+  let offset = 0;
+  for (const { path } of oids) {
+    const headerEnd = stdout.indexOf(0x0a, offset);
+    if (headerEnd < 0) {
+      out.set(path, null);
+      break;
+    }
+
+    const header = stdout.subarray(offset, headerEnd).toString("utf8");
+    offset = headerEnd + 1;
+
+    const missingMatch = header.match(/^([0-9a-f]{40,64}) missing$/);
+    if (missingMatch) {
+      out.set(path, null);
+      continue;
+    }
+
+    const blobMatch = header.match(/^([0-9a-f]{40,64}) (\S+) (\d+)$/);
+    if (!blobMatch) {
+      out.set(path, null);
+      continue;
+    }
+
+    const [, , type, sizeText] = blobMatch;
+    const size = Number.parseInt(sizeText, 10);
+    const contentStart = offset;
+    const contentEnd = contentStart + size;
+    if (contentEnd + 1 > stdout.length) {
+      out.set(path, null);
+      break;
+    }
+
+    if (type === "blob") {
+      out.set(path, stdout.subarray(contentStart, contentEnd));
+    } else {
+      out.set(path, null);
+    }
+    offset = contentEnd + 1;
+  }
+
+  return out;
+}
+
 /**
  * git rev-list <a>..<b> --count → number of commits b ahead of a.
  */

@@ -490,6 +490,23 @@ export class MemGitBackend {
       }
       return ok(out.join("\n") + (out.length > 0 ? "\n" : ""));
     }
+    if (args.includes("--batch")) {
+      const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
+      const lines = input.split("\n").filter((l) => l.length > 0);
+      const parts: Buffer[] = [];
+      for (const spec of lines) {
+        const oid = repo.tryResolveOid(spec);
+        if (!oid) {
+          parts.push(Buffer.from(`${spec} missing\n`));
+          continue;
+        }
+        const object = repo.readObject(oid);
+        parts.push(Buffer.from(`${oid} ${object.type} ${object.body.length}\n`));
+        parts.push(object.body);
+        parts.push(Buffer.from("\n"));
+      }
+      return ok(Buffer.concat(parts));
+    }
     if (args[1] === "-s") {
       const spec = args[2] ?? "";
       let oid: string | null = null;
