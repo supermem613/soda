@@ -24,8 +24,8 @@ import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-inter
 // directory: that is Windows semantics. On POSIX a cwd does not block rmdir, so
 // the pinned-dir scenarios are Windows-only.
 const onProduction = process.env.SODA_TEST_PAL === "production";
-const skipDist = !onProduction || !fs.existsSync(cliPath);
-const skipAll = skipDist || process.platform !== "win32";
+const skipDist = !onProduction || !fs.existsSync(cliPath) ? "skipDist: production PAL with built dist/cli.js is required" : false;
+const skipAll = skipDist || (process.platform !== "win32" ? "skipWindows: pinned cwd removal only fails on Windows" : false);
 
 interface Fixture {
   /** Temp parent that holds the repo and the sidequest worktree root. */

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeTestConcurrencyFlag, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -214,6 +214,13 @@ describe("test runner", () => {
     assert.equal(nodeTestConcurrencyFlag("test/e2e/scenarios/sample.test.ts"), "--test-concurrency=false");
     assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
+ 
+  it("routes precompiled CI interop files to the production PAL", () => {
+    const routing = resolveRouting({ mode: "ci", precompiled: true });
+ 
+    assert.equal(routing.palFor("test/interop/sidequest-orphan.test.js"), "production");
+    assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
+  });
 
   it("fails a test file that emits a node:test skip event", async () => {
     const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-skip-${process.pid}`);
@@ -235,8 +242,8 @@ describe("test runner", () => {
 
       assert.equal(run.status, 1, run.stderr || run.stdout);
       assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-      assert.match(plain, /not ok\s+\d+\s+-\s+skipped tests are not supported/m);
-      assert.match(plain, /skipped tests are not supported/);
+      assert.match(plain, /not ok\s+\d+\s+-\s+temporary skip/m);
+      assert.match(plain, /skip id: not allowed/);
     } finally {
       fs.rmSync(testDir, { recursive: true, force: true });
     }

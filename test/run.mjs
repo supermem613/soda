@@ -62,11 +62,12 @@ const style = {
 *   --pal <name>   : force every selected file to that PAL and overrides --mode.
 *   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
 */
-function resolveRouting(opts, env = process.env) {
+export function resolveRouting(opts, env = process.env) {
   let interopFiles = new Set();
   try {
     const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    interopFiles = new Set(manifest.interop ?? []);
+    const interopEntries = opts.precompiled ? precompiledPatterns(manifest.interop ?? []) : manifest.interop ?? [];
+    interopFiles = new Set(interopEntries);
   } catch (err) {
     if (!(err && err.code === "ENOENT")) {
       throw err;
@@ -420,7 +421,7 @@ if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA
 }
  
 let summary = { counts: {} };
-let skipCount = 0;
+const skippedTests = [];
 const reporter = nodeTestRun({
  cwd: workerData.cwd,
  files: [workerData.file],
@@ -431,7 +432,16 @@ const reporter = nodeTestRun({
 
 reporter.on("data", (event) => {
  if (event.type === "test:pass") {
-   const { details, name, testNumber } = event.data;
+   const { details, name, skip, testNumber } = event.data;
+   if (skip !== undefined) {
+     skippedTests.push({ name, reason: skip, testNumber });
+     stdoutLines.push('not ok ' + testNumber + ' - ' + name);
+     stdoutLines.push("  ---");
+     stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+     stdoutLines.push("  message: 'skip id: " + escapeTapString(skip || "missing skip id") + "'");
+     stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
+     return;
+   }
    stdoutLines.push('ok ' + testNumber + ' - ' + name);
    stdoutLines.push("  ---");
    stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
@@ -465,7 +475,13 @@ reporter.on("data", (event) => {
    stdoutLines.push("  ---");
    stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:skip") {
-   skipCount++;
+   const { details, name, skip, testNumber } = event.data;
+   skippedTests.push({ name, reason: skip, testNumber });
+   stdoutLines.push('not ok ' + testNumber + ' - ' + name);
+   stdoutLines.push("  ---");
+   stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
+   stdoutLines.push("  message: 'skip id: " + escapeTapString(skip || "missing skip id") + "'");
+   stdoutLines.push("  type: '" + (details?.type ?? "test") + "'");
  } else if (event.type === "test:summary") {
    summary = event.data;
  }
@@ -477,11 +493,11 @@ reporter.on("error", (err) => {
 
 reporter.on("end", () => {
  const counts = summary.counts ?? {};
- const unsupportedSkips = Number(counts.skipped ?? 0) + skipCount;
- if (unsupportedSkips > 0) {
+ const unsupportedSkips = Math.max(Number(counts.skipped ?? 0), skippedTests.length);
+ for (let i = skippedTests.length; i < unsupportedSkips; i++) {
    stdoutLines.push("not ok 1 - skipped tests are not supported");
    stdoutLines.push("  ---");
-   stdoutLines.push("  message: 'skipped tests are not supported'");
+   stdoutLines.push("  message: 'skip id: missing skip id'");
    stdoutLines.push("  type: 'test'");
  }
  stdoutLines.push('# tests ' + (counts.tests ?? 0));

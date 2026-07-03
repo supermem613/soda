@@ -12,6 +12,12 @@ declare module "*.mjs" {
   export interface RunnerResult {
     status: number;
   }
+ 
+  export interface RunnerRoutingOptions {
+    mode?: "ci" | "default" | "prod" | null;
+    pal?: "memory" | "production" | null;
+    precompiled?: boolean;
+  }
 
   export interface RunnerTestTiming {
     file: string;
@@ -32,5 +38,9 @@ declare module "*.mjs" {
   }
 
   export function nodeTestConcurrencyFlag(file: string): "--test-concurrency=false" | "--test-concurrency=true";
+  export function resolveRouting(opts: RunnerRoutingOptions, env?: NodeJS.ProcessEnv): {
+    label: string;
+    palFor(file: string): "memory" | "production";
+  };
   export function runRunnerInProcess(args?: readonly string[], options?: RunnerOptions): Promise<RunnerResult>;
 }
