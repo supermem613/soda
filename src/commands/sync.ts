@@ -20,8 +20,8 @@ import { activeSidequestFor } from "../sidequest/active.js";
  * publish half alone.
  *
  * sync takes NO path or revision arguments. History navigation moved off this
- * verb: use `sd restore ...@<rev>` to materialize a tree at a commit and
- * `sd restore <path>@<rev>` to rewind selected paths.
+ * verb: use `sd rewind ...@<rev>` to materialize a tree at a commit and
+ * `sd rewind <path>@<rev>` to rewind selected paths.
  *
  * Flags:
  *   -r  remote name (default origin).
@@ -48,13 +48,13 @@ export function registerSync(globals: SdGlobalOpts) {
           const isPathRev = !arg.startsWith("@");
           throw new SodaError({
             sdMessage: isPathRev
-              ? `soda: sd sync takes no revision arguments; use 'sd restore ${arg}' to rewind selected paths.`
-              : `soda: sd sync takes no revision arguments; use 'sd restore ...${arg}' to materialize the tree at that revision.`,
+              ? `soda: sd sync takes no revision arguments; use 'sd rewind ${arg}' to rewind selected paths.`
+              : `soda: sd sync takes no revision arguments; use 'sd rewind ...${arg}' to materialize the tree at that revision.`,
             hint: "sd sync only reconciles and publishes the current branch.",
           });
         }
         throw new SodaError({
-          sdMessage: `soda: sd sync takes no file arguments; use 'sd restore ...@<rev>' or 'sd restore <path>@<rev>'.`,
+          sdMessage: `soda: sd sync takes no file arguments; use 'sd rewind ...@<rev>' or 'sd rewind <path>@<rev>'.`,
           hint: "sd sync only reconciles and publishes the current branch.",
         });
       }

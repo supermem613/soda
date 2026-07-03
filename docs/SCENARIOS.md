@@ -26,7 +26,7 @@ These never bend. A change that violates one is a bug.
 2. **Each changelist is a real git blob/commit.** What soda shows for a CL is
    exactly what `sd submit` / `sd pack` will materialize. No surprise at commit
    time.
-3. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd log`,
+3. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd history`,
    `sd status` are side-effect free.
 4. **soda never silently drops work.** Ambiguity fails loud or is represented
    (e.g. a conflicted chunk), never discarded.
@@ -124,7 +124,7 @@ stream-first so the daily loop never requires a no-stream state.
 **soda's promise.** Lines of work are **streams**. Every worktree is always on
 one stream; `default` is the reserved base stream, not a no-stream state, and
 the branch is only the attached implementation detail for that stream.
-Day-to-day you see streams and changelists, never branches. `sd log` is a
+Day-to-day you see streams and changelists, never branches. `sd history` is a
 **smartlog**: your streams, your unpushed stack, and where you are — with the
 thousands of upstream commits and all branch ceremony elided. Branches remain
 publish-time or default-stream binding metadata, not the primary identity of the
@@ -134,13 +134,13 @@ workspace.
 ```bash
 sd stream feature-x        # start a hidden line of work (auto if omitted)
 # edit, sd chunk, sd submit ... all within the stream, no branch named
-sd log                     # smartlog: my streams + unpushed stack, branches hidden
+sd history                 # smartlog: my streams + unpushed stack, branches hidden
 sd stream                  # list my lines of work
 ```
 
 **Status.** Shipped. `sd stream` (list / create / switch / delete),
 `refs/sd/streams/*` anchoring, stream-aware `sd submit` and `sd status`, the
-opened-files switch guard, and the `sd log` smartlog are all shipped. The
+opened-files switch guard, and the `sd history` smartlog are all shipped. The
 detailed model is in [`STREAMS.md`](./STREAMS.md). **A normal day requires zero
 branch nouns.**
 
@@ -232,7 +232,7 @@ sd stream feature-x       # ✅ start a hidden line of work (detached HEAD on re
 # edit files, group into changelists as usual …
 sd submit -d "first step" # ✅ lands on feature-x, not on main
 sd submit -d "second step"
-sd log                    # ✅ smartlog: your streams + each one's unpushed stack
+sd history # ✅ smartlog: your streams + each one's unpushed stack
 sd stream default         # ✅ hop back to your real branch; feature-x waits
 sd stream                 # ✅ list your lines of work
 ```

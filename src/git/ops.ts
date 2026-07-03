@@ -1,7 +1,8 @@
-import { fs } from "../platform/hostFs.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git, gitBuf, type GitResult } from "./plumbing.js";
+
+import { fs } from "../platform/hostFs.js";
 
 /**
  * Sanctioned typed git operations. Commands must call these (via the pal facade)
@@ -71,6 +72,10 @@ export function updateRef(ref: string, sha: string, cwd: string): GitResult {
 
 export function updateRefNoDeref(ref: string, sha: string, cwd: string): GitResult {
   return git(["update-ref", "--no-deref", ref, sha], { cwd });
+}
+
+export function remoteBranchesContaining(sha: string, cwd: string): GitResult {
+  return git(["branch", "-r", "--contains", sha], { cwd });
 }
 
 export function deleteRef(ref: string, cwd: string, expectedOld?: string): GitResult {

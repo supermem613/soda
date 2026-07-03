@@ -93,7 +93,7 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   }
   const r = spawnSync("git", args, hiddenSpawnSyncOptions({
     cwd: opts.cwd,
-    env: opts.env ?? process.env,
+    env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
   }));

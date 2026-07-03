@@ -37,6 +37,10 @@ export interface SidequestIntegrityAudit {
   issues: SidequestIntegrityIssue[];
 }
 
+export interface BrokenSidequestsAuditOptions {
+  repoRoot?: string;
+}
+
 function sortIssues(issues: AuditIssue[]): AuditIssue[] {
   return [...issues].sort((a, b) => {
     const byPath = a.path.localeCompare(b.path);
@@ -142,6 +146,11 @@ function buildSidequestIssue(
   };
 }
 
+function normalizeComparablePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function readGitWorktreePaths(repoRoot: string): Set<string> {
   if (!fs.existsSync(repoRoot)) {
     return new Set<string>();
@@ -206,7 +215,7 @@ export async function auditRepoSdAsync(repoRoot?: string): Promise<RepoSdAudit> 
 
 export const auditRepoDotSd = auditRepoSd;
 
-export function auditBrokenSidequests(homeDir?: string): SidequestIntegrityAudit {
+export function auditBrokenSidequests(homeDir?: string, options: BrokenSidequestsAuditOptions = {}): SidequestIntegrityAudit {
   let registry;
   try {
     registry = readGlobalSidequests(homeDir);
@@ -214,7 +223,13 @@ export function auditBrokenSidequests(homeDir?: string): SidequestIntegrityAudit
     return { homeDir, issues: [] };
   }
   const issues: SidequestIntegrityIssue[] = [];
-  const entries = Object.values(registry.sidequests).filter((entry) => entry.state === "active" || entry.state === "finishing");
+  const targetRepoRoot = options.repoRoot ? normalizeComparablePath(options.repoRoot) : null;
+  const entries = Object.values(registry.sidequests).filter((entry) => {
+    if (entry.state !== "active" && entry.state !== "finishing") {
+      return false;
+    }
+    return targetRepoRoot === null || normalizeComparablePath(entry.repoRoot) === targetRepoRoot;
+  });
   for (const entry of entries) {
     const resolvedPath = path.resolve(entry.path);
     if (!fs.existsSync(resolvedPath)) {

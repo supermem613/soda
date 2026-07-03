@@ -388,6 +388,26 @@ function escapeTapString(value) {
 }
  
 const stdoutLines = ["TAP version 13"];
+const rawStdoutChunks = [];
+const rawStderrChunks = [];
+process.stdout.write = ((chunk, enc, cb) => {
+ const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+ rawStdoutChunks.push(text);
+ const done = typeof enc === "function" ? enc : cb;
+ if (typeof done === "function") {
+  done();
+ }
+ return true;
+});
+process.stderr.write = ((chunk, enc, cb) => {
+ const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+ rawStderrChunks.push(text);
+ const done = typeof enc === "function" ? enc : cb;
+ if (typeof done === "function") {
+  done();
+ }
+ return true;
+});
 const concurrencyFlag = workerData.concurrencyFlag;
 if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
  process.execArgv.push(concurrencyFlag);
@@ -473,6 +493,8 @@ reporter.on("end", () => {
    type: "result",
    result: {
      stdout: stdoutLines.join("\n"),
+     rawStdout: rawStdoutChunks.join(""),
+     rawStderr: rawStderrChunks.join(""),
      code: counts.failed || unsupportedSkips ? 1 : 0,
      tests: Number(counts.tests ?? 0),
      pass: Number(counts.passed ?? 0),
@@ -506,9 +528,11 @@ reporter.on("end", () => {
     worker.on("message", (message) => {
       if (message.type === "result") {
         finish(() => {
+          const rawOutput = [message.result.rawStdout, message.result.rawStderr].filter(Boolean).join("");
+          const stdout = message.result.code === 0 || !rawOutput ? message.result.stdout : `${message.result.stdout}\n${rawOutput}`;
           resolve({
             file,
-            stdout: message.result.stdout,
+            stdout,
             code: message.result.code,
             tests: message.result.tests,
             pass: message.result.pass,

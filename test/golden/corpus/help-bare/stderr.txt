@@ -108,6 +108,9 @@ Commands:
   - redo [options] <eventId>
     Redo a specific operation undone by sd undo by event ID
 
+  - reword [options] [commit-ish]
+    Reword a pending changelist description or rewrite the current HEAD commit
+
   - undo [options] <eventId>
     Undo a specific undoable sd operation in this workspace by event ID
 
@@ -126,14 +129,14 @@ Commands:
 
   == Sidequests ==
   - sidequest [options] [op] [name]
-    Start, list, finish, refresh, abandon, or locate a sidequest (a disposable local worktree
-    bound to a stream; remote pull/push/sync are blocked while active)
+    Start, list, finish, refresh, inspect/review, abandon, or locate a sidequest (a disposable
+    local worktree bound to a stream; remote pull/push/sync are blocked while active)
 
   == Setup and help ==
   - config [options] [op] [args...]
     Get, set, list, and import soda configuration
 
-  - doctor [options] [command]
+  - doctor [options]
     Health check: verify environment and configuration
 
   - help [options] [topic]

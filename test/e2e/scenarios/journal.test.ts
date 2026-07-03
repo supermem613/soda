@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { TestRepo } from "../harness.js";
+import { makeCaptureHost } from "../../../src/platform/host.js";
+import { beginJournalCapture, writeJournalEnd } from "../../../src/runtime.js";
 
 interface Envelope {
   ok: boolean;
@@ -96,6 +98,39 @@ describe("journal read verbs", () => {
       const importEnvelope = parseEnvelope(imported.stdout);
       assert.ok(importEnvelope.data.importedDir, "import reports diagnostic directory");
       assert.ok(fs.existsSync(importEnvelope.data.importedDir!), "import writes diagnostic copy");
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("reports end-state recovery after an erroring command moves HEAD", async () => {
+    const repo = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
+    try {
+      const bootstrap = await repo.runSd(["change", "journal-bootstrap"]);
+      assert.equal(bootstrap.status, 0, bootstrap.stderr || bootstrap.stdout);
+
+      const beforeHead = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const captureHost = makeCaptureHost({ homeDir: repo.home });
+      const capture = beginJournalCapture(
+        "submit",
+        { workingDir: repo.cwd, host: captureHost.host },
+        { force: true },
+      );
+      assert.ok(capture, "journal capture started");
+
+      const afterHead = repo.externalCommit("later.txt", "later\n", "later");
+      assert.notEqual(afterHead, beforeHead);
+
+      writeJournalEnd(capture, {
+        status: "error",
+        exitCode: 1,
+        errorMessage: "soda: synthetic failure after HEAD moved.",
+      }, captureHost.host);
+
+      const detail = await repo.runSd(["journal", capture.eventId]);
+      assert.equal(detail.status, 0, detail.stderr || detail.stdout);
+      const detailEnvelope = parseEnvelope(detail.stdout);
+      assert.equal(detailEnvelope.data.operation?.recovery?.head, afterHead);
     } finally {
       repo.destroy();
     }

@@ -295,6 +295,24 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 
 ---
 
+## Reviewing and inspecting finished sidequests
+
+- Preview the fold-back before you land a sidequest:
+  `sd sidequest finish <name> --dry-run`
+  This exposes the stream preview commands that show what would be folded back.
+- Review active sidequests with:
+  `sd sidequest review <name>`
+- A successful finish emits a commit-specific receipt. The receipt names the merge
+  commit that completed the fold.
+- After finish, the merge commit is the single source of truth. Review it with:
+  `sd diff -c <mergeCommit>`
+  `sd vdiff -c <mergeCommit>`
+  `sd sidequest inspect <mergeCommit>`
+- `sd sidequest history` lists recently finished sidequests from the finish
+  receipts' commit trailers.
+- `sd sidequest inspect <mergeCommit|name>` inspects a finished sidequest by merge
+  commit or by sidequest name.
+
 ## Command summary
 
 | Command | What it does |
@@ -303,6 +321,9 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
 | `sd sidequest finish [<name>] [--dry-run]` | Preview or finish the sidequest from its origin worktree. Bare finish refuses stale sidequests until refresh has updated the sidequest base. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
+| `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
+| `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
+| `sd sidequest inspect <mergeCommit|name>` | Inspect a finished sidequest by merge commit or by sidequest name. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). Runs from anywhere. |
 

@@ -39,6 +39,26 @@ or, from inside the sidequest:
 sd sidequest refresh
 ```
 
+## Preview, review, and inspect
+
+Before finish, preview the fold-back with:
+
+```text
+sd sidequest finish <name> --dry-run
+```
+
+This exposes the stream preview commands that show what would be folded back.
+After a successful finish, inspect the resulting merge commit with:
+
+```text
+sd sidequest inspect <mergeCommit>
+sd sidequest inspect <name>
+sd diff -c <mergeCommit>
+sd vdiff -c <mergeCommit>
+```
+
+Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+
 ## Inspect and recover
 
 ```text
