@@ -29,6 +29,16 @@ sd sidequest finish <name>
 
 `sd sidequest finish <name>` refuses to touch the origin when the sidequest is stale. Run `sd sidequest refresh <name>` first so conflicts are recorded and resolved inside the sidequest worktree.
 
+## Preview before finish, inspect after finish
+
+Before you run the real finish command, preview the fold-back with:
+
+```text
+sd sidequest finish <name> --dry-run
+```
+
+That preview exposes the stream preview commands for the sidequest. After a successful finish, inspect the resulting merge commit with `sd sidequest inspect <mergeCommit>` or review it with `sd diff -c <mergeCommit>` / `sd vdiff -c <mergeCommit>`. Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit in the finish receipt is the single source of truth after finish.
+
 ## Roles
 
 Conflict sides use stable role names:
