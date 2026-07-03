@@ -544,9 +544,9 @@ describe("stream publishing (Phase C)", () => {
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
       const blocked = await r.runSdRaw(["stream", "mig-x"]);
       assert.notEqual(blocked.status, 0, "legacy stream state must block normal commands");
-      assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor streams --fix/);
+      assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor --fix/);
 
-      const fixed = await r.runSd(["doctor", "streams", "--fix"]);
+      const fixed = await r.runSd(["doctor", "--fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
       assert.equal(readStreams(r).schemaVersion, 3, "doctor migrated v1 to schema version 3");
       assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);

@@ -40,18 +40,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       }) as CommandAction;
     }));
 
-  doctor
-    .command("streams")
-    .description("Diagnose stream identity and binding drift")
-    .option("--fix", "repair stream bindings and schema drift")
-    .action(lazyAction(async () => {
-      const { doctorStreamsCommand } = await import("../commands/doctor.js");
-      return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { fix?: boolean };
-        return doctorStreamsCommand({ fix: opts.fix === true }, globals);
-      }) as CommandAction;
-    }));
-
   program
     .command("schema [path...]")
     .description("Emit the machine-readable command catalog")

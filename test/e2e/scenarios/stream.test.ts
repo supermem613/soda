@@ -252,7 +252,7 @@ describe("stream / status awareness", () => {
       assert.notEqual(raw.status, 0, "status must fail until doctor migrates legacy stream state");
       const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
-      assert.match(payload.hint ?? "", /sd doctor streams --fix/);
+      assert.match(payload.hint ?? "", /sd doctor --fix/);
     } finally {
       r.destroy();
     }
@@ -285,7 +285,7 @@ describe("stream / status awareness", () => {
       assert.notEqual(raw.status, 0, "status must fail until doctor removes mixed stream state markers");
       const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
-      assert.match(payload.hint ?? "", /sd doctor streams --fix/);
+      assert.match(payload.hint ?? "", /sd doctor --fix/);
     } finally {
       r.destroy();
     }
