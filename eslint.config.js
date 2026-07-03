@@ -34,6 +34,34 @@ export default tseslint.config(
     },
   },
   {
+    // Repo identity must never be derived from raw path comparison or
+    // fs.realpathSync. The .native variant is unreachable through the hostFs
+    // proxy (the proxy binds functions and drops .native), so it silently
+    // degrades to a non-canonical raw path and false-negatives identity on the
+    // CI runner. All repo-identity work goes through src/workspace/repoIdentity.ts.
+    files: ["src/**/*.ts"],
+    rules: {
+      "no-restricted-syntax": ["error",
+        {
+          selector: "MemberExpression[object.property.name='realpathSync'][property.name='native']",
+          message: "fs.realpathSync.native is unreachable through the hostFs proxy and silently degrades to a raw path. Use repoIdentity() from src/workspace/repoIdentity.ts for repo identity.",
+        },
+        {
+          selector: "CallExpression[callee.property.name='realpathSync']",
+          message: "Do not canonicalize paths with realpathSync for identity. Use repoIdentity() from src/workspace/repoIdentity.ts, which is path-spelling independent.",
+        },
+      ],
+    },
+  },
+  {
+    // The identity primitive is the one place allowed to touch realpathSync,
+    // and only for the unborn-repo fallback.
+    files: ["src/workspace/repoIdentity.ts"],
+    rules: {
+      "no-restricted-syntax": "off",
+    },
+  },
+  {
     ignores: ["dist/", "node_modules/"],
   },
 );

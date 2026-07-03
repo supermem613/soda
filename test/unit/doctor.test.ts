@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setGitBackend, type GitBackend } from "../../src/platform/proc.js";
+import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -281,6 +282,7 @@ describe("doctor", () => {
       try {
         const ghostPath = path.join(home, ".sd", "sidequests", "ghost");
         fs.mkdirSync(path.join(home, ".sd", "sidequests"), { recursive: true });
+        const identity = ensureRepoIdentity(repo);
         fs.writeFileSync(
           path.join(home, ".sd", "sidequests.json"),
           JSON.stringify({
@@ -292,6 +294,7 @@ describe("doctor", () => {
                 wtName: "ghost",
                 originWtName: "main",
                 repoRoot: repo,
+                repoIdentity: identity,
                 stream: "ghost",
                 originStream: "default",
                 originRef: "refs/heads/main",
@@ -316,6 +319,36 @@ describe("doctor", () => {
         assert.match(String(record!.action), /sd sidequest recover ghost/);
         assert.doesNotMatch(String(record!.action ?? ""), /sd recovery scan/);
         assert.equal(capture.exitCode(), 1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+
+  it("detects a missing repo identity and initializes it with --fix", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        // A soda workspace that predates the identity schema: `.sd` exists but
+        // carries no repo-id.
+        fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
+        const idFile = path.join(repo, ".sd", "repo-id");
+        const { runChecks } = await import("../../src/commands/doctor.js");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+
+        const before = await runChecks(globals, false);
+        const beforeCheck = before.find((c) => c.name === "repo-identity");
+        assert.ok(beforeCheck, "a repo-identity check is reported");
+        assert.equal(beforeCheck!.ok, false, "a missing repo identity is detected");
+        assert.ok(!fs.existsSync(idFile), "repo-id is not created without --fix");
+
+        const after = await runChecks(globals, true);
+        const afterCheck = after.find((c) => c.name === "repo-identity");
+        assert.ok(afterCheck, "a repo-identity check is reported after --fix");
+        assert.equal(afterCheck!.ok, true, "--fix initializes the repo identity");
+        assert.ok(fs.existsSync(idFile), "repo-id file is created by --fix");
+        assert.match(fs.readFileSync(idFile, "utf8").trim(), /^[0-9a-f-]{36}$/, "repo-id is a uuid");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

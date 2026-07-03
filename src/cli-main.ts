@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError } from "./formatters/index.js";
 import { formatTopLevelHelp } from "./cli/help-format.js";
+import { renderSidequestHelp } from "./cli/sidequest-help.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
@@ -539,9 +540,9 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerRecovery(globals) as CommandAction;
     }));
 
-  program
+  const sidequestCmd = program
     .command("sidequest [op] [name]")
-    .description("Start, list, finish, refresh, inspect/review, abandon, or locate a sidequest (a disposable local worktree bound to a stream; remote pull/push/sync are blocked while active)")
+    .description("Manage sidequests (disposable local worktrees bound to a stream). Run `sd sidequest` for the subcommand list.")
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--dry-run", "finish: report the finish plan without mutating")
@@ -550,6 +551,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSidequest } = await import("./commands/sidequest.js");
       return registerSidequest(globals) as CommandAction;
     }));
+  sidequestCmd.helpInformation = () => renderSidequestHelp();
 
   program.helpInformation = () => formatTopLevelHelp(program);
 

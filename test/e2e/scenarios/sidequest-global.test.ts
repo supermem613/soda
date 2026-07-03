@@ -49,7 +49,7 @@ describe("sd sidequest — global, repo-free verbs", () => {
 
       // list from a directory that is not a git repo: it must succeed (no
       // notInRepo error) and surface the sidequest with its repoRoot backlink.
-      const list = await r.runSdIn(elsewhere, ["sidequest"]);
+      const list = await r.runSdIn(elsewhere, ["sidequest", "list"]);
       assert.equal(list.status, 0, `list outside a repo failed: ${list.stderr || list.stdout}`);
       const listed = JSON.parse(list.stdout) as {
         ok: boolean;
@@ -71,7 +71,7 @@ describe("sd sidequest — global, repo-free verbs", () => {
       assert.equal(JSON.parse(abandon.stdout).data[0].status, "abandoned", "abandon reports the abandoned status");
       assert.ok(!fs.existsSync(sqPath), "the abandoned worktree is gone from disk");
 
-      const after = await r.runSdIn(elsewhere, ["sidequest"]);
+      const after = await r.runSdIn(elsewhere, ["sidequest", "list"]);
       assert.equal(after.status, 0, "list still succeeds outside a repo after abandon");
       assert.equal(
         JSON.parse(after.stdout).data.find((d: { name: string }) => d.name === "feat"),

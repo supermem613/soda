@@ -427,6 +427,14 @@ export interface SidequestEntry {
    * stream registry, and per-worktree state from outside any repo.
    */
   repoRoot: string;
+  /**
+   * Canonical, path-spelling-independent identity of the origin repo (the
+   * root-commit SHA form produced by `repoIdentity`). This is how a sidequest
+   * is matched to the repo you are in; `repoRoot` is only a human-readable
+   * backlink and must never be compared as a raw path. Optional so entries
+   * written before this field can still be read; `sd sidequest` backfills them.
+   */
+  repoIdentity?: string;
   stream: string;
   originStream: string;
   originRef: string;
@@ -434,6 +442,13 @@ export interface SidequestEntry {
   state: "active" | "finishing" | "orphaned";
   createdAt: string;
   mergedCommit?: string;
+  /**
+   * Outcome of the best-effort dependency bootstrap run at `sidequest start`:
+   * `installed`, `skipped`, or `failed`. Absent on sidequests created before
+   * auto-setup existed. Recorded so a failed/interrupted install is visible
+   * later instead of only in the one-time start output.
+   */
+  setup?: "installed" | "skipped" | "failed";
 }
 
 /**

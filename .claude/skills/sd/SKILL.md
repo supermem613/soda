@@ -67,7 +67,7 @@ the origin worktree first; push, if wanted, happens later from origin after the 
 finished.
 
 For sidequest discovery and review, use the built-in sidequest workflow:
-- `sd sidequest` to list active sidequests.
+- `sd sidequest list` to list active sidequests.
 - `sd sidequest path <name>` to locate an active sidequest.
 - `sd sidequest review <name>` to review an active sidequest.
 - `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.

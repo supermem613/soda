@@ -8,6 +8,8 @@ import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEnc
 import { fs } from "./hostFs.js";
 import path from "node:path";
 
+export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
+
 export interface ProcResult {
   status: number;
   stdout: Buffer;
@@ -53,6 +55,8 @@ export interface GitBackend {
   selfUpdate?(repoRoot: string): CommandResult;
   /** Self-update: install deps + build. Optional; defaults real. */
   selfBuild?(repoRoot: string): CommandResult;
+  /** Run a package-manager install/build. Optional; defaults real. */
+  runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -237,4 +241,25 @@ export function runNpm(args: string[], cwd: string): CommandResult {
   return commandResult(
     spawnSync("npm", args, hiddenSpawnSyncOptions({ cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })),
   );
+}
+
+/** Named: run a package manager install/build. Backend serves it, else real subprocess. */
+export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
+  if (activeBackend?.runSetup) {
+    return activeBackend.runSetup(tool, args, cwd);
+  }
+  // Capture output rather than inheriting: soda's stdout carries the JSON
+  // envelope, so package-manager logs must never bleed into it. The captured
+  // stderr is surfaced in the failure record instead.
+  const r = spawnSync(tool, args, hiddenSpawnSyncOptions({
+    cwd,
+    shell: process.platform === "win32",
+    timeout: timeoutMs,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+  if (r.error) {
+    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
+  }
+  return commandResult(r);
 }

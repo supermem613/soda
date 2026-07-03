@@ -10,10 +10,13 @@ import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
+import { runSidequestSetup, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
+import { ConfigResolver } from "../config/resolver.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
+import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
@@ -21,6 +24,8 @@ import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
+import { productionHost } from "../platform/host.js";
+import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -29,7 +34,8 @@ import type { SdContext, GlobalCtx } from "../context.js";
  *
  *   sd sidequest start <name>    fork a stream off the current state and check it
  *                                out as a linked git worktree (no caller switch).
- *   sd sidequest                 list sidequests (the bare form).
+ *   sd sidequest                 print the subcommand help (the bare form).
+ *   sd sidequest list            list active sidequests as JSON.
  *   sd sidequest finish [<name>] merge the sidequest stream back into its origin
  *                                stream/branch as a 2-parent commit, then prune.
  *                                With no name, finish the lone sidequest of the
@@ -44,14 +50,23 @@ import type { SdContext, GlobalCtx } from "../context.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean }) => {
-    const verb = op ?? "list";
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean; setup?: string }) => {
+    const verb = op ?? "help";
+    if (verb === "help") {
+      const io = globals.host ?? productionHost;
+      io.err(renderSidequestHelp());
+      // Bare `sd sidequest` is a usage surface: it shows help and performs no
+      // operation. Exit like bare `sd` and `--help` so the run never trips the
+      // journal sentinel forensics for a command that legitimately did not
+      // journal.
+      io.exit(1);
+    }
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun));
@@ -102,16 +117,15 @@ function requireName(verb: string, name: string | undefined): void {
   }
 }
 
-function samePath(a: string, b: string): boolean {
-  const canonical = (p: string): string => {
-    const resolved = path.resolve(p);
-    try {
-      return fs.realpathSync.native(resolved);
-    } catch {
-      return resolved;
-    }
-  };
-  return canonical(a) === canonical(b);
+/**
+ * True when `entry` belongs to the repo whose identity is `hereIdentity`. An
+ * entry carries its origin repo's identity, captured at start. Identity is never
+ * derived from the raw repoRoot path (that is the fragile compare this class
+ * fixed), so an entry without a stored identity simply does not match; repair a
+ * stale registry with `sd doctor --fix`.
+ */
+function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
+  return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
 }
 
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
@@ -119,7 +133,7 @@ function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
 }
 
-async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined): Promise<ResultSet> {
+async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
   await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
@@ -206,6 +220,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     wtName,
     originWtName: ctx.wtName,
     repoRoot: mainRepoRootOf(ctx.repoRoot),
+    repoIdentity: repoIdentity(mainRepoRootOf(ctx.repoRoot)),
     stream: name,
     originStream,
     originRef,
@@ -238,6 +253,18 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     });
   }
 
+  // Best-effort dependency bootstrap so the fresh worktree is usable (node_modules
+  // is gitignored, so a new worktree has none). Runs AFTER the sidequest is safely
+  // registered: a failed or skipped setup must never roll back the sidequest.
+  const setupMode = resolveSetupMode(ctx, setupOpt);
+  const setup = runSidequestSetup(sqPath, setupMode);
+  await mutateGlobalSidequests(ctx.homeDir, (s) => {
+    const e = s.sidequests[name];
+    if (e) {
+      e.setup = setup.status;
+    }
+  });
+
   const rs = new ResultSet("sidequest");
   rs.addRecord(
     [
@@ -247,10 +274,60 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       { tag: "originStream", value: originStream },
       { tag: "base", value: baseSha },
       { tag: "status", value: "started" },
+      ...setupRecordFields(setup),
     ],
-    `Started sidequest ${name} at ${sqPath}.`,
+    `Started sidequest ${name} at ${sqPath}.${setupMessageSuffix(setup)}`,
   );
   return rs;
+}
+
+/**
+ * Resolve the dependency-bootstrap mode: an explicit `--setup <mode>` wins,
+ * otherwise the `sidequest.setup` config value (default `auto`). Unknown values
+ * fall back to `auto` so a typo never silently disables bootstrap.
+ */
+function resolveSetupMode(ctx: SdContext, setupOpt: string | undefined): SetupMode {
+  const raw =
+    setupOpt ??
+    new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+      .resolve("sidequest.setup")?.value;
+  if (raw === "off" || raw === "install") {
+    return raw;
+  }
+  return "auto";
+}
+
+/** The bootstrap outcome fields appended to the started record. */
+function setupRecordFields(setup: SetupOutcome): Array<{ tag: string; value: string }> {
+  const fields: Array<{ tag: string; value: string }> = [{ tag: "bootstrapStatus", value: setup.status }];
+  if (setup.manager) {
+    fields.push({ tag: "bootstrapManager", value: setup.manager });
+  }
+  if (setup.command) {
+    fields.push({ tag: "bootstrapCommand", value: setup.command });
+  }
+  fields.push({ tag: "bootstrapReason", value: setup.reason });
+  if (setup.hint) {
+    fields.push({ tag: "bootstrapHint", value: setup.hint });
+  }
+  if (setup.nodeWarning) {
+    fields.push({ tag: "bootstrapNodeWarning", value: setup.nodeWarning });
+  }
+  return fields;
+}
+
+/** Human-readable tail appended to the start message describing the bootstrap. */
+function setupMessageSuffix(setup: SetupOutcome): string {
+  if (setup.status === "installed") {
+    return ` Installed dependencies with \`${setup.command}\`.`;
+  }
+  if (setup.status === "failed") {
+    return ` Dependency setup failed: ${setup.reason}. Run the install manually in the worktree.`;
+  }
+  if (setup.hint) {
+    return ` Skipped dependency setup: ${setup.reason} Run \`${setup.hint}\` manually.`;
+  }
+  return ` Skipped dependency setup: ${setup.reason}.`;
 }
 
 /** Commits the origin gained since a sidequest's fork point (drift indicator). */
@@ -383,8 +460,9 @@ function reviewSidequest(ctx: SdContext, target: string | undefined): Structured
   }
   const normalized = target.trim();
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const entry = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find(
-    (candidate) => samePath(candidate.repoRoot, here) && candidate.name === normalized && candidate.state === "active",
+    (candidate) => belongsToRepo(candidate, hereIdentity) && candidate.name === normalized && candidate.state === "active",
   );
   if (entry) {
     return structured("sidequest", [{ status: "active", name: entry.name, reviewCommands: reviewCommandsForStream(entry.name) }]);
@@ -427,7 +505,10 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
-  const scoped = gctx.mainRepoRoot ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!)) : all;
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
+  const scoped = gctx.mainRepoRoot
+    ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
+    : all;
   const rs = new ResultSet("sidequest");
   for (const e of scoped.sort((a, b) => a.name.localeCompare(b.name))) {
     rs.addRecord(
@@ -451,10 +532,11 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
 function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): StructuredResult {
   const registry = readGlobalSidequests(gctx.homeDir);
   const all = Object.values(registry.sidequests);
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
   const scoped = name
     ? all.filter((e) => e.name === name)
     : gctx.mainRepoRoot
-      ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!))
+      ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
       : all;
   if (name && scoped.length === 0) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
@@ -584,14 +666,15 @@ function pathSidequest(name: string, homeDir: string): ResultSet {
 function resolveRefreshTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
   const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || !samePath(entry.repoRoot, here)) {
+    if (!entry || !belongsToRepo(entry, hereIdentity)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
-  const mine = Object.values(registry.sidequests).filter((e) => samePath(e.repoRoot, here) && e.wtName === ctx.wtName);
+  const mine = Object.values(registry.sidequests).filter((e) => belongsToRepo(e, hereIdentity) && e.wtName === ctx.wtName);
   if (mine.length === 1) {
     return mine[0];
   }
@@ -688,15 +771,16 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
 function resolveFinishTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
   const registry = readGlobalSidequests(ctx.homeDir);
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   if (name) {
     const entry = registry.sidequests[name];
-    if (!entry || !samePath(entry.repoRoot, here)) {
+    if (!entry || !belongsToRepo(entry, hereIdentity)) {
       throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
     }
     return entry;
   }
   const mine = Object.values(registry.sidequests).filter(
-    (e) => samePath(e.repoRoot, here) && e.originWtName === ctx.wtName,
+    (e) => belongsToRepo(e, hereIdentity) && e.originWtName === ctx.wtName,
   );
   if (mine.length === 1) {
     return mine[0];
@@ -949,8 +1033,9 @@ async function abandonSidequest(name: string, force: boolean, homeDir: string): 
 
 function sidequestByName(ctx: SdContext, name: string, state: SidequestEntry["state"]): SidequestEntry {
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const hit = readGlobalSidequests(ctx.homeDir).sidequests[name];
-  if (!hit || !samePath(hit.repoRoot, here) || hit.state !== state) {
+  if (!hit || !belongsToRepo(hit, hereIdentity) || hit.state !== state) {
     throw new SodaError({
       sdMessage: "soda: could not find the sidequest for this finish transaction.",
       hint: "Run 'sd sidequest diagnose' to inspect sidequest state.",
@@ -965,8 +1050,9 @@ export function sidequestNameForTransaction(ctx: SdContext, txn: { sidequest?: {
     return txn.sidequest.name;
   }
   const here = mainRepoRootOf(ctx.repoRoot);
+  const hereIdentity = repoIdentity(here);
   const hit = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find((entry) => {
-    if (!samePath(entry.repoRoot, here) || entry.state !== state) {
+    if (!belongsToRepo(entry, hereIdentity) || entry.state !== state) {
       return false;
     }
     return `refs/sd/streams/${entry.stream}` === txn.targetRef || safeStreamTip(entry) === txn.incomingCommit;

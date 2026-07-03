@@ -10,6 +10,7 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { ensureRepoIdentity } from "../workspace/repoIdentity.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
@@ -289,6 +290,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
+    await checkRepoIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
     await checkStaleOpened(globals, fix),
@@ -296,6 +298,51 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkSemanticRecovery(globals),
   ];
   return checks;
+}
+
+/**
+ * Every soda workspace must carry a durable repo identity (`.sd/repo-id`), the
+ * path- and history-independent id sidequest resolution matches on. A workspace
+ * created before that schema is missing it; `--fix` mints one. Skipped when not
+ * in a repo or when the repo has no `.sd` workspace yet (nothing to initialize).
+ */
+async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "repo-identity", ok: true, detail: "not in a repo; skipped" };
+  }
+  let workspaceDir: string;
+  try {
+    workspaceDir = repoWorkspaceDir(repoRoot);
+  } catch {
+    return { name: "repo-identity", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "repo-identity", ok: true, detail: "no soda workspace yet; nothing to initialize" };
+  }
+  const idFile = path.join(workspaceDir, "repo-id");
+  const present = fs.existsSync(idFile) && fs.readFileSync(idFile, "utf8").trim().length > 0;
+  if (present) {
+    return { name: "repo-identity", ok: true, detail: "repo identity is initialized" };
+  }
+  if (fix) {
+    const identity = ensureRepoIdentity(repoRoot);
+    return {
+      name: "repo-identity",
+      ok: true,
+      detail: `initialized repo identity ${identity}`,
+      records: [{ recordType: "fix", name: "repo-identity", ok: true, path: idFile, detail: "minted missing repo identity", fixStatus: "fixed" }],
+    };
+  }
+  return {
+    name: "repo-identity",
+    ok: false,
+    detail: "repo identity file .sd/repo-id is missing",
+    hint: "run `sd doctor --fix` to initialize it",
+    records: [{ recordType: "issue", name: "repo-identity", ok: false, path: idFile, detail: "repo identity file .sd/repo-id is missing", action: "run `sd doctor --fix` to initialize it" }],
+  };
 }
 
 /**
