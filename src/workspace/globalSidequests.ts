@@ -11,6 +11,12 @@ function emptyRegistry(): SidequestRegistry {
   return { version: SIDEQUESTS_VERSION, sidequests: {} };
 }
 
+export interface RepoSidequestRemovalItem {
+  name: string;
+  path: string | null;
+  status: "removed";
+}
+
 function writeJsonAtomic(p: string, value: unknown): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
@@ -62,6 +68,27 @@ export async function mutateGlobalSidequests(
     writeJsonAtomic(profileSidequestsRegistryPath(homeDir), next);
     return next;
   });
+}
+
+export async function removeRepoSidequestEntries(homeDir: string | undefined, repoRoot: string): Promise<RepoSidequestRemovalItem[]> {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const removed: RepoSidequestRemovalItem[] = [];
+  await mutateGlobalSidequests(homeDir, (registry) => {
+    for (const [name, entry] of Object.entries(registry.sidequests ?? {})) {
+      const entryRepoRoot = typeof (entry as { repoRoot?: unknown }).repoRoot === "string"
+        ? path.resolve((entry as { repoRoot: string }).repoRoot)
+        : null;
+      if (entryRepoRoot === resolvedRepoRoot) {
+        removed.push({
+          name,
+          path: typeof (entry as { path?: unknown }).path === "string" ? (entry as { path: string }).path : null,
+          status: "removed",
+        });
+        delete registry.sidequests[name];
+      }
+    }
+  });
+  return removed;
 }
 
 /**

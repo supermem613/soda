@@ -8,11 +8,13 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
+import { firstCommit, originUrl } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
+import { ensureRepoBootstrapped } from "../workspace/repoMeta.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
@@ -31,7 +33,7 @@ export function registerStatus(globals: SdGlobalOpts) {
   return async () => {
     const io = globals.host ?? productionHost;
     try {
-      const rs = buildStatus(globals);
+      const rs = await buildStatus(globals);
       io.out(formatStructured(rs));
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
@@ -85,10 +87,19 @@ interface StatusBlockMetadata {
   markedAt?: string;
 }
 
-function buildStatus(globals: SdGlobalOpts): StructuredResult {
+async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
+  const firstCommitSha = firstCommit(repoRoot);
+  const url = originUrl(repoRoot);
+  await ensureRepoBootstrapped({
+    repoRoot,
+    workspaceDir,
+    wtName,
+    firstCommitSha,
+    originUrl: url,
+  });
   const head = readHeadDirect(repoRoot);
   const streamsState = readStreams(workspaceDir, { wtName });
   const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });

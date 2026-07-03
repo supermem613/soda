@@ -1,0 +1,316 @@
+import path from "node:path";
+
+import { fs } from "../platform/hostFs.js";
+import { runGitRaw } from "../platform/proc.js";
+import { ensureDir, gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
+
+const REQUIRED_HOOKS = ["pre-commit", "reference-transaction", "pre-push"] as const;
+const DEVELOPER_DISABLED_MARKERS = [".disabled", ".developer-disabled"] as const;
+
+export interface GitInterlockHookInspection {
+  name: string;
+  path: string;
+  exists: boolean;
+  matches: boolean;
+}
+
+export interface GitInterlockInspection {
+  repoRoot: string;
+  workspaceDir: string;
+  hooksDir: string;
+  configuredHooksPath: string | null;
+  isManaged: boolean;
+  installed: boolean;
+  healthy: boolean;
+  status: "healthy" | "missing-core-hooks-path" | "missing-stale-managed-hooks" | "user-owned-hooks-path" | "developer-disabled";
+  developerDisabled: boolean;
+  developerDisabledReason: string | null;
+  missingHooks: string[];
+  staleHooks: string[];
+  hooks: GitInterlockHookInspection[];
+}
+
+export interface GitInterlockDeveloperInspection {
+  disabled: boolean;
+  reason: string | null;
+  markerPath: string | null;
+  hooksDir: string;
+}
+
+export interface GitInterlockUninstallItem {
+  kind: "core.hooksPath" | "hook";
+  path: string | null;
+  status: "removed" | "retained" | "skipped";
+  reason?: string;
+  error?: string;
+}
+
+export interface GitInterlockUninstallReport {
+  repoRoot: string;
+  hooksDir: string;
+  items: GitInterlockUninstallItem[];
+}
+
+function normalizeHooksPath(hooksPath: string, repoRoot: string): string {
+  const trimmed = hooksPath.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (path.isAbsolute(trimmed)) {
+    return path.normalize(trimmed);
+  }
+  return path.normalize(path.resolve(repoRoot, trimmed));
+}
+
+function managedHooksDir(repoRoot: string): string {
+  return gitInterlockHooksDir(repoWorkspaceDir(repoRoot));
+}
+
+function inspectConfiguredHooksPath(repoRoot: string): string | null {
+  const result = runGitRaw(["config", "--get", "core.hooksPath"], { cwd: repoRoot });
+  if (result.status === 0) {
+    const value = result.stdout.toString("utf8").trim();
+    return value.length > 0 ? value : null;
+  }
+  return null;
+}
+
+function isSodaManagedHooksPath(hooksPath: string, repoRoot: string): boolean {
+  const normalized = normalizeHooksPath(hooksPath, repoRoot);
+  return normalized === managedHooksDir(repoRoot);
+}
+
+function expectedHookBody(hookName: string): string {
+  switch (hookName) {
+    case "pre-commit":
+    case "reference-transaction":
+      return hookBody("commit", "sd submit");
+    case "pre-push":
+      return hookBody("push", "sd push");
+    default:
+      return hookBody("commit", "sd submit");
+  }
+}
+
+function writeManagedHook(hooksDir: string, hookName: string, body: string): void {
+  const hookPath = path.join(hooksDir, hookName);
+  fs.writeFileSync(hookPath, body, "utf8");
+  fs.chmodSync(hookPath, 0o755);
+}
+
+function hookBody(blockedVerb: string, guidance: string): string {
+  return [
+    "#!/bin/sh",
+    "",
+    "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+    "",
+    "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+    "  exit 0",
+    "fi",
+    "",
+    "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+    "  exit 0",
+    "fi",
+    "",
+    `echo 'soda: raw git ${blockedVerb} blocked in this sd-powered repo' >&2`,
+    `echo 'Use \"${guidance}\" instead.' >&2`,
+    "exit 1",
+    "",
+  ].join("\n");
+}
+
+function inspectDeveloperDisabledState(hooksDir: string): { disabled: boolean; reason: string | null; markerPath: string | null } {
+  for (const marker of DEVELOPER_DISABLED_MARKERS) {
+    const markerPath = path.join(hooksDir, marker);
+    if (fs.existsSync(markerPath)) {
+      const reason = marker === ".developer-disabled"
+        ? (fs.readFileSync(markerPath, "utf8").trim() || null)
+        : null;
+      return { disabled: true, reason, markerPath };
+    }
+  }
+  return { disabled: false, reason: null, markerPath: null };
+}
+
+function isDeveloperDisabled(hooksDir: string): boolean {
+  return inspectDeveloperDisabledState(hooksDir).disabled;
+}
+
+function writeDeveloperDisabledMarker(hooksDir: string, reason: string): void {
+  ensureDir(hooksDir);
+  const markerPath = path.join(hooksDir, ".developer-disabled");
+  fs.writeFileSync(markerPath, reason.trim() || "developer bypass", "utf8");
+  const legacyMarkerPath = path.join(hooksDir, ".disabled");
+  if (fs.existsSync(legacyMarkerPath)) {
+    fs.rmSync(legacyMarkerPath, { force: true });
+  }
+}
+
+function inspectManagedHooks(hooksDir: string): GitInterlockHookInspection[] {
+  return REQUIRED_HOOKS.map((hookName) => {
+    const hookPath = path.join(hooksDir, hookName);
+    const exists = fs.existsSync(hookPath);
+    const body = exists ? fs.readFileSync(hookPath, "utf8") : null;
+    return {
+      name: hookName,
+      path: hookPath,
+      exists,
+      matches: body !== null && body === expectedHookBody(hookName),
+    };
+  });
+}
+
+function removeDeveloperDisabledMarkers(hooksDir: string): void {
+  for (const marker of DEVELOPER_DISABLED_MARKERS) {
+    const markerPath = path.join(hooksDir, marker);
+    if (fs.existsSync(markerPath)) {
+      fs.rmSync(markerPath, { force: true });
+    }
+  }
+}
+
+function gitConfigHooksPath(hooksDir: string): string {
+  return hooksDir.replace(/\\/g, "/");
+}
+
+export function inspectGitInterlock(repoRoot: string): GitInterlockInspection {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
+  const hooks = inspectManagedHooks(hooksDir);
+  const missingHooks = hooks.filter((hook) => !hook.exists).map((hook) => hook.name);
+  const staleHooks = hooks.filter((hook) => hook.exists && !hook.matches).map((hook) => hook.name);
+  const developerDisabledState = inspectDeveloperDisabledState(hooksDir);
+  const developerDisabled = developerDisabledState.disabled;
+  const developerDisabledReason = developerDisabledState.reason;
+
+  let status: GitInterlockInspection["status"] = "healthy";
+  let healthy = false;
+  if (developerDisabled) {
+    status = "developer-disabled";
+  } else if (!configuredHooksPath) {
+    status = "missing-core-hooks-path";
+  } else if (!isManaged) {
+    status = "user-owned-hooks-path";
+  } else if (missingHooks.length > 0 || staleHooks.length > 0) {
+    status = "missing-stale-managed-hooks";
+  } else {
+    healthy = true;
+  }
+
+  return {
+    repoRoot: resolvedRepoRoot,
+    workspaceDir,
+    hooksDir,
+    configuredHooksPath,
+    isManaged,
+    installed: healthy,
+    healthy,
+    status,
+    developerDisabled,
+    developerDisabledReason,
+    missingHooks,
+    staleHooks,
+    hooks,
+  };
+}
+
+export function inspectDeveloperGitInterlock(repoRoot: string): GitInterlockDeveloperInspection {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  const state = inspectDeveloperDisabledState(hooksDir);
+  return {
+    disabled: state.disabled,
+    reason: state.reason,
+    markerPath: state.markerPath,
+    hooksDir,
+  };
+}
+
+export function disableDeveloperGitInterlock(repoRoot: string, reason: string): GitInterlockDeveloperInspection {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  installGitInterlock(resolvedRepoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  writeDeveloperDisabledMarker(hooksDir, reason);
+  return inspectDeveloperGitInterlock(resolvedRepoRoot);
+}
+
+export function enableDeveloperGitInterlock(repoRoot: string): GitInterlockDeveloperInspection {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  removeDeveloperDisabledMarkers(hooksDir);
+  installGitInterlock(resolvedRepoRoot);
+  return inspectDeveloperGitInterlock(resolvedRepoRoot);
+}
+
+export const disableGitInterlockForDeveloper = disableDeveloperGitInterlock;
+export const enableGitInterlockForDeveloper = enableDeveloperGitInterlock;
+export const inspectGitInterlockDeveloperStatus = inspectDeveloperGitInterlock;
+
+export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallReport {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  const items: GitInterlockUninstallItem[] = [];
+
+  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
+  if (configuredHooksPath && isManaged) {
+    const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
+    if (result.status !== 0 && result.status !== 5) {
+      throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+    }
+    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed" });
+  } else if (configuredHooksPath) {
+    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "user-owned hooks path" });
+  } else {
+    items.push({ kind: "core.hooksPath", path: null, status: "skipped", reason: "no configured hooks path" });
+  }
+
+  for (const hookName of REQUIRED_HOOKS) {
+    const hookPath = path.join(hooksDir, hookName);
+    if (!fs.existsSync(hookPath)) {
+      items.push({ kind: "hook", path: hookPath, status: "skipped", reason: "missing" });
+      continue;
+    }
+    try {
+      const body = fs.readFileSync(hookPath, "utf8");
+      if (body !== expectedHookBody(hookName)) {
+        items.push({ kind: "hook", path: hookPath, status: "retained", reason: "not soda-managed" });
+        continue;
+      }
+    } catch (err) {
+      throw new Error(`could not inspect managed hook ${hookPath}: ${(err as Error).message}`);
+    }
+    try {
+      fs.rmSync(hookPath, { force: true });
+      items.push({ kind: "hook", path: hookPath, status: "removed" });
+    } catch (err) {
+      throw new Error(`could not remove managed hook ${hookPath}: ${(err as Error).message}`);
+    }
+  }
+
+  return { repoRoot: resolvedRepoRoot, hooksDir, items };
+}
+
+export function installGitInterlock(repoRoot: string): GitInterlockInspection {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const hooksDir = managedHooksDir(resolvedRepoRoot);
+  ensureDir(hooksDir);
+  for (const hookName of REQUIRED_HOOKS) {
+    writeManagedHook(hooksDir, hookName, expectedHookBody(hookName));
+  }
+  const developerDisabledState = inspectDeveloperDisabledState(hooksDir);
+  if (!developerDisabledState.disabled) {
+    removeDeveloperDisabledMarkers(hooksDir);
+  }
+
+  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
+  if (!configuredHooksPath || isManaged) {
+    runGitRaw(["config", "core.hooksPath", gitConfigHooksPath(hooksDir)], { cwd: resolvedRepoRoot });
+  }
+
+  return inspectGitInterlock(resolvedRepoRoot);
+}

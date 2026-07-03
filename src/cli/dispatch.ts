@@ -51,6 +51,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["clone", "repo"],
   ["connect", "repo"],
   ["init", "repo"],
+  ["uninit", "repo"],
   ["merge", "repo"],
   ["pull", "repo"],
   ["push", "repo"],
