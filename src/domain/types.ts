@@ -431,6 +431,8 @@ export interface SidequestEntry {
   originStream: string;
   originRef: string;
   baseSha: string;
+  /** Opaque owner id stored at sidequest start when provided. */
+  owner?: string;
   state: "active" | "finishing" | "orphaned";
   createdAt: string;
   mergedCommit?: string;

@@ -49,8 +49,9 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean; setup?: string }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string }) => {
     const verb = op ?? "help";
+    const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -65,7 +66,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun));
@@ -88,10 +89,9 @@ export function registerSidequest(globals: SdGlobalOpts) {
       }
       switch (verb) {
         case "list":
-          return listSidequests(gctx);
+          return listSidequests(gctx, owner);
         case "abandon":
-          requireName(verb, name);
-          return abandonSidequest(name!, Boolean(cmdOpts.f), gctx.homeDir);
+          return abandonSidequest(name, Boolean(cmdOpts.f), gctx.homeDir, owner, gctx.mainRepoRoot);
         case "path":
           requireName(verb, name);
           return pathSidequest(name!, gctx.homeDir);
@@ -116,6 +116,18 @@ function requireName(verb: string, name: string | undefined): void {
   }
 }
 
+function parseOwnerFromArgv(argv: string[]): string | undefined {
+  const literal = argv.findIndex((arg) => arg === "--owner");
+  if (literal >= 0 && literal + 1 < argv.length) {
+    return argv[literal + 1];
+  }
+  const equals = argv.find((arg) => arg.startsWith("--owner="));
+  if (equals) {
+    return equals.slice("--owner=".length);
+  }
+  return undefined;
+}
+
 function samePath(a: string, b: string): boolean {
   const canonical = (p: string): string => {
     const resolved = path.resolve(p);
@@ -133,7 +145,7 @@ function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
 }
 
-async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string): Promise<ResultSet> {
+async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string, owner?: string): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
   await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
@@ -224,6 +236,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     originStream,
     originRef,
     baseSha,
+    ...(owner !== undefined ? { owner } : {}),
     state: "active",
     createdAt,
   };
@@ -271,6 +284,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       { tag: "path", value: sqPath },
       { tag: "stream", value: name },
       { tag: "originStream", value: originStream },
+      { tag: "owner", value: owner ?? null },
       { tag: "base", value: baseSha },
       { tag: "status", value: "started" },
       ...setupRecordFields(setup),
@@ -348,6 +362,22 @@ function safeStreamTip(entry: SidequestEntry): string | null {
   } catch {
     return null;
   }
+}
+
+function deriveLastActivity(entry: SidequestEntry): string | null {
+  const tip = safeStreamTip(entry);
+  if (!tip) {
+    return null;
+  }
+  const out = pal.commit.logFormat(["-1", "--format=%ct", tip], entry.repoRoot);
+  if (out.status !== 0) {
+    return null;
+  }
+  const parsed = Number(out.stdout.trim());
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return new Date(parsed * 1000).toISOString();
 }
 
 function discoverFinishedSidequestRecords(repoRoot: string): Array<{
@@ -498,23 +528,26 @@ function resolveFinishedSidequestRecord(repoRoot: string, target: string): {
   );
 }
 
-function listSidequests(gctx: GlobalCtx): ResultSet {
+function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
   const registry = readGlobalSidequests(gctx.homeDir);
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
   const scoped = gctx.mainRepoRoot ? all.filter((e) => samePath(e.repoRoot, gctx.mainRepoRoot!)) : all;
+  const filtered = owner ? scoped.filter((e) => e.owner === owner) : scoped;
   const rs = new ResultSet("sidequest");
-  for (const e of scoped.sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const e of filtered.sort((a, b) => a.name.localeCompare(b.name))) {
     rs.addRecord(
       [
         { tag: "name", value: e.name },
         { tag: "path", value: e.path },
         { tag: "stream", value: e.stream },
         { tag: "originStream", value: e.originStream },
+        { tag: "owner", value: e.owner ?? null },
         { tag: "state", value: e.state },
         { tag: "mergedCommit", value: e.mergedCommit ?? null },
         { tag: "tip", value: safeStreamTip(e) },
+        { tag: "lastActivity", value: deriveLastActivity(e) },
         { tag: "originAhead", value: originAhead(e) },
         { tag: "repoRoot", value: e.repoRoot },
       ],
@@ -1001,10 +1034,52 @@ function sidequestContext(ctx: SdContext, entry: SidequestEntry): SdContext {
   };
 }
 
-async function abandonSidequest(name: string, force: boolean, homeDir: string): Promise<ResultSet> {
-  const entry = readGlobalSidequests(homeDir).sidequests[name];
+async function abandonSidequest(name: string | undefined, force: boolean, homeDir: string, owner: string | undefined, mainRepoRoot: string | null): Promise<ResultSet> {
+  const registry = readGlobalSidequests(homeDir);
+  const all = Object.values(registry.sidequests);
+  const scoped = mainRepoRoot ? all.filter((entry) => samePath(entry.repoRoot, mainRepoRoot)) : all;
+  const matches = owner && !name ? scoped.filter((entry) => entry.owner === owner) : name ? [registry.sidequests[name]] : [];
+
+  if (owner && !name) {
+    if (matches.length === 0) {
+      throw new SodaError({ sdMessage: `soda: no sidequests found for owner ${owner}.`, hint: "Run 'sd sidequest' to list sidequests." });
+    }
+    const rs = new ResultSet("sidequest");
+    const safeMatches = [...matches].sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of safeMatches) {
+      if (!force) {
+        assertSidequestClean(entry, "abandon");
+      }
+      const outcome = await pruneSidequest(entry, { leaseTip: null, mergedCommit: null }, homeDir);
+      if (outcome === "orphaned") {
+        rs.addRecord(
+          [
+            { tag: "status", value: "orphaned" },
+            { tag: "name", value: entry.name },
+            { tag: "owner", value: entry.owner ?? null },
+          ],
+          `Abandoned sidequest ${entry.name}; its directory could not be removed and will be reclaimed later.`,
+        );
+      } else {
+        rs.addRecord(
+          [
+            { tag: "status", value: "abandoned" },
+            { tag: "name", value: entry.name },
+            { tag: "owner", value: entry.owner ?? null },
+          ],
+          `Abandoned sidequest ${entry.name}.`,
+        );
+      }
+    }
+    return rs;
+  }
+
+  requireName("abandon", name);
+  const currentName = name!;
+
+  const entry = currentName ? registry.sidequests[currentName] : undefined;
   if (!entry) {
-    throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+    throw new SodaError({ sdMessage: `soda: no such sidequest ${currentName}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
   if (!force) {
     assertSidequestClean(entry, "abandon");
@@ -1014,11 +1089,11 @@ async function abandonSidequest(name: string, force: boolean, homeDir: string): 
   const rs = new ResultSet("sidequest");
   if (outcome === "orphaned") {
     rs.addRecord(
-      [{ tag: "status", value: "orphaned" }, { tag: "name", value: name }],
-      `Abandoned sidequest ${name}; its directory could not be removed and will be reclaimed later.`,
+      [{ tag: "status", value: "orphaned" }, { tag: "name", value: currentName }],
+      `Abandoned sidequest ${currentName}; its directory could not be removed and will be reclaimed later.`,
     );
   } else {
-    rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: name }], `Abandoned sidequest ${name}.`);
+    rs.addRecord([{ tag: "status", value: "abandoned" }, { tag: "name", value: currentName }], `Abandoned sidequest ${currentName}.`);
   }
   return rs;
 }
