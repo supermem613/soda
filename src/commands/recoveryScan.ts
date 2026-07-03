@@ -6,7 +6,7 @@ import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { worktreesRoot } from "../workspace/paths.js";
-import { repoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
+import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import type { SdContext } from "../context.js";
 
 export interface RecoverySidequest {
@@ -29,13 +29,12 @@ export interface RecoveryArtifacts {
 }
 
 export function scanRecoveryArtifacts(ctx: SdContext): RecoveryArtifacts {
-  const hereIdentity = repoIdentity(path.dirname(mainGitDir(ctx.repoRoot)));
+  const hereIdentity = tryRepoIdentity(path.dirname(mainGitDir(ctx.repoRoot)));
   const sidequests = Object.values(readGlobalSidequests(ctx.homeDir).sidequests)
     .filter((entry) =>
-      sameRepoIdentity(
-        entry.repoIdentity !== undefined ? (entry.repoIdentity as RepoIdentity) : repoIdentity(entry.repoRoot),
-        hereIdentity,
-      ),
+      hereIdentity !== null
+      && entry.repoIdentity !== undefined
+      && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity),
     )
     .map((entry): RecoverySidequest => {
       const streamTip = pal.history.revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);

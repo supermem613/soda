@@ -341,7 +341,9 @@ async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<
 function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void {
   if (fs.existsSync(workspaceDir)) {
     for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
-      if (entry.name === "journal") {
+      // `journal` is undo bookkeeping and `repo-id` is the durable repo identity;
+      // neither is undoable workspace state, so restore must not wipe them.
+      if (entry.name === "journal" || entry.name === "repo-id") {
         continue;
       }
       fs.rmSync(path.join(workspaceDir, entry.name), { recursive: true, force: true });
@@ -488,6 +490,7 @@ function workspaceFiles(workspaceDir: string): string[] {
       } else if (entry.isFile()) {
         if (
           entry.name === "meta.json"
+          || entry.name === "repo-id"
           || entry.name === ".lock"
           || entry.name === "state.json"
           || rel.split("/").includes("carry-guard")

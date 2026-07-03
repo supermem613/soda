@@ -6,6 +6,7 @@ import {
   clonePrefixFor,
   ensureDir,
 } from "./paths.js";
+import { ensureRepoIdentity } from "./repoIdentity.js";
 import type { RepoMeta } from "../domain/types.js";
 
 function readJsonSafe<T>(p: string, fallback: T): T {
@@ -54,6 +55,7 @@ export async function ensureRepoBootstrapped(opts: {
 
     const prefix = clonePrefixFor(firstCommitSha, repoRoot);
     let meta = readMeta(workspaceDir);
+    const wasFresh = meta === null;
     const now = new Date().toISOString();
     if (!meta) {
       meta = {
@@ -77,6 +79,12 @@ export async function ensureRepoBootstrapped(opts: {
       };
     }
     writeMeta(workspaceDir, meta);
+    if (wasFresh) {
+      // Mint the durable repo identity as part of creating the workspace. An
+      // existing workspace is never backfilled here; a missing id fails loud and
+      // is repaired by `sd doctor --fix`.
+      ensureRepoIdentity(repoRoot);
+    }
     return meta;
   });
 }

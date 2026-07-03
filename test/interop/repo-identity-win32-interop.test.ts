@@ -8,7 +8,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
-import { repoIdentity, sameRepoIdentity } from "../../src/workspace/repoIdentity.js";
+import { ensureRepoIdentity, repoIdentity, sameRepoIdentity } from "../../src/workspace/repoIdentity.js";
 
 if (process.env.SODA_TEST_PAL === "production") {
   describe("repo identity is independent of path spelling (win32)", () => {
@@ -84,8 +84,11 @@ if (process.env.SODA_TEST_PAL === "production") {
           ? repoDir.charAt(0).toLowerCase() + repoDir.slice(1)
           : repoDir.charAt(0).toUpperCase() + repoDir.slice(1);
         assert.notEqual(variant, repoDir, "the case variant must differ as a string");
+        // Mint the id once, then read it back via a differently-cased spelling
+        // of the same directory: both reach the same .sd/repo-id file.
+        const minted = ensureRepoIdentity(repoDir);
         assert.ok(
-          sameRepoIdentity(repoIdentity(repoDir), repoIdentity(variant)),
+          sameRepoIdentity(minted, repoIdentity(variant)),
           "identity is independent of the path spelling",
         );
       } finally {

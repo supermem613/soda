@@ -30,7 +30,7 @@ describe("sidequest registry writes carry canonical repo identity", () => {
       assert.ok(entry, "start wrote a registry entry");
       assert.match(
         String(entry.repoIdentity),
-        /^(commit|gitdir):[0-9a-f]+$/,
+        /^repo:[0-9a-f-]{36}$/,
         "the entry carries a canonical, well-formed repo identity",
       );
       assert.equal(

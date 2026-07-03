@@ -14,7 +14,7 @@ import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
-import { repoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
+import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
@@ -104,21 +104,14 @@ function requireName(verb: string, name: string | undefined): void {
 }
 
 /**
- * The canonical identity of the repo a sidequest entry belongs to. Fresh and
- * migrated entries carry `repoIdentity`. An entry written before that field
- * existed carries only `repoRoot`, so its identity is derived from that live
- * backlink. Identity is never a raw path compare, so it cannot false-negative
- * on path spelling.
+ * True when `entry` belongs to the repo whose identity is `hereIdentity`. An
+ * entry carries its origin repo's identity, captured at start. Identity is never
+ * derived from the raw repoRoot path (that is the fragile compare this class
+ * fixed), so an entry without a stored identity simply does not match; repair a
+ * stale registry with `sd doctor --fix`.
  */
-function originIdentity(entry: SidequestEntry): RepoIdentity {
-  return entry.repoIdentity !== undefined
-    ? (entry.repoIdentity as RepoIdentity)
-    : repoIdentity(entry.repoRoot);
-}
-
-/** True when `entry` belongs to the repo whose identity is `hereIdentity`. */
 function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
-  return sameRepoIdentity(originIdentity(entry), hereIdentity);
+  return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
 }
 
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
@@ -436,8 +429,10 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
   // Inside a repo, scope to that repo (the behavior in-repo callers expect);
   // outside any repo, list every sidequest across every repo.
   const all = Object.values(registry.sidequests);
-  const hereIdentity = gctx.mainRepoRoot ? repoIdentity(gctx.mainRepoRoot) : null;
-  const scoped = hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : all;
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
+  const scoped = gctx.mainRepoRoot
+    ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
+    : all;
   const rs = new ResultSet("sidequest");
   for (const e of scoped.sort((a, b) => a.name.localeCompare(b.name))) {
     rs.addRecord(
@@ -461,11 +456,11 @@ function listSidequests(gctx: GlobalCtx): ResultSet {
 function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): StructuredResult {
   const registry = readGlobalSidequests(gctx.homeDir);
   const all = Object.values(registry.sidequests);
-  const hereIdentity = gctx.mainRepoRoot ? repoIdentity(gctx.mainRepoRoot) : null;
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
   const scoped = name
     ? all.filter((e) => e.name === name)
-    : hereIdentity
-      ? all.filter((e) => belongsToRepo(e, hereIdentity))
+    : gctx.mainRepoRoot
+      ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
       : all;
   if (name && scoped.length === 0) {
     throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });

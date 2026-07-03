@@ -1,20 +1,19 @@
 // Direct coverage for the canonical repo-identity primitive against REAL git.
-// The primitive derives identity from the root-commit SHA, so it must be the
-// same for a repo regardless of the path SPELLING used to reach it, different
-// for genuinely different repos, and unaffected by a failing realpath (the
-// primary branch never touches realpath). Memory PAL cannot exercise this
-// because its backend keys repos by a case-sensitive resolved path, so this
-// lives with the production interop suite.
+// Identity is a durable per-clone id minted into the shared `.sd` workspace, so
+// it must be stable for a clone, DISTINCT across separate clones of the same
+// history, and STABLE when the repo directory is renamed or moved. Memory PAL
+// cannot exercise real clone/move semantics, so this lives with the production
+// interop suite.
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { makeEnv, mkTempDir, runGit } from "./support/real-interop.js";
-import { repoIdentity, sameRepoIdentity } from "../../src/workspace/repoIdentity.js";
-import { setHostFs } from "../../src/platform/hostFs.js";
+import { ensureRepoIdentity, repoIdentity, sameRepoIdentity } from "../../src/workspace/repoIdentity.js";
 
 async function initRepoWithCommit(dir: string, seed: string): Promise<void> {
   const env = makeEnv(mkTempDir("soda-id-home-"));
+  fs.mkdirSync(dir, { recursive: true });
   assert.equal((await runGit(["init", "-b", "main"], dir, env)).status, 0, "git init");
   assert.equal((await runGit(["config", "user.name", "Test User"], dir, env)).status, 0, "git config user.name");
   assert.equal((await runGit(["config", "user.email", "test@example.com"], dir, env)).status, 0, "git config user.email");
@@ -25,69 +24,55 @@ async function initRepoWithCommit(dir: string, seed: string): Promise<void> {
 
 if (process.env.SODA_TEST_PAL === "production") {
   describe("repo identity primitive", () => {
-    it("derives a stable commit-based identity for a repo with a commit", async () => {
+    it("mints a stable, well-formed id for a clone", async () => {
       const root = mkTempDir("soda-id-");
       const repoDir = path.join(root, "repo");
-      fs.mkdirSync(repoDir, { recursive: true });
       try {
         await initRepoWithCommit(repoDir, "base\n");
-        const id = repoIdentity(repoDir);
-        assert.match(String(id), /^commit:[0-9a-f]{7,}$/, "identity is the root-commit SHA form");
-        assert.ok(sameRepoIdentity(id, repoIdentity(repoDir)), "identity is stable across calls");
+        const id = ensureRepoIdentity(repoDir);
+        assert.match(String(id), /^repo:[0-9a-f-]{36}$/, "identity is a durable uuid");
+        assert.ok(sameRepoIdentity(id, ensureRepoIdentity(repoDir)), "identity is stable across calls");
+        assert.ok(sameRepoIdentity(id, repoIdentity(repoDir)), "repoIdentity reads the minted id");
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
-    it("gives DIFFERENT identities for two independent repos", async () => {
-      const rootA = mkTempDir("soda-id-a-");
-      const rootB = mkTempDir("soda-id-b-");
-      const repoA = path.join(rootA, "repo");
-      const repoB = path.join(rootB, "repo");
-      fs.mkdirSync(repoA, { recursive: true });
-      fs.mkdirSync(repoB, { recursive: true });
+    it("gives DIFFERENT identities to two clones of the same history", async () => {
+      const root = mkTempDir("soda-id-clone-");
+      const origin = path.join(root, "origin");
+      const cloneA = path.join(root, "a");
+      const cloneB = path.join(root, "b");
+      const env = makeEnv(mkTempDir("soda-id-clone-home-"));
       try {
-        await initRepoWithCommit(repoA, "a\n");
-        await initRepoWithCommit(repoB, "b\n");
+        await initRepoWithCommit(origin, "base\n");
+        assert.equal((await runGit(["clone", origin, cloneA], root, env)).status, 0, "clone a");
+        assert.equal((await runGit(["clone", origin, cloneB], root, env)).status, 0, "clone b");
+
+        const idA = ensureRepoIdentity(cloneA);
+        const idB = ensureRepoIdentity(cloneB);
         assert.ok(
-          !sameRepoIdentity(repoIdentity(repoA), repoIdentity(repoB)),
-          "different root commits yield different identities",
+          !sameRepoIdentity(idA, idB),
+          "two clones of the same history get distinct identities",
         );
       } finally {
-        fs.rmSync(rootA, { recursive: true, force: true });
-        fs.rmSync(rootB, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true });
       }
     });
 
-    it("keeps a stable identity even when realpath canonicalization fails", async () => {
-      const root = mkTempDir("soda-id-");
-      const repoDir = path.join(root, "repo");
-      fs.mkdirSync(repoDir, { recursive: true });
+    it("keeps one identity when the repo directory is renamed or moved", async () => {
+      const root = mkTempDir("soda-id-move-");
+      const before = path.join(root, "before");
+      const after = path.join(root, "after");
       try {
-        await initRepoWithCommit(repoDir, "base\n");
-        const expected = repoIdentity(repoDir);
-        // The root-commit branch must not depend on realpath. Inject a backend
-        // whose realpathSync throws and confirm identity is unchanged.
-        const throwingRealpath = new Proxy(fs, {
-          get(target, prop) {
-            if (prop === "realpathSync") {
-              const fn = (): never => {
-                throw new Error("realpath unavailable");
-              };
-              return fn;
-            }
-            return Reflect.get(target as object, prop);
-          },
-        }) as typeof fs;
-        setHostFs(throwingRealpath);
-        try {
-          assert.ok(
-            sameRepoIdentity(repoIdentity(repoDir), expected),
-            "identity from the root commit is unaffected by a failing realpath",
-          );
-        } finally {
-          setHostFs(null);
-        }
+        await initRepoWithCommit(before, "base\n");
+        const original = ensureRepoIdentity(before);
+        // Rename the whole repo directory. The `.sd` workspace moves with it.
+        fs.renameSync(before, after);
+        assert.ok(
+          sameRepoIdentity(repoIdentity(after), original),
+          "identity survives a repo directory rename/move",
+        );
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
