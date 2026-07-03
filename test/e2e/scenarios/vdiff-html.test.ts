@@ -194,6 +194,32 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+  it("writes perf spans that enclose the awaited HTML bundle work", { skip: skipAll }, async () => {
+    const r = new TestRepo({
+      seed: [["src/app.ts", "const alpha = 1;\nconst beta = 2;\n", "seed"]],
+    });
+    try {
+      await r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\n" });
+      const outFile = path.join(r.cwd, "vdiff.html");
+      const perfFile = path.join(r.cwd, "vdiff-perf.json");
+      const out = await r.runSdRaw(["vdiff", "--html", outFile, "--perf", perfFile]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+
+      const perf = JSON.parse(fs.readFileSync(perfFile, "utf8")) as {
+        phases: Array<{ name: string; startMs: number; endMs: number; durationMs: number }>;
+      };
+      const boot = perf.phases.find((phase) => phase.name === "boot");
+      const bundle = perf.phases.find((phase) => phase.name === "bundle");
+      assert.ok(boot, "boot span is recorded");
+      assert.ok(bundle, "bundle span is recorded");
+      assert.ok(boot.startMs <= bundle.startMs, "boot starts before bundle work");
+      assert.ok(boot.endMs >= bundle.endMs, "boot stays open until bundle work completes");
+      assert.ok(boot.durationMs >= bundle.durationMs, "boot duration includes bundle duration");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("renders standalone HTML from pending records with canonical full-content fields", { skip: skipAll }, async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {

@@ -41,9 +41,6 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, bundle, process.cwd(), perf)
             : await serveResult(() => bundle, undefined, undefined, undefined, perf, cmdOpts.perf);
-          if (perf && cmdOpts.perf) {
-            perf.writeReport(cmdOpts.perf);
-          }
           process.stdout.write(formatResult(rs));
         } catch (err) {
           handleStandaloneError(err, globals);
@@ -51,7 +48,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         return;
       }
 
-      return runCommand("vdiff", globals, async (ctx) => {
+      return await runCommand("vdiff", globals, async (ctx) => {
         // The full bundle inlines every file's content. Static --html and the
         // read-only committed/stream previews use it; the live pending window pages
         // file bodies in from /file instead so it boots on the cheap manifest.
@@ -61,9 +58,6 @@ export function registerVdiff(globals: SdGlobalOpts) {
         ], ctx);
         if (cmdOpts.html) {
           const rs = writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot, perf);
-          if (perf && cmdOpts.perf) {
-            perf.writeReport(cmdOpts.perf);
-          }
           return rs;
         }
 
@@ -113,6 +107,9 @@ export function registerVdiff(globals: SdGlobalOpts) {
     } finally {
       finishBoot?.();
       finishStream?.();
+      if (perf && cmdOpts.perf) {
+        perf.writeReport(cmdOpts.perf);
+      }
     }
   };
 }
