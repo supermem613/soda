@@ -32,6 +32,16 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
+    .command("reword [commit-ish]")
+    .description("Reword a pending changelist description or rewrite the current HEAD commit")
+    .option("-c, --change <cl>", "reword a pending changelist instead of a commit")
+    .option("-d, --description <description>", "new description")
+    .action(lazyAction(async () => {
+      const { registerReword } = await import("../commands/reword.js");
+      return registerReword(globals) as CommandAction;
+    }));
+
+  program
     .command("history")
     .description("Consolidated code history: your streams and a bounded submitted tail")
     .option("-m <count>", "max number of submitted changes to include")
