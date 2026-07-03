@@ -84,6 +84,61 @@ registry of which sidequests exist went global.
 
 ---
 
+## Dependency auto-setup on start ✅
+
+Because the working-tree checkout only materializes **git-tracked** files, and
+`node_modules/` is gitignored, a fresh sidequest worktree starts with **no
+installed dependencies**. Tools resolved from `node_modules/.bin` (eslint, tsc,
+the build) would fail with "not recognized" until you installed by hand.
+
+To make the worktree usable immediately, `sd sidequest start` runs a
+**best-effort dependency bootstrap** right after the sidequest is registered. It
+detects the project's package manager from the checkout and runs a
+**noninteractive** install:
+
+| Detected in the worktree root | Action |
+| --- | --- |
+| `rush.json` | **Skipped** with a hint; Rush installs are heavyweight and environment-specific, so soda never auto-runs them. Run `rush install`/`rush update` yourself. |
+| `packageManager` field in `package.json` | Honored via **Corepack** (`corepack yarn/pnpm/npm ...`) so the repo's pinned tool version is used. |
+| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
+| `yarn.lock` | `yarn install --immutable` |
+| `package-lock.json` / `npm-shrinkwrap.json` | `npm ci --no-audit --no-fund` |
+| `package.json` only | `npm install --no-audit --no-fund` |
+| none of the above | Skipped silently (not a Node project). |
+
+The outcome is reported on the start record as `bootstrapStatus`
+(`installed` / `skipped` / `failed`) with `bootstrapCommand`, `bootstrapReason`,
+and any `bootstrapHint` or `bootstrapNodeWarning`, and is persisted on the
+sidequest entry so a failed or interrupted install stays visible.
+
+**Contract, stated honestly:**
+
+- It **installs only**; soda does not run a build. Run your build/test the normal
+  way after the worktree is set up. `dist/` is regenerable, so a build is a task
+  step, not a bootstrap need.
+- It is **best-effort**. A failed or timed-out install **never** rolls back the
+  sidequest — the worktree stays and the failure is reported so you can rerun the
+  install manually.
+- Installing populates `node_modules/.bin`, so `npm run lint` / `npm test` work.
+  A bare `eslint` on your shell `PATH` still needs the package runner.
+- Install runs the project's `postinstall` scripts, i.e. repo code. This is fine
+  for trusted repos; it is a deliberate consequence of installing.
+- If a `.nvmrc` / `.node-version` requests a different Node major than the one
+  running, soda warns but does not switch Node.
+
+Control it per invocation or by config:
+
+```bash
+sd sidequest start feature-x --setup off       # skip bootstrap for this start
+sd sidequest start feature-x --setup install    # force install; fail loud if undetectable
+sd config set sidequest.setup off                # default off for this repo
+```
+
+`sidequest.setup` accepts `auto` (default), `install`, or `off`. See
+[`CONFIG.md`](./CONFIG.md).
+
+---
+
 ## Lifecycle walkthrough ✅
 
 ```bash
@@ -117,7 +172,7 @@ sd sidequest finish feature-x  # or just 'sd sidequest finish' if it's the only 
 # -> 2-parent merge commit on the origin (main, or a named origin stream),
 #    no remote touched, then prunes the worktree + stream ref + state.
 
-sd sidequest                   # list sidequests (with origin drift, see below)
+sd sidequest list              # list sidequests (with origin drift, see below)
 sd sidequest abandon feature-x # remove a sidequest WITHOUT finishing (-f to force)
 ```
 
@@ -159,7 +214,7 @@ including one that is not a git repo at all:
 
 ```bash
 cd ~                       # not a repo
-sd sidequest               # lists every sidequest across every repo
+sd sidequest list          # lists every sidequest across every repo
 sd sidequest path feat     # prints its worktree path
 sd sidequest abandon feat  # removes it, reaching back into its origin repo
 ```
@@ -175,13 +230,15 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 - **`sd sidequest path <name>`** prints the sidequest's worktree absolute path in
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
-- **`sd sidequest list`** (or bare `sd sidequest`) reports each sidequest's name,
+- **`sd sidequest list`** reports each sidequest's name,
   path, stream, origin stream, state, tip, **`originAhead`**, and **`repoRoot`**.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. Run inside a
   repo it scopes to that repo; run outside any repo it lists every sidequest.
+  Bare `sd sidequest` with no subcommand prints the subcommand help instead of
+  listing; use `sd sidequest list` for the JSON list.
 
 ---
 

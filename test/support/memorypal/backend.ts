@@ -171,6 +171,10 @@ export class MemGitBackend {
     return { sha: raw || null, ref: null };
   }
 
+  runSetup(_tool: string, _args: string[], _cwd: string): CommandResult {
+    return { status: 0, stdout: "", stderr: "" };
+  }
+
   reset(): void {
     this.repos.clear();
     this.scratchIndexes.clear();

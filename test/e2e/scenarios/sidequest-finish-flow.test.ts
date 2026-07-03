@@ -20,7 +20,7 @@ describe("sd sidequest finish flow", () => {
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
-      const beforeList = JSON.parse((await r.runSd(["sidequest"])).stdout).data[0];
+      const beforeList = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0];
 
       const dryRun = await r.runSd(["sidequest", "finish", "feat", "--dry-run"]);
       assert.equal(dryRun.status, 0, `dry-run failed: ${dryRun.stderr || dryRun.stdout}`);
@@ -34,7 +34,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(plan.review.vdiffCommand, "sd vdiff --stream feat", "dry-run review vdiff command");
       assert.ok(plan.base, "dry-run includes a sidequest base");
       assert.ok(plan.tip, "dry-run includes a sidequest tip");
-      const afterList = JSON.parse((await r.runSd(["sidequest"])).stdout).data[0];
+      const afterList = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0];
       assert.deepEqual(afterList, beforeList, "dry-run leaves sidequest registry state unchanged");
       assert.ok(fs.existsSync(sqPath), "dry-run leaves the sidequest worktree intact");
     } finally {
@@ -84,7 +84,7 @@ describe("sd sidequest finish flow", () => {
       assert.notEqual(finish.status, 0, "stale sidequest finish must fail before mutating origin");
       assert.match(finish.stdout, /sidequest feat must be refreshed/i);
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "finish does not write conflict markers into origin");
-      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data[0].state, "active", "failed finish leaves sidequest active");
+      assert.equal(JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state, "active", "failed finish leaves sidequest active");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -117,7 +117,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(fs.readFileSync(path.join(sqPath, "conf.txt"), "utf8"), "sidequest\n", "abort restores the sidequest worktree");
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "abort does not touch origin");
       assert.ok(fs.existsSync(sqPath), "abort leaves the sidequest worktree intact");
-      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data[0].state, "active", "abort leaves the sidequest active");
+      assert.equal(JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state, "active", "abort leaves the sidequest active");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -167,7 +167,7 @@ describe("sd sidequest finish flow", () => {
         "finish receipt includes review commands",
       );
       assert.ok(!fs.existsSync(sqPath), "continue prunes the sidequest worktree");
-      assert.equal(JSON.parse((await r.runSd(["sidequest"])).stdout).data.length, 0, "continue deletes the sidequest registry entry");
+      assert.equal(JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data.length, 0, "continue deletes the sidequest registry entry");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

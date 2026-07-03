@@ -62,7 +62,7 @@ Use `sd sidequest history` to list recently finished sidequests from the finish 
 ## Inspect and recover
 
 ```text
-sd sidequest
+sd sidequest list
 sd sidequest diagnose <name>
 sd sidequest recover <name> --to <known-good-tip>
 ```

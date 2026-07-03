@@ -40,7 +40,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["rewind", ["rewind", "README.md@HEAD"]],
   ["revert", ["revert", "README.md"]],
   ["shelf", ["shelf", "list"]],
-  ["sidequest", ["sidequest"]],
+  ["sidequest", ["sidequest", "list"]],
   ["stream", ["stream"]],
   ["submit", ["submit"]],
   ["undo", ["undo", "missing-event"]],

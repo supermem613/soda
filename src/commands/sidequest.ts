@@ -10,6 +10,8 @@ import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
+import { runSidequestSetup, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
+import { ConfigResolver } from "../config/resolver.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
@@ -22,6 +24,8 @@ import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
+import { productionHost } from "../platform/host.js";
+import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -30,7 +34,8 @@ import type { SdContext, GlobalCtx } from "../context.js";
  *
  *   sd sidequest start <name>    fork a stream off the current state and check it
  *                                out as a linked git worktree (no caller switch).
- *   sd sidequest                 list sidequests (the bare form).
+ *   sd sidequest                 print the subcommand help (the bare form).
+ *   sd sidequest list            list active sidequests as JSON.
  *   sd sidequest finish [<name>] merge the sidequest stream back into its origin
  *                                stream/branch as a 2-parent commit, then prune.
  *                                With no name, finish the lone sidequest of the
@@ -45,14 +50,23 @@ import type { SdContext, GlobalCtx } from "../context.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean }) => {
-    const verb = op ?? "list";
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean; setup?: string }) => {
+    const verb = op ?? "help";
+    if (verb === "help") {
+      const io = globals.host ?? productionHost;
+      io.err(renderSidequestHelp());
+      // Bare `sd sidequest` is a usage surface: it shows help and performs no
+      // operation. Exit like bare `sd` and `--help` so the run never trips the
+      // journal sentinel forensics for a command that legitimately did not
+      // journal.
+      io.exit(1);
+    }
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun));
@@ -119,7 +133,7 @@ function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
 }
 
-async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined): Promise<ResultSet> {
+async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
   await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
@@ -239,6 +253,18 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     });
   }
 
+  // Best-effort dependency bootstrap so the fresh worktree is usable (node_modules
+  // is gitignored, so a new worktree has none). Runs AFTER the sidequest is safely
+  // registered: a failed or skipped setup must never roll back the sidequest.
+  const setupMode = resolveSetupMode(ctx, setupOpt);
+  const setup = runSidequestSetup(sqPath, setupMode);
+  await mutateGlobalSidequests(ctx.homeDir, (s) => {
+    const e = s.sidequests[name];
+    if (e) {
+      e.setup = setup.status;
+    }
+  });
+
   const rs = new ResultSet("sidequest");
   rs.addRecord(
     [
@@ -248,10 +274,60 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       { tag: "originStream", value: originStream },
       { tag: "base", value: baseSha },
       { tag: "status", value: "started" },
+      ...setupRecordFields(setup),
     ],
-    `Started sidequest ${name} at ${sqPath}.`,
+    `Started sidequest ${name} at ${sqPath}.${setupMessageSuffix(setup)}`,
   );
   return rs;
+}
+
+/**
+ * Resolve the dependency-bootstrap mode: an explicit `--setup <mode>` wins,
+ * otherwise the `sidequest.setup` config value (default `auto`). Unknown values
+ * fall back to `auto` so a typo never silently disables bootstrap.
+ */
+function resolveSetupMode(ctx: SdContext, setupOpt: string | undefined): SetupMode {
+  const raw =
+    setupOpt ??
+    new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+      .resolve("sidequest.setup")?.value;
+  if (raw === "off" || raw === "install") {
+    return raw;
+  }
+  return "auto";
+}
+
+/** The bootstrap outcome fields appended to the started record. */
+function setupRecordFields(setup: SetupOutcome): Array<{ tag: string; value: string }> {
+  const fields: Array<{ tag: string; value: string }> = [{ tag: "bootstrapStatus", value: setup.status }];
+  if (setup.manager) {
+    fields.push({ tag: "bootstrapManager", value: setup.manager });
+  }
+  if (setup.command) {
+    fields.push({ tag: "bootstrapCommand", value: setup.command });
+  }
+  fields.push({ tag: "bootstrapReason", value: setup.reason });
+  if (setup.hint) {
+    fields.push({ tag: "bootstrapHint", value: setup.hint });
+  }
+  if (setup.nodeWarning) {
+    fields.push({ tag: "bootstrapNodeWarning", value: setup.nodeWarning });
+  }
+  return fields;
+}
+
+/** Human-readable tail appended to the start message describing the bootstrap. */
+function setupMessageSuffix(setup: SetupOutcome): string {
+  if (setup.status === "installed") {
+    return ` Installed dependencies with \`${setup.command}\`.`;
+  }
+  if (setup.status === "failed") {
+    return ` Dependency setup failed: ${setup.reason}. Run the install manually in the worktree.`;
+  }
+  if (setup.hint) {
+    return ` Skipped dependency setup: ${setup.reason} Run \`${setup.hint}\` manually.`;
+  }
+  return ` Skipped dependency setup: ${setup.reason}.`;
 }
 
 /** Commits the origin gained since a sidequest's fork point (drift indicator). */
