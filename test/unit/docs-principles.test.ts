@@ -14,6 +14,7 @@ const docsFiles = [
   "docs/DIFF.md",
   "docs/GIT-COVERAGE.md",
   "docs/MERGE.md",
+  "docs/MULTI-AGENT.md",
   "docs/OUTPUT.md",
   "docs/PACK-FORMAT.md",
   "docs/PRINCIPLES.md",
