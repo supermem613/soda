@@ -7,6 +7,7 @@
 - In live mode, the `/perf` route is token gated. Perf data is accepted only when the request carries a valid token.
 - Client-side perf events are emitted only when `perfEnabled` is true, which is enabled by `--perf`.
 - Server-side route spans are recorded for vdiff request handling and included in the generated report.
+- Top-level `boot` and `stream` spans enclose the awaited command work, so they are the spans to use when comparing end-to-end `sd vdiff` command cost.
 - The report is written as JSON. The top-level object contains:
   - `schemaVersion`: currently `1`
   - `phases`: timed spans with `name`, `startMs`, `endMs`, `durationMs`, and optional `payload`
