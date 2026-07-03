@@ -11,7 +11,7 @@ soda is **agent-first** and **JSON-only**: every command here emits a JSON
 envelope. The visualizer never parses human text and never reads
 `pending.json` directly. Everything it needs is projected onto **worktree line
 numbers** by these commands, so the visualizer never reimplements soda's
-alignment engine. The current model uses `sd restore` and `sd revert` for path-level rewinds and submitted-change reversions, and it also supports local snapshot recovery for captured sd operations when that mode is enabled. It does not present a general undo stack for arbitrary edits.
+alignment engine. The current model uses `sd rewind` and `sd revert` for path-level rewinds and submitted-change reversions, and it also supports local snapshot recovery for captured sd operations when that mode is enabled. It does not present a general undo stack for arbitrary edits.
 
 This document is the contract for core scenario 1 (multi-changelist editing) in
 [`SCENARIOS.md`](./SCENARIOS.md), soda's north-star scenario set.
@@ -37,8 +37,8 @@ record with explicit facets (`orig`, `changed`, optional `diff`) and the
 implementation-supported metadata (`action`, `type`, `ocd`, `depotSpec`,
 `baseRev`, `mappedSpec`). The `sd diff` stream is the inspectable projection of
 this bundle; the DPK archive form is the transport/archival projection of the
-same logical change. The `--diff`, `--dpk`, and `--stream` flags select the
-representation to emit, and the round-trip is distinct from `sd apply` support.
+same logical change. `sd pack`, `sd diff`, and `sd diff --stream <name>` are the
+shipped projections, and the round-trip is distinct from `sd apply` support.
 During rollout, existing renderer compatibility remains by continuing to support
 the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
 canonical record.

@@ -22,7 +22,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
-    .option("--bundle <file>", "deprecated alias for --from-diff")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("../commands/vdiff.js");

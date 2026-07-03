@@ -5,10 +5,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { TestRepo } from "../harness.js";
 
-describe("sd orphan scan", () => {
+describe("sd recovery scan", () => {
   it("inventories sidequest and shelf recovery artifacts without mutating", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-orphan-scan-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-recovery-scan-"));
     try {
       const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);

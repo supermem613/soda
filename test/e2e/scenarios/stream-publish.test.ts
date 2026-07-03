@@ -41,6 +41,33 @@ function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteB
   fs.writeFileSync(p, JSON.stringify(data));
 }
 
+function findNestedValue(root: unknown, key: string): unknown {
+  if (Array.isArray(root)) {
+    for (const child of root) {
+      const found = findNestedValue(child, key);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  if (root && typeof root === "object") {
+    const record = root as Record<string, unknown>;
+    if (key in record) {
+      return record[key];
+    }
+    for (const child of Object.values(record)) {
+      const found = findNestedValue(child, key);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+
+  return undefined;
+}
+
 /** Clone the bare remote into a throwaway dir and push an empty commit onto <branch>. */
 function advanceRemoteBranch(remote: string, branch: string): void {
   const other = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
@@ -458,6 +485,34 @@ describe("stream publishing (Phase C)", () => {
       assert.match(r.runGit(["ls-remote", "origin", "shared"]).stdout, new RegExp(`^${tip}\\b`), "bind branch published at the stream tip");
       assert.equal(readStreams(r).streams["default"]?.remoteBranch, "shared", "default stream binding is preserved");
       assert.equal(readStreams(r).streams["default"]?.lastPushedTip, tip, "default stream binding records the pushed tip");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd sync on the default stream publishes local-ahead work and records published detail", { skip: skipAll }, async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      withOrigin(r);
+      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      writeStreamBinding(r, "default", "origin", "main");
+
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      assert.equal((await r.runSd(["submit", "-d", "stream step"])).status, 0);
+      const tip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const res = await r.runSdRaw(["sync"]);
+      assert.equal(res.status, 0, `sync failed: ${res.stdout}${res.stderr}`);
+      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
+      assert.equal(syncRecord.status, "already-ahead");
+      assert.equal(syncRecord.published, true);
+      assert.match(r.runGit(["ls-remote", "origin", "main"]).stdout, new RegExp(`^${tip}\\b`), "sync published the bound branch");
+
+      const eventId = syncRecord.eventId;
+      assert.ok(typeof eventId === "string", "sync emitted an event id");
+      const journal = await r.runSdRaw(["journal", eventId]);
+      assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
+      assert.equal(findNestedValue(JSON.parse(journal.stdout), "published"), true);
     } finally {
       r.destroy();
     }

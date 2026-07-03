@@ -13,7 +13,7 @@ import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
-import { scanOrphans } from "./orphan.js";
+import { scanRecoveryArtifacts } from "./recoveryScan.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -375,11 +375,11 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
       workspaceDir: repoWorkspaceDir(repoRoot),
       wtName: worktreeName(repoRoot),
       homeDir: (globals.host ?? { homeDir: () => process.env.USERPROFILE ?? process.env.HOME ?? "" }).homeDir(),
-    } as Parameters<typeof scanOrphans>[0];
-    const count = scanOrphans(ctx).count;
+    } as Parameters<typeof scanRecoveryArtifacts>[0];
+    const count = scanRecoveryArtifacts(ctx).count;
     return count === 0
       ? { name: "semantic-recovery", ok: true, detail: "no sd recovery artifacts found" }
-      : { name: "semantic-recovery", ok: false, detail: `${count} sd recovery artifact(s) found`, hint: "run `sd orphan scan` and `sd sidequest diagnose` for details" };
+      : { name: "semantic-recovery", ok: false, detail: `${count} sd recovery artifact(s) found`, hint: "run `sd recovery scan` and `sd sidequest diagnose` for details" };
   } catch (err) {
     return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(err as Error).message}` };
   }
