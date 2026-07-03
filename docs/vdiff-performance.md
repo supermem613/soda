@@ -9,6 +9,7 @@
 - Server-side route spans are recorded for vdiff request handling and included in the generated report.
 - Top-level `boot` and `stream` spans enclose the awaited command work, so they are the spans to use when comparing end-to-end `sd vdiff` command cost. Speedify should inspect the largest nested span under `boot`/`stream` to find the dominant work item.
 - Nested span names include `runtime:build-context`, `runtime:command`, `vdiff:get-bundle`, `vdiff:diff-result-set`, `vdiff:stream-preview`, `vdiff:merge-records`, `vdiff:enrich-meta`, `vdiff:resolve-content-references`, and `vdiff:html-write`.
+- Stream-preview blob reads are now batched. A prior probe was about 9.7s; the current median is about 4.8s, even after including candidate files. `vdiff:stream-preview` remains the span to watch for future stream work.
 - The report is written as JSON. The top-level object contains:
   - `schemaVersion`: currently `1`
   - `phases`: timed spans with `name`, `startMs`, `endMs`, `durationMs`, and optional `payload`
