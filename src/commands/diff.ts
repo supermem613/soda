@@ -80,7 +80,7 @@ export async function buildDiffResultSet(
   if (cmdOpts.stream) {
     const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
     try {
-      const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream);
+      const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream, opts.perf);
       if (bundle) {
         const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
         rs.addRecord(
@@ -94,35 +94,40 @@ export async function buildDiffResultSet(
           `head ${head}`,
         );
       }
-      for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
-        rendered.readOnly = true;
-        const recordFields = [
-          ...(bundle ? [{ tag: "kind", value: "file" }] : []),
-          { tag: "path", value: depotToRepoRel(rendered.depotPath) },
-          { tag: "action", value: rendered.action },
-          ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
-          { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
-          { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
-          { tag: "format", value: rendered.format },
-          { tag: "additions", value: rendered.additions },
-          { tag: "deletions", value: rendered.deletions },
-          { tag: "diff", value: rendered.diff },
-          ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
-          ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
-          ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
-          ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
-          ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
-          ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
-          ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
-          ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
-          ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
-          ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
-          ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
-          ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
-        ];
-        rs.addRecord(recordFields, rendered.display);
+      const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
+      try {
+        for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
+          rendered.readOnly = true;
+          const recordFields = [
+            ...(bundle ? [{ tag: "kind", value: "file" }] : []),
+            { tag: "path", value: depotToRepoRel(rendered.depotPath) },
+            { tag: "action", value: rendered.action },
+            ...(rendered.change ? [{ tag: "cl", value: rendered.change }] : []),
+            { tag: "oldPath", value: depotToRepoRel(rendered.oldPath) },
+            { tag: "newPath", value: depotToRepoRel(rendered.newPath) },
+            { tag: "format", value: rendered.format },
+            { tag: "additions", value: rendered.additions },
+            { tag: "deletions", value: rendered.deletions },
+            { tag: "diff", value: rendered.diff },
+            ...(rendered.type ? [{ tag: "type", value: rendered.type }] : []),
+            ...(rendered.ocd !== undefined ? [{ tag: "ocd", value: rendered.ocd }] : []),
+            ...(rendered.depotSpec ? [{ tag: "depotSpec", value: rendered.depotSpec }] : []),
+            ...(rendered.baseRev !== undefined ? [{ tag: "baseRev", value: asResultValue(rendered.baseRev) }] : []),
+            ...(rendered.mappedSpec ? [{ tag: "mappedSpec", value: asResultValue(rendered.mappedSpec) }] : []),
+            ...(rendered.orig ? [{ tag: "orig", value: asResultValue(rendered.orig) }] : []),
+            ...(rendered.changed ? [{ tag: "changed", value: asResultValue(rendered.changed) }] : []),
+            ...(rendered.oldContent !== undefined ? [{ tag: "oldContent", value: asResultValue(rendered.oldContent) }] : []),
+            ...(rendered.newContent !== undefined ? [{ tag: "newContent", value: asResultValue(rendered.newContent) }] : []),
+            ...(rendered.source ? [{ tag: "source", value: asResultValue(rendered.source) }] : []),
+            ...(rendered.readOnly !== undefined ? [{ tag: "readOnly", value: rendered.readOnly }] : []),
+            ...(rendered.context ? [{ tag: "context", value: asResultValue(rendered.context) }] : []),
+          ];
+          rs.addRecord(recordFields, rendered.display);
+        }
+        return rs;
+      } finally {
+        finishRenderTargets?.();
       }
-      return rs;
     } finally {
       finishStreamPreview?.();
     }
@@ -461,25 +466,34 @@ async function buildCommittedDiffTargets(ctx: SdContext, commitSha: string): Pro
 async function buildStreamPreviewDiffTargets(
   ctx: SdContext,
   requestedStreamName: string,
+  perf?: PerfRecorder,
 ): Promise<{ diffTargets: ClDiffTarget[]; head: string | null; streamName: string }> {
-  const streamName = await resolveRequestedStreamName(ctx, requestedStreamName);
+  const streamName = await runPerfSpanAsync(perf, "vdiff:stream-preview:resolve-stream-name", async () =>
+    resolveRequestedStreamName(ctx, requestedStreamName),
+  );
   const defaultHead = readHeadDirect(ctx.repoRoot);
   const defaultTip = defaultHead.sha ?? null;
-  const tipSha = await resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip);
-  const baseSha = resolveStreamBaseSha(ctx, streamName);
-  const previewTarget = resolveStreamPreviewTarget({
-    repoRoot: ctx.repoRoot,
-    streamName,
-    defaultTip,
-    tip: tipSha,
-    defaultBaseRef: null,
-    baseSha,
-    remoteBaseRef: null,
-  });
+  const tipSha = await runPerfSpanAsync(perf, "vdiff:stream-preview:resolve-tip", async () =>
+    resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip),
+  );
+  const baseSha = runPerfSpan(perf, "vdiff:stream-preview:resolve-base", () => resolveStreamBaseSha(ctx, streamName));
+  const previewTarget = runPerfSpan(perf, "vdiff:stream-preview:resolve-target", () =>
+    resolveStreamPreviewTarget({
+      repoRoot: ctx.repoRoot,
+      streamName,
+      defaultTip,
+      tip: tipSha,
+      defaultBaseRef: null,
+      baseSha,
+      remoteBaseRef: null,
+    }),
+  );
 
   const baseTree = previewTarget.base ?? makeEmptyTree(ctx.repoRoot);
   const tipTree = previewTarget.tip ?? defaultTip ?? makeEmptyTree(ctx.repoRoot);
-  const items = await enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, tipTree);
+  const items = await runPerfSpanAsync(perf, "vdiff:stream-preview:enumerate-history", async () =>
+    enumerateCommittedHistoryItems(ctx.repoRoot, baseTree, tipTree, perf),
+  );
   const diffTargets = new Map<string, ClDiffTarget>();
 
   for (const item of items) {
@@ -494,14 +508,21 @@ async function buildStreamPreviewDiffTargets(
     });
   }
 
-  if (await shouldOverlayPendingForStream(ctx, streamName, tipSha, defaultTip)) {
-    overlayPendingStreamTargets(ctx, streamName, baseTree, diffTargets);
+  const shouldOverlay = await runPerfSpanAsync(perf, "vdiff:stream-preview:overlay-check", async () =>
+    shouldOverlayPendingForStream(ctx, streamName, tipSha, defaultTip),
+  );
+  if (shouldOverlay) {
+    runPerfSpan(perf, "vdiff:stream-preview:overlay-pending", () =>
+      overlayPendingStreamTargets(ctx, streamName, baseTree, diffTargets),
+    );
   }
 
   return {
     head: previewTarget.tip,
     streamName,
-    diffTargets: [...diffTargets.values()].sort((a, b) => depotToRepoRel(a.depotPath).localeCompare(depotToRepoRel(b.depotPath))),
+    diffTargets: runPerfSpan(perf, "vdiff:stream-preview:sort-targets", () =>
+      [...diffTargets.values()].sort((a, b) => depotToRepoRel(a.depotPath).localeCompare(depotToRepoRel(b.depotPath))),
+    ),
   };
 }
 
@@ -610,6 +631,30 @@ function readTreeBlob(repoRoot: string, treeish: string, repoRel: string): Buffe
     return null;
   }
   return r.stdout;
+}
+
+function runPerfSpan<T>(perf: PerfRecorder | undefined, name: string, callback: () => T): T {
+  if (!perf) {
+    return callback();
+  }
+  perf.startSpan(name);
+  try {
+    return callback();
+  } finally {
+    perf.endSpan(name);
+  }
+}
+
+async function runPerfSpanAsync<T>(perf: PerfRecorder | undefined, name: string, callback: () => Promise<T>): Promise<T> {
+  if (!perf) {
+    return callback();
+  }
+  perf.startSpan(name);
+  try {
+    return await callback();
+  } finally {
+    perf.endSpan(name);
+  }
 }
 
 function startPerfMilestone(perf: PerfRecorder | undefined, name: string): (() => void) | undefined {

@@ -2,6 +2,7 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { readBlobsAtBatch } from "../git/plumbing.js";
 import { type PackAction, type PackType } from "../pack/manifest.js";
+import type { PerfRecorder } from "../vdiff/perf.js";
 
 export interface HistoryDiffItem {
   repoRel: string;
@@ -26,14 +27,18 @@ export async function enumerateCommittedHistoryItems(
   repoRoot: string,
   baseTree: string,
   tipTree: string,
+  perf?: PerfRecorder,
 ): Promise<HistoryDiffItem[]> {
-  const diff = pal.diff.nameStatusZBetween(baseTree, tipTree, repoRoot);
-  if (diff.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: diff ${baseTree} ${tipTree} failed: ${diff.stderr.trim()}` });
-  }
+  const items = await runPerfSpanAsync(perf, "vdiff:history:name-status", async () => {
+    const diff = pal.diff.nameStatusZBetween(baseTree, tipTree, repoRoot);
+    if (diff.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: diff ${baseTree} ${tipTree} failed: ${diff.stderr.trim()}` });
+    }
 
-  const items = parseDiffNameStatusZ(diff.stdout);
-  items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+    const items = parseDiffNameStatusZ(diff.stdout);
+    items.sort((a, b) => a.repoRel.localeCompare(b.repoRel));
+    return items;
+  });
 
   const oldPaths: string[] = [];
   const newPaths: string[] = [];
@@ -46,60 +51,78 @@ export async function enumerateCommittedHistoryItems(
     }
   }
 
-  const oldBlobsByPath = await readBatchedBlobContents(repoRoot, baseTree, oldPaths);
-  const newBlobsByPath = await readBatchedBlobContents(repoRoot, tipTree, newPaths);
+  const oldBlobsByPath = await runPerfSpanAsync(perf, "vdiff:history:read-old-blobs", async () =>
+    readBatchedBlobContents(repoRoot, baseTree, oldPaths),
+  );
+  const newBlobsByPath = await runPerfSpanAsync(perf, "vdiff:history:read-new-blobs", async () =>
+    readBatchedBlobContents(repoRoot, tipTree, newPaths),
+  );
 
-  const out: HistoryDiffItem[] = [];
-  for (const item of items) {
-    let action: PackAction;
-    let ocd: string;
-    let baseRev: number;
-    switch (item.status) {
-      case "A":
-        action = "add";
-        ocd = "_c_";
-        baseRev = 0;
-        break;
-      case "M":
-        action = "edit";
-        ocd = "oc_";
-        baseRev = 1;
-        break;
-      case "D":
-        action = "delete";
-        baseRev = 1;
-        ocd = "o__";
-        break;
-      default:
-        throw new SodaError({ sdMessage: `${item.repoRel} - unsupported diff status "${item.status}".` });
+  return runPerfSpanAsync(perf, "vdiff:history:build-items", async () => {
+    const out: HistoryDiffItem[] = [];
+    for (const item of items) {
+      let action: PackAction;
+      let ocd: string;
+      let baseRev: number;
+      switch (item.status) {
+        case "A":
+          action = "add";
+          ocd = "_c_";
+          baseRev = 0;
+          break;
+        case "M":
+          action = "edit";
+          ocd = "oc_";
+          baseRev = 1;
+          break;
+        case "D":
+          action = "delete";
+          baseRev = 1;
+          ocd = "o__";
+          break;
+        default:
+          throw new SodaError({ sdMessage: `${item.repoRel} - unsupported diff status "${item.status}".` });
+      }
+
+      const newBlob = action === "delete" ? null : newBlobsByPath.get(item.repoRel) ?? null;
+      const oldBlob = action === "add" ? null : oldBlobsByPath.get(item.repoRel) ?? null;
+      const probe = newBlob ?? oldBlob ?? Buffer.alloc(0);
+      const type: PackType = isBinaryBuf(probe) ? "binary" : "text";
+      if (action === "delete" && type === "binary") {
+        ocd = "___";
+      }
+
+      out.push({
+        repoRel: item.repoRel,
+        status: item.status,
+        action,
+        type,
+        ocd,
+        baseRev,
+        oldBlob,
+        newBlob,
+      });
     }
 
-    const newBlob = action === "delete" ? null : newBlobsByPath.get(item.repoRel) ?? null;
-    const oldBlob = action === "add" ? null : oldBlobsByPath.get(item.repoRel) ?? null;
-    const probe = newBlob ?? oldBlob ?? Buffer.alloc(0);
-    const type: PackType = isBinaryBuf(probe) ? "binary" : "text";
-    if (action === "delete" && type === "binary") {
-      ocd = "___";
-    }
-
-    out.push({
-      repoRel: item.repoRel,
-      status: item.status,
-      action,
-      type,
-      ocd,
-      baseRev,
-      oldBlob,
-      newBlob,
-    });
-  }
-
-  return out;
+    return out;
+  });
 }
 
 interface DiffItem {
   status: "A" | "M" | "D";
   repoRel: string;
+}
+
+async function runPerfSpanAsync<T>(perf: PerfRecorder | undefined, name: string, callback: () => Promise<T>): Promise<T> {
+  if (!perf) {
+    return callback();
+  }
+  perf.startSpan(name);
+  try {
+    return await callback();
+  } finally {
+    perf.endSpan(name);
+  }
 }
 
 function parseDiffNameStatusZ(stdout: string): DiffItem[] {

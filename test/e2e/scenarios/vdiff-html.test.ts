@@ -392,7 +392,32 @@ describe("vdiff / standalone HTML", () => {
       const stream = spans.find((span) => span.name === "stream");
       const boot = spans.find((span) => span.name === "boot");
       assertSpanEnclosed(streamPreview, stream ?? boot, "vdiff:stream-preview");
- 
+
+      const expectedStreamPreviewSubspans = [
+        "vdiff:stream-preview:resolve-stream-name",
+        "vdiff:stream-preview:resolve-tip",
+        "vdiff:stream-preview:resolve-base",
+        "vdiff:stream-preview:resolve-target",
+        "vdiff:stream-preview:enumerate-history",
+        "vdiff:history:name-status",
+        "vdiff:history:read-old-blobs",
+        "vdiff:history:read-new-blobs",
+        "vdiff:history:build-items",
+        "vdiff:stream-preview:overlay-check",
+        "vdiff:stream-preview:overlay-pending",
+        "vdiff:stream-preview:sort-targets",
+        "vdiff:stream-preview:render-targets",
+      ];
+      for (const name of expectedStreamPreviewSubspans) {
+        const span = spans.find((candidate) => candidate.name === name);
+        assert.ok(span, `perf report includes stream-preview subspan "${name}"`);
+        if (!span) {
+          continue;
+        }
+        assertSpanMetadata(span, name);
+        assertSpanEnclosed(span, streamPreview, name);
+      }
+  
       const html = fs.readFileSync(outFile, "utf8");
       assert.match(html, /data-sd-vdiff-data/);
       assert.match(html, /oldContent/);
