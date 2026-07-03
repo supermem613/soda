@@ -96,8 +96,8 @@ export async function buildDiffResultSet(
       }
       const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
       try {
-        for (const rendered of renderClDiffTargets(streamPreview.diffTargets, ctx.repoRoot, opts)) {
-          rendered.readOnly = true;
+        const readOnlyTargets = streamPreview.diffTargets.map((target) => ({ ...target, readOnly: true }));
+        for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
           const recordFields = [
             ...(bundle ? [{ tag: "kind", value: "file" }] : []),
             { tag: "path", value: depotToRepoRel(rendered.depotPath) },

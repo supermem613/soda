@@ -5,6 +5,7 @@ import { git } from "../git/plumbing.js";
 import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
 import { buildContentReference, createBundleStore, toTextContent, toFullText, type DiffBundleStore } from "../diff/bundleStore.js";
 import type { PerfRecorder } from "../vdiff/perf.js";
+import { fullContextUnifiedDiff } from "../vdiff/expandDiff.js";
 
 export interface ClDiffTarget {
   depotPath: string;
@@ -62,7 +63,8 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, o
     const bundleStore = createBundleStore();
     fs.writeFileSync(emptyPath, "");
     return targets.map((target, index) => {
-      const rawDiff = runPerfSpan(options?.perf, "vdiff:render-targets:diff-body", () => renderDiffBody(target, index, emptyPath, tmpDir, repoRoot));
+      const diffSpanName = usesInProcessTextDiff(target) ? "vdiff:render-targets:text-diff" : "vdiff:render-targets:diff-body";
+      const rawDiff = runPerfSpan(options?.perf, diffSpanName, () => renderDiffBody(target, index, emptyPath, tmpDir, repoRoot));
       const diff = runPerfSpan(options?.perf, "vdiff:render-targets:chunk-only", () => chunkOnly(rawDiff));
       const counts = runPerfSpan(options?.perf, "vdiff:render-targets:count-lines", () => countLineChanges(diff));
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
@@ -135,6 +137,26 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, o
   }
 }
 
+function usesInProcessTextDiff(target: ClDiffTarget): boolean {
+  if (target.readOnly !== true) {
+    return false;
+  }
+  if (target.action === "edit") {
+    return isTextBlob(target.baseBlob) && isTextBlob(target.targetBlob);
+  }
+  if (target.action === "add") {
+    return isTextBlob(target.targetBlob);
+  }
+  if (target.action === "delete") {
+    return isTextBlob(target.baseBlob);
+  }
+  return false;
+}
+
+function isTextBlob(blob: Buffer | undefined): blob is Buffer {
+  return !!blob && !blob.includes(0);
+}
+
 function renderDiffBody(
   target: ClDiffTarget,
   index: number,
@@ -142,6 +164,11 @@ function renderDiffBody(
   tmpDir: string,
   repoRoot: string,
 ): string {
+  if (usesInProcessTextDiff(target)) {
+    const oldText = target.action === "add" ? "" : target.baseBlob?.toString("utf8") ?? "";
+    const newText = target.action === "delete" ? "" : target.targetBlob?.toString("utf8") ?? "";
+    return fullContextUnifiedDiff(oldText, newText);
+  }
   if (target.action === "add") {
     const targetPath = materializeTarget(target, index, tmpDir);
     return targetPath ? diffNoIndex(emptyPath, targetPath, repoRoot) : "";
