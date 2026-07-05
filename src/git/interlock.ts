@@ -169,11 +169,11 @@ function gitConfigHooksPath(hooksDir: string): string {
   return hooksDir.replace(/\\/g, "/");
 }
 
-export function inspectGitInterlock(repoRoot: string): GitInterlockInspection {
+export function inspectGitInterlock(repoRoot: string, options?: { configuredHooksPath?: string | null }): GitInterlockInspection {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
   const hooksDir = managedHooksDir(resolvedRepoRoot);
-  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const configuredHooksPath = options && "configuredHooksPath" in options ? (options.configuredHooksPath ?? null) : inspectConfiguredHooksPath(resolvedRepoRoot);
   const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
   const hooks = inspectManagedHooks(hooksDir);
   const missingHooks = hooks.filter((hook) => !hook.exists).map((hook) => hook.name);
@@ -303,10 +303,13 @@ export function installGitInterlock(repoRoot: string): GitInterlockInspection {
   }
 
   const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
-  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
-  if (!configuredHooksPath || isManaged) {
-    runGitRaw(["config", "core.hooksPath", gitConfigHooksPath(hooksDir)], { cwd: resolvedRepoRoot });
+  let effectiveHooksPath = configuredHooksPath;
+  // The managed core.hooksPath is written only when unset. It is never rewritten when already managed. The follow-up inspection reuses the known value so install issues a single config read on an already managed repo.
+  if (!configuredHooksPath) {
+    const managedValue = gitConfigHooksPath(hooksDir);
+    runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
+    effectiveHooksPath = managedValue;
   }
 
-  return inspectGitInterlock(resolvedRepoRoot);
+  return inspectGitInterlock(resolvedRepoRoot, { configuredHooksPath: effectiveHooksPath });
 }
