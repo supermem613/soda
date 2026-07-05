@@ -6,8 +6,9 @@
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import os from "node:os";
-import { fs } from "./hostFs.js";
 import path from "node:path";
+import { fs } from "./hostFs.js";
+import { getActivePerf } from "./perf.js";
 
 export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
 
@@ -67,6 +68,22 @@ export interface GitBackend {
 const MAX_GIT_BUFFER = 256 * 1024 * 1024;
 
 let activeBackend: GitBackend | null = null;
+let gitCallSeq = 0;
+
+function gitVerb(args: string[]): string {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === "-c") {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      continue;
+    }
+    return token;
+  }
+  return "unknown";
+}
 
 // Windows process launches can flash console windows unless hidden explicitly.
 // Keep every subprocess behind this guarded seam.
@@ -135,23 +152,42 @@ function disabledGitHooksPath(): string {
 
 /** Run git, via the active backend when bound, else as a real subprocess. */
 export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
-  if (activeBackend) {
-    return activeBackend.run(args, opts);
-  }
-  const r = spawnSync("git", ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
-    cwd: opts.cwd,
-    env: opts.env ? { ...process.env, ...opts.env } : process.env,
-    input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
-  }));
-  if (r.error) {
-    throw r.error;
-  }
-  return {
-    status: r.status ?? -1,
-    stdout: r.stdout ?? Buffer.alloc(0),
-    stderr: r.stderr?.toString("utf8") ?? "",
+  const exec = (): ProcResult => {
+    if (activeBackend) {
+      return activeBackend.run(args, opts);
+    }
+    const r = spawnSync("git", ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
+      cwd: opts.cwd,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      input: opts.stdin,
+      maxBuffer: MAX_GIT_BUFFER,
+    }));
+    if (r.error) {
+      throw r.error;
+    }
+    return {
+      status: r.status ?? -1,
+      stdout: r.stdout ?? Buffer.alloc(0),
+      stderr: r.stderr?.toString("utf8") ?? "",
+    };
   };
+
+  const perf = getActivePerf();
+  if (!perf) {
+    return exec();
+  }
+
+  const verb = gitVerb(args);
+  const seq = gitCallSeq++;
+  const pathCount = args.filter((a) => !a.startsWith("-")).length;
+  perf.startSpan("git:" + verb, { seq, argv: args, pathCount });
+  let result: ProcResult | undefined;
+  try {
+    result = exec();
+    return result;
+  } finally {
+    perf.endSpan("git:" + verb, { exitCode: result ? result.status : undefined });
+  }
 }
 
 /** Named: initialize a git repository at repoRoot. Backend serves it, else real git. */
