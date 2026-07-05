@@ -49,12 +49,6 @@ export function preprocessArgv(argv: string[]): ParseResult {
       continue;
     }
 
-    if (a === "--perf-report" && i + 1 < argv.length) {
-      globals.perfReport = argv[i + 1];
-      i += 2;
-      continue;
-    }
-
     if (a === "-Z") {
       globals.verbose = true;
       i += 1;

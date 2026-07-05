@@ -1,0 +1,81 @@
+# Performance breakdown
+
+soda has a universal, opt-in performance breakdown that works for **every** `sd`
+command, not just `sd vdiff`. It is off by default and adds zero overhead when
+disabled: the off path costs one repo-root filesystem walk plus one `existsSync`
+of the toggle marker, and never spawns a git subprocess.
+
+## Turning it on
+
+There are two ways to enable capture. Both are opt-in and neither reads
+environment variables.
+
+- Per invocation:
+
+  ```
+  sd status --perf
+  ```
+
+  Writes the report under `<repo>/.sd/perf/` (or `~/.sd/perf/` when the command
+  runs outside a repo) and prints `perf report: <path>` to stderr. The report
+  filename is `<timestamp>-<command>-<eventId>.json`.
+
+- Per repo, sticky toggle. Every subsequent `sd` command in the repo captures a
+  breakdown until you turn it off:
+
+  ```
+  sd dev perf on
+  sd dev perf status
+  sd dev perf off
+  ```
+
+  The toggle is a marker at `<repo>/.sd/dev/perf.json`. `sd dev perf` prints
+  `perf: on` / `perf: off` as plain text.
+
+## How it works
+
+- `runCli` resolves whether capture is enabled (flag first, then the repo
+  toggle), installs a perf recorder onto the command globals, and runs the whole
+  command dispatch inside an `AsyncLocalStorage` scope.
+- The shared runtime records the lifecycle spans `runtime:build-context` and
+  `runtime:command` for every command routed through the runtime.
+- The git funnel (`runGitRaw`) reads the active recorder from the scope and
+  records a `git:<verb>` span for each git invocation (leading `-c key=val`
+  config pairs are skipped when deriving the verb).
+- `runCli` writes the JSON report after dispatch and echoes its path to stderr.
+  stdout stays JSON-only, so the report never pollutes the command envelope. A
+  failed report write is forensic only and never changes the command result.
+
+## The report
+
+The report is JSON. The top-level object contains:
+
+- `schemaVersion`: currently `1`.
+- `phases`: timed spans, each with `name`, `startMs`, `endMs`, `durationMs`, and
+  an optional `payload`.
+- `events`: instant events, each with `name` and an optional `payload`.
+
+Span vocabulary:
+
+- `runtime:build-context`, `runtime:command` — the command lifecycle spans,
+  present for every runtime-routed command. Use these to compare end-to-end cost.
+- `git:<verb>` — one span per git invocation (for example `git:fetch`,
+  `git:merge-base`, `git:update-ref`). The `payload` carries `seq`, `argv`, and
+  `pathCount`.
+- `vdiff:*` and `server:*` — `sd vdiff` milestone and live-server route spans
+  (for example `boot`, `stream`, `vdiff:get-bundle`, `vdiff:diff-result-set`,
+  `vdiff:stream-preview`, `vdiff:merge-records`, `vdiff:enrich-meta`,
+  `vdiff:resolve-content-references`, `vdiff:html-write`). These record into the
+  same universal recorder, so `sd vdiff --perf` produces a breakdown exactly like
+  any other command.
+
+Speedify should compare the `runtime:*` spans to find end-to-end command cost,
+then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
+dominant work item.
+
+## Notes
+
+- `sd vdiff` no longer has its own `--perf <file>` flag. Use the universal
+  `--perf` global or the `sd dev perf` toggle instead.
+- In live `sd vdiff`, the `/perf` route is token gated and only active when perf
+  capture is enabled; client-side perf events are emitted only when capture is on.

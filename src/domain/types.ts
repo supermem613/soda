@@ -496,7 +496,6 @@ export interface SdGlobalOpts {
   verbose?: boolean;
   perf?: PerfRecorder;
   perfEnabled?: boolean;
-  perfReport?: string;
 }
 
 export const DEFAULT_CL = "default";

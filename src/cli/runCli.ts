@@ -35,7 +35,7 @@ function tryFindRepoRoot(start: string): string | undefined {
 }
 
 function resolvePerfEnabled(globals: SdGlobalOpts, repoRoot: string | undefined): boolean {
-  if (globals.perfEnabled === true || typeof globals.perfReport === "string") {
+  if (globals.perfEnabled === true) {
     return true;
   }
   return repoRoot ? readPerfToggle(repoRoot) : false;
@@ -47,9 +47,6 @@ function resolvePerfReportPath(
   repoRoot: string | undefined,
   homeDir: string,
 ): string {
-  if (typeof globals.perfReport === "string" && globals.perfReport.length > 0) {
-    return globals.perfReport;
-  }
   const baseDir = repoRoot
     ? path.join(repoWorkspaceDir(repoRoot), "perf")
     : path.join(profileDir(homeDir), "perf");
