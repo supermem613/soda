@@ -5,6 +5,7 @@
 // backend here so the same calls are served without spawning git.
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
+import os from "node:os";
 import { fs } from "./hostFs.js";
 import path from "node:path";
 
@@ -90,12 +91,35 @@ export function getGitBackend(): GitBackend | null {
   return activeBackend;
 }
 
+/**
+ * A stable, always-empty directory used as core.hooksPath for every git
+ * subprocess sd runs itself. Git resolves hooks relative to this path, finds
+ * none, and never launches a hook subprocess. This is why sd's own git calls
+ * skip the interlock hooks entirely. The block on raw user git is unaffected:
+ * a user running `git commit` directly does not carry this override, so their
+ * repo-configured interlock hooks still fire. Kept forward-slashed so the git
+ * config value is portable on Windows.
+ */
+let disabledGitHooksDir: string | null = null;
+function disabledGitHooksPath(): string {
+  if (disabledGitHooksDir === null) {
+    const dir = path.join(os.tmpdir(), "soda-no-git-hooks");
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      /* directory already exists or is otherwise usable */
+    }
+    disabledGitHooksDir = dir.replace(/\\/g, "/");
+  }
+  return disabledGitHooksDir;
+}
+
 /** Run git, via the active backend when bound, else as a real subprocess. */
 export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", ["-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
+  const r = spawnSync("git", ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,

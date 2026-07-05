@@ -29,4 +29,36 @@ describe("prepare compiled tests", () => {
       fs.rmSync(fixture, { recursive: true, force: true });
     }
   });
+
+  it("reuses up-to-date outputs and prunes removed sources on a second run", async () => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "soda-prepare-incremental-"));
+    try {
+      fs.mkdirSync(path.join(fixture, "src"), { recursive: true });
+      fs.mkdirSync(path.join(fixture, "test"), { recursive: true });
+      fs.writeFileSync(path.join(fixture, "src", "keep.ts"), "export const value: number = 1;\n");
+      fs.writeFileSync(path.join(fixture, "src", "drop.ts"), "export const gone: number = 2;\n");
+      fs.writeFileSync(path.join(fixture, "test", "run.mjs"), "export {};\n");
+
+      const { prepareCompiledTests } = await import(pathToFileURL(path.resolve("scripts", "prepare-compiled-tests.mjs")).href);
+      prepareCompiledTests(fixture, { log: () => undefined });
+
+      const keepJs = path.join(fixture, "test-results", "compiled", "src", "keep.js");
+      const dropJs = path.join(fixture, "test-results", "compiled", "src", "drop.js");
+      assert.equal(fs.existsSync(keepJs), true);
+      assert.equal(fs.existsSync(dropJs), true);
+
+      const sentinel = `${fs.readFileSync(keepJs, "utf8")}// sentinel preserved\n`;
+      fs.writeFileSync(keepJs, sentinel, "utf8");
+      fs.rmSync(path.join(fixture, "src", "drop.ts"));
+      fs.writeFileSync(path.join(fixture, "src", "added.ts"), "export const added: number = 3;\n");
+
+      const second = prepareCompiledTests(fixture, { log: () => undefined });
+      assert.equal(second.ok, true);
+      assert.equal(fs.readFileSync(keepJs, "utf8"), sentinel);
+      assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "src", "added.js")), true);
+      assert.equal(fs.existsSync(dropJs), false);
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  });
 });

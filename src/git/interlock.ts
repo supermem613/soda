@@ -67,7 +67,7 @@ function managedHooksDir(repoRoot: string): string {
 }
 
 function inspectConfiguredHooksPath(repoRoot: string): string | null {
-  const result = runGitRaw(["config", "--get", "core.hooksPath"], { cwd: repoRoot });
+  const result = runGitRaw(["config", "--get", "--local", "core.hooksPath"], { cwd: repoRoot });
   if (result.status === 0) {
     const value = result.stdout.toString("utf8").trim();
     return value.length > 0 ? value : null;
