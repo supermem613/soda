@@ -972,9 +972,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours }, ctx.homeDir);
     if (outcome === "leaseFailed") {
       await markFinishing(entry.name, ctx.homeDir);
-      return finishResult(entry.name, ours, null, false, bypassCheck);
+      return finishResult(entry.name, ours, null, "finishing", bypassCheck);
     }
-    return finishResult(entry.name, ours, null, outcome === "removed", bypassCheck);
+    return finishResult(entry.name, ours, null, outcome === "removed" ? "pruned" : "orphaned", bypassCheck);
   }
 
   let targetRef: string;
@@ -1044,9 +1044,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name, ctx.homeDir);
-    return finishResult(entry.name, mergeCommit, [ours, theirs], false, bypassCheck);
+    return finishResult(entry.name, mergeCommit, [ours, theirs], "finishing", bypassCheck);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed", bypassCheck);
+  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed" ? "pruned" : "orphaned", bypassCheck);
 }
 
 /** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
@@ -1420,7 +1420,7 @@ function finishResult(
   name: string,
   commit: string | null,
   parents: [string, string] | null,
-  pruned: boolean,
+  cleanup: "pruned" | "orphaned" | "finishing",
   checkBypassed: boolean,
 ): StructuredResult {
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
@@ -1433,7 +1433,7 @@ function finishResult(
       name,
       commit,
       parents: parents ?? [],
-      pruned,
+      cleanup,
       finishCheck: { bypassed: checkBypassed },
       receipt: {
         mergeCommit,

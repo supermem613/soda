@@ -128,9 +128,9 @@ describe("sd sidequest — orphaning when the worktree dir cannot be removed", (
 
       const finish = await runSd(["sidequest", "finish", "feat"], repoDir, env);
       assert.equal(finish.status, 0, `finish must succeed even when the dir is pinned: ${finish.stderr || finish.stdout}`);
-      const fin = JSON.parse(finish.stdout).data[0] as { status: string; pruned: boolean };
+      const fin = JSON.parse(finish.stdout).data[0] as { status: string; cleanup: string };
       assert.equal(fin.status, "finished", "finish reports finished");
-      assert.equal(fin.pruned, false, "the pinned dir was not pruned");
+      assert.equal(fin.cleanup, "orphaned", "a pinned-dir finish classifies cleanup as orphaned");
 
       // The fold is committed and irreversible.
       const mainAfter = (await runGit(["rev-parse", "HEAD"], repoDir, env)).stdout.trim();

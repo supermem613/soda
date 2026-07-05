@@ -174,6 +174,28 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
+  it("classifies a normal successful finish cleanup as pruned", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const fin = JSON.parse(finish.stdout).data[0] as { status: string; cleanup: string };
+      assert.equal(fin.status, "finished");
+      assert.equal(fin.cleanup, "pruned", "a normal successful finish classifies cleanup as pruned");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("records structured trailers on the finished sidequest merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
