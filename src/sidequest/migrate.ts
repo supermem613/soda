@@ -10,6 +10,7 @@ import {
   readGlobalSidequests,
   readLegacyRepoSidequests,
 } from "../workspace/globalSidequests.js";
+import { ensureRepoIdentity } from "../workspace/repoIdentity.js";
 import type { LegacySidequestEntry, SidequestEntry } from "../domain/types.js";
 
 /** True when `child` is `parent` or nested under it. Path-only, no fs access. */
@@ -25,8 +26,8 @@ function isInside(child: string, parent: string): boolean {
  * contains it), that would clobber an existing target, or whose `git worktree move`
  * fails. In those cases the entry keeps its current on-disk path.
  */
-function tryRelocateWorktree(mainRepoRoot: string, entry: LegacySidequestEntry): string {
-  const root = profileSidequestsRoot();
+function tryRelocateWorktree(mainRepoRoot: string, entry: LegacySidequestEntry, homeDir: string): string {
+  const root = profileSidequestsRoot(homeDir);
   const target = path.join(root, entry.name);
   if (path.resolve(entry.path) === path.resolve(target)) {
     return entry.path;
@@ -71,14 +72,24 @@ function writeJsonAtomic(p: string, value: unknown): void {
  * retires the legacy file. A name already present globally (a cross-repo clash) is
  * left in the legacy file rather than silently overwritten, so nothing is lost.
  * Idempotent: absent legacy file = no-op.
+ *
+ * `homeDir` is threaded from the calling context rather than read from
+ * `os.homedir()` so migration writes the same global registry the surrounding
+ * command reads. Without it the two could diverge under a redirected home.
  */
-export async function migrateRepoSidequests(repoRoot: string, workspaceDir: string): Promise<void> {
+export async function migrateRepoSidequests(repoRoot: string, workspaceDir: string, homeDir: string): Promise<void> {
   const legacy = readLegacyRepoSidequests(workspaceDir);
   if (!legacy) {
     return;
   }
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
-  const existing = readGlobalSidequests().sidequests;
+  // Every sidequest registry write must carry the origin repo's canonical
+  // identity, the value `sd sidequest` matches on. A legacy per-repo entry
+  // predates that field, so mint or read it here and stamp each folded entry;
+  // otherwise the migrated sidequest would be invisible to resolution until a
+  // later `sd doctor --fix`.
+  const identity = String(ensureRepoIdentity(mainRepoRoot));
+  const existing = readGlobalSidequests(homeDir).sidequests;
 
   const folded: Record<string, SidequestEntry> = {};
   const remaining: Record<string, LegacySidequestEntry> = {};
@@ -87,12 +98,12 @@ export async function migrateRepoSidequests(repoRoot: string, workspaceDir: stri
       remaining[name] = e;
       continue;
     }
-    const relocatedPath = tryRelocateWorktree(mainRepoRoot, e);
-    folded[name] = { ...e, repoRoot: mainRepoRoot, path: relocatedPath };
+    const relocatedPath = tryRelocateWorktree(mainRepoRoot, e, homeDir);
+    folded[name] = { ...e, repoRoot: mainRepoRoot, repoIdentity: identity, path: relocatedPath };
   }
 
   if (Object.keys(folded).length > 0) {
-    await mutateGlobalSidequests(undefined, (g) => {
+    await mutateGlobalSidequests(homeDir, (g) => {
       for (const [name, entry] of Object.entries(folded)) {
         if (g.sidequests[name]) {
           // Lost a race to another migrator: keep it in the legacy file.
