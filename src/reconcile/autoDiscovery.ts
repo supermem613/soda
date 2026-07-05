@@ -2,11 +2,12 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { lookupBlobsAtBatch } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
-import { readHeadDirect } from "../git/head.js";
+import { readHeadDirect, worktreeName } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { detectFileType } from "../domain/fileType.js";
 import { DEFAULT_CL } from "../domain/types.js";
+import { isOrphanedSidequestWorktree } from "../sidequest/active.js";
 import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 
 const LARGE_BATCH_THRESHOLD = 100;
@@ -84,6 +85,13 @@ function collectAutoDiscovery(repoRoot: string): {
   headBlobs: Map<string, string | null>;
   warnings: string[];
 } | null {
+  // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
+  // checkout but kept `.git`, so git status reports the emptied tree as a wall of
+  // deletions. The work is already folded, so discover nothing — otherwise a
+  // `sd submit` from inside the husk would record a delete-everything commit.
+  if (isOrphanedSidequestWorktree(repoRoot, worktreeName(repoRoot))) {
+    return null;
+  }
   const status = pal.index.statusFull(repoRoot);
   if (status.status !== 0) {
     return null;

@@ -161,4 +161,44 @@ describe("sd sidequest — finish from inside syncs the origin worktree (real gi
       cleanup(fx);
     }
   });
+
+  it("reports a hollowed orphaned husk as a terminal husk, not phantom deletions", async () => {
+    const fx = await setupRepo();
+    const { repoDir, sqRoot, env } = fx;
+    try {
+      const start = await runSd(["sidequest", "start", "feat", "--root", sqRoot], repoDir, env);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await runSd(["submit", "-d", "feat work"], sqPath, env)).status, 0, "submit in sidequest");
+
+      const finish = await runSd(["sidequest", "finish", "feat"], sqPath, env);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+
+      // The hollowed worktree keeps `.git` with a full HEAD but an empty tree.
+      // An orphaned sidequest is terminal, so `sd status` from inside must report
+      // the husk (orphaned + reclaim hint) as CLEAN, never surface the emptied
+      // checkout as a wall of phantom deletions.
+      const status = await runSd(["status"], sqPath, env);
+      assert.equal(status.status, 0, `status from inside the husk failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as { data: { summary: Record<string, unknown> } }).data.summary;
+      assert.equal(summary.sidequestState, "orphaned", "status reports the terminal orphaned husk");
+      assert.equal(summary.mergeCommit, mergeCommit, "status reports the fold merge commit for the husk");
+      assert.equal(summary.opened, 0, "the terminal husk reports no opened files");
+      assert.equal(summary.deleted, 0, "the terminal husk reports no phantom deletions");
+      assert.equal(summary.clean, true, "the terminal husk reports clean");
+
+      // Auto-discovery must also yield nothing, so a `sd submit` from inside the
+      // husk can never record the emptied checkout as a delete-everything commit.
+      const opened = await runSd(["opened"], sqPath, env);
+      assert.equal(opened.status, 0, `opened from inside the husk failed: ${opened.stderr || opened.stdout}`);
+      const changelists = (JSON.parse(opened.stdout) as { data: { changelists?: Array<{ files?: unknown[] }> } }).data.changelists ?? [];
+      const openedCount = changelists.reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
+      assert.equal(openedCount, 0, "auto-discovery yields no opened files for the terminal husk");
+    } finally {
+      cleanup(fx);
+    }
+  });
 });

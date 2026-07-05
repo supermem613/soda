@@ -15,7 +15,7 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { sidequestEntryForWorktree } from "../sidequest/active.js";
+import { sidequestEntryForWorktree, isOrphanedSidequestWorktree } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
@@ -111,7 +111,12 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const pending = readPending(workspaceDir, wtName);
   const diagnostics = readPendingStaleOpenedDiagnostics(pending, repoRoot);
   const gitState = readStatusGitState(repoRoot, pending);
-  const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
+  // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
+  // checkout but kept `.git`, so git reports the emptied tree as a wall of
+  // deletions. The work is already folded, so surface no pending files; the
+  // orphaned summary below tells the user to reclaim it.
+  const orphanedHusk = isOrphanedSidequestWorktree(repoRoot, wtName, homeDir);
+  const files = orphanedHusk ? [] : currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   const conflicts = carried.length;
   const defaultOpened = files.filter((file) => file.cl === DEFAULT_CL).length;
