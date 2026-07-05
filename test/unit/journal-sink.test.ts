@@ -8,6 +8,7 @@ import { runGitRaw } from "../../src/platform/proc.js";
 import { makeCaptureHost } from "../../src/platform/host.js";
 import { beginJournalCapture } from "../../src/runtime.js";
 import { profileJournalDir } from "../../src/config/paths.js";
+import { removeTempDir } from "../support/temp.js";
 
 function runGit(cwd: string, args: string[]): void {
   const result = runGitRaw(args, { cwd });
@@ -47,8 +48,8 @@ describe("journal sink on an uninitialized (git-only) repo", () => {
         "the repo .sd is never created by journal capture on an uninitialized repo",
       );
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
-      fs.rmSync(homeDir, { recursive: true, force: true });
+      removeTempDir(repoRoot);
+      removeTempDir(homeDir);
     }
   });
 });
