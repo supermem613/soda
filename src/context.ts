@@ -1,8 +1,8 @@
 import path from "node:path";
-import { clonePrefixFor, findRepoRoot, repoWorkspaceDir, ensureSdExcluded } from "./workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded, ensureRepoLayout } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
-import { firstCommit, originUrl } from "./git/plumbing.js";
-import { ensureRepoBootstrapped, readMeta } from "./workspace/repoMeta.js";
+import { readMeta } from "./workspace/repoMeta.js";
+import { notInitialized } from "./errors.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
 import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
@@ -13,7 +13,7 @@ import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
  * Per-invocation runtime context. Built once at the top of every command:
  *  1. find repo root via pure fs walk
  *  2. resolve the in-repo workspace dir (`<root>/.sd`)
- *  3. bootstrap `<root>/.sd/` on first run and exclude it from git
+ *  3. load meta (the runner gate proves the workspace already exists)
  *  4. run lazy D8 reconciliation
  *
  * Steps 1-3 are pure-fs (no git spawn). Step 4 is zero-spawn on the happy
@@ -42,42 +42,22 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
 
-  if (mutate) {
-    // Keep the in-repo workspace out of git from the very first mutating command.
-    ensureSdExcluded(repoRoot);
+  // The runner-level gate (assertInitialized) proves the workspace exists before
+  // buildContext runs, so this only LOADS meta and never creates `.sd`. A null
+  // here means the workspace was torn out mid-command: fail loud rather than
+  // silently recreate it. Workspace creation lives solely in initializeOrAdopt.
+  const meta = readMeta(workspaceDir);
+  if (!meta) {
+    throw notInitialized(repoRoot);
   }
 
-  // First-run cost: one git rev-list to capture firstCommitSha; one git config
-  // to read remote.origin.url. The root commit is immutable, so once meta.json
-  // caches firstCommitSha every later command reuses it and skips the rev-list
-  // spawn entirely. Only the true first run (no meta yet) pays for it.
-  const existingMeta = readMeta(workspaceDir);
-  const firstCommitSha = existingMeta?.firstCommitSha ?? firstCommit(repoRoot);
-  const url = originUrl(repoRoot);
-
-  // Read-only commands must never mutate the workspace: no `.sd` creation, no
-  // git interlock install, no bootstrap writes. A missing or stale workspace is
-  // surfaced by `sd doctor` (and repaired by `sd doctor --fix`), never silently
-  // created on a read. Mutating commands bootstrap eagerly so first-write state
-  // is always correct.
-  const meta = mutate
-    ? await ensureRepoBootstrapped({
-      repoRoot,
-      workspaceDir,
-      wtName,
-      firstCommitSha,
-      originUrl: url,
-    })
-    : existingMeta ?? {
-      version: 1,
-      repoId: clonePrefixFor(firstCommitSha, repoRoot),
-      repoPath: repoRoot,
-      originUrl: url,
-      firstCommitSha,
-      createdAt: new Date(0).toISOString(),
-      lastUsed: new Date(0).toISOString(),
-      clonePrefix: clonePrefixFor(firstCommitSha, repoRoot),
-    };
+  if (mutate) {
+    // Keep the in-repo workspace out of git, and ensure THIS worktree's layout
+    // dir exists (a freshly added linked worktree starts without one). Neither
+    // creates the workspace nor mints identity.
+    ensureSdExcluded(repoRoot);
+    ensureRepoLayout(workspaceDir, wtName);
+  }
 
   const head = readHeadDirect(repoRoot);
   const reconcileReport = mutate

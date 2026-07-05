@@ -39,6 +39,25 @@ export function metaPath(workspaceDir: string): string {
   return path.join(workspaceDir, "meta.json");
 }
 
+/**
+ * True when `<repo>/.sd` carries a complete soda workspace: both the meta
+ * descriptor and the durable repo identity exist. This is the initialization
+ * gate predicate. A bare `.sd` (for example a stray `.sd/journal` a journal
+ * write left behind) is NOT initialized. Pure fs: never spawns git, never
+ * creates state.
+ */
+export function isWorkspaceInitialized(repoRoot: string): boolean {
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(metaPath(workspaceDir))) {
+    return false;
+  }
+  try {
+    return fs.readFileSync(path.join(workspaceDir, "repo-id"), "utf8").trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function counterPath(workspaceDir: string): string {
   return path.join(workspaceDir, "cl-counter");
 }

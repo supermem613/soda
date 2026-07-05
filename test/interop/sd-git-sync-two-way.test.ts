@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 
-import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGitTrusted, runSd } from "./support/real-interop.js";
 
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
@@ -82,7 +82,7 @@ function makeRepoDir(root: string, name: string): Repo {
 }
 
 async function git(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResultEnvelope> {
-  const result = await runGit(args, cwd, env);
+  const result = await runGitTrusted(args, cwd, env);
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 

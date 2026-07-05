@@ -14,7 +14,8 @@ import { appendRecord } from "./journal/log.js";
 import { journalDir } from "./journal/paths.js";
 import { newJournalEventId } from "./journal/eventId.js";
 import { JOURNAL_SCHEMA_VERSION, type JournalBeginRecord, type JournalEndRecord, type JournalSentinelRecord } from "./journal/types.js";
-import { ensureSdExcluded, findRepoRoot, repoWorkspaceDir } from "./workspace/paths.js";
+import { ensureSdExcluded, findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "./workspace/paths.js";
+import { notInitialized } from "./errors.js";
 import { profileJournalDir } from "./config/paths.js";
 import { readHeadDirect, worktreeName } from "./git/head.js";
 import { buildGlobalContext, type GlobalCtx } from "./context.js";
@@ -38,6 +39,32 @@ export interface JournalCapture {
   recovery?: JournalBeginRecord["recovery"];
   undo?: UndoCaptureHandle;
   undoWarningIssued?: boolean;
+}
+
+/**
+ * Verbs that CREATE or adopt the soda workspace. They are the only commands
+ * allowed to run before initialization, so the gate must exempt them.
+ */
+const ESTABLISHING_VERBS = new Set(["init", "clone", "connect"]);
+
+/**
+ * The initialization gate. A repo-scoped command requires a soda workspace that
+ * an establishing verb (or `sd doctor --fix`) has created. When the cwd is
+ * inside a repo whose `.sd` is not initialized, fail loud with "run `sd init`"
+ * and touch nothing. When the cwd is not in a repo at all, do nothing here: the
+ * context builder surfaces the not-a-repo error. Runs before journal capture and
+ * context build so an uninitialized repo never has `.sd` created on its behalf.
+ */
+function assertInitialized(globals: SdGlobalOpts): void {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return;
+  }
+  if (!isWorkspaceInitialized(repoRoot)) {
+    throw notInitialized(repoRoot);
+  }
 }
 
 /**
@@ -76,6 +103,11 @@ async function runCommandWithContextMode(
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
   const io = globals.host ?? productionHost;
+  try {
+    assertInitialized(globals);
+  } catch (err) {
+    return handleError(name, err, null, io);
+  }
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
@@ -140,6 +172,15 @@ export async function runGlobalCommand(
   fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
   const io = globals.host ?? productionHost;
+  if (!ESTABLISHING_VERBS.has(name)) {
+    // Establishing verbs create the workspace, so they alone run before it
+    // exists. Every other global verb is gated when it runs inside a repo.
+    try {
+      assertInitialized(globals);
+    } catch (err) {
+      return handleError(name, err, null, io);
+    }
+  }
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
