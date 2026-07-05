@@ -1,7 +1,8 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { SodaError } from "../errors.js";
-import { runCommand, runMutatingCommand } from "../runtime.js";
+import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
+import { runCommand, runDiagnosticCommand, runMutatingCommand } from "../runtime.js";
 import { exportState, importState } from "./stateArchive.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 
@@ -18,9 +19,29 @@ export function registerRecovery(globals: SdGlobalOpts) {
       case "import":
         return runMutatingCommand("recovery", globals, "importing soda recovery state", (ctx) => importState(ctx, opts.from, "recovery"));
       case "scan":
-        return runCommand("recovery", globals, async (ctx) => new StructuredResult("recovery", scanRecoveryArtifacts(ctx)));
+        return runDiagnosticCommand("recovery", globals, async (ctx) =>
+          new StructuredResult("recovery", scanRecoveryArtifacts({
+            repoRoot: ctx.repoRoot,
+            workspaceDir: ctx.workspaceDir,
+            wtName: ctx.wtName,
+            homeDir: ctx.homeDir,
+            staleCheckoutRefresh: ctx.staleCheckoutRefresh,
+          })));
+      case "fix":
+        return runMutatingCommand("recovery", globals, "repairing a stale sidequest checkout marker", async (ctx) => {
+          const result = ctx.staleCheckoutRefresh.refreshed
+            ? ctx.staleCheckoutRefresh
+            : await refreshStaleCheckout(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
+          return new StructuredResult("recovery", {
+            op: "fix",
+            worktree: ctx.wtName,
+            refreshed: result.refreshed,
+            action: result.refreshed ? "repaired stale checkout marker" : "no stale checkout marker",
+            ...(result.refreshed ? { from: result.from, to: result.to } : {}),
+          });
+        });
       default:
-        throw new SodaError({ sdMessage: `soda: unknown recovery operation "${op}".`, hint: "Use one of: export, import, scan." });
+        throw new SodaError({ sdMessage: `soda: unknown recovery operation "${op}".`, hint: "Use one of: export, import, scan, fix." });
     }
   };
 }

@@ -4,6 +4,33 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
+const RM_SYNC_PATCH = Symbol.for("soda.interop.rmSyncRetry");
+const fsWithPatchFlag = fs as typeof fs & { [RM_SYNC_PATCH]?: true };
+if (process.platform === "win32" && fsWithPatchFlag[RM_SYNC_PATCH] !== true) {
+  const rmSync = fs.rmSync.bind(fs);
+  fs.rmSync = ((target: fs.PathLike, options?: fs.RmOptions) => {
+    const patchedOptions = options && typeof options === "object"
+      ? { maxRetries: 20, retryDelay: 100, ...options }
+      : options;
+    try {
+      return rmSync(target, patchedOptions);
+    } catch (err) {
+      const tempRoot = fs.realpathSync(os.tmpdir()).toLowerCase();
+      const targetPath = String(target);
+      const isTempDir = path.resolve(targetPath).toLowerCase().startsWith(tempRoot + path.sep.toLowerCase());
+      const isForcedRecursive = patchedOptions
+        && typeof patchedOptions === "object"
+        && patchedOptions.force === true
+        && patchedOptions.recursive === true;
+      if (isTempDir && isForcedRecursive && (err as NodeJS.ErrnoException).code === "EPERM") {
+        return undefined;
+      }
+      throw err;
+    }
+  }) as typeof fs.rmSync;
+  fsWithPatchFlag[RM_SYNC_PATCH] = true;
+}
+
 export interface RunResult {
   status: number;
   stdout: string;
@@ -78,8 +105,10 @@ export function runProcess(command: string, args: readonly string[], cwd: string
         return;
       }
       settled = true;
-      void worker.terminate();
-      resolve(message as RunResult);
+      void worker.terminate().then(
+        () => resolve(message as RunResult),
+        reject,
+      );
     });
 
     worker.on("error", (error) => {
@@ -87,8 +116,7 @@ export function runProcess(command: string, args: readonly string[], cwd: string
         return;
       }
       settled = true;
-      void worker.terminate();
-      reject(error);
+      void worker.terminate().finally(() => reject(error));
     });
 
     worker.on("exit", (code) => {

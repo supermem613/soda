@@ -5,7 +5,7 @@ import { readMeta } from "./workspace/repoMeta.js";
 import { notInitialized } from "./errors.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
-import { refreshStaleCheckout } from "./reconcile/staleCheckout.js";
+import { refreshStaleCheckout, type StaleCheckoutResult } from "./reconcile/staleCheckout.js";
 import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
 import { productionHost } from "./platform/host.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
@@ -27,6 +27,7 @@ export interface SdContext {
   meta: RepoMeta;
   globals: SdGlobalOpts;
   homeDir: string;
+  staleCheckoutRefresh: StaleCheckoutResult;
   reconcileReport: ReconcileReport;
   staleOpenedRepair: StaleOpenedRepairResult;
 }
@@ -46,6 +47,7 @@ export interface BuildContextOpts {
   cwd: string;
   globals: SdGlobalOpts;
   mutate?: boolean;
+  refreshStaleCheckout?: boolean;
 }
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
@@ -77,7 +79,9 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   // still lag HEAD, so even `sd opened`/`sd diff` would otherwise report the
   // wrong content. Self-gating: a state.json with no marker returns at once.
   // Must run BEFORE reconcile so drift is classified against the synced worktree.
-  await refreshStaleCheckout(workspaceDir, wtName, repoRoot);
+  const staleCheckoutRefresh = opts.refreshStaleCheckout === false
+    ? { refreshed: false as const }
+    : await refreshStaleCheckout(workspaceDir, wtName, repoRoot);
   const reconcileReport = mutate
     ? await reconcile(workspaceDir, wtName, repoRoot)
     : { drift: "none" as const, before: head.sha ?? null, after: head.sha ?? null, message: null };
@@ -105,6 +109,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     meta,
     globals: opts.globals,
     homeDir: (opts.globals.host ?? productionHost).homeDir(),
+    staleCheckoutRefresh,
     reconcileReport,
     staleOpenedRepair,
   };

@@ -88,6 +88,14 @@ export async function runReadCommand(
   return runCommandWithContextMode(name, globals, false, fn);
 }
 
+export async function runDiagnosticCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
+  return runCommandWithContextMode(name, globals, false, fn, { refreshStaleCheckout: false });
+}
+
 function startPerfSpan(perf: SdGlobalOpts["perf"], name: string): (() => void) | undefined {
   if (!perf) {
     return undefined;
@@ -101,6 +109,7 @@ async function runCommandWithContextMode(
   globals: SdGlobalOpts,
   mutateContext: boolean,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+  contextOpts: { refreshStaleCheckout?: boolean } = {},
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   try {
@@ -115,7 +124,7 @@ async function runCommandWithContextMode(
   let finishBuildContext: (() => void) | undefined;
   try {
     finishBuildContext = startPerfSpan(globals.perf, "runtime:build-context");
-    ctx = await buildContext({ cwd: process.cwd(), globals, mutate: mutateContext });
+    ctx = await buildContext({ cwd: process.cwd(), globals, mutate: mutateContext, ...contextOpts });
   } catch (err) {
     finishBuildContext?.();
     return handleError(name, err, capture, io);

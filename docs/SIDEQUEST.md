@@ -82,6 +82,26 @@ back into the origin without the cwd being inside it. Per-worktree soda state
 still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
 registry of which sidequests exist went global.
 
+### Recovery for stale checkout markers
+
+If a from-inside finish advanced the origin ref but the origin checkout still
+lags behind, `sd recovery scan` reports a `stale-checkout-marker` with the
+worktree, `from`, `to`, and action fields. `sd doctor` reports the same state as
+a `semantic-recovery` issue. Repair through sd:
+
+```bash
+sd recovery scan
+sd doctor
+sd recovery fix      # or sd doctor --fix
+sd recovery scan
+sd opened
+```
+
+The good state after repair is no stale checkout marker for the worktree, no
+opened changelist created by the stale checkout, and a clean status against the
+current HEAD. The operator cookbook lives in
+[../.claude/skills/sd/references/recovery.md](../.claude/skills/sd/references/recovery.md).
+
 ---
 
 ## Dependency auto-setup on start ✅

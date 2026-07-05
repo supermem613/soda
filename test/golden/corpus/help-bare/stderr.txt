@@ -149,7 +149,7 @@ Commands:
     Inspect, export, or import the local journal operation history
 
   - recovery [options] [op]
-    Inspect, export, or import soda recovery state
+    Inspect, export, import, or repair soda recovery state
 
   - schema [options] [path...]
     Emit the machine-readable command catalog

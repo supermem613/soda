@@ -28,6 +28,15 @@ adopt the repo once with `sd init` and retry.
 soda command output is **JSON-only** — parse the `data` field. The only text
 exceptions are `sd help` and `--help` usage screens.
 
+## Recovery for stale sidequest checkout markers
+
+If a sidequest checkout marker is stale, use the sd-only recovery flow in
+[Recovery cookbook](references/recovery.md). Start with `sd recovery scan` to
+inspect the stale marker state, use `sd doctor` for repo-health checks, and run
+`sd doctor --fix` when the doctor output asks to restore managed state. When the
+issue is a stale checkout marker, use `sd recovery fix` for the reset-then-clear
+workflow.
+
 ## Failing-test stop rule
 
 Do not finish a sidequest, submit a changelist, or otherwise land work while the
@@ -186,5 +195,6 @@ cheat sheet when in doubt.
 
 - [Inspecting history (any commit, any author)](references/history-inspection.md)
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
+- [Recovery cookbook](references/recovery.md)
 - [Sidequest workflows](references/sidequest/README.md)
 - [Performance breakdown](../../../docs/performance.md)
