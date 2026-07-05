@@ -297,4 +297,37 @@ describe("sd doctor stream diagnostics", () => {
       repo.destroy();
     }
   });
+
+  it("reports and repairs a named stream whose HEAD is attached to a branch", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      writeStreamsState(repo, {
+        schemaVersion: 3,
+        streams: {
+          default: { name: "default", createdAt: new Date(0).toISOString() },
+          main: { name: "main", createdAt: new Date(0).toISOString(), remoteBranch: "main" },
+        },
+        current: { main: "main" },
+        defaultBranch: "main",
+      });
+
+      const read = await repo.runSd(["doctor"]);
+      assert.equal(read.status, 1, read.stdout);
+      const records = parseDoctorStreamData(read.stdout);
+      const attachedNamed = findRecord(records, "streams-named-attached-head");
+      assert.ok(attachedNamed, "doctor reports the named-stream attached-head issue");
+      assert.equal(attachedNamed!.ok, false);
+      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
+      assert.equal(afterRead.current.main, "main", "plain doctor reports the issue without repairing it");
+
+      const fixed = await repo.runSd(["doctor", "--fix"]);
+      assert.equal(fixed.status, 0, fixed.stdout);
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string>; defaultBranch?: string };
+      assert.equal(persisted.current.main, "default", "doctor --fix rebinds the worktree to the default stream");
+      assert.equal(persisted.defaultBranch, "main");
+    } finally {
+      repo.destroy();
+    }
+  });
 });

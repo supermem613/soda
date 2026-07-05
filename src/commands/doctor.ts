@@ -806,6 +806,17 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
   }
 
   const attachedBranch = normalizeBranchRef(resolution.attachedBranchRef);
+  if (currentStreamName !== DEFAULT_STREAM && attachedBranch) {
+    state.current[wtName] = DEFAULT_STREAM;
+    if (!state.streams[DEFAULT_STREAM]) {
+      state.streams[DEFAULT_STREAM] = createStreamEntry(DEFAULT_STREAM) as never;
+    }
+    const reboundDefaultBranch = normalizeBranchRef(state.defaultBranch);
+    if (!reboundDefaultBranch || reboundDefaultBranch !== attachedBranch) {
+      state.defaultBranch = attachedBranch;
+    }
+    changed = true;
+  }
   if (currentStreamName === DEFAULT_STREAM) {
     const currentDefaultBranch = normalizeBranchRef(state.defaultBranch);
     if (attachedBranch) {
@@ -884,6 +895,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
     { kind: "branch-upstream-mismatch", name: "streams-branch-mismatch" },
     { kind: "remote-upstream-mismatch", name: "streams-remote-upstream" },
     { kind: "detached-head", name: "streams-detached-head" },
+    { kind: "named-stream-attached-head", name: "streams-named-attached-head" },
   ] as const;
 
   for (const checkKind of checkKinds) {
