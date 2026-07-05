@@ -181,6 +181,9 @@ function resolveJournalSinkDir(globals: SdGlobalOpts): string {
   try {
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
     const workspaceDir = repoWorkspaceDir(repoRoot);
+    if (!fs.existsSync(workspaceDir)) {
+      return profileJournalDir(homeDir);
+    }
     ensureSdExcluded(repoRoot);
     return journalDir(workspaceDir);
   } catch {
@@ -202,7 +205,7 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
     } catch {
       repoRoot = null;
     }
-    if (repoRoot) {
+    if (repoRoot && fs.existsSync(repoWorkspaceDir(repoRoot))) {
       const workspaceDir = repoWorkspaceDir(repoRoot);
       ensureSdExcluded(repoRoot);
       dir = journalDir(workspaceDir);
