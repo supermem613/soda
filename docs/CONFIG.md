@@ -43,6 +43,7 @@ Known keys:
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `--setup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.finishCheck` | Gate `sd sidequest finish` on a check that must pass before the fold touches the origin: unset/`off` (default; no gate), `auto` (run the detected package-manager test script; skip loudly if none), or an explicit command split on whitespace (for example `npm run ci`). Runs in the sidequest worktree; `--force` bypasses it and records the bypass on the merge commit. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
 to see whether a value came from built-in defaults, profile config, workspace

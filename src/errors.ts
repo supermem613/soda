@@ -22,6 +22,13 @@ export function notInRepo(cwd: string): SodaError {
   });
 }
 
+export function notInitialized(repoRoot: string): SodaError {
+  return new SodaError({
+    sdMessage: `${repoRoot} - not a soda workspace.`,
+    hint: "Run `sd init` to initialize soda in this repository.",
+  });
+}
+
 export function fileNotOpened(path: string): SodaError {
   return new SodaError({
     sdMessage: `${path} - file(s) not opened on this client.`,

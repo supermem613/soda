@@ -9,13 +9,14 @@ import { fileURLToPath } from "node:url";
 import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
 import { readRecords } from "../../src/journal/log.js";
 import { journalDir } from "../../src/journal/paths.js";
-import { findRepoRoot, repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir, isWorkspaceInitialized } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { MemGitBackend } from "../support/memorypal/backend.js";
 import { setGitBackend } from "../../src/platform/proc.js";
 import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "../support/memfs.js";
+import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 
 // Route every filesystem call the product and this harness make through an
 // in-memory overlay so per-test sandbox IO never touches real disk. Installed
@@ -191,7 +192,19 @@ export interface TestRepoOptions {
   seed?: Array<[string, string, string]>;
   /** Git object format for the repo. Defaults to sha1; pass "sha256" for SHA-256 repos. */
   objectFormat?: "sha1" | "sha256";
+  /**
+   * When true (default) the harness runs `sd init` in-process the first time a
+   * non-establishing, non-status command is invoked against an uninitialized
+   * repo. This mirrors the product's establishing step so the vast majority of
+   * scenarios need no explicit init. Set false to drive an intentionally
+   * uninitialized repo (for gate tests).
+   */
+  autoInit?: boolean;
 }
+
+// Commands that create/adopt the workspace, plus status, run before the
+// workspace exists, so the harness must never auto-init ahead of them.
+const HARNESS_PRE_INIT_COMMANDS = new Set(["init", "clone", "connect", "status"]);
 
 function copyDirectoryContents(src: string, dest: string): void {
   fs.mkdirSync(dest, { recursive: true });
@@ -255,9 +268,11 @@ export class TestRepo {
   readonly cwd: string;
   readonly home: string;
   private clSeq = 0;
+  private readonly autoInit: boolean;
  
   constructor(opts: TestRepoOptions = {}) {
     const branch = opts.branch ?? "main";
+    this.autoInit = opts.autoInit !== false;
     const template = ensureTemplate(branch, opts.objectFormat ?? "sha1");
     this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-cwd-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-home-")));
@@ -307,6 +322,7 @@ export class TestRepo {
   /** Run the CLI in-process with optional test-only overrides and journal-contract bypass. */
   async runCliHarness(args: string[], opts: CliHarnessOptions = {}): Promise<RunResult> {
     const cwd = opts.cwd ?? this.cwd;
+    await this.ensureAutoInit(cwd, firstCommand(args));
     const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv), opts.cliOverrides ?? {});
     if (!opts.skipJournalContract) {
       this.assertJournalContract(args, result, cwd);
@@ -342,9 +358,38 @@ export class TestRepo {
       throw new Error(`the no-subprocess e2e harness cannot run '${command ?? "<none>"}' via a subprocess`);
     }
 
+    await this.ensureAutoInit(cwd, command);
     const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv));
     this.assertJournalContract(args, result, cwd);
     return result;
+  }
+
+  /**
+   * Establish the soda workspace once, in-process, before the first ordinary
+   * command runs against an uninitialized repo. This replaces the old lazy
+   * bootstrap that buildContext used to perform: the product now gates
+   * uninitialized repos, so scenarios that expect a working repo must be
+   * established first. Calls initializeOrAdopt directly against the shared
+   * in-memory git backend, so it mints identity + meta + git interlock exactly
+   * as the real establishing verbs do, with no journal records written.
+   */
+  private async ensureAutoInit(cwd: string, command: string | undefined): Promise<void> {
+    if (!this.autoInit) {
+      return;
+    }
+    if (command !== undefined && HARNESS_PRE_INIT_COMMANDS.has(command)) {
+      return;
+    }
+    let repoRoot: string;
+    try {
+      repoRoot = findRepoRoot(cwd);
+    } catch {
+      return;
+    }
+    if (isWorkspaceInitialized(repoRoot)) {
+      return;
+    }
+    await initializeOrAdopt(repoRoot);
   }
 
   writeFile(rel: string, content: string): void {

@@ -34,7 +34,7 @@ if (process.env.SODA_TEST_PAL === "production") {
 
       try {
         await initRepoWithBaseline(env, repoDir);
-        assert.equal((await runSd(["status"], repoDir, env)).status, 0, "sd status bootstrap");
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
 
         fs.writeFileSync(path.join(repoDir, "tracked.txt"), "changed\n");
         assert.equal((await runGit(["add", "tracked.txt"], repoDir, env)).status, 0, "git add tracked.txt");

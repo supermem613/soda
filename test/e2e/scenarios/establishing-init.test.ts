@@ -1,0 +1,117 @@
+import { fs } from "../../../src/platform/hostFs.js";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import { TestRepo } from "../harness.js";
+
+function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): Record<string, unknown> {
+  assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
+  const js = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: Record<string, unknown> };
+  assert.equal(js.ok, true, `${command} returned an error envelope: ${out.stdout}`);
+  assert.equal(js.command, command);
+  return js as Record<string, unknown>;
+}
+
+function assertCompleteWorkspaceArtifacts(dir: string): void {
+  const repoIdPath = path.join(dir, ".sd", "repo-id");
+  assert.ok(fs.existsSync(repoIdPath), `expected ${repoIdPath} to exist`);
+  const repoId = fs.readFileSync(repoIdPath, "utf8");
+  assert.ok(repoId.trim().length > 0, `expected ${repoIdPath} to contain a non-empty repo id`);
+
+  const metaPath = path.join(dir, ".sd", "meta.json");
+  assert.ok(fs.existsSync(metaPath), `expected ${metaPath} to exist`);
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoId?: unknown };
+  assert.equal(typeof meta.repoId, "string", `expected ${metaPath} to contain a string repoId`);
+  assert.ok((meta.repoId as string).trim().length > 0, `expected ${metaPath} repoId to be non-empty`);
+}
+
+describe("establishing verbs / initializeOrAdopt", () => {
+  it("sd init creates a complete soda workspace", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-establishing-init-"));
+    const repo = new TestRepo();
+    const emptyDir = path.join(tempRoot, "empty-repo");
+    fs.mkdirSync(emptyDir, { recursive: true });
+
+    try {
+      const out = await repo.runSdIn(emptyDir, ["init"]);
+      assertOkEnvelope(out, "init");
+      assertCompleteWorkspaceArtifacts(emptyDir);
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("re-running sd init on an initialized repo is an idempotent success", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-establishing-init-"));
+    const repo = new TestRepo();
+    const emptyDir = path.join(tempRoot, "empty-repo");
+    fs.mkdirSync(emptyDir, { recursive: true });
+
+    try {
+      const firstOut = await repo.runSdIn(emptyDir, ["init"]);
+      assertOkEnvelope(firstOut, "init");
+      assertCompleteWorkspaceArtifacts(emptyDir);
+
+      const beforeRepoId = fs.readFileSync(path.join(emptyDir, ".sd", "repo-id"), "utf8");
+      const beforeMeta = fs.readFileSync(path.join(emptyDir, ".sd", "meta.json"), "utf8");
+      const beforeMetaObj = JSON.parse(beforeMeta) as { repoId?: unknown };
+
+      const secondOut = await repo.runSdIn(emptyDir, ["init"]);
+      assertOkEnvelope(secondOut, "init");
+
+      const afterRepoId = fs.readFileSync(path.join(emptyDir, ".sd", "repo-id"), "utf8");
+      assert.equal(afterRepoId, beforeRepoId, "expected re-running sd init to leave repo-id unchanged");
+
+      const afterMeta = JSON.parse(fs.readFileSync(path.join(emptyDir, ".sd", "meta.json"), "utf8")) as { repoId?: unknown };
+      assert.equal(afterMeta.repoId, beforeMetaObj.repoId, "expected re-running sd init to leave meta.json repoId unchanged");
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("sd clone creates a complete workspace in the clone target", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-establishing-init-"));
+    const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
+    const remoteDir = path.join(tempRoot, "remote.git");
+    const cloneDir = path.join(tempRoot, "clone");
+
+    try {
+      const initOut = await repo.runSd(["init"]);
+      assertOkEnvelope(initOut, "init");
+
+      const bareInit = repo.runGit(["init", "--bare", remoteDir]);
+      assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
+
+      const cloneOut = await repo.runSd(["clone", remoteDir, cloneDir]);
+      assertOkEnvelope(cloneOut, "clone");
+      assertCompleteWorkspaceArtifacts(cloneDir);
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("sd connect creates a complete workspace", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-e2e-establishing-init-"));
+    const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
+    const remoteDir = path.join(tempRoot, "remote.git");
+
+    try {
+      const initOut = await repo.runSd(["init"]);
+      assertOkEnvelope(initOut, "init");
+
+      const bareInit = repo.runGit(["init", "--bare", remoteDir]);
+      assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
+
+      const connectOut = await repo.runSd(["connect", remoteDir]);
+      assertOkEnvelope(connectOut, "connect");
+      assertCompleteWorkspaceArtifacts(repo.cwd);
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+});

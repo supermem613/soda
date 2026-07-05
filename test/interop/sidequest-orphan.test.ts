@@ -52,6 +52,8 @@ async function setupRepo(): Promise<Fixture> {
   assert.equal((await runGit(["add", "app.txt"], repoDir, env)).status, 0, "git add");
   assert.equal((await runGit(["commit", "-m", "c1"], repoDir, env)).status, 0, "git commit");
 
+  assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
+
   return { root, home, repoDir, sqRoot, env };
 }
 

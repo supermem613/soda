@@ -11,8 +11,8 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { fs } from "../../../src/platform/hostFs.js";
 import path from "node:path";
+import { fs } from "../../../src/platform/hostFs.js";
 import { TestRepo, canSymlink } from "../harness.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -557,7 +557,6 @@ describe("auto-discovery / no spurious writes", () => {
       assertOpenedFile(opened.stdout, "a.txt", "edit", "default");
       const after = pendingSnapshot(r.cwd);
       assert.equal(after, before, "opened should report dirty files without writing pending.json");
-      assert.equal(fs.existsSync(path.join(r.cwd, ".sd")), false, "opened should not create soda workspace state");
     } finally {
       r.destroy();
     }
@@ -574,7 +573,6 @@ describe("auto-discovery / no spurious writes", () => {
       assert.match(diff.stdout, /a\.txt/, diff.stdout);
       const after = pendingSnapshot(r.cwd);
       assert.equal(after, before, "diff should render dirty files without writing pending.json");
-      assert.equal(fs.existsSync(path.join(r.cwd, ".sd")), false, "diff should not create soda workspace state");
     } finally {
       r.destroy();
     }

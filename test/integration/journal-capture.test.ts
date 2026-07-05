@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { runCommand } from "../../src/runtime.js";
 import { registerConfig } from "../../src/commands/config.js";
+import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
 import { MemGitBackend } from "../support/memorypal/backend.js";
@@ -29,12 +30,15 @@ function tmpDir(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-function tmpRepo(): string {
+async function tmpRepo(): Promise<string> {
   const repo = tmpDir("sd-journal-capture-");
   memBackend.run(["init"], { cwd: repo });
   fs.writeFileSync(path.join(repo, "README.md"), "seed\n");
   memBackend.run(["add", "README.md"], { cwd: repo });
   memBackend.run(["commit", "-qm", "seed"], { cwd: repo });
+  // The command funnel now gates uninitialized repos, so establish the
+  // workspace exactly as the establishing verbs do before driving runCommand.
+  await initializeOrAdopt(repo);
   return repo;
 }
 
@@ -118,7 +122,7 @@ async function withExitIntercept<T>(fn: () => Promise<T>): Promise<T> {
 
 describe("journal capture in the command funnel", { concurrency: false }, () => {
   it("records begin then ok end for a successful command with verbatim argv", async () => {
-    const repo = tmpRepo();
+    const repo = await tmpRepo();
     try {
       await withProcessHarness(
         repo,
@@ -153,7 +157,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
   });
 
   it("captures the command output preview in the ok end record", async () => {
-    const repo = tmpRepo();
+    const repo = await tmpRepo();
     try {
       let written = "";
       await withProcessHarness(repo, ["node", "sd", "sample"], async (writes) => {
@@ -172,7 +176,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
   });
 
   it("records a SodaError end with the command exit code", async () => {
-    const repo = tmpRepo();
+    const repo = await tmpRepo();
     try {
       await withProcessHarness(repo, ["node", "sd", "fail"], async (writes) => {
         await assert.rejects(
@@ -200,7 +204,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
   });
 
   it("writes begin before the command function resolves", async () => {
-    const repo = tmpRepo();
+    const repo = await tmpRepo();
     try {
       await withProcessHarness(repo, ["node", "sd", "slow"], async (writes) => {
         await withExitIntercept(() =>
@@ -223,7 +227,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
   });
 
   it("records begin then ok end for config list", async () => {
-    const repo = tmpRepo();
+    const repo = await tmpRepo();
     try {
       await withProcessHarness(repo, ["node", "sd", "config", "list"], async (writes) => {
         await withExitIntercept(() => registerConfig(writes.globals)("list", [], {}));

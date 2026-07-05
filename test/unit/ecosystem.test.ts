@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectSetupPlan } from '../../src/workspace/ecosystem.js';
+import { detectCheckPlan, detectSetupPlan } from '../../src/workspace/ecosystem.js';
 
 function withTempDir(fn: (tmpDir: string) => void) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-'));
@@ -140,6 +140,40 @@ describe('detectSetupPlan', () => {
         viaCorepack: false,
         reason: 'yarn.lock',
       });
+    });
+  });
+});
+
+describe('detectCheckPlan', () => {
+  it('returns a check plan for a real test script', () => {
+    withTempDir((tmpDir) => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
+      assert.deepStrictEqual(detectCheckPlan(tmpDir), {
+        manager: 'npm',
+        runArgs: ['run', 'test'],
+        reason: 'scripts.test',
+      });
+    });
+  });
+
+  it('returns null for the npm stub test script', () => {
+    withTempDir((tmpDir) => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } }));
+      assert.equal(detectCheckPlan(tmpDir), null);
+    });
+  });
+
+  it('returns null when package.json is missing', () => {
+    withTempDir((tmpDir) => {
+      assert.equal(detectCheckPlan(tmpDir), null);
+    });
+  });
+
+  it('returns null for rush repos before reading test scripts', () => {
+    withTempDir((tmpDir) => {
+      fs.writeFileSync(path.join(tmpDir, 'rush.json'), '{}');
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
+      assert.equal(detectCheckPlan(tmpDir), null);
     });
   });
 });

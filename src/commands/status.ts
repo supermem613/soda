@@ -5,16 +5,15 @@ import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, formatStructured } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { firstCommit, originUrl } from "../git/plumbing.js";
+import { originUrl, repositoryFromRemoteUrl } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
-import { ensureRepoBootstrapped } from "../workspace/repoMeta.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
@@ -24,6 +23,12 @@ import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../do
  * through buildContext: status is the cheap read primitive for prompts, VS Code,
  * vdiff, and agents, so observing it must never mutate pending state, run a
  * network-risk operation, or materialize full diffs.
+ *
+ * It is also the ONLY repo-scoped command that answers on a git repo soda has
+ * never initialized: it returns a git-only degraded snapshot flagged
+ * `initialized: false` and never creates the `.sd` workspace. Every other
+ * repo-scoped command is gated and fails loud until `sd init` runs. Once the
+ * workspace exists status reports `initialized: true` with the full soda state.
  *
  * The JSON `data` object is self-describing: it carries a `summary` record,
  * per-file records, and conflict records so an agent can consume it without
@@ -89,17 +94,12 @@ interface StatusBlockMetadata {
 
 async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
-  const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
-  const firstCommitSha = firstCommit(repoRoot);
+  if (!isWorkspaceInitialized(repoRoot)) {
+    return buildGitOnlyStatus(repoRoot, wtName);
+  }
+  const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
-  await ensureRepoBootstrapped({
-    repoRoot,
-    workspaceDir,
-    wtName,
-    firstCommitSha,
-    originUrl: url,
-  });
   const head = readHeadDirect(repoRoot);
   const streamsState = readStreams(workspaceDir, { wtName });
   const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });
@@ -140,6 +140,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const summaryView = {
     repoRoot,
     worktree: wtName,
+    initialized: true,
     branch: identity.branch,
     stream,
     identity: identity.identity,
@@ -148,6 +149,8 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
     upstream,
+    remoteUrl: url,
+    repository: repositoryFromRemoteUrl(url),
     ahead: gitState.ahead,
     behind: gitState.behind,
     clean,
@@ -181,6 +184,84 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
     diagnostics,
+  });
+}
+
+/**
+ * The git-only degraded snapshot for a repo soda has never initialized. It reads
+ * git state exclusively: HEAD, upstream ahead/behind, and the working-tree
+ * changes git already tracks. It never touches `.sd` (no pending, streams,
+ * conflicts, or shelves exist yet) and never creates it. The `initialized: false`
+ * flag tells consumers this is the pre-init view, and the changelist/stream shape
+ * mirrors the full snapshot so a prompt can render it without special-casing.
+ */
+function buildGitOnlyStatus(repoRoot: string, wtName: string): StructuredResult {
+  const head = readHeadDirect(repoRoot);
+  const url = originUrl(repoRoot);
+  const gitState = readStatusGitState(repoRoot, { changelists: {} } as PendingState);
+  const files = [...gitState.discovered].sort((left, right) => left.path.localeCompare(right.path));
+  const attachedRef = head.ref ? head.ref.replace(/^refs\/heads\//, "") : null;
+  const actions = countActions(files);
+  const clean = files.length === 0;
+  const defaultOpened = files.length;
+  const sodaStateToken = hashJson({
+    pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
+    conflicts: [],
+    shelves: 0,
+    stream: DEFAULT_STREAM,
+    remoteBranch: "",
+    blockedSubmit: [],
+  });
+  const snapshotToken = hashJson({
+    head: head.sha ?? "",
+    gitState: gitState.token,
+    sodaState: sodaStateToken,
+  });
+
+  const summaryView = {
+    repoRoot,
+    worktree: wtName,
+    initialized: false,
+    branch: attachedRef,
+    stream: DEFAULT_STREAM,
+    identity: DEFAULT_STREAM,
+    streamIdentity: DEFAULT_STREAM,
+    attachedRef,
+    remoteBranch: "",
+    head: head.sha ?? "",
+    upstream: gitState.upstream,
+    remoteUrl: url,
+    repository: repositoryFromRemoteUrl(url),
+    ahead: gitState.ahead,
+    behind: gitState.behind,
+    clean,
+    changelists: defaultOpened > 0 ? 1 : 0,
+    defaultOpened,
+    staleOpened: 0,
+    opened: files.length,
+    added: actions.added,
+    changed: actions.changed,
+    deleted: actions.deleted,
+    conflicts: 0,
+    shelves: 0,
+    snapshotToken,
+    gitStateToken: gitState.token,
+    sodaStateToken,
+  };
+
+  const fileRecords = files.map((file) => ({
+    cl: file.cl,
+    action: file.action,
+    path: file.path,
+    type: file.type,
+    auto: file.auto,
+  }));
+
+  return new StructuredResult("status", {
+    summary: summaryView,
+    files: fileRecords,
+    conflicts: [],
+    diagnostics: [],
   });
 }
 

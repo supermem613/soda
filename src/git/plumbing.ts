@@ -446,6 +446,42 @@ export function originUrl(cwd: string): string | null {
   return localConfigValue(cwd, "remote.origin.url");
 }
 
+/**
+ * Normalize a git remote URL to a canonical `owner/name` identity. Pure string
+ * work with no git subprocess, so callers that already hold the origin URL can
+ * expose the repository identity without any added latency. Handles https,
+ * ssh://, and scp-style (git@host:owner/name) forms. Returns null when the URL
+ * is absent or has fewer than two path segments to resolve.
+ */
+export function repositoryFromRemoteUrl(url: string | null): string | null {
+  if (!url) {
+    return null;
+  }
+  let remainder = url.trim();
+  if (remainder === "") {
+    return null;
+  }
+  // Strip a scheme (https://, ssh://, git://, ...) or an scp-style user@host:
+  // prefix, leaving just the path portion that carries owner/name.
+  const schemeMatch = remainder.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//);
+  if (schemeMatch) {
+    remainder = remainder.slice(schemeMatch[0].length);
+    const slash = remainder.indexOf("/");
+    remainder = slash === -1 ? "" : remainder.slice(slash + 1);
+  } else {
+    const colon = remainder.indexOf(":");
+    if (colon !== -1) {
+      remainder = remainder.slice(colon + 1);
+    }
+  }
+  remainder = remainder.replace(/\.git$/i, "");
+  const segments = remainder.split("/").filter((segment) => segment.length > 0);
+  if (segments.length < 2) {
+    return null;
+  }
+  return segments.slice(-2).join("/");
+}
+
 export function relRepoPath(absPath: string, repoRoot: string): string {
   return path.relative(repoRoot, absPath).split("\\").join("/");
 }

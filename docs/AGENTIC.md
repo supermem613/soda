@@ -38,6 +38,13 @@ The branch only changes once, when the finished work is submitted.
 start of every `sd` command. You never run `sd edit` first; just edit files,
 then snapshot.
 
+Before any of this, the repo must be adopted once. `sd init` (or `sd clone` /
+`sd connect`, which adopt as their final step) creates the `.sd` workspace. No
+other command creates it: on an un-adopted repo every command except `sd status`
+fails loud with `run \`sd init\``, and `sd status` returns a git-only snapshot
+flagged `initialized: false`. Run `sd init` at the top of the loop if the repo
+is not already adopted.
+
 ```bash
 # Step 1: pick a snapshot directory outside any repo (see "Where packs live").
 STEPS=~/soda-steps/myproject

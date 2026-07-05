@@ -299,7 +299,8 @@ the origin worktree and finish it.
 - With no name, it finishes the **lone sidequest of the current worktree**; name
   the sidequest when more than one exists.
 - `--dry-run` reports the plan without mutating. A stale plan says to refresh
-  before finishing.
+  before finishing. The plan also reports the resolved `finishCheck` gate
+  (`configured`, `mode`, `command`, `cwd`).
 - Bare finish refuses stale sidequests before writing to the origin worktree.
   This is the main safety rule: upfront conflicts belong in the sidequest via
   `sd sidequest refresh`, not in the origin checkout.
@@ -311,6 +312,45 @@ the origin worktree and finish it.
 - A conflicted finish is still represented as a transaction and `sd continue`
   runs the same prune path after resolution. In the normal user flow, however,
   stale content conflicts should be found during refresh first.
+
+### Gating the fold on a check
+
+`finish` can require a check to pass before it folds a sidequest into the
+origin, so a red or untested tree never lands — the point of running tests
+before merge in unattended, multi-agent operation. The gate is the
+`sidequest.finishCheck` config, and it is **tri-state**:
+
+| Value | Behavior |
+| --- | --- |
+| unset / `off` | No gate. This is the default and matches historical behavior. |
+| `auto` | Run the detected package-manager test script (for example `npm test`). If no real test script is detected, the gate **skips loudly** rather than failing, so a repo with only a placeholder test never blocks finish. |
+| any other value | An explicit command, split on whitespace (for example `npm run ci` or `pytest -q`). |
+
+Set it like any other config:
+
+```bash
+sd config set sidequest.finishCheck auto
+sd config set sidequest.finishCheck "npm run ci"
+sd config unset sidequest.finishCheck   # back to off
+```
+
+Where and when the check runs:
+
+- The check runs in the **refreshed sidequest worktree** (where dependencies are
+  installed), **before the merge commit exists**. A failing check blocks the
+  fold, leaves origin untouched, and keeps the sidequest **active** so you can
+  fix it and finish again.
+- After the check passes, `finish` re-reads the origin tip and re-checks
+  staleness before merging, so an origin that advanced **during** a long check
+  run is never silently overwritten.
+
+Bypassing the gate:
+
+- `--force` skips the check for the rare case an operator must fold despite a
+  red or unrunnable check. The bypass is **audited**: it records
+  `Sidequest-Finish-Check: bypassed via --force` on the merge commit and sets
+  `finishCheck.bypassed: true` in the finish result. On unset/`off` there is
+  nothing to skip, so no bypass is recorded.
 
 Recommended finish flow:
 
@@ -381,7 +421,7 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [--dry-run]` | Preview or finish the sidequest from its origin worktree. Bare finish refuses stale sidequests until refresh has updated the sidequest base. |
+| `sd sidequest finish [<name>] [--dry-run] [--force]` | Preview or finish the sidequest from its origin worktree. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |

@@ -58,6 +58,8 @@ export interface GitBackend {
   selfBuild?(repoRoot: string): CommandResult;
   /** Run a package-manager install/build. Optional; defaults real. */
   runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
+  /** Run an arbitrary user-configured check command in a worktree. Optional; defaults real. */
+  runCheck?(tool: string, args: string[], cwd: string): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -73,6 +75,23 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
     ...options,
     windowsHide: true,
   };
+}
+
+// Run a command trying the direct launch first, then retrying through a shell
+// only when Windows fails to resolve the executable. A bare binary like `node`
+// runs fine without a shell, but a Windows package-manager shim like `npm.cmd`
+// is not found by spawnSync without one and surfaces ENOENT/EINVAL/UNKNOWN. The
+// shell retry never changes cwd, so a check always runs where the caller asked.
+function spawnSyncWithShellFallback(tool: string, args: string[], options: SpawnSyncOptionsWithBufferEncoding) {
+  const direct = spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: false }));
+  if (process.platform !== "win32" || !direct.error) {
+    return direct;
+  }
+  const code = (direct.error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
+    return spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: true }));
+  }
+  return direct;
 }
 
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
@@ -114,12 +133,24 @@ function disabledGitHooksPath(): string {
   return disabledGitHooksDir;
 }
 
+/**
+ * The `-c` prefix that makes a real git invocation bypass soda's git interlock:
+ * point core.hooksPath at an empty dir so no hook is found, and set the allow
+ * flag so any hook that is still found short-circuits. sd's own trusted git
+ * calls must carry this, otherwise establishing verbs that run inside an already
+ * interlocked repo (for example `sd connect` after `sd init`) trip the
+ * reference-transaction hook on their own fetch.
+ */
+function trustedGitPrefix(): string[] {
+  return ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true"];
+}
+
 /** Run git, via the active backend when bound, else as a real subprocess. */
 export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
+  const r = spawnSync("git", [...trustedGitPrefix(), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,
@@ -185,7 +216,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }
 
   const env = opts.env ?? process.env;
-  const check = spawnSync("git", ["remote", "get-url", "origin"], hiddenSpawnSyncOptions({
+  const check = spawnSync("git", [...trustedGitPrefix(), "remote", "get-url", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
     input: opts.stdin,
@@ -193,14 +224,14 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }));
   let result: ReturnType<typeof spawnSync>;
   if ((check.status ?? -1) === 0) {
-    result = spawnSync("git", ["remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
+    result = spawnSync("git", [...trustedGitPrefix(), "remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
       input: opts.stdin,
       maxBuffer: MAX_GIT_BUFFER,
     }));
   } else {
-    result = spawnSync("git", ["remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
+    result = spawnSync("git", [...trustedGitPrefix(), "remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
       input: opts.stdin,
@@ -210,7 +241,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   if ((result.status ?? -1) !== 0) {
     return commandResult(result);
   }
-  return commandResult(spawnSync("git", ["fetch", "origin"], hiddenSpawnSyncOptions({
+  return commandResult(spawnSync("git", [...trustedGitPrefix(), "fetch", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
     input: opts.stdin,
@@ -281,6 +312,29 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
   }));
+  if (r.error) {
+    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
+  }
+  return commandResult(r);
+}
+
+/**
+ * Named: run an arbitrary user-configured check command (e.g. a test runner) in
+ * a worktree, capturing output. Unlike runSetup the tool is not restricted to a
+ * package manager, so an explicit sidequest.finishCheck command can run. Backend
+ * serves it in-process when bound, else it spawns for real. Returns status 124
+ * on timeout and -1 when the process could not be spawned.
+ */
+export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
+  if (activeBackend?.runCheck) {
+    return activeBackend.runCheck(tool, args, cwd);
+  }
+  const r = spawnSyncWithShellFallback(tool, args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: MAX_GIT_BUFFER,
+  });
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };

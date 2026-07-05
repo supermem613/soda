@@ -43,9 +43,9 @@ if (process.env.SODA_TEST_PAL === "production") {
 
       try {
         await initRepo(env, repoDir);
-        assert.equal((await runSd(["status"], repoDir, env)).status, 0, "sd status bootstrap");
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
         const hooksPath = (await runGit(["config", "--get", "core.hooksPath"], repoDir, env)).stdout.trim();
-        assert.ok(hooksPath, "sd bootstrap should configure core.hooksPath");
+        assert.ok(hooksPath, "sd init should configure core.hooksPath");
         fs.rmSync(path.join(hooksPath, "reference-transaction"), { force: true });
 
         const unhealthy = await runSd(["doctor"], repoDir, env);
@@ -79,7 +79,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         await initRepo(env, repoDir);
         fs.mkdirSync(customHooksDir, { recursive: true });
         assert.equal((await runGit(["config", "core.hooksPath", customHooksDir], repoDir, env)).status, 0);
-        assert.equal((await runSd(["status"], repoDir, env)).status, 0, "sd status bootstrap");
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
 
         const unhealthy = await runSd(["doctor"], repoDir, env);
         assert.equal(unhealthy.status, 1, "doctor should fail when hooksPath is user-owned");

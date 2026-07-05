@@ -25,6 +25,35 @@ describe("output format / JSON is the only format", () => {
     }
   });
 
+  it("status summary exposes the remote-derived repository identity", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      r.setGitConfig("remote.origin.url", "https://github.com/supermem613/soda.git");
+      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: { summary: Record<string, string | number | boolean | null> };
+      };
+      const summary = js.data.summary;
+      assert.equal(summary.remoteUrl, "https://github.com/supermem613/soda.git", "summary should expose the raw origin URL");
+      assert.equal(summary.repository, "supermem613/soda", "summary should expose the normalized owner/name");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("status summary reports null repository identity when no remote is configured", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: { summary: Record<string, string | number | boolean | null> };
+      };
+      const summary = js.data.summary;
+      assert.equal(summary.remoteUrl, null, "summary remoteUrl is null without a remote");
+      assert.equal(summary.repository, null, "summary repository is null without a remote");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("opened emits a changelist-nested file JSON stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
