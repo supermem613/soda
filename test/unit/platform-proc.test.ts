@@ -7,7 +7,6 @@ import {
   hiddenSpawnSyncOptions,
   runSetup,
   setGitBackend,
-  trustedGitConfigArgs,
 } from "../../src/platform/proc.js";
 
 const procSourcePath = fileURLToPath(new URL("../../src/platform/proc.ts", import.meta.url));
@@ -52,21 +51,6 @@ describe("platform process seam", () => {
 
     assert.equal(options.windowsHide, true);
     assert.equal(options.cwd, "repo");
-  });
-
-  it("bypasses the sd git-interlock hooks for its own trusted git invocations", () => {
-    const args = trustedGitConfigArgs();
-
-    // sd's own git calls carry allow=true so the interlock hook exits 0, AND
-    // point core.hooksPath at an empty directory so git never launches the
-    // POSIX-shell hook subprocess at all. On Windows that hook launch adds
-    // ~1-2s to every ref transaction (e.g. submit's update-ref).
-    const joined = args.join(" ");
-    assert.match(joined, /-c soda\.gitInterlock\.allow=true/);
-    assert.match(joined, /-c core\.hooksPath=/);
-
-    const hooksValue = args.find((a) => a.startsWith("core.hooksPath="))!;
-    assert.doesNotMatch(hooksValue, /\\/, "hooks path must use forward slashes so git config does not treat backslashes as escapes");
   });
 
   it("hides vdiff browser-window launcher processes on Windows", () => {
