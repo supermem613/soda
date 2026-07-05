@@ -57,6 +57,8 @@ export interface GitBackend {
   selfBuild?(repoRoot: string): CommandResult;
   /** Run a package-manager install/build. Optional; defaults real. */
   runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
+  /** Run an arbitrary user-configured check command in a worktree. Optional; defaults real. */
+  runCheck?(tool: string, args: string[], cwd: string): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -74,27 +76,21 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
   };
 }
 
-function resolveSpawnTool(tool: string): string {
-  return tool;
-}
-
+// Run a command trying the direct launch first, then retrying through a shell
+// only when Windows fails to resolve the executable. A bare binary like `node`
+// runs fine without a shell, but a Windows package-manager shim like `npm.cmd`
+// is not found by spawnSync without one and surfaces ENOENT/EINVAL/UNKNOWN. The
+// shell retry never changes cwd, so a check always runs where the caller asked.
 function spawnSyncWithShellFallback(tool: string, args: string[], options: SpawnSyncOptionsWithBufferEncoding) {
-  const withoutShell = spawnSync(tool, args, { ...options, shell: false });
-  if (process.platform !== "win32") {
-    return withoutShell;
+  const direct = spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: false }));
+  if (process.platform !== "win32" || !direct.error) {
+    return direct;
   }
-  const code = (withoutShell.error as NodeJS.ErrnoException | undefined)?.code;
-  if (withoutShell.error && (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN")) {
-    const fallbackCwd = options.cwd && options.cwd !== process.cwd() ? process.cwd() : undefined;
-    if (fallbackCwd) {
-      const fallback = spawnSync(tool, args, { ...options, cwd: fallbackCwd, shell: false });
-      if (!fallback.error) {
-        return fallback;
-      }
-    }
-    return spawnSync(tool, args, { ...options, shell: true });
+  const code = (direct.error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
+    return spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: true }));
   }
-  return withoutShell;
+  return direct;
 }
 
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
@@ -274,8 +270,9 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
   // Capture output rather than inheriting: soda's stdout carries the JSON
   // envelope, so package-manager logs must never bleed into it. The captured
   // stderr is surfaced in the failure record instead.
-  const r = spawnSyncWithShellFallback(resolveSpawnTool(tool), args, hiddenSpawnSyncOptions({
+  const r = spawnSync(tool, args, hiddenSpawnSyncOptions({
     cwd,
+    shell: process.platform === "win32",
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
   }));
@@ -289,15 +286,19 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
 /**
  * Named: run an arbitrary user-configured check command (e.g. a test runner) in
  * a worktree, capturing output. Unlike runSetup the tool is not restricted to a
- * package manager, so an explicit sidequest.finishCheck command can run. Returns
- * status 124 on timeout and -1 when the process could not be spawned.
+ * package manager, so an explicit sidequest.finishCheck command can run. Backend
+ * serves it in-process when bound, else it spawns for real. Returns status 124
+ * on timeout and -1 when the process could not be spawned.
  */
 export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
-  const r = spawnSyncWithShellFallback(resolveSpawnTool(tool), args, hiddenSpawnSyncOptions({
+  if (activeBackend?.runCheck) {
+    return activeBackend.runCheck(tool, args, cwd);
+  }
+  const r = spawnSyncWithShellFallback(tool, args, {
     cwd,
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
-  }));
+  });
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
