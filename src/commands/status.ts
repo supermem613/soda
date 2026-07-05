@@ -15,6 +15,7 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
+import { sidequestEntryForWorktree } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
@@ -95,8 +96,9 @@ interface StatusBlockMetadata {
 async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
   const wtName = worktreeName(repoRoot);
+  const homeDir = globals.host?.homeDir();
   if (!isWorkspaceInitialized(repoRoot)) {
-    return buildGitOnlyStatus(repoRoot, wtName);
+    return buildGitOnlyStatus(repoRoot, wtName, homeDir);
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
@@ -167,6 +169,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     gitStateToken: gitState.token,
     sodaStateToken,
   };
+  attachOrphanedSidequestSummary(summaryView, repoRoot, wtName, homeDir);
   if (blockedSubmit.length > 0) {
     Object.assign(summaryView, { blockedSubmit });
   }
@@ -195,7 +198,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
  * flag tells consumers this is the pre-init view, and the changelist/stream shape
  * mirrors the full snapshot so a prompt can render it without special-casing.
  */
-function buildGitOnlyStatus(repoRoot: string, wtName: string): StructuredResult {
+function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string): StructuredResult {
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
   const gitState = readStatusGitState(repoRoot, { changelists: {} } as PendingState);
@@ -248,6 +251,7 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string): StructuredResult 
     gitStateToken: gitState.token,
     sodaStateToken,
   };
+  attachOrphanedSidequestSummary(summaryView, repoRoot, wtName, homeDir);
 
   const fileRecords = files.map((file) => ({
     cl: file.cl,
@@ -275,6 +279,20 @@ function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
     ...(reason !== undefined ? { reason } : {}),
   };
+}
+
+function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, repoRoot: string, wtName: string, homeDir?: string): void {
+  const sidequest = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
+  if (sidequest?.state !== "orphaned") {
+    return;
+  }
+  const mergeCommit = sidequest.mergedCommit ?? sidequest.mergeCommit;
+  Object.assign(summaryView, {
+    sidequestState: "orphaned",
+    sidequestName: sidequest.name ?? "",
+    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
+    reclaimHint: "Reclaim this orphaned sidequest with sd doctor --fix or start a new sidequest.",
+  });
 }
 
 function resolveStatusStreamIdentity(

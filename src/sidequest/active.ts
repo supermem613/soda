@@ -8,15 +8,25 @@ type SidequestRegistryEntry = {
   state?: string;
   stream?: string;
   name?: string;
+  mergedCommit?: string;
+  mergeCommit?: string;
 };
 
-export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
+function findSidequestRegistryEntry(repoRoot: string, wtName: string, homeDir?: string, expectedState?: string): SidequestRegistryEntry | undefined {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
   const registry = readGlobalSidequests(homeDir) as { sidequests?: Record<string, SidequestRegistryEntry> };
   return Object.values(registry.sidequests ?? {}).find(
     (entry) =>
       entry.wtName === wtName &&
       entry.repoRoot === mainRepoRoot &&
-      entry.state === "active",
+      (expectedState === undefined || entry.state === expectedState),
   );
+}
+
+export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
+  return findSidequestRegistryEntry(repoRoot, wtName, homeDir, "active");
+}
+
+export function sidequestEntryForWorktree(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
+  return findSidequestRegistryEntry(repoRoot, wtName, homeDir);
 }

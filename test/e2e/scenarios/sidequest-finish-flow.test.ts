@@ -393,6 +393,23 @@ describe("sd sidequest finish flow", () => {
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "a failing finish check must block finish");
       assert.match(finish.stdout, /finish check for sidequest feat failed/i, "finish reports the failed check");
+      const failure = JSON.parse(finish.stdout) as {
+        detail?: {
+          sidequest?: { name?: string; state?: string };
+          finishCheck?: { command?: string; cwd?: string; exitCode?: number };
+          next?: string[];
+        };
+      };
+      assert.equal(failure.detail?.sidequest?.name, "feat", "finish-check failure names the sidequest");
+      assert.equal(failure.detail?.sidequest?.state, "active", "finish-check failure reports the sidequest remains active");
+      assert.equal(failure.detail?.finishCheck?.command, "node -e process.exitCode=1", "finish-check failure reports the command");
+      assert.equal(failure.detail?.finishCheck?.cwd, sqPath, "finish-check failure reports the check cwd");
+      assert.equal(failure.detail?.finishCheck?.exitCode, 1, "finish-check failure reports the check exit code");
+      assert.deepEqual(
+        failure.detail?.next,
+        ["fix the failing check in the sidequest worktree", "sd sidequest finish feat"],
+        "finish-check failure reports the next lifecycle steps",
+      );
 
       const originHeadAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(originHeadAfter, originHeadBefore, "a failing finish check leaves origin unmerged");
@@ -641,6 +658,38 @@ describe("sd sidequest finish flow", () => {
       }).data;
       const openedFileCount = (openedData.changelists ?? []).reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
       assert.equal(openedFileCount, 0, "the synced origin worktree reports no opened files, matching the fold");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an orphaned sidequest husk from inside a finished from-inside sidequest", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0] as { commit: string; status: string };
+      assert.equal(finishResult.status, "finished", "from-inside finish lands the sidequest");
+      const mergeCommit = finishResult.commit;
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status from inside the finished sidequest failed: ${status.stderr || status.stdout}`);
+      const statusPayload = JSON.parse(status.stdout);
+      const summary = statusPayload.data?.summary ?? statusPayload.data;
+      assert.ok(summary, "status output includes a summary object");
+      assert.equal(summary?.sidequestState, "orphaned", "status summary reports the terminal orphaned sidequest state");
+      assert.equal(summary?.sidequestName, "feat", "status summary includes the sidequest name");
+      assert.equal(summary?.mergeCommit, mergeCommit, "status summary includes the merge commit");
+      assert.match(summary?.reclaimHint ?? "", /sd doctor --fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

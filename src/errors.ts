@@ -2,13 +2,15 @@ export class SodaError extends Error {
   readonly hint?: string;
   readonly exitCode: number;
   readonly sdMessage: string;
+  readonly detail?: unknown;
 
-  constructor(opts: { sdMessage: string; hint?: string; exitCode?: number; cause?: unknown }) {
+  constructor(opts: { sdMessage: string; hint?: string; exitCode?: number; cause?: unknown; detail?: unknown }) {
     super(opts.sdMessage);
     this.name = "SodaError";
     this.sdMessage = opts.sdMessage;
     this.hint = opts.hint;
     this.exitCode = opts.exitCode ?? 1;
+    this.detail = opts.detail;
     if (opts.cause !== undefined) {
       (this as { cause?: unknown }).cause = opts.cause;
     }

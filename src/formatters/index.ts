@@ -82,6 +82,7 @@ export function formatErrorJson(command: string, error: SodaError): string {
       timingMs: elapsedMs(),
       error: error.sdMessage,
       hint: error.hint,
+      ...(error.detail !== undefined ? { detail: error.detail } : {}),
     }) + "\n"
   );
 }
