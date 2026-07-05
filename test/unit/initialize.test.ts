@@ -4,6 +4,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import { runGitRaw } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -63,6 +64,30 @@ describe("initializeOrAdopt", () => {
       assert.equal(secondRepoId, firstRepoId);
       assert.equal(secondMeta, firstMeta);
       assert.equal(first.repoId, second.repoId);
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes originUrl when a remote is connected after the first adopt", async () => {
+    const repoRoot = makeRepo();
+    try {
+      const first = await initializeOrAdopt(repoRoot);
+      assert.equal(first.originUrl, null);
+
+      const remoteUrl = "https://example.invalid/team/project.git";
+      runGit(repoRoot, ["remote", "add", "origin", remoteUrl]);
+
+      // sd connect runs as a fresh process from sd init, so the origin url it
+      // reads is not served from the earlier process's config snapshot.
+      resetLocalConfigCache();
+
+      const second = await initializeOrAdopt(repoRoot);
+      assert.equal(second.originUrl, remoteUrl);
+
+      const metaPath = path.join(repoWorkspaceDir(repoRoot), "meta.json");
+      const persisted = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      assert.equal(persisted.originUrl, remoteUrl);
     } finally {
       fs.rmSync(repoRoot, { recursive: true, force: true });
     }
