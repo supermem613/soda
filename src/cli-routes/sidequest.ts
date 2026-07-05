@@ -25,7 +25,8 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--root <dir>", "directory to create the sidequest worktree under")
     .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
-    .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon")
+    .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
+    .option("--all", "finish: fold every sidequest in this repo")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("--force", "finish: skip the configured finish check and record the bypass on the merge commit")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
@@ -33,9 +34,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;
       const owner = parseOwnerFromRemaining(remaining);
-      if (remaining.some((arg) => arg === "--owner" || arg.startsWith("--owner="))) {
-        console.error(`ROUTE_DEBUG ${JSON.stringify({ remaining, owner })}`);
-      }
       return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string } = {}) => {
         return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner });
       }) as CommandAction;

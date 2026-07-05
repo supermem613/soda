@@ -174,6 +174,28 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
+  it("classifies a normal successful finish cleanup as pruned", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
+      const fin = JSON.parse(finish.stdout).data[0] as { status: string; cleanup: string };
+      assert.equal(fin.status, "finished");
+      assert.equal(fin.cleanup, "pruned", "a normal successful finish classifies cleanup as pruned");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("records structured trailers on the finished sidequest merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
@@ -503,6 +525,148 @@ describe("sd sidequest finish flow", () => {
       const originHeadAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(originHeadAfter, originHeadBefore, "dry-run does not mutate origin");
       assert.ok(fs.existsSync(sqPath), "dry-run leaves the sidequest worktree intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finishes cleanly from inside the sidequest worktree, advancing the origin ref by CAS", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const originTip = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      const streamTip = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].tip as string;
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside the sidequest failed: ${finish.stderr || finish.stdout}`);
+      const fin = JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
+      assert.equal(fin.status, "finished", "finish from inside the sidequest lands the merge");
+      assert.deepEqual(fin.parents, [originTip, streamTip], "clean finish records a 2-parent merge of origin and stream tips");
+
+      const mergeCommit = fin.commit;
+      assert.ok(mergeCommit, "finish returns the merge commit");
+      const originAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(originAfter, mergeCommit, "finish advances the origin ref to the merge commit by CAS from entry.originRef");
+      const parents = r.runGitIn(r.cwd, ["log", "-1", "--format=%P", mergeCommit]).stdout.trim().split(/\s+/);
+      assert.equal(parents[0], originTip, "the merge commit's first parent is the pre-finish origin tip");
+      assert.equal(parents[1], streamTip, "the merge commit's second parent is the sidequest stream tip");
+
+      const message = r.runGitIn(r.cwd, ["log", "-1", "--format=%B", mergeCommit]).stdout;
+      assert.match(message, /(^|\n)Sidequest-Name: feat(\n|$)/, "merge commit preserves the Sidequest-Name trailer");
+      assert.match(message, /(^|\n)Sidequest-Stream: \S+(\n|$)/, "merge commit preserves the Sidequest-Stream trailer");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes the stale origin worktree on the next command after a from-inside finish", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+
+      // The from-inside finish advanced the origin ref out of band, so the origin
+      // worktree's HEAD is the fold but its files are still the pre-finish
+      // checkout. The next origin command must sync the worktree to the fold.
+      const opened = await r.runSd(["opened"]);
+      assert.equal(opened.status, 0, `opened in the origin worktree failed: ${opened.stderr || opened.stdout}`);
+
+      const featurePath = path.join(r.cwd, "feature.txt");
+      assert.ok(fs.existsSync(featurePath), "the next origin command materializes the folded-in file into the origin worktree");
+      assert.equal(fs.readFileSync(featurePath, "utf8"), "sidequest\n", "the origin worktree now holds the folded sidequest content on disk");
+      assert.equal(
+        r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim(),
+        mergeCommit,
+        "the origin worktree HEAD is the fold merge commit",
+      );
+
+      const openedData = (JSON.parse(opened.stdout) as {
+        data: { changelists?: Array<{ files?: unknown[] }> };
+      }).data;
+      const openedFileCount = (openedData.changelists ?? []).reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
+      assert.equal(openedFileCount, 0, "the refreshed origin worktree reports no opened files, matching the fold");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks and preserves genuine origin-worktree edits made after a from-inside finish", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+
+      // A concurrent edit lands in the still-stale origin worktree before its
+      // sync runs. The sync must NOT reset --hard over it: block loudly and keep
+      // both the edit on disk and the folded ref intact.
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "genuine origin edit\n");
+
+      const opened = await r.runSd(["opened"]);
+      assert.notEqual(opened.status, 0, "the sync must refuse to discard genuine origin-worktree edits");
+      assert.match(opened.stdout, /uncommitted changes/i, "the block names the uncommitted origin changes");
+      assert.match(opened.stdout, /conf\.txt/, "the block names the edited path");
+
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "genuine origin edit\n", "the genuine edit is preserved on disk");
+      assert.equal(
+        r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim(),
+        mergeCommit,
+        "the fold ref stays intact while the block stands",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to finish when the origin worktree has uncommitted changes", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin-dirty\n");
+
+      const originTip = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish must refuse while the origin worktree is dirty");
+      assert.match(finish.stdout, /uncommitted|dirty/i, "finish reports the dirty origin worktree");
+
+      const originAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(originAfter, originTip, "a refused finish leaves the origin ref unmoved");
+      assert.equal(JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state, "active", "a refused finish leaves the sidequest active");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

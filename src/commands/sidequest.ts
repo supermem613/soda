@@ -14,11 +14,14 @@ import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMod
 import { ConfigResolver } from "../config/resolver.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
-import { worktreeDir, repoWorkspaceDir } from "../workspace/paths.js";
+import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
+import { mutateState } from "../workspace/pending.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
+import { mergeCommits } from "../merge/mergeCommits.js";
+import { updateRefCas } from "../git/refs.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
@@ -50,9 +53,10 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean }) => {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
+    const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -70,7 +74,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
         }
         if (verb === "finish") {
-          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force));
+          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
         }
         return refreshSidequest(ctx, name);
       });
@@ -127,6 +131,12 @@ function parseOwnerFromArgv(argv: string[]): string | undefined {
     return equals.slice("--owner=".length);
   }
   return undefined;
+}
+
+/** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
+ * finish works regardless of which commander registration parsed the flags. */
+function parseAllFromArgv(argv: string[]): boolean {
+  return argv.some((arg) => arg === "--all");
 }
 
 /**
@@ -830,8 +840,72 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   });
 }
 
-async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun: boolean, force: boolean): Promise<StructuredResult> {
+async function finishSidequest(
+  ctx: SdContext,
+  name: string | undefined,
+  dryRun: boolean,
+  force: boolean,
+  owner?: string,
+  all?: boolean,
+): Promise<StructuredResult> {
+  // Batch fan-in: `--owner <id>` or `--all` finish every matching sidequest in
+  // this repo. A name always names a single target and wins over batch flags.
+  if (!name && (owner || all)) {
+    return finishBatch(ctx, dryRun, force, owner);
+  }
   const entry = resolveFinishTarget(ctx, name);
+  return finishEntry(ctx, entry, dryRun, force);
+}
+
+/**
+ * Finish every sidequest in this repo that matches the batch selector, reusing
+ * the single-finish engine per entry. Because finishing one entry folds it into
+ * origin and advances the origin ref, a later co-based entry becomes stale; the
+ * batch refreshes such an entry onto the advanced origin before folding it. A
+ * clean refresh proceeds to the fold; a conflicting refresh yields a per-item
+ * `needs-refresh` receipt and the batch moves on. Entries are ordered by name so
+ * the receipt array is deterministic. No interactive prompts; no cross-repo batch.
+ */
+async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owner: string | undefined): Promise<StructuredResult> {
+  const hereIdentity = repoIdentity(mainRepoRootOf(ctx.repoRoot));
+  const scoped = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).filter((e) => belongsToRepo(e, hereIdentity));
+  const selected = owner ? scoped.filter((e) => e.owner === owner) : scoped;
+  if (selected.length === 0) {
+    throw new SodaError({
+      sdMessage: owner ? `soda: no sidequests found for owner ${owner}.` : "soda: no sidequests to finish in this repo.",
+      hint: "Run 'sd sidequest' to list sidequests.",
+    });
+  }
+  const ordered = [...selected].sort((a, b) => a.name.localeCompare(b.name));
+  const records: unknown[] = [];
+  for (const sel of ordered) {
+    // Re-read: an earlier fold in this batch may have advanced origin and moved
+    // this entry's recorded baseSha, so always work from the current registry.
+    let entry = readGlobalSidequests(ctx.homeDir).sidequests[sel.name];
+    if (!entry) {
+      continue;
+    }
+    if (!dryRun && entry.state === "active") {
+      const originTip = revParse(entry.originRef, entry.repoRoot);
+      if (originTip && originTip !== entry.baseSha) {
+        const refreshed = await refreshSidequest(ctx, entry.name);
+        const refreshRec = (refreshed.data as Array<Record<string, unknown>>)[0];
+        if (refreshRec && refreshRec.status === "conflicted") {
+          records.push({ ...refreshRec, status: "needs-refresh" });
+          continue;
+        }
+        entry = readGlobalSidequests(ctx.homeDir).sidequests[sel.name] ?? entry;
+      }
+    }
+    const result = await finishEntry(ctx, entry, dryRun, force);
+    for (const rec of result.data as unknown[]) {
+      records.push(rec);
+    }
+  }
+  return structured("sidequest", records);
+}
+
+async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolean, force: boolean): Promise<StructuredResult> {
 
   // An orphaned sidequest is terminal: its work was already folded (or
   // discarded) and only the directory husk remains, awaiting reclaim. Re-running
@@ -843,20 +917,18 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     });
   }
 
-  // Finish folds INTO the origin and prunes the sidequest, so it must run from
-  // the origin worktree. Running it from inside the sidequest would self-prune
-  // the worktree you stand in without folding back; running it from an unrelated
-  // worktree would fold into the wrong line of work.
-  if (ctx.wtName === entry.wtName) {
+  // Finish folds the sidequest INTO its origin line and prunes the sidequest.
+  // It may run either from the origin worktree (folds into the checked-out
+  // worktree) or from inside the sidequest itself (a cwd-independent ref-level
+  // fold that advances the origin ref by CAS, leaving the origin worktree to
+  // refresh lazily on its next command). Any other worktree would fold into the
+  // wrong line of work.
+  const fromInside = ctx.wtName === entry.wtName;
+  const fromOrigin = ctx.wtName === entry.originWtName;
+  if (!fromInside && !fromOrigin) {
     throw new SodaError({
-      sdMessage: `soda: run 'sd sidequest finish ${entry.name}' from the origin worktree, not from inside the sidequest.`,
-      hint: "cd to the repo the sidequest was started from, then finish it.",
-    });
-  }
-  if (ctx.wtName !== entry.originWtName) {
-    throw new SodaError({
-      sdMessage: `soda: 'sd sidequest finish ${entry.name}' must run from the worktree that started the sidequest.`,
-      hint: "Finish it from its origin worktree so it folds back into the right line of work.",
+      sdMessage: `soda: 'sd sidequest finish ${entry.name}' must run from the origin worktree or from inside the sidequest.`,
+      hint: "Finish it from its origin worktree, or from inside the sidequest itself.",
     });
   }
 
@@ -864,15 +936,19 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   // or its uncommitted state would be silently lost when the sidequest is pruned.
   assertSidequestClean(entry, "finish");
 
-  const theirs = revParse(`refs/sd/streams/${entry.stream}`, ctx.repoRoot);
+  const theirs = revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
   if (!theirs) {
     throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits.` });
   }
-  const ours = revParse("HEAD", ctx.repoRoot);
+  // The fold parent and target ref come from the recorded origin, not the current
+  // HEAD, so finish is correct from the origin worktree AND from inside the
+  // sidequest (where HEAD is the stream tip, not the origin tip). Finish refuses
+  // a stale sidequest below, so at a successful fold originTip === baseSha.
+  const originTip = revParse(entry.originRef, entry.repoRoot);
+  const ours = originTip;
   if (!ours) {
     throw new SodaError({ sdMessage: "soda: the origin worktree has no commits to finish into." });
   }
-  const originTip = revParse(entry.originRef, entry.repoRoot);
   const stale = Boolean(originTip && originTip !== entry.baseSha);
   if (dryRun) {
     const streamTip = safeStreamTip(entry);
@@ -941,6 +1017,25 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     });
   }
 
+  // From inside the sidequest, fold at the ref level: no origin worktree is
+  // checked out here, so build the merged tree at object level and advance the
+  // origin ref by CAS. The origin worktree refreshes lazily on its next command.
+  if (fromInside) {
+    if (theirs === ours || isAncestor(theirs, ours, entry.repoRoot)) {
+      const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours, reclaimWorktreeDir: false }, ctx.homeDir);
+      const { cleanup, reason } = finishCleanup(outcome);
+      if (outcome === "leaseFailed") {
+        await markFinishing(entry.name, ctx.homeDir);
+      }
+      return finishResult(entry.name, ours, null, cleanup, reason, bypassCheck);
+    }
+    return await finishFromInside(ctx, entry, { ours, theirs, bypassCheck });
+  }
+
+  // From the origin worktree the fold writes into the checked-out tree, so refuse
+  // if it carries uncommitted work the merge would silently fold over.
+  assertOriginClean(ctx.repoRoot, entry.name);
+
   let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
   if (streams.current[ctx.wtName] === undefined) {
     streams = await mutateStreams(ctx.workspaceDir, (s) => {
@@ -970,11 +1065,11 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
     const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours }, ctx.homeDir);
+    const { cleanup, reason } = finishCleanup(outcome);
     if (outcome === "leaseFailed") {
       await markFinishing(entry.name, ctx.homeDir);
-      return finishResult(entry.name, ours, null, false, bypassCheck);
     }
-    return finishResult(entry.name, ours, null, outcome === "removed", bypassCheck);
+    return finishResult(entry.name, ours, null, cleanup, reason, bypassCheck);
   }
 
   let targetRef: string;
@@ -1042,11 +1137,11 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   // dir that cannot be removed leaves the entry orphaned (set inside prune), with
   // the merge already committed and folded.
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
+  const { cleanup, reason } = finishCleanup(outcome);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name, ctx.homeDir);
-    return finishResult(entry.name, mergeCommit, [ours, theirs], false, bypassCheck);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed", bypassCheck);
+  return finishResult(entry.name, mergeCommit, [ours, theirs], cleanup, reason, bypassCheck);
 }
 
 /** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
@@ -1214,6 +1309,81 @@ function repoPresent(entry: SidequestEntry): boolean {
 }
 
 /** Refuse if the sidequest worktree holds uncommitted or mid-merge state. */
+/** The human-readable origin label used in the finish merge commit subject. */
+function originRefLabel(entry: SidequestEntry): string {
+  if (entry.originStream === DEFAULT_STREAM) {
+    return entry.originRef.replace(/^refs\/heads\//, "");
+  }
+  return `stream ${entry.originStream}`;
+}
+
+// Refuse a from-origin finish when the origin worktree carries real uncommitted
+// changes: the fold writes into that worktree, so folding over them would lose
+// work. Stale clean-index artifacts (path bytes equal HEAD) are not real dirt.
+function assertOriginClean(originWorktree: string, name: string): void {
+  const status = pal.index.statusPorcelain(originWorktree);
+  if (status.status !== 0) {
+    throw new SodaError({
+      sdMessage: `soda: could not inspect the origin worktree at ${originWorktree}: ${status.stderr.trim()}`,
+    });
+  }
+  if (status.stdout.trim().length > 0 && !allDirtyPathsEqualHead(originWorktree, status.stdout)) {
+    throw new SodaError({
+      sdMessage: `soda: the origin worktree has uncommitted changes; finishing sidequest ${name} would fold over them.`,
+      hint: "Commit or revert them in the origin worktree, then finish the sidequest.",
+    });
+  }
+}
+
+// Fold a sidequest from inside its own worktree. There is no origin worktree
+// checked out here, so the merge is computed at object level over a scratch
+// index and committed directly; the origin ref advances by CAS from the tip we
+// merged. A real content overlap cannot be resolved without a worktree, so it
+// keeps the sidequest finishing for resolution from the origin worktree.
+async function finishFromInside(
+  ctx: SdContext,
+  entry: SidequestEntry,
+  args: { ours: string; theirs: string; bypassCheck: boolean },
+): Promise<StructuredResult> {
+  const { ours, theirs, bypassCheck } = args;
+  const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+  const { tree, conflicts } = mergeCommits(entry.repoRoot, { base: entry.baseSha, ours, theirs }, scratchIndex);
+  if (conflicts.length > 0) {
+    await markFinishing(entry.name, ctx.homeDir);
+    return structured("sidequest", [
+      {
+        status: "conflicted",
+        name: entry.name,
+        stream: entry.stream,
+        conflicts: conflicts.map((c) => ({ path: c.path })),
+      },
+    ]);
+  }
+  const resolver = new ConfigResolver({ repoRoot: entry.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
+  const description = buildFinishSidequestDescription(entry, originRefLabel(entry), theirs, bypassCheck);
+  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, [ours, theirs], { cwd: entry.repoRoot });
+  if (ct.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: failed to record the finish merge commit: ${ct.stderr.trim()}` });
+  }
+  const mergeCommit = ct.stdout.trim();
+  // CAS from the tip we merged: a concurrent origin advance fails loudly rather
+  // than being silently overwritten.
+  updateRefCas(entry.originRef, mergeCommit, ours, entry.repoRoot);
+  // The origin worktree's HEAD now follows the advanced ref, but its files are
+  // still the pre-finish `ours` checkout. Record a marker so the next command in
+  // the origin worktree syncs the checkout to the fold before it reconciles;
+  // otherwise auto-discovery would misread the stale files as a reverse edit.
+  await mutateState(ctx.workspaceDir, entry.originWtName, (s) => {
+    s.staleCheckout = { from: ours, to: mergeCommit };
+  });
+  const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit, reclaimWorktreeDir: false }, ctx.homeDir);
+  const { cleanup, reason } = finishCleanup(outcome);
+  if (outcome === "leaseFailed") {
+    await markFinishing(entry.name, ctx.homeDir);
+  }
+  return finishResult(entry.name, mergeCommit, [ours, theirs], cleanup, reason, bypassCheck);
+}
+
 function assertSidequestClean(entry: SidequestEntry, verb: string): void {
   // Nothing on disk to lose: a worktree that is already gone cannot strand work.
   if (!fs.existsSync(entry.path)) {
@@ -1312,6 +1482,17 @@ function dirtyPorcelainPaths(porcelain: string): string[] {
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */
 type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
 
+export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null } {
+  switch (outcome) {
+    case "removed":
+      return { cleanup: "pruned", reason: null };
+    case "orphaned":
+      return { cleanup: "orphaned", reason: null };
+    case "leaseFailed":
+      return { cleanup: "finishing", reason: "stream advanced during finish; sidequest marked finishing, retry sd sidequest finish" };
+  }
+}
+
 /**
  * Retire a sidequest: delete its stream ref, tear down its soda bookkeeping, and
  * BEST-EFFORT remove its worktree directory. Everything is resolved from the
@@ -1332,11 +1513,12 @@ type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
  */
 async function pruneSidequest(
   entry: SidequestEntry,
-  opts: { leaseTip: string | null; mergedCommit: string | null },
+  opts: { leaseTip: string | null; mergedCommit: string | null; reclaimWorktreeDir?: boolean },
   homeDir: string,
 ): Promise<PruneOutcome> {
+  const reclaimWorktreeDir = opts.reclaimWorktreeDir ?? true;
   if (!repoPresent(entry)) {
-    if (fs.existsSync(entry.path)) {
+    if (reclaimWorktreeDir && fs.existsSync(entry.path)) {
       fs.rmSync(entry.path, { recursive: true, force: true });
     }
     await mutateGlobalSidequests(homeDir, (s) => {
@@ -1365,7 +1547,10 @@ async function pruneSidequest(
     delete s.streams[entry.stream];
   });
 
-  if (tryRemoveWorktreeDir(repoRoot, entry.path)) {
+  // Finishing from inside the sidequest cannot remove the worktree it stands in
+  // (it is the process cwd), so it never reclaims the dir: the husk is left
+  // orphaned for the origin worktree or 'sd doctor --fix' to reclaim later.
+  if (reclaimWorktreeDir && tryRemoveWorktreeDir(repoRoot, entry.path)) {
     await mutateGlobalSidequests(homeDir, (s) => {
       delete s.sidequests[entry.name];
     });
@@ -1420,7 +1605,8 @@ function finishResult(
   name: string,
   commit: string | null,
   parents: [string, string] | null,
-  pruned: boolean,
+  cleanup: "pruned" | "orphaned" | "finishing",
+  reason: string | null,
   checkBypassed: boolean,
 ): StructuredResult {
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
@@ -1433,7 +1619,8 @@ function finishResult(
       name,
       commit,
       parents: parents ?? [],
-      pruned,
+      cleanup,
+      reason,
       finishCheck: { bypassed: checkBypassed },
       receipt: {
         mergeCommit,
