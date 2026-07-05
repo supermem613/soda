@@ -9,7 +9,7 @@ import {
   buildStreamPreviewManifestRecords,
   buildStreamPreviewFileRecords,
 } from "../../../src/commands/diff.js";
-import { createPerfSink } from "../../../src/vdiff/perf.js";
+import { createPerfSink } from "../../../src/platform/perf.js";
 import { mutateGlobalSidequests } from "../../../src/workspace/globalSidequests.js";
 import { TestRepo } from "../harness.js";
 

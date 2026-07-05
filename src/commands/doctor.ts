@@ -350,11 +350,91 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkSidequestIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
+    await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals),
   ];
   return checks;
+}
+
+// The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture
+// under `.sd/perf/`, so an always-available opt-in flag accumulates reports
+// without bound. Doctor caps the directory at the newest reports and prunes the
+// rest under `--fix`. Newest is decided by filename: reports are named with a
+// leading ISO timestamp, so a lexical sort is chronological.
+const PERF_REPORT_RETENTION = 20;
+
+async function checkPerfReports(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "perf-reports", ok: true, detail: "not in a repo; skipped" };
+  }
+  let perfDir: string;
+  try {
+    perfDir = path.join(repoWorkspaceDir(repoRoot), "perf");
+  } catch {
+    return { name: "perf-reports", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (!fs.existsSync(perfDir)) {
+    return { name: "perf-reports", ok: true, detail: "no perf reports; skipped" };
+  }
+  const reports = fs.readdirSync(perfDir).filter((name) => name.endsWith(".json")).sort();
+  const total = reports.length;
+  if (total <= PERF_REPORT_RETENTION) {
+    return {
+      name: "perf-reports",
+      ok: true,
+      detail: `${total} perf report(s) within retention of ${PERF_REPORT_RETENTION}`,
+    };
+  }
+  const stale = reports.slice(0, total - PERF_REPORT_RETENTION);
+  if (!fix) {
+    return {
+      name: "perf-reports",
+      ok: false,
+      detail: `${total} perf reports exceed retention of ${PERF_REPORT_RETENTION}; ${stale.length} prunable`,
+      hint: "run `sd doctor --fix` to prune old perf reports",
+      records: [{
+        recordType: "issue",
+        name: "perf-reports",
+        ok: false,
+        path: perfDir,
+        detail: `${stale.length} perf report(s) beyond the newest ${PERF_REPORT_RETENTION}`,
+        action: "run `sd doctor --fix` to prune old perf reports",
+      }],
+    };
+  }
+  let removed = 0;
+  for (const name of stale) {
+    try {
+      fs.rmSync(path.join(perfDir, name), { force: true });
+      removed += 1;
+    } catch {
+      // Best-effort prune. A failed unlink is forensic, not fatal: the report is
+      // debug output, so leaving it never corrupts repo state.
+    }
+  }
+  const ok = removed === stale.length;
+  const result: CheckResult = {
+    name: "perf-reports",
+    ok,
+    detail: `pruned ${removed} old perf report(s), kept newest ${PERF_REPORT_RETENTION}`,
+    records: [{
+      recordType: "fix",
+      name: "perf-reports",
+      ok,
+      path: perfDir,
+      detail: `pruned ${removed} perf report(s) beyond the newest ${PERF_REPORT_RETENTION}`,
+      fixStatus: "pruned",
+    }],
+  };
+  if (!ok) {
+    result.hint = "some perf reports could not be removed";
+  }
+  return result;
 }
 
 /**
@@ -726,6 +806,17 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
   }
 
   const attachedBranch = normalizeBranchRef(resolution.attachedBranchRef);
+  if (currentStreamName !== DEFAULT_STREAM && attachedBranch) {
+    state.current[wtName] = DEFAULT_STREAM;
+    if (!state.streams[DEFAULT_STREAM]) {
+      state.streams[DEFAULT_STREAM] = createStreamEntry(DEFAULT_STREAM) as never;
+    }
+    const reboundDefaultBranch = normalizeBranchRef(state.defaultBranch);
+    if (!reboundDefaultBranch || reboundDefaultBranch !== attachedBranch) {
+      state.defaultBranch = attachedBranch;
+    }
+    changed = true;
+  }
   if (currentStreamName === DEFAULT_STREAM) {
     const currentDefaultBranch = normalizeBranchRef(state.defaultBranch);
     if (attachedBranch) {
@@ -804,6 +895,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
     { kind: "branch-upstream-mismatch", name: "streams-branch-mismatch" },
     { kind: "remote-upstream-mismatch", name: "streams-remote-upstream" },
     { kind: "detached-head", name: "streams-detached-head" },
+    { kind: "named-stream-attached-head", name: "streams-named-attached-head" },
   ] as const;
 
   for (const checkKind of checkKinds) {

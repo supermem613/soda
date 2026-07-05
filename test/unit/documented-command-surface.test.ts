@@ -9,7 +9,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const scanRoots = [".claude", "README.md", "ROADMAP.md", "docs", "extensions", "scripts", "src"];
 const scanExtensions = new Set([".md", ".ts", ".tsx", ".js", ".mjs", ".ps1", ".json"]);
 const ignoredDirs = new Set([".git", ".sd", ".soda", "coverage", "dist", "node_modules", "test-results"]);
-const globalFlags = new Set(["-h", "--help", "-V", "--version"]);
+const globalFlags = new Set(["-h", "--help", "-V", "--version", "--perf"]);
 const commandPaths = commandSpecs.map((spec) => spec.path.join(" "));
 const topLevelCommands = new Set(commandSpecs.map((spec) => spec.path[0]));
 

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderClDiffTargets, type ClDiffTarget } from "../../src/output/clDiff.js";
-import { createPerfSink } from "../../src/vdiff/perf.js";
+import { createPerfSink } from "../../src/platform/perf.js";
 
 describe("renderClDiffTargets", () => {
   it("renders stream preview text edits through the in-process text diff path", () => {

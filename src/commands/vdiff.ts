@@ -6,7 +6,7 @@ import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer } from "../vdiff/server.js";
-import { createPerfSink, type PerfRecorder } from "../vdiff/perf.js";
+import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
@@ -27,13 +27,13 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; perf?: string }) => {
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
-    const perf = cmdOpts.perf ? createPerfSink({ enabled: true, reportPath: cmdOpts.perf }) : undefined;
-    const previousPerf = globals.perf;
-    if (perf) {
-      globals.perf = perf;
-    }
+    // Perf capture is universal and opt-in: runCli installs the recorder onto
+    // globals.perf when --perf / --perf-report / the repo toggle is active, and
+    // runCli owns writing the report. vdiff only reads the active recorder and
+    // emits its milestone spans into it.
+    const perf = globals.perf;
     const finishBoot = startPerfMilestone(perf, "boot", { html: Boolean(cmdOpts.html), fromDiff: Boolean(capturedDiffPath), stream: Boolean(cmdOpts.stream) });
     const finishStream = cmdOpts.stream ? startPerfMilestone(perf, "stream", { stream: cmdOpts.stream }) : undefined;
     try {
@@ -44,7 +44,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
             : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, bundle, process.cwd(), perf)
-            : await serveResult(() => bundle, undefined, undefined, undefined, perf, cmdOpts.perf);
+            : await serveResult(() => bundle, undefined, undefined, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
           handleStandaloneError(err, globals);
@@ -136,17 +136,11 @@ export function registerVdiff(globals: SdGlobalOpts) {
               : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
             return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
           };
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, cmdOpts.perf);
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf);
       });
     } finally {
-      if (perf) {
-        globals.perf = previousPerf;
-      }
       finishBoot?.();
       finishStream?.();
-      if (perf && cmdOpts.perf) {
-        perf.writeReport(cmdOpts.perf);
-      }
     }
   };
 }
@@ -199,11 +193,10 @@ async function serveResult(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
-  reportPath?: string,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, reportPath)
-    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf, reportPath);
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf)
+    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf);
 }
 
 async function serveProgressive(
@@ -212,7 +205,6 @@ async function serveProgressive(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
-  reportPath?: string,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -250,9 +242,6 @@ async function serveProgressive(
     const windowLaunch = await launchVdiffWindow(server.url);
     const seed = await computeFirst();
     const rs = windowResult(server.url, windowLaunch, seed.length);
-    if (perf && reportPath) {
-      perf.writeReport(reportPath);
-    }
     return rs;
   } finally {
     finishWindow?.();
@@ -266,7 +255,6 @@ async function serveLegacy(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
-  reportPath?: string,
 ): Promise<ResultSet> {
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
@@ -291,9 +279,6 @@ async function serveLegacy(
   try {
     const windowLaunch = await launchVdiffWindow(server.url);
     const rs = windowResult(server.url, windowLaunch, seed.length);
-    if (perf && reportPath) {
-      perf.writeReport(reportPath);
-    }
     return rs;
   } finally {
     finishWindow?.();

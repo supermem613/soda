@@ -31,6 +31,17 @@ export interface SdContext {
   staleOpenedRepair: StaleOpenedRepairResult;
 }
 
+/**
+ * Whether the named remote is usable without asking the user to configure one.
+ * Any non-origin remote is taken as given. origin counts only when the repo
+ * actually has an origin url. The url was read once when the context was built
+ * and stored on ctx.meta.originUrl, so callers reuse it here instead of
+ * re-spawning git config remote.origin.url on every sync, pull, and push.
+ */
+export function hasConfiguredOrigin(ctx: SdContext, remote: string): boolean {
+  return remote !== "origin" || ctx.meta.originUrl !== null;
+}
+
 export interface BuildContextOpts {
   cwd: string;
   globals: SdGlobalOpts;

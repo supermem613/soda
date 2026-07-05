@@ -64,6 +64,15 @@ export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wt
       diagnostics.push(makeDiagnostic("remote-upstream-mismatch", `stream ${currentStreamName} remote branch ${remoteBranch} diverges from attached branch ${attachedBranch}`));
     }
   }
+  if (!isDefaultStream && attachedBranchRef) {
+    const attachedBranch = normalizeBranchRef(attachedBranchRef);
+    diagnostics.push(
+      makeDiagnostic(
+        "named-stream-attached-head",
+        `stream ${currentStreamName} is a named stream but HEAD is attached to branch ${attachedBranch}; named streams require a detached HEAD`,
+      ),
+    );
+  }
 
   const binding: StreamIdentityBinding = {
     kind: isDefaultStream ? "default" : "named-stream",

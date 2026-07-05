@@ -1290,6 +1290,28 @@ export class MemGitBackend {
   private config(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     void opts;
     const cfg = this.configForRepo(repo);
+    if (args.includes("--list")) {
+      // MemoryPal models only repo-local config. Real git under the harness's
+      // isolated env has no global/system file, so --global/--system --list
+      // reports nothing and exits non-zero.
+      if (args.includes("--global") || args.includes("--system")) {
+        return { status: 1, stdout: Buffer.alloc(0), stderr: "" };
+      }
+      const merged = new Map<string, string>();
+      // Local config the harness seeded on disk, then the in-memory overlay.
+      for (const [k, v] of this.allDiskConfig(this.rootFor(repo))) {
+        merged.set(k.toLowerCase(), v);
+      }
+      for (const [k, v] of cfg) {
+        merged.set(k.toLowerCase(), v);
+      }
+      const zero = args.includes("-z") || args.includes("--null");
+      let out = "";
+      for (const [k, v] of merged) {
+        out += zero ? `${k}\n${v}\0` : `${k}=${v}\n`;
+      }
+      return ok(Buffer.from(out, "utf8"));
+    }
     const showOrigin = args.includes("--show-origin");
     const rest = args.slice(1).filter((a) => a !== "--local" && a !== "--get" && a !== "--show-origin");
     if (rest.length >= 2) {
@@ -1344,6 +1366,32 @@ export class MemGitBackend {
       }
     }
     return undefined;
+  }
+
+  // Enumerate every key in the repo's real .git/config so `config --list`
+  // reports harness-seeded values, mirroring gitConfigFromDisk's single-key read.
+  private allDiskConfig(root: string): Map<string, string> {
+    const out = new Map<string, string>();
+    let text: string;
+    try {
+      text = fs.readFileSync(`${root}/.git/config`, "utf8");
+    } catch {
+      return out;
+    }
+    let section = "";
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      const sec = line.match(/^\[(\S+)(?:\s+"(.*)")?\]$/);
+      if (sec) {
+        section = sec[2] ? `${sec[1]}.${sec[2]}` : sec[1];
+        continue;
+      }
+      const kv = line.match(/^([^=]+)=(.*)$/);
+      if (kv) {
+        out.set(`${section}.${kv[1].trim()}`, kv[2].trim());
+      }
+    }
+    return out;
   }
 
   private configForRepo(repo: MemGitRepo): Map<string, string> {

@@ -5,10 +5,10 @@ import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
 import { pushFf, pushForceWithLease, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
 import { productionHost } from "../platform/host.js";
-import { originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { SdContext } from "../context.js";
+import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor } from "../sidequest/active.js";
 
@@ -67,7 +67,7 @@ export function registerPush(globals: SdGlobalOpts) {
       const remote = cmdOpts.r ?? binding?.remote ?? "origin";
       const target = binding?.remoteBranch ?? branchName;
 
-      if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+      if (!hasConfiguredOrigin(ctx, remote)) {
         throw new SodaError({
           sdMessage: "soda: no remote 'origin' configured.",
           hint: "Add a remote, or pass -r <remote> to name one.",
@@ -151,7 +151,7 @@ async function publishStream(
   const binding = streams.streams[stream];
   const remote = cmdOpts.r ?? binding?.remote ?? "origin";
 
-  if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+  if (!hasConfiguredOrigin(ctx, remote)) {
     throw new SodaError({
       sdMessage: "soda: no remote 'origin' configured.",
       hint: "Add a remote, or pass -r <remote> to name one.",
