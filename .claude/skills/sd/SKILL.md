@@ -71,6 +71,9 @@ For sidequest discovery and review, use the built-in sidequest workflow:
 - `sd sidequest path <name>` to locate an active sidequest.
 - `sd sidequest review <name>` to review an active sidequest.
 - `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
+- Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
+  the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
+  records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
 - When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
   created for that sidequest.
 - `sd sidequest history` for recent finished sidequests.
