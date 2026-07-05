@@ -8,7 +8,7 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { firstCommit, originUrl } from "../git/plumbing.js";
+import { firstCommit, originUrl, repositoryFromRemoteUrl } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
@@ -148,6 +148,8 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
     upstream,
+    remoteUrl: url,
+    repository: repositoryFromRemoteUrl(url),
     ahead: gitState.ahead,
     behind: gitState.behind,
     clean,

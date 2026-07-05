@@ -48,8 +48,11 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   }
 
   // First-run cost: one git rev-list to capture firstCommitSha; one git config
-  // to read remote.origin.url. Cached in meta.json after first bootstrap.
-  const firstCommitSha = firstCommit(repoRoot);
+  // to read remote.origin.url. The root commit is immutable, so once meta.json
+  // caches firstCommitSha every later command reuses it and skips the rev-list
+  // spawn entirely. Only the true first run (no meta yet) pays for it.
+  const existingMeta = readMeta(workspaceDir);
+  const firstCommitSha = existingMeta?.firstCommitSha ?? firstCommit(repoRoot);
   const url = originUrl(repoRoot);
 
   // Read-only commands must never mutate the workspace: no `.sd` creation, no
@@ -65,7 +68,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
       firstCommitSha,
       originUrl: url,
     })
-    : readMeta(workspaceDir) ?? {
+    : existingMeta ?? {
       version: 1,
       repoId: clonePrefixFor(firstCommitSha, repoRoot),
       repoPath: repoRoot,
