@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 async function loadPerfModule() {
-  return import("../../src/vdiff/perf.js");
+  return import("../../src/platform/perf.js");
 }
 
 describe("vdiff perf primitives", () => {

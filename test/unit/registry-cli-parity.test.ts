@@ -72,19 +72,4 @@ describe("registry / CLI surface parity", () => {
     const phantom = topLevelSpecs.map((c) => c.path[0]).filter((name) => !cliNames.has(name));
     assert.deepEqual(phantom, [], `registry catalogs commands the CLI does not define: ${phantom.join(", ")}`);
   });
-
-  it("requires --perf <file> for the vdiff command in both CLI and registry", () => {
-    const vdiff = program.commands.find((c) => c.name() === "vdiff");
-    assert.ok(vdiff, "the CLI exposes a vdiff command");
-    const perfOption = vdiff.options.find((opt) => opt.long === "--perf");
-    assert.ok(perfOption, "vdiff exposes a --perf option");
-    assert.match(perfOption.flags, /<[^>]+>/, "vdiff --perf uses required argument syntax");
-    assert.doesNotMatch(perfOption.flags, /\[[^\]]+\]/, "vdiff --perf uses required argument syntax");
-    const spec = specFor("vdiff");
-    assert.ok(spec, "vdiff is registered");
-    const perfFlag = spec.input.flags.find((flag) => flag.name === "--perf");
-    assert.ok(perfFlag, "the registry catalogs --perf");
-    assert.equal(perfFlag.type, "string", "the registry catalogs --perf as type string");
-    assert.ok(typeof perfFlag.summary === "string" && perfFlag.summary.trim().length > 0, "the registry --perf summary is useful");
-  });
 });

@@ -470,7 +470,7 @@ export interface SidequestRegistry {
 export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 
 import type { PlatformHost } from "../platform/host.js";
-import type { PerfRecorder } from "../vdiff/perf.js";
+import type { PerfRecorder } from "../platform/perf.js";
 
 export interface RepoMeta {
   version: 1;
@@ -495,6 +495,7 @@ export interface SdGlobalOpts {
   maxResults?: number;
   verbose?: boolean;
   perf?: PerfRecorder;
+  perfEnabled?: boolean;
 }
 
 export const DEFAULT_CL = "default";

@@ -15,6 +15,7 @@ import { ExitSignal, type PlatformHost } from "../../../src/platform/host.js";
 import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 import { startVdiffServer } from "../../../src/vdiff/server.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +42,16 @@ function getPerfSpans(perf: { phases?: unknown; spans?: unknown }): PerfSpanLike
     return perf.spans as PerfSpanLike[];
   }
   return [];
+}
+
+function readSinglePerfReport(repoCwd: string): { phases?: PerfSpanLike[]; spans?: PerfSpanLike[] } {
+  const perfDir = path.join(repoWorkspaceDir(repoCwd), "perf");
+  const entries = fs.readdirSync(perfDir).filter((name) => name.endsWith(".json"));
+  assert.equal(entries.length, 1, `exactly one perf report in ${perfDir}, found: ${entries.join(", ")}`);
+  return JSON.parse(fs.readFileSync(path.join(perfDir, entries[0]), "utf8")) as {
+    phases?: PerfSpanLike[];
+    spans?: PerfSpanLike[];
+  };
 }
 
 function getParentName(span: PerfSpanLike): string | undefined {
@@ -263,11 +274,10 @@ describe("vdiff / standalone HTML", () => {
     try {
       await r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\n" });
       const outFile = path.join(r.cwd, "vdiff.html");
-      const perfFile = path.join(r.cwd, "vdiff-perf.json");
-      const out = await r.runSdRaw(["vdiff", "--html", outFile, "--perf", perfFile]);
+      const out = await r.runSdRaw(["vdiff", "--html", outFile, "--perf"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
- 
-      const perf = JSON.parse(fs.readFileSync(perfFile, "utf8")) as { phases?: PerfSpanLike[]; spans?: PerfSpanLike[] };
+
+      const perf = readSinglePerfReport(r.cwd);
       const spans = getPerfSpans(perf);
       const boot = spans.find((span) => span.name === "boot");
       const bundle = spans.find((span) => span.name === "bundle");
@@ -376,11 +386,10 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(edit.status, 0, edit.stderr);
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const perfFile = path.join(r.cwd, "stream-vdiff-perf.json");
-      const out = await r.runSdRaw(["vdiff", "--stream", ".", "--html", outFile, "--perf", perfFile]);
+      const out = await r.runSdRaw(["vdiff", "--stream", ".", "--html", outFile, "--perf"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
-      const perf = JSON.parse(fs.readFileSync(perfFile, "utf8")) as { phases?: PerfSpanLike[]; spans?: PerfSpanLike[] };
+      const perf = readSinglePerfReport(r.cwd);
       const spans = getPerfSpans(perf);
       const streamPreview = spans.find((span) => span.name === "vdiff:stream-preview");
       assert.ok(streamPreview, 'perf report includes stream preview span "vdiff:stream-preview"');

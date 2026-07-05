@@ -1,7 +1,12 @@
+import path from "node:path";
 import { classifyCliDispatch, loadCliRoute } from "./dispatch.js";
 import { ExitSignal, type PlatformHost } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { maybeWriteJournalSentinel } from "../runtime.js";
+import { createPerfSink, runWithPerf, type PerfRecorder } from "../platform/perf.js";
+import { readPerfToggle } from "../dev/perfToggle.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { profileDir } from "../config/paths.js";
 
 /**
  * In-process entry that never calls process.exit so a test harness can run many
@@ -21,6 +26,36 @@ function deriveCommandName(argv: readonly string[]): string | null {
   return null;
 }
 
+function tryFindRepoRoot(start: string): string | undefined {
+  try {
+    return findRepoRoot(start);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolvePerfEnabled(globals: SdGlobalOpts, repoRoot: string | undefined): boolean {
+  if (globals.perfEnabled === true) {
+    return true;
+  }
+  return repoRoot ? readPerfToggle(repoRoot) : false;
+}
+
+function resolvePerfReportPath(
+  globals: SdGlobalOpts,
+  command: string | null,
+  repoRoot: string | undefined,
+  homeDir: string,
+): string {
+  const baseDir = repoRoot
+    ? path.join(repoWorkspaceDir(repoRoot), "perf")
+    : path.join(profileDir(homeDir), "perf");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const cmd = command ?? "sd";
+  const eventId = globals.journalEventId ?? "noevent";
+  return path.join(baseDir, `${stamp}-${cmd}-${eventId}.json`);
+}
+
 export async function runCli(
   argv: string[],
   host: PlatformHost,
@@ -30,13 +65,47 @@ export async function runCli(
     const dispatch = classifyCliDispatch(argv);
     const globals = { ...dispatch.globals, ...overrides, host };
     const command = deriveCommandName(argv);
-    if (dispatch.kind === "route") {
-      const { runCliRoute } = await loadCliRoute(dispatch.route);
-      await runCliRoute(globals, dispatch.remaining);
-    } else {
-      const { runMainCli } = await import("../cli-main.js");
-      await runMainCli(globals, dispatch.remaining);
+
+    const workingDir = globals.workingDir ?? process.cwd();
+    const repoRoot = tryFindRepoRoot(workingDir);
+    let recorder: PerfRecorder | undefined;
+    if (resolvePerfEnabled(globals, repoRoot)) {
+      recorder = createPerfSink({ enabled: true });
+      if (recorder) {
+        globals.perf = recorder;
+      }
     }
+
+    const runDispatch = async (): Promise<void> => {
+      if (dispatch.kind === "route") {
+        const { runCliRoute } = await loadCliRoute(dispatch.route);
+        await runCliRoute(globals, dispatch.remaining);
+      } else {
+        const { runMainCli } = await import("../cli-main.js");
+        await runMainCli(globals, dispatch.remaining);
+      }
+    };
+
+    if (recorder) {
+      try {
+        await runWithPerf(recorder, runDispatch);
+      } finally {
+        // Forensic side effect only. A failed report write must never change
+        // the command's exit status or surface an error to the user.
+        try {
+          const reportPath = resolvePerfReportPath(globals, command, repoRoot, host.homeDir());
+          const written = recorder.writeReport(reportPath);
+          if (written) {
+            host.err(`perf report: ${written}\n`);
+          }
+        } catch {
+          /* never break the command over a perf report */
+        }
+      }
+    } else {
+      await runDispatch();
+    }
+
     maybeWriteJournalSentinel(command, globals, host);
     return host.exitCode();
   } catch (err) {

@@ -444,4 +444,87 @@ describe("doctor", () => {
       }
     });
   });
+
+  it("keeps the .sd/perf and .sd/dev directories as canonical soda workspace state", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const perfDir = path.join(repo, ".sd", "perf");
+        const devDir = path.join(repo, ".sd", "dev");
+        fs.mkdirSync(perfDir, { recursive: true });
+        fs.mkdirSync(devDir, { recursive: true });
+        fs.writeFileSync(path.join(perfDir, "2026-01-01T00-00-00-000Z-status-x.json"), "{}", "utf8");
+        fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");
+
+        const { runChecks } = await import("../../src/commands/doctor.js");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+
+        const before = await runChecks(globals, false);
+        const structure = before.find((c) => c.name === "repo-sd-structure");
+        assert.ok(structure, "a repo-sd-structure check is reported");
+        assert.equal(structure!.ok, true, "perf and dev are canonical, so the repo .sd layout is healthy");
+
+        await runChecks(globals, true);
+        assert.equal(fs.existsSync(perfDir), true, "--fix preserves the perf report directory");
+        assert.equal(fs.existsSync(devDir), true, "--fix preserves the dev toggle directory");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("reports perf reports beyond the retention window as prunable", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const perfDir = path.join(repo, ".sd", "perf");
+        fs.mkdirSync(perfDir, { recursive: true });
+        for (let i = 1; i <= 25; i += 1) {
+          fs.writeFileSync(path.join(perfDir, `report-${String(i).padStart(4, "0")}.json`), "{}", "utf8");
+        }
+
+        const { runChecks } = await import("../../src/commands/doctor.js");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+
+        const before = await runChecks(globals, false);
+        const check = before.find((c) => c.name === "perf-reports");
+        assert.ok(check, "a perf-reports check is reported");
+        assert.equal(check!.ok, false, "25 reports exceed the retention window of 20");
+        assert.match(String(check!.detail), /prun|exceed|retention/i);
+        const record = (check!.records ?? []).find((r) => r.path === perfDir);
+        assert.ok(record, "an actionable record points at the perf directory");
+        assert.equal(record!.recordType, "issue");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("prunes perf reports to the newest retention window with --fix", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        const perfDir = path.join(repo, ".sd", "perf");
+        fs.mkdirSync(perfDir, { recursive: true });
+        for (let i = 1; i <= 25; i += 1) {
+          fs.writeFileSync(path.join(perfDir, `report-${String(i).padStart(4, "0")}.json`), "{}", "utf8");
+        }
+
+        const { runChecks } = await import("../../src/commands/doctor.js");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+
+        const after = await runChecks(globals, true);
+        const check = after.find((c) => c.name === "perf-reports");
+        assert.ok(check, "a perf-reports check is reported after --fix");
+        assert.equal(check!.ok, true, "--fix prunes down to within the retention window");
+
+        const remaining = fs.readdirSync(perfDir).filter((n) => n.endsWith(".json")).sort();
+        assert.equal(remaining.length, 20, "exactly the newest 20 reports remain");
+        assert.equal(remaining[0], "report-0006.json", "the oldest kept report is the 6th oldest");
+        assert.equal(remaining[19], "report-0025.json", "the newest report is retained");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
 });

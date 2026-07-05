@@ -2,7 +2,7 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { readBlobsAtBatch } from "../git/plumbing.js";
 import { type PackAction, type PackType } from "../pack/manifest.js";
-import type { PerfRecorder } from "../vdiff/perf.js";
+import type { PerfRecorder } from "../platform/perf.js";
 
 export interface HistoryDiffItem {
   repoRel: string;

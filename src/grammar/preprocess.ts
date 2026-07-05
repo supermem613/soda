@@ -43,6 +43,12 @@ export function preprocessArgv(argv: string[]): ParseResult {
   while (i < argv.length) {
     const a = argv[i];
 
+    if (a === "--perf") {
+      globals.perfEnabled = true;
+      i += 1;
+      continue;
+    }
+
     if (a === "-Z") {
       globals.verbose = true;
       i += 1;

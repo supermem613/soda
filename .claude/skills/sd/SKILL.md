@@ -152,6 +152,24 @@ For all pending work, repeat `sd shelf save <cl>` and `sd revert -c <cl> -a`
 for each changelist shown by `sd opened`. Use `sd shelf list` and
 `sd shelf show <cl>` to inspect saved shelves before restoring or deleting them.
 
+## Performance breakdown
+
+soda has a universal, opt-in perf breakdown for every `sd` command. It is off by
+default with negligible overhead. Enable it per invocation or per repo:
+
+```bash
+sd status --perf                     # capture; report under <repo>/.sd/perf/
+sd dev perf on                       # sticky: capture every command in this repo
+sd dev perf status                   # report whether capture is on
+sd dev perf off                      # turn the sticky toggle off
+```
+
+The report is JSON (`schemaVersion` 1) with `phases` (timed spans) and `events`.
+Look at `runtime:build-context` / `runtime:command` for end-to-end cost and
+`git:<verb>` spans for git-op cost. stdout stays JSON-only; the report path is
+echoed to stderr. `sd vdiff` no longer has its own `--perf` flag — use the
+global or the toggle. See [Performance breakdown](../../../docs/performance.md).
+
 ## Discover the surface
 
 `sd schema` emits the full machine-readable catalog of every command, flag, and
@@ -163,3 +181,4 @@ cheat sheet when in doubt.
 - [Inspecting history (any commit, any author)](references/history-inspection.md)
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
 - [Sidequest workflows](references/sidequest/README.md)
+- [Performance breakdown](../../../docs/performance.md)

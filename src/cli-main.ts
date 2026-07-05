@@ -100,7 +100,32 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return () => devCommand({ kind: "git-interlock", action: "status" }, globals);
     }));
 
+  const perf = new Command("perf");
+  perf.description("Manage the sd performance-breakdown toggle");
+  perf
+    .command("on")
+    .description("Enable perf breakdown capture for every sd command in this repo")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return () => devCommand({ kind: "perf", action: "on" }, globals);
+    }));
+  perf
+    .command("off")
+    .description("Disable perf breakdown capture in this repo")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return () => devCommand({ kind: "perf", action: "off" }, globals);
+    }));
+  perf
+    .command("status")
+    .description("Report whether perf breakdown capture is enabled")
+    .action(lazyAction(async () => {
+      const { devCommand } = await import("./commands/dev.js");
+      return () => devCommand({ kind: "perf", action: "status" }, globals);
+    }));
+
   dev.addCommand(gitInterlock);
+  dev.addCommand(perf);
   program.addCommand(dev);
 
   const doctor = new Command("doctor");
@@ -250,7 +275,6 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
-    .option("--perf <file>", "write a performance report and enable perf instrumentation")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("./commands/vdiff.js");
       return registerVdiff(globals) as CommandAction;

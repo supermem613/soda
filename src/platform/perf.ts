@@ -1,5 +1,6 @@
 import path from "node:path";
-import { fs } from "../platform/hostFs.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { fs } from "./hostFs.js";
 
 export interface PerfPayloadValue {
   [key: string]: unknown;
@@ -31,11 +32,21 @@ export interface CreatePerfSinkOptions {
   reportPath?: string;
 }
 
+const perfStore = new AsyncLocalStorage<PerfRecorder>();
+
 export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
   if (!options.enabled) {
     return undefined;
   }
   return new PerfRecorderImpl(options.reportPath);
+}
+
+export function runWithPerf<T>(recorder: PerfRecorder, fn: () => T): T {
+  return perfStore.run(recorder, fn);
+}
+
+export function getActivePerf(): PerfRecorder | undefined {
+  return perfStore.getStore();
 }
 
 class PerfRecorderImpl implements PerfRecorder {

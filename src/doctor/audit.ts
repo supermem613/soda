@@ -205,6 +205,11 @@ export function auditRepoSd(repoRoot?: string): RepoSdAudit {
     path.basename(worktreesRoot(workspaceDir)),
     path.basename(shelvesRoot(workspaceDir)),
     path.basename(gitInterlockHooksDir(workspaceDir)),
+    // Perf report output (`--perf`, `sd dev perf`) and the sticky dev-toggle
+    // marker are first-class soda workspace state, not stray directories. Doctor
+    // must not flag or delete them; the perf-reports check owns their retention.
+    "perf",
+    "dev",
   ];
   return {
     root: workspaceDir,

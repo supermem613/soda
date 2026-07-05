@@ -43,6 +43,14 @@ export async function initializeOrAdopt(repoRoot: string): Promise<RepoMeta> {
         clonePrefix: prefix,
       };
       writeMeta(workspaceDir, meta);
+    } else if (url !== null && url !== meta.originUrl) {
+      // Adopt runs again whenever `sd connect` attaches a remote to an
+      // already-initialized repo (init then connect). The cached originUrl on
+      // meta backs hasConfiguredOrigin, so it must track the real remote or pull
+      // and sync silently short-circuit to up-to-date. Only refresh when git now
+      // reports a different non-null url, so a no-remote re-adopt stays untouched.
+      meta = { ...meta, originUrl: url };
+      writeMeta(workspaceDir, meta);
     }
 
     if (!inspectGitInterlock(repoRoot).healthy) {
