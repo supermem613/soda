@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
 import { runGitRaw } from "../platform/proc.js";
+import { localConfigValue, noteLocalConfigWrite, noteLocalConfigUnset } from "./configCache.js";
 import { ensureDir, gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 
 const REQUIRED_HOOKS = ["pre-commit", "reference-transaction", "pre-push"] as const;
@@ -67,12 +68,7 @@ function managedHooksDir(repoRoot: string): string {
 }
 
 function inspectConfiguredHooksPath(repoRoot: string): string | null {
-  const result = runGitRaw(["config", "--get", "--local", "core.hooksPath"], { cwd: repoRoot });
-  if (result.status === 0) {
-    const value = result.stdout.toString("utf8").trim();
-    return value.length > 0 ? value : null;
-  }
-  return null;
+  return localConfigValue(repoRoot, "core.hooksPath");
 }
 
 function isSodaManagedHooksPath(hooksPath: string, repoRoot: string): boolean {
@@ -257,6 +253,7 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
     if (result.status !== 0 && result.status !== 5) {
       throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
     }
+    noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
     items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed" });
   } else if (configuredHooksPath) {
     items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "user-owned hooks path" });
@@ -308,6 +305,7 @@ export function installGitInterlock(repoRoot: string): GitInterlockInspection {
   if (!configuredHooksPath) {
     const managedValue = gitConfigHooksPath(hooksDir);
     runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
+    noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", managedValue);
     effectiveHooksPath = managedValue;
   }
 

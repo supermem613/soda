@@ -1,5 +1,7 @@
 import path from "node:path";
+
 import { runGitRaw } from "../platform/proc.js";
+import { localConfigValue } from "./configCache.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -379,11 +381,7 @@ export function firstCommit(cwd: string): string | null {
 }
 
 export function originUrl(cwd: string): string | null {
-  const r = git(["config", "--get", "remote.origin.url"], { cwd });
-  if (r.status !== 0) {
-    return null;
-  }
-  return r.stdout.trim() || null;
+  return localConfigValue(cwd, "remote.origin.url");
 }
 
 export function relRepoPath(absPath: string, repoRoot: string): string {

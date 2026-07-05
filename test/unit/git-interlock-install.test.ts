@@ -5,11 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { setGitBackend, type GitBackend, type ProcResult, type ProcRunOpts } from "../../src/platform/proc.js";
 import { installGitInterlock } from "../../src/git/interlock.js";
+import { resetLocalConfigCache } from "../../src/git/configCache.js";
 
 // A stateful git backend that serves only the config calls the interlock
 // install path issues. It stores the value written by
 // `git config core.hooksPath <value>` and returns it on later
-// `git config --get --local core.hooksPath` reads, exactly like real git.
+// `git config --list --local -z` reads, exactly like real git. The interlock
+// now inspects core.hooksPath through the per-process local config snapshot, so
+// reads arrive as a single `--list` spawn rather than a per-key `--get`.
 // Every run is recorded so a test can assert the precise call sequence.
 function createConfigRecordingBackend(): { backend: GitBackend; calls: string[][] } {
   const calls: string[][] = [];
@@ -18,8 +21,11 @@ function createConfigRecordingBackend(): { backend: GitBackend; calls: string[][
   const backend: GitBackend = {
     run(args: string[], _opts: ProcRunOpts): ProcResult {
       calls.push([...args]);
-      if (args[0] === "config" && args[1] === "--get" && args[2] === "--local" && args[3] === "core.hooksPath") {
-        return storedHooksPath === null ? { status: 1, stdout: Buffer.alloc(0), stderr: "" } : ok(`${storedHooksPath}\n`);
+      if (args[0] === "config" && args.includes("--list") && args.includes("--local")) {
+        // git lowercases the variable name and separates `key\nvalue` entries
+        // with NUL under -z.
+        const body = storedHooksPath === null ? "" : `core.hookspath\n${storedHooksPath}\0`;
+        return ok(body);
       }
       if (args[0] === "config" && args[1] === "core.hooksPath") {
         storedHooksPath = args[2];
@@ -48,19 +54,25 @@ describe("git interlock install (config spawn economy)", () => {
 
     const { backend, calls } = createConfigRecordingBackend();
     setGitBackend(backend);
+    resetLocalConfigCache();
     try {
       // First install on a fresh repo writes the managed core.hooksPath.
       installGitInterlock(repo);
 
+      // Simulate a fresh sd process: the per-process snapshot starts cold, so
+      // the next install re-reads local config once.
+      resetLocalConfigCache();
+
       // Now the repo is already managed. A second install must confirm the
-      // managed hooksPath with a single read and issue no redundant write and
-      // no second read.
+      // managed hooksPath with a single local-config read and issue no
+      // redundant write and no second read.
       calls.length = 0;
       installGitInterlock(repo);
 
-      assert.deepEqual(configCalls(calls), [["config", "--get", "--local", "core.hooksPath"]]);
+      assert.deepEqual(configCalls(calls), [["config", "--list", "--local", "-z"]]);
     } finally {
       setGitBackend(null);
+      resetLocalConfigCache();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
