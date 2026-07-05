@@ -73,6 +73,21 @@ Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
 dominant work item.
 
+## Cleanup
+
+Every capture writes a new JSON file under `.sd/perf/`, so the directory grows
+one report per `--perf` run. soda caps it:
+
+- `sd doctor` reports how many perf reports exist and whether any are beyond the
+  retention window (the newest 20 are kept).
+- `sd doctor --fix` prunes the older reports, keeping the newest 20. Newest is
+  decided by the leading timestamp in each report filename.
+
+`.sd/perf/` and the `sd dev perf` toggle directory `.sd/dev/` are canonical soda
+workspace state. `sd doctor` never treats them as stray directories, so a
+`--fix` run cleans up old reports without deleting the directory itself. The
+whole `.sd/` tree is gitignored, so perf reports never enter commits.
+
 ## Notes
 
 - `sd vdiff` no longer has its own `--perf <file>` flag. Use the universal
