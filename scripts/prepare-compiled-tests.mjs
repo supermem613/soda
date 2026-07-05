@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -9,6 +9,7 @@ const MAX_PREPARED_FILES = 10_000;
 export function prepareCompiledTests(root = process.cwd(), { log = console.log } = {}) {
   const outDir = path.join(root, "test-results", "compiled");
   const skipped = new Set();
+  const expected = new Set();
   let preparedFiles = 0;
 
   function repoRelative(file) {
@@ -20,9 +21,26 @@ export function prepareCompiledTests(root = process.cwd(), { log = console.log }
   }
 
   function countPreparedFile(file) {
+    expected.add(file);
     preparedFiles += 1;
     if (preparedFiles > MAX_PREPARED_FILES) {
       throw new Error(`compiled test preparation exceeded ${MAX_PREPARED_FILES} files at ${repoRelative(file)}; add generated state to the skip list instead of copying it`);
+    }
+  }
+
+  function sourceMtime(file) {
+    try {
+      return statSync(file).mtimeMs;
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
+
+  function upToDate(destPath, srcMtime) {
+    try {
+      return statSync(destPath).mtimeMs >= srcMtime;
+    } catch {
+      return false;
     }
   }
 
@@ -40,7 +58,10 @@ export function prepareCompiledTests(root = process.cwd(), { log = console.log }
         continue;
       }
       if (entry.isSymbolicLink()) {
-        copyFileSync(srcPath, destPath);
+        const srcMtime = sourceMtime(srcPath);
+        if (!upToDate(destPath, srcMtime)) {
+          copyFileSync(srcPath, destPath);
+        }
         countPreparedFile(destPath);
         continue;
       }
@@ -48,9 +69,17 @@ export function prepareCompiledTests(root = process.cwd(), { log = console.log }
         continue;
       }
       if (entry.name.endsWith(".ts")) {
+        const jsPath = `${destPath.slice(0, -3)}.js`;
+        const mapPath = `${jsPath}.map`;
+        countPreparedFile(destPath);
+        countPreparedFile(jsPath);
+        countPreparedFile(mapPath);
+        const srcMtime = sourceMtime(srcPath);
+        if (upToDate(destPath, srcMtime) && upToDate(jsPath, srcMtime)) {
+          continue;
+        }
         const source = readFileSync(srcPath, "utf8");
         writeFileSync(destPath, source, "utf8");
-        countPreparedFile(destPath);
         let output;
         try {
           output = ts.transpileModule(source, {
@@ -66,22 +95,43 @@ export function prepareCompiledTests(root = process.cwd(), { log = console.log }
         } catch (err) {
           throw new Error(`failed to transpile ${path.relative(root, srcPath)}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const jsPath = `${destPath.slice(0, -3)}.js`;
         writeFileSync(jsPath, output.outputText, "utf8");
-        countPreparedFile(jsPath);
         if (output.sourceMapText) {
-          writeFileSync(`${jsPath}.map`, output.sourceMapText, "utf8");
-          countPreparedFile(`${jsPath}.map`);
+          writeFileSync(mapPath, output.sourceMapText, "utf8");
+        } else {
+          expected.delete(mapPath);
         }
       } else {
-        copyFileSync(srcPath, destPath);
+        const srcMtime = sourceMtime(srcPath);
+        if (!upToDate(destPath, srcMtime)) {
+          copyFileSync(srcPath, destPath);
+        }
         countPreparedFile(destPath);
       }
     }
   }
 
-  rmSync(outDir, { recursive: true, force: true });
+  function pruneStale(dir) {
+    if (!existsSync(dir)) {
+      return;
+    }
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        pruneStale(entryPath);
+        if (readdirSync(entryPath).length === 0) {
+          rmSync(entryPath, { recursive: true, force: true });
+        }
+        continue;
+      }
+      if (!expected.has(entryPath)) {
+        rmSync(entryPath, { force: true });
+      }
+    }
+  }
+
   prepareTree(root, outDir);
+  pruneStale(outDir);
 
   if (!existsSync(path.join(outDir, "test", "run.mjs"))) {
     throw new Error("compiled test tree is missing test/run.mjs");

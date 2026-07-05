@@ -23,6 +23,16 @@ describe("platform process seam", () => {
     assert.equal(guardedSpawnSyncCalls, spawnSyncCalls);
   });
 
+  it("runs sd's own git with interlock hooks disabled so no hook subprocess is launched", () => {
+    const source = readFileSync(procSourcePath, "utf8");
+
+    // sd's own git invocations carry an empty core.hooksPath so git skips hook
+    // lookup entirely. Without it, every ref-updating op still launches the
+    // interlock hook subprocess even though the hook body short-circuits, which
+    // dominated interop runtime on Windows.
+    assert.match(source, /spawnSync\("git", \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
+  });
+
   it("does not respawn sd vdiff as a detached worker", () => {
     const procSource = readFileSync(procSourcePath, "utf8");
     const vdiffSource = readFileSync(vdiffCommandSourcePath, "utf8");

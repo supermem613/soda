@@ -5,8 +5,8 @@
 // backend here so the same calls are served without spawning git.
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
-import { fs } from "./hostFs.js";
 import os from "node:os";
+import { fs } from "./hostFs.js";
 import path from "node:path";
 
 export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
@@ -91,32 +91,27 @@ export function getGitBackend(): GitBackend | null {
   return activeBackend;
 }
 
-// sd's own git invocations are trusted: they always bypass the sd git-interlock.
-// The interlock hooks are POSIX shell scripts, so on Windows git must launch a
-// sh.exe subprocess to run them on every ref transaction even though they exit 0
-// immediately for allow=true. That launch costs ~1-2s per update-ref, which
-// dominated submit wall time. Pointing core.hooksPath at an empty directory
-// means git finds no hook files and launches nothing. allow=true is retained so
-// the behavior is correct even if a git build ignores an empty hooks dir.
-let cachedNoHooksDir: string | null = null;
-function noHooksDir(): string {
-  if (cachedNoHooksDir === null) {
-    const dir = path.join(os.tmpdir(), "sd-no-hooks");
-    fs.mkdirSync(dir, { recursive: true });
-    // Forward slashes only. git config treats backslashes in a value as escape
-    // sequences, so a Windows path must be normalized before it reaches `-c`.
-    cachedNoHooksDir = dir.replace(/\\/g, "/");
-  }
-  return cachedNoHooksDir;
-}
-
 /**
- * The `-c` config prefix every trusted sd git subprocess carries. It disarms
- * the sd git-interlock two ways: allow=true short-circuits the hook logic, and
- * an empty core.hooksPath stops git from launching the hook process at all.
+ * A stable, always-empty directory used as core.hooksPath for every git
+ * subprocess sd runs itself. Git resolves hooks relative to this path, finds
+ * none, and never launches a hook subprocess. This is why sd's own git calls
+ * skip the interlock hooks entirely. The block on raw user git is unaffected:
+ * a user running `git commit` directly does not carry this override, so their
+ * repo-configured interlock hooks still fire. Kept forward-slashed so the git
+ * config value is portable on Windows.
  */
-export function trustedGitConfigArgs(): string[] {
-  return ["-c", "soda.gitInterlock.allow=true", "-c", `core.hooksPath=${noHooksDir()}`];
+let disabledGitHooksDir: string | null = null;
+function disabledGitHooksPath(): string {
+  if (disabledGitHooksDir === null) {
+    const dir = path.join(os.tmpdir(), "soda-no-git-hooks");
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      /* directory already exists or is otherwise usable */
+    }
+    disabledGitHooksDir = dir.replace(/\\/g, "/");
+  }
+  return disabledGitHooksDir;
 }
 
 /** Run git, via the active backend when bound, else as a real subprocess. */
@@ -124,7 +119,7 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", [...trustedGitConfigArgs(), ...args], hiddenSpawnSyncOptions({
+  const r = spawnSync("git", ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,

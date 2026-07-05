@@ -6,6 +6,7 @@ import { formatResult } from "../formatters/index.js";
 import { writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
+import { auditSidequestIdentity, repairSidequestIdentity } from "../doctor/identityBackfill.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
@@ -285,12 +286,67 @@ async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Pro
   return result;
 }
 
+/**
+ * A sidequest is matched to the repo you are in by its canonical repo identity,
+ * not by its repoRoot path spelling. An entry written before the identity field
+ * existed carries only the repoRoot backlink, so identity-scoped resolution
+ * silently hides it from every `sd sidequest` subcommand. This check reports
+ * such entries for the current repo and, with `--fix`, backfills the identity
+ * computed from each entry's own repoRoot so they resolve again. Skipped when
+ * not in a repo or when the repo has no resolvable identity yet.
+ */
+async function checkSidequestIdentity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  const homeDir = globals.host?.homeDir?.();
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "sidequest-identity", ok: true, detail: "not in a repo; skipped" };
+  }
+  const candidates = auditSidequestIdentity(homeDir, repoRoot);
+  if (!fix) {
+    if (candidates.length === 0) {
+      return { name: "sidequest-identity", ok: true, detail: "all active sidequests carry a repo identity" };
+    }
+    return {
+      name: "sidequest-identity",
+      ok: false,
+      detail: `${candidates.length} active sidequest(s) missing a repo identity backlink`,
+      hint: "run `sd doctor --fix` to backfill the repo identity so `sd sidequest` can resolve them",
+      records: candidates.map((candidate) => ({
+        recordType: "issue",
+        name: "sidequest-identity",
+        ok: false,
+        path: candidate.entryName,
+        detail: `sidequest ${candidate.entryName} is missing repoIdentity and is hidden from sd sidequest resolution`,
+        action: "run `sd doctor --fix` to backfill it",
+      })),
+    };
+  }
+  const repair = await repairSidequestIdentity(homeDir, repoRoot);
+  return {
+    name: "sidequest-identity",
+    ok: true,
+    detail: `backfilled repo identity for ${repair.backfilled.length} sidequest(s)`,
+    records: repair.backfilled.map((entryName) => ({
+      recordType: "fix",
+      name: "sidequest-identity",
+      ok: true,
+      path: entryName,
+      detail: "backfilled missing repoIdentity from the entry's repoRoot",
+      fixStatus: "fixed",
+    })),
+  };
+}
+
+
 export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
   const checks = [
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
     await checkRepoIdentity(globals, fix),
+    await checkSidequestIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkSidequestRoot(globals, fix),
     await checkStaleOpened(globals, fix),

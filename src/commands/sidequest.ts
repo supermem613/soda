@@ -64,7 +64,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
     }
     if (verb === "start" || verb === "finish" || verb === "refresh") {
       return runCommand("sidequest", globals, async (ctx) => {
-        await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir);
+        await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
           return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
@@ -86,7 +86,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
     }
     return runGlobalCommand("sidequest", globals, async (gctx) => {
       if (gctx.repoRoot) {
-        await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot));
+        await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot), gctx.homeDir);
       }
       switch (verb) {
         case "list":

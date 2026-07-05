@@ -432,7 +432,9 @@ export interface SidequestEntry {
    * root-commit SHA form produced by `repoIdentity`). This is how a sidequest
    * is matched to the repo you are in; `repoRoot` is only a human-readable
    * backlink and must never be compared as a raw path. Optional so entries
-   * written before this field can still be read; `sd sidequest` backfills them.
+   * written before this field can still be read; legacy-registry migration
+   * stamps it as entries fold into the global registry, and `sd doctor --fix`
+   * backfills any entry that predates it.
    */
   repoIdentity?: string;
   stream: string;
