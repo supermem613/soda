@@ -74,6 +74,29 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
   };
 }
 
+function resolveSpawnTool(tool: string): string {
+  return tool;
+}
+
+function spawnSyncWithShellFallback(tool: string, args: string[], options: SpawnSyncOptionsWithBufferEncoding) {
+  const withoutShell = spawnSync(tool, args, { ...options, shell: false });
+  if (process.platform !== "win32") {
+    return withoutShell;
+  }
+  const code = (withoutShell.error as NodeJS.ErrnoException | undefined)?.code;
+  if (withoutShell.error && (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN")) {
+    const fallbackCwd = options.cwd && options.cwd !== process.cwd() ? process.cwd() : undefined;
+    if (fallbackCwd) {
+      const fallback = spawnSync(tool, args, { ...options, cwd: fallbackCwd, shell: false });
+      if (!fallback.error) {
+        return fallback;
+      }
+    }
+    return spawnSync(tool, args, { ...options, shell: true });
+  }
+  return withoutShell;
+}
+
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
   return {
     stdio: "ignore",
@@ -251,9 +274,27 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
   // Capture output rather than inheriting: soda's stdout carries the JSON
   // envelope, so package-manager logs must never bleed into it. The captured
   // stderr is surfaced in the failure record instead.
-  const r = spawnSync(tool, args, hiddenSpawnSyncOptions({
+  const r = spawnSyncWithShellFallback(resolveSpawnTool(tool), args, hiddenSpawnSyncOptions({
     cwd,
-    shell: process.platform === "win32",
+    timeout: timeoutMs,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+  if (r.error) {
+    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
+  }
+  return commandResult(r);
+}
+
+/**
+ * Named: run an arbitrary user-configured check command (e.g. a test runner) in
+ * a worktree, capturing output. Unlike runSetup the tool is not restricted to a
+ * package manager, so an explicit sidequest.finishCheck command can run. Returns
+ * status 124 on timeout and -1 when the process could not be spawned.
+ */
+export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
+  const r = spawnSyncWithShellFallback(resolveSpawnTool(tool), args, hiddenSpawnSyncOptions({
+    cwd,
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
   }));

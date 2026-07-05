@@ -349,4 +349,163 @@ describe("sd sidequest finish flow", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("blocks finish when the configured finish check fails, leaving the sidequest active", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      assert.equal(
+        (await r.runSd(["config", "set", "sidequest.finishCheck", "node -e process.exitCode=1"])).status,
+        0,
+        "config set sidequest.finishCheck failed",
+      );
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const originHeadBefore = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "a failing finish check must block finish");
+      assert.match(finish.stdout, /finish check for sidequest feat failed/i, "finish reports the failed check");
+
+      const originHeadAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(originHeadAfter, originHeadBefore, "a failing finish check leaves origin unmerged");
+      assert.ok(fs.existsSync(sqPath), "a failing finish check leaves the sidequest worktree intact");
+      assert.equal(
+        JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state,
+        "active",
+        "a failing finish check leaves the sidequest active",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finishes and prunes when the configured finish check passes", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      assert.equal(
+        (await r.runSd(["config", "set", "sidequest.finishCheck", "node -e process.exitCode=0"])).status,
+        0,
+        "config set sidequest.finishCheck failed",
+      );
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `passing finish check must allow finish: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      assert.equal(finishResult.status, "finished", "passing finish check finishes the sidequest");
+      assert.equal(finishResult.parents.length, 2, "passing finish check produces a 2-parent merge");
+      assert.ok(!fs.existsSync(sqPath), "passing finish check prunes the sidequest worktree");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finishes normally when sidequest.finishCheck is unset (off by default)", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `unset finish check finishes as today: ${finish.stderr || finish.stdout}`);
+      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "unset finish check finishes the sidequest");
+      assert.ok(!fs.existsSync(sqPath), "unset finish check prunes the sidequest worktree");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("bypasses a failing finish check with --force and records the bypass on the merge commit", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      assert.equal(
+        (await r.runSd(["config", "set", "sidequest.finishCheck", "node -e process.exitCode=1"])).status,
+        0,
+        "config set sidequest.finishCheck failed",
+      );
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat", "--force"]);
+      assert.equal(finish.status, 0, `--force must bypass the failing check: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0];
+      assert.equal(finishResult.status, "finished", "--force finishes despite the failing check");
+      assert.equal(finishResult.finishCheck.bypassed, true, "--force records the bypass in the finish result");
+      const mergeCommit = finishResult.receipt.mergeCommit;
+      const log = r.runGitIn(r.cwd, ["log", "-1", "--format=%B", mergeCommit]);
+      assert.equal(log.status, 0, log.stderr);
+      assert.match(
+        log.stdout,
+        /(^|\n)Sidequest-Finish-Check: bypassed via --force(\n|$)/,
+        "merge commit records the --force bypass",
+      );
+      assert.ok(!fs.existsSync(sqPath), "--force finish prunes the sidequest worktree");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the finish check plan on dry-run without mutating", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      assert.equal(
+        (await r.runSd(["config", "set", "sidequest.finishCheck", "node -e process.exitCode=0"])).status,
+        0,
+        "config set sidequest.finishCheck failed",
+      );
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const originHeadBefore = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      const dry = await r.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      assert.equal(dry.status, 0, `dry-run failed: ${dry.stderr || dry.stdout}`);
+      const plan = JSON.parse(dry.stdout).data[0];
+      assert.equal(plan.status, "planned", "dry-run reports a plan");
+      assert.equal(plan.finishCheck.configured, true, "dry-run reports the finish check is configured");
+      assert.equal(plan.finishCheck.mode, "explicit", "dry-run reports the explicit finish check mode");
+      assert.equal(
+        plan.finishCheck.command,
+        "node -e process.exitCode=0",
+        "dry-run reports the resolved finish check command",
+      );
+
+      const originHeadAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(originHeadAfter, originHeadBefore, "dry-run does not mutate origin");
+      assert.ok(fs.existsSync(sqPath), "dry-run leaves the sidequest worktree intact");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

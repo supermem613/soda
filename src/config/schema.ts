@@ -6,6 +6,7 @@ export const CONFIG_KEYS = [
   "pack.client",
   "sidequest.root",
   "sidequest.setup",
+  "sidequest.finishCheck",
   "journal.ringMaxBytes",
   "journal.segmentMaxBytes",
   "journal.outputPreviewCapBytes",
@@ -27,6 +28,7 @@ export interface SodaConfigFile {
   sidequest?: {
     root?: string;
     setup?: string;
+    finishCheck?: string;
   };
   journal?: {
     ringMaxBytes?: string;
@@ -69,6 +71,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.sidequest?.root;
     case "sidequest.setup":
       return config.sidequest?.setup;
+    case "sidequest.finishCheck":
+      return config.sidequest?.finishCheck;
     case "journal.ringMaxBytes":
       return config.journal?.ringMaxBytes;
     case "journal.segmentMaxBytes":
@@ -95,6 +99,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "sidequest.setup":
       next.sidequest = { ...(next.sidequest ?? {}), setup: value };
+      break;
+    case "sidequest.finishCheck":
+      next.sidequest = { ...(next.sidequest ?? {}), finishCheck: value };
       break;
     case "journal.ringMaxBytes":
       next.journal = { ...(next.journal ?? {}), ringMaxBytes: value };
@@ -135,6 +142,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
     case "sidequest.setup":
       if (next.sidequest) {
         delete next.sidequest.setup;
+      }
+      break;
+    case "sidequest.finishCheck":
+      if (next.sidequest) {
+        delete next.sidequest.finishCheck;
       }
       break;
     case "journal.ringMaxBytes":
@@ -207,7 +219,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     if (!isRecord(raw.sidequest)) {
       throw new Error(`config file ${sourcePath} field "sidequest" must be an object.`);
     }
-    const allowedSidequest = new Set(["root", "setup"]);
+    const allowedSidequest = new Set(["root", "setup", "finishCheck"]);
     for (const key of Object.keys(raw.sidequest)) {
       if (!allowedSidequest.has(key)) {
         throw new Error(`config file ${sourcePath} has unknown sidequest key "${key}".`);
@@ -219,6 +231,9 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     }
     if (raw.sidequest.setup !== undefined) {
       out.sidequest.setup = parseString(raw.sidequest.setup, sourcePath, "sidequest.setup");
+    }
+    if (raw.sidequest.finishCheck !== undefined) {
+      out.sidequest.finishCheck = parseString(raw.sidequest.finishCheck, sourcePath, "sidequest.finishCheck");
     }
   }
   if (raw.journal !== undefined) {
@@ -288,7 +303,12 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   if (next.pack && next.pack.client === undefined) {
     delete next.pack;
   }
-  if (next.sidequest && next.sidequest.root === undefined && next.sidequest.setup === undefined) {
+  if (
+    next.sidequest &&
+    next.sidequest.root === undefined &&
+    next.sidequest.setup === undefined &&
+    next.sidequest.finishCheck === undefined
+  ) {
     delete next.sidequest;
   }
   if (
