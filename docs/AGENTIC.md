@@ -1,10 +1,12 @@
 # Agentic workflow: a changelist per step
 
-This is the recommended way to drive `soda` from a coding agent (Copilot
-CLI, Claude Code, or any harness that edits files turn by turn). It removes
-the git friction that shows up when an agent makes a long series of small,
-revisable changes: branch churn, premature commits, lost intermediate
-states, and merge noise on shared append-only files.
+This is the inner loop for one coding agent (Copilot CLI, Claude Code, or any
+harness that edits files turn by turn). For parallel work, run this loop inside
+one sidequest per worker and let an integrator fold the sidequests back; soda is
+multi-agent ready without becoming a task scheduler. The point is to remove the
+git friction that shows up when agents make a long series of small, revisable
+changes: branch churn, premature commits, lost intermediate states, and merge
+noise on shared append-only files.
 
 The model has one rule:
 
@@ -152,12 +154,12 @@ append-only branch converged.
 ## Send a contained task to a sidequest
 
 The loop above runs **in place**: the agent edits the main checkout and stacks
-packs in `default`. When a task should be **isolated** — a contained feature, or
-a speculative approach you want off to one side and then folded back in one clean
-step or thrown away — send it to a **sidequest** instead. A sidequest is a named,
-disposable linked worktree bound to its own stream; it shares the git object
-store and `.sd/`, so starting it and folding it back are cheap local operations
-that never touch a remote.
+packs in `default`. For multi-agent work, or when a task should be **isolated** —
+a contained feature, or a speculative approach you want off to one side and then
+folded back in one clean step or thrown away — send it to a **sidequest** instead.
+A sidequest is a named, disposable linked worktree bound to its own stream; it
+shares the git object store and `.sd/`, so starting it and folding it back are
+cheap local operations that never touch a remote.
 
 ```bash
 # From the origin worktree. Forks a stream at the current HEAD and checks it out

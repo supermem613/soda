@@ -52,6 +52,13 @@ function cleanup(fx: Fixture): void {
   fs.rmSync(fx.home, { recursive: true, force: true });
 }
 
+/** Read the global sidequest registry JSON (`~/.sd/sidequests.json`). */
+function readRegistry(home: string): {
+  sidequests: Record<string, { name: string; path: string; state: string; mergedCommit?: string | null }>;
+} {
+  return JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8"));
+}
+
 describe("sd sidequest — finish from inside syncs the origin worktree (real git)", () => {
   it("syncs the origin checkout to the fold within finish itself, then stays clean for follow-up commands", async () => {
     const fx = await setupRepo();
@@ -95,6 +102,61 @@ describe("sd sidequest — finish from inside syncs the origin worktree (real gi
       const openedData = (JSON.parse(opened.stdout) as { data: { changelists?: Array<{ files?: unknown[] }> } }).data;
       const openedFileCount = (openedData.changelists ?? []).reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
       assert.equal(openedFileCount, 0, "the synced origin worktree reports no opened files, matching the fold");
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it("reclaims the sidequest checkout best-effort after a successful from-inside finish", async () => {
+    const fx = await setupRepo();
+    const { repoDir, sqRoot, home, env } = fx;
+    try {
+      const start = await runSd(["sidequest", "start", "feat", "--root", sqRoot], repoDir, env);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const startEntry = (JSON.parse(start.stdout) as { data: Array<{ path?: string; name?: string }> }).data[0];
+      const sqPath = startEntry.path!;
+      const sqName = startEntry.name!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await runSd(["submit", "-d", "feat work"], sqPath, env)).status, 0, "submit in sidequest");
+      assert.ok(fs.existsSync(path.join(sqPath, "feature.txt")), "the sidequest checkout holds work before finish");
+
+      // Finish FROM INSIDE folds at the ref level, then reclaims the checkout
+      // best-effort: `git worktree remove --force` empties the sidequest worktree.
+      // The command must still succeed (reclaim is best-effort, never fails the
+      // fold), and the origin must hold the fold.
+      const finish = await runSd(["sidequest", "finish", "feat"], sqPath, env);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+      assert.equal(
+        (await runGit(["rev-parse", "HEAD"], repoDir, env)).stdout.trim(),
+        mergeCommit,
+        "the origin ref advanced to the fold",
+      );
+
+      // The reclaim is the point of this test: after finish the sidequest's
+      // heavy checkout is emptied to reclaim disk, while the directory itself is
+      // kept as a dangling orphaned husk (the process stands in it, and a later
+      // sweep removes the empty shell). Its `.git` link survives so the dir stays
+      // a resolvable worktree.
+      assert.ok(!fs.existsSync(path.join(sqPath, "feature.txt")), "the sidequest work file is reclaimed after finish");
+      assert.ok(!fs.existsSync(path.join(sqPath, "app.txt")), "the sidequest checkout is emptied after finish");
+      assert.ok(fs.existsSync(sqPath), "the dangling sidequest dir is kept for a later sweep");
+      assert.ok(fs.existsSync(path.join(sqPath, ".git")), "the sidequest keeps its .git link so the dir stays a resolvable worktree");
+
+      // The finish is durably terminal: the entry is a registered orphan husk
+      // recording the merge commit, reclaimed later by start/doctor.
+      const entry = readRegistry(home).sidequests[sqName];
+      assert.ok(entry, "the finished-from-inside sidequest is retained as a registry entry");
+      assert.equal(entry!.state, "orphaned", "the from-inside finish leaves the sidequest orphaned, not active");
+      assert.equal(entry!.mergedCommit, mergeCommit, "the orphaned entry records the fold merge commit");
+
+      // "Cleaned up later": starting a new sidequest sweeps this repo's orphaned
+      // husks, so the hollowed dangling dir is removed and its entry dropped.
+      const nextStart = await runSd(["sidequest", "start", "next", "--root", sqRoot], repoDir, env);
+      assert.equal(nextStart.status, 0, `next start failed: ${nextStart.stderr || nextStart.stdout}`);
+      assert.ok(!fs.existsSync(sqPath), "the next sidequest start reclaims the hollowed dangling dir");
+      assert.equal(readRegistry(home).sidequests[sqName], undefined, "the reclaimed husk's registry entry is dropped");
     } finally {
       cleanup(fx);
     }
