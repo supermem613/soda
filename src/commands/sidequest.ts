@@ -53,9 +53,10 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean }) => {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
+    const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -73,7 +74,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
         }
         if (verb === "finish") {
-          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force));
+          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
         }
         return refreshSidequest(ctx, name);
       });
@@ -130,6 +131,12 @@ function parseOwnerFromArgv(argv: string[]): string | undefined {
     return equals.slice("--owner=".length);
   }
   return undefined;
+}
+
+/** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
+ * finish works regardless of which commander registration parsed the flags. */
+function parseAllFromArgv(argv: string[]): boolean {
+  return argv.some((arg) => arg === "--all");
 }
 
 /**
@@ -833,8 +840,72 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   });
 }
 
-async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun: boolean, force: boolean): Promise<StructuredResult> {
+async function finishSidequest(
+  ctx: SdContext,
+  name: string | undefined,
+  dryRun: boolean,
+  force: boolean,
+  owner?: string,
+  all?: boolean,
+): Promise<StructuredResult> {
+  // Batch fan-in: `--owner <id>` or `--all` finish every matching sidequest in
+  // this repo. A name always names a single target and wins over batch flags.
+  if (!name && (owner || all)) {
+    return finishBatch(ctx, dryRun, force, owner);
+  }
   const entry = resolveFinishTarget(ctx, name);
+  return finishEntry(ctx, entry, dryRun, force);
+}
+
+/**
+ * Finish every sidequest in this repo that matches the batch selector, reusing
+ * the single-finish engine per entry. Because finishing one entry folds it into
+ * origin and advances the origin ref, a later co-based entry becomes stale; the
+ * batch refreshes such an entry onto the advanced origin before folding it. A
+ * clean refresh proceeds to the fold; a conflicting refresh yields a per-item
+ * `needs-refresh` receipt and the batch moves on. Entries are ordered by name so
+ * the receipt array is deterministic. No interactive prompts; no cross-repo batch.
+ */
+async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owner: string | undefined): Promise<StructuredResult> {
+  const hereIdentity = repoIdentity(mainRepoRootOf(ctx.repoRoot));
+  const scoped = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).filter((e) => belongsToRepo(e, hereIdentity));
+  const selected = owner ? scoped.filter((e) => e.owner === owner) : scoped;
+  if (selected.length === 0) {
+    throw new SodaError({
+      sdMessage: owner ? `soda: no sidequests found for owner ${owner}.` : "soda: no sidequests to finish in this repo.",
+      hint: "Run 'sd sidequest' to list sidequests.",
+    });
+  }
+  const ordered = [...selected].sort((a, b) => a.name.localeCompare(b.name));
+  const records: unknown[] = [];
+  for (const sel of ordered) {
+    // Re-read: an earlier fold in this batch may have advanced origin and moved
+    // this entry's recorded baseSha, so always work from the current registry.
+    let entry = readGlobalSidequests(ctx.homeDir).sidequests[sel.name];
+    if (!entry) {
+      continue;
+    }
+    if (!dryRun && entry.state === "active") {
+      const originTip = revParse(entry.originRef, entry.repoRoot);
+      if (originTip && originTip !== entry.baseSha) {
+        const refreshed = await refreshSidequest(ctx, entry.name);
+        const refreshRec = (refreshed.data as Array<Record<string, unknown>>)[0];
+        if (refreshRec && refreshRec.status === "conflicted") {
+          records.push({ ...refreshRec, status: "needs-refresh" });
+          continue;
+        }
+        entry = readGlobalSidequests(ctx.homeDir).sidequests[sel.name] ?? entry;
+      }
+    }
+    const result = await finishEntry(ctx, entry, dryRun, force);
+    for (const rec of result.data as unknown[]) {
+      records.push(rec);
+    }
+  }
+  return structured("sidequest", records);
+}
+
+async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolean, force: boolean): Promise<StructuredResult> {
 
   // An orphaned sidequest is terminal: its work was already folded (or
   // discarded) and only the directory husk remains, awaiting reclaim. Re-running
