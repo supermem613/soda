@@ -10,7 +10,7 @@ sd sidequest start <name>
 sd sidequest path <name>
 ```
 
-Start from the worktree and stream that should receive the work later. The sidequest records that origin, and finish must run from that same origin worktree.
+Start from the worktree and stream that should receive the work later. The sidequest records that origin, and finish must run from that same origin worktree or from inside the sidequest itself.
 
 Use a custom root when you need a predictable location:
 

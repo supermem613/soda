@@ -7,6 +7,41 @@ explicitly isolate the failures first, then rerun the smallest relevant test
 command before finishing. To enforce this automatically, configure the finish
 check gate (see below) so a red tree cannot be folded at all.
 
+## Where finish runs
+
+Finish runs from the sidequest's **origin worktree** or from **inside the
+sidequest** itself. Any other worktree is refused.
+
+- From the origin the merge writes into the checked-out tree, then prunes the
+  sidequest directory (reported `pruned`).
+- From inside the sidequest the fold is cwd-independent: it advances the origin
+  ref at the object level and the origin worktree refreshes lazily on its next
+  command. It cannot delete the directory it is standing in, so it reports
+  `orphaned`; `sd doctor --fix` or the next `sd sidequest start` reclaims it.
+
+For a heavy worktree (a large `node_modules`, tens of thousands of files), an
+origin finish spends a few extra seconds removing the directory (~7s for 30k
+files on Windows over a ~4s baseline). Finish from inside to return immediately
+and let the reclaim happen later.
+
+## Batch finish
+
+Finish a whole batch in one call, for unattended multi-agent operation:
+
+```text
+sd sidequest finish --all
+sd sidequest finish --owner <id>
+```
+
+- `--all` finishes every sidequest in this repo; `--owner <id>` restricts to that
+  owner. A name always names a single target and wins over the batch flags.
+- The batch is deterministic (entries ordered by name) and self-heals co-based
+  staleness: folding one sidequest advances the origin, so a later sidequest
+  started from the same base is auto-refreshed onto the advanced origin before it
+  folds. A clean auto-refresh proceeds; a conflicting auto-refresh yields a
+  per-item `needs-refresh` receipt and the batch moves on, leaving that sidequest
+  to resolve inside its worktree. A batch never crosses repos.
+
 ## Finish check gate
 
 `sidequest.finishCheck` gates finish on a check that must pass before the fold
@@ -66,6 +101,16 @@ sd sidequest history
 ```
 
 `sd sidequest history` lists recently finished sidequests using the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+
+## Cleanup receipt
+
+Every finish reports `cleanup` in its result:
+
+| Value | Meaning |
+| --- | --- |
+| `pruned` | The fold committed and the worktree directory was removed. |
+| `orphaned` | The fold committed but the directory could not be removed yet (finish from inside, or a process pinned it). Reclaimed by `sd doctor --fix` or the next `sd sidequest start`. |
+| `finishing` | The stream advanced during finish, so the sidequest was not pruned. Re-run `sd sidequest finish <name>`. |
 
 ## Stale sidequest rule
 

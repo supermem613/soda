@@ -71,15 +71,18 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
 
 Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
-Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>` from
-the origin worktree first; push, if wanted, happens later from origin after the sidequest is
-finished.
+Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>`
+from the origin worktree or from inside the sidequest first; push, if wanted, happens later
+from origin after the sidequest is finished.
 
 For sidequest discovery and review, use the built-in sidequest workflow:
 - `sd sidequest list` to list active sidequests.
 - `sd sidequest path <name>` to locate an active sidequest.
 - `sd sidequest review <name>` to review an active sidequest.
 - `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
+- Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
+  `sd sidequest finish --all` or `sd sidequest finish --owner <id>` (co-based entries are
+  auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
 - Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
   the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
   records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).

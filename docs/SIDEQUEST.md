@@ -294,15 +294,21 @@ the origin worktree and finish it.
 
 ## Folding back: `sd sidequest finish` ✅
 
-`finish` runs from the **origin worktree** and reuses the shared merge engine:
+`finish` reuses the shared merge engine and runs either from the **origin
+worktree** or from **inside the sidequest** itself. Any other worktree is
+refused, so a sidequest never folds into the wrong line of work.
 
 - With no name, it finishes the **lone sidequest of the current worktree**; name
   the sidequest when more than one exists.
+- **From the origin worktree** the fold writes into the checked-out tree.
+  **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
+  builds the merged tree at the object level and advances the origin ref by CAS,
+  leaving the origin worktree to refresh lazily on its next command.
 - `--dry-run` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
   (`configured`, `mode`, `command`, `cwd`).
-- Bare finish refuses stale sidequests before writing to the origin worktree.
-  This is the main safety rule: upfront conflicts belong in the sidequest via
+- Bare finish refuses stale sidequests before writing to the origin. This is the
+  main safety rule: upfront conflicts belong in the sidequest via
   `sd sidequest refresh`, not in the origin checkout.
 - It merges `refs/sd/streams/<sidequest>` into the origin's current line — a named
   origin stream, or the attached **default branch** (the common "agent worked off
@@ -312,6 +318,25 @@ the origin worktree and finish it.
 - A conflicted finish is still represented as a transaction and `sd continue`
   runs the same prune path after resolution. In the normal user flow, however,
   stale content conflicts should be found during refresh first.
+- Every finish returns a **cleanup receipt**: `pruned` (the worktree directory
+  was removed), `orphaned` (the fold is committed but the directory could not be
+  removed yet, so it is reclaimed later), or `finishing` (the stream advanced
+  during finish, so retry). Finishing from inside always reports `orphaned`,
+  because a process cannot delete the directory it is standing in.
+
+### Finishing many at once: `--owner` and `--all`
+
+For unattended multi-agent operation, `finish` folds a whole batch in one call:
+
+- `sd sidequest finish --all` finishes **every** sidequest in this repo.
+- `sd sidequest finish --owner <id>` finishes only that owner's sidequests.
+
+Batch finish is deterministic (entries ordered by name) and self-heals co-based
+staleness: when folding one sidequest advances the origin, a later sidequest
+started from the same base is auto-refreshed onto the advanced origin before it
+folds. A clean auto-refresh proceeds to the fold; a **conflicting** auto-refresh
+yields a per-item `needs-refresh` receipt and the batch moves on, leaving that
+sidequest for you to resolve inside its worktree. A batch never crosses repos.
 
 ### Gating the fold on a check
 
@@ -367,10 +392,11 @@ sd sidequest finish feature-x
 
 ### Safety guarantees
 
-- **Finish runs from the origin, never from inside the sidequest.** Finalizing a
-  merge repoints the current worktree's HEAD; finishing from inside would advance
-  the sidequest and leave the origin stale. Finish also refuses from any worktree
-  other than the one that started the sidequest.
+- **Finish runs from the origin worktree or from inside the sidequest, never
+  from an unrelated worktree.** From the origin the merge writes into the
+  checked-out tree. From inside it advances the origin ref at the object level and
+  the origin worktree refreshes lazily on its next command. Any third worktree is
+  refused, so a fold never lands on the wrong line of work.
 - **Source lease on prune.** Before deleting the sidequest stream ref, `finish`
   compare-and-swaps it to the exact tip it merged. If a still-running agent
   committed more after the merge, the sidequest is **not** pruned and the later
@@ -391,9 +417,21 @@ best-effort remove the directory, and if the directory survives they mark the
 entry `orphaned` (recording the `mergedCommit` for a finished fold). A retried
 `finish` on an `orphaned` entry is refused, so the work is never double-merged.
 
-Orphaned husks are reclaimed automatically: the next `sd sidequest start` sweeps
-this workspace's `orphaned` entries first, and `sd doctor --fix` scans the whole
-sidequest root and reclaims any directory not backed by a live sidequest.
+Orphaned directories are reclaimed automatically: the next `sd sidequest start`
+sweeps this workspace's `orphaned` entries first, and `sd doctor --fix` scans the
+whole sidequest root and reclaims any directory not backed by a live sidequest.
+
+### Finishing a heavy worktree
+
+A clean finish from the origin removes the sidequest's worktree directory
+synchronously, so its wall time scales with the number of files in that
+directory. A sidequest carrying a large `node_modules` (tens of thousands of
+files) adds a few seconds of pure filesystem removal on Windows — roughly 7s for
+30k files over a ~4s baseline in local measurement. This is operating-system
+removal cost, not merge cost. To return immediately on a heavy worktree, finish
+**from inside** the sidequest: the fold advances the origin ref right away and
+reports `orphaned`, and the directory is reclaimed later by `sd doctor --fix` or
+the next `sd sidequest start`.
 
 ---
 
@@ -421,7 +459,7 @@ sidequest root and reclaims any directory not backed by a live sidequest.
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [--dry-run] [--force]` | Preview or finish the sidequest from its origin worktree. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. |
+| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all]` | Preview or finish a sidequest from its origin worktree or from inside the sidequest. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
@@ -470,13 +508,14 @@ sd abort
 This restores the sidequest to the pre-refresh state and leaves the origin
 untouched.
 
-### `finish` refuses from inside the sidequest
+### `finish` refuses from this worktree
 
-Finish mutates the origin line, so it must run from the origin worktree that
-started the sidequest.
+Finish runs from the sidequest's origin worktree or from inside the sidequest
+itself; any other worktree is refused so the fold never lands on the wrong line.
+Run it from the origin, or from inside the sidequest:
 
 ```bash
-cd <origin-repo>
+cd <origin-repo>          # or: cd "$(sd sidequest path <name> | jq -r .data[0].path)"
 sd sidequest finish <name>
 ```
 
@@ -492,7 +531,7 @@ sd sidequest abandon <name> -f
 ### The sidequest directory remains after finish
 
 Another process may have pinned the directory. The fold-back is already
-committed, so soda records an orphaned husk instead of rolling back. Run:
+committed, so soda records an orphaned directory instead of rolling back. Run:
 
 ```bash
 sd doctor --fix
