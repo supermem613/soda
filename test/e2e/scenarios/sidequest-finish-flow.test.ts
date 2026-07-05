@@ -647,6 +647,38 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
+  it("reports an orphaned sidequest husk from inside a finished from-inside sidequest", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const finishResult = JSON.parse(finish.stdout).data[0] as { commit: string; status: string };
+      assert.equal(finishResult.status, "finished", "from-inside finish lands the sidequest");
+      const mergeCommit = finishResult.commit;
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status from inside the finished sidequest failed: ${status.stderr || status.stdout}`);
+      const statusPayload = JSON.parse(status.stdout);
+      const summary = statusPayload.data?.summary ?? statusPayload.data;
+      assert.ok(summary, "status output includes a summary object");
+      assert.equal(summary?.sidequestState, "orphaned", "status summary reports the terminal orphaned sidequest state");
+      assert.equal(summary?.sidequestName, "feat", "status summary includes the sidequest name");
+      assert.equal(summary?.mergeCommit, mergeCommit, "status summary includes the merge commit");
+      assert.match(summary?.reclaimHint ?? "", /sd doctor --fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a from-inside finish when the origin worktree has uncommitted changes, preserving them", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
