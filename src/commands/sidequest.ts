@@ -16,6 +16,7 @@ import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
 import { mutateState } from "../workspace/pending.js";
+import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
@@ -1018,8 +1019,9 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   }
 
   // From inside the sidequest, fold at the ref level: no origin worktree is
-  // checked out here, so build the merged tree at object level and advance the
-  // origin ref by CAS. The origin worktree refreshes lazily on its next command.
+  // checked out in this process, so build the merged tree at object level and
+  // advance the origin ref by CAS, then sync the origin worktree to the fold in
+  // this same process (see finishFromInside).
   if (fromInside) {
     if (theirs === ours || isAncestor(theirs, ours, entry.repoRoot)) {
       const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours, reclaimWorktreeDir: false }, ctx.homeDir);
@@ -1029,6 +1031,10 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
       }
       return finishResult(entry.name, ours, null, cleanup, reason, bypassCheck);
     }
+    // Finish syncs the origin worktree to the fold, so refuse up front if it
+    // carries genuine uncommitted work rather than advancing the ref and then
+    // failing the sync (which would strand the ref ahead of a stale worktree).
+    assertOriginClean(entry.repoRoot, entry.name);
     return await finishFromInside(ctx, entry, { ours, theirs, bypassCheck });
   }
 
@@ -1370,12 +1376,20 @@ async function finishFromInside(
   // than being silently overwritten.
   updateRefCas(entry.originRef, mergeCommit, ours, entry.repoRoot);
   // The origin worktree's HEAD now follows the advanced ref, but its files are
-  // still the pre-finish `ours` checkout. Record a marker so the next command in
-  // the origin worktree syncs the checkout to the fold before it reconciles;
-  // otherwise auto-discovery would misread the stale files as a reverse edit.
+  // still the pre-finish `ours` checkout. Record a marker, then sync the origin
+  // worktree to the fold right here, in this same process. Deferring the sync to
+  // "the next command in the origin worktree" is unsafe: that command may run an
+  // older sd binary that predates the reconciler, so the marker is never
+  // consumed and auto-discovery reads the stale files as a reverse edit whose
+  // submit folds the merge back out. Syncing synchronously makes finish
+  // self-contained and independent of the origin worktree's binary version. The
+  // marker still guards the case where the origin worktree holds genuine
+  // uncommitted work: refreshStaleCheckout then throws loudly and keeps the
+  // marker so a retry after the user resolves it still refreshes.
   await mutateState(ctx.workspaceDir, entry.originWtName, (s) => {
     s.staleCheckout = { from: ours, to: mergeCommit };
   });
+  await refreshStaleCheckout(ctx.workspaceDir, entry.originWtName, entry.repoRoot);
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit, reclaimWorktreeDir: false }, ctx.homeDir);
   const { cleanup, reason } = finishCleanup(outcome);
   if (outcome === "leaseFailed") {
