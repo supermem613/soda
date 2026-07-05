@@ -556,7 +556,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("recovery [op]")
-    .description("Inspect, export, or import soda recovery state")
+    .description("Inspect, export, import, or repair soda recovery state")
     .option("-o, --output <file>", "export: output state archive path")
     .option("--from <file>", "input state archive path")
     .action(lazyAction(async () => {
