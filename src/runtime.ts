@@ -55,7 +55,7 @@ const ESTABLISHING_VERBS = new Set(["init", "clone", "connect"]);
  * context builder surfaces the not-a-repo error. Runs before journal capture and
  * context build so an uninitialized repo never has `.sd` created on its behalf.
  */
-function assertInitialized(globals: SdGlobalOpts): void {
+export function assertInitialized(globals: SdGlobalOpts): void {
   let repoRoot: string;
   try {
     repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
