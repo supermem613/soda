@@ -568,7 +568,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("refreshes the stale origin worktree on the next command after a from-inside finish", async () => {
+  it("syncs the origin worktree to the fold within finish itself, no follow-up origin command", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -583,15 +583,53 @@ describe("sd sidequest finish flow", () => {
       assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
       const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
 
-      // The from-inside finish advanced the origin ref out of band, so the origin
-      // worktree's HEAD is the fold but its files are still the pre-finish
-      // checkout. The next origin command must sync the worktree to the fold.
+      // Finish MUST leave the origin worktree matching the fold on its own. In
+      // the incident the follow-up origin command ran an older sd binary with no
+      // reconciler, so a deferred sync never happened; the stale files surfaced
+      // as a reverse diff of opened files that a submit would fold back out.
+      // Assert with raw git ONLY — no intervening sd command that could mask the
+      // miss by reconciling on this build.
+      const status = r.runGitIn(r.cwd, ["status", "--porcelain"]).stdout.trim();
+      assert.equal(status, "", "finish itself leaves the origin worktree clean against the fold");
+
+      const featurePath = path.join(r.cwd, "feature.txt");
+      assert.ok(fs.existsSync(featurePath), "the folded-in file is materialized on disk by finish itself");
+      assert.equal(fs.readFileSync(featurePath, "utf8"), "sidequest\n", "the folded content is on disk after finish");
+      assert.equal(
+        r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim(),
+        mergeCommit,
+        "the origin worktree HEAD is the fold merge commit",
+      );
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the origin worktree clean for a follow-up command after a from-inside finish", async () => {
+    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
+
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+
+      // Finish already synced the origin worktree to the fold in its own process.
+      // A follow-up origin command must therefore see a clean, fully materialized
+      // worktree with no opened files, whatever binary version it runs.
       const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, `opened in the origin worktree failed: ${opened.stderr || opened.stdout}`);
 
       const featurePath = path.join(r.cwd, "feature.txt");
-      assert.ok(fs.existsSync(featurePath), "the next origin command materializes the folded-in file into the origin worktree");
-      assert.equal(fs.readFileSync(featurePath, "utf8"), "sidequest\n", "the origin worktree now holds the folded sidequest content on disk");
+      assert.ok(fs.existsSync(featurePath), "the folded-in file is present in the origin worktree");
+      assert.equal(fs.readFileSync(featurePath, "utf8"), "sidequest\n", "the origin worktree holds the folded sidequest content on disk");
       assert.equal(
         r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim(),
         mergeCommit,
@@ -602,14 +640,14 @@ describe("sd sidequest finish flow", () => {
         data: { changelists?: Array<{ files?: unknown[] }> };
       }).data;
       const openedFileCount = (openedData.changelists ?? []).reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
-      assert.equal(openedFileCount, 0, "the refreshed origin worktree reports no opened files, matching the fold");
+      assert.equal(openedFileCount, 0, "the synced origin worktree reports no opened files, matching the fold");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("blocks and preserves genuine origin-worktree edits made after a from-inside finish", async () => {
+  it("refuses a from-inside finish when the origin worktree has uncommitted changes, preserving them", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -620,25 +658,28 @@ describe("sd sidequest finish flow", () => {
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
-      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
-      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
-      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
-
-      // A concurrent edit lands in the still-stale origin worktree before its
-      // sync runs. The sync must NOT reset --hard over it: block loudly and keep
-      // both the edit on disk and the folded ref intact.
+      // A genuine uncommitted edit sits in the origin worktree when the finish
+      // runs. Because finish now syncs the origin worktree to the fold itself, it
+      // must refuse up front rather than reset --hard over the edit. It must not
+      // advance the origin ref and must leave the edit on disk and the sidequest
+      // active, exactly like a from-origin finish against a dirty worktree.
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "genuine origin edit\n");
+      const originTip = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
 
-      const opened = await r.runSd(["opened"]);
-      assert.notEqual(opened.status, 0, "the sync must refuse to discard genuine origin-worktree edits");
-      assert.match(opened.stdout, /uncommitted changes/i, "the block names the uncommitted origin changes");
-      assert.match(opened.stdout, /conf\.txt/, "the block names the edited path");
+      const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "from-inside finish refuses while the origin worktree is dirty");
+      assert.match(finish.stdout, /uncommitted/i, "the refusal names the uncommitted origin changes");
 
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "genuine origin edit\n", "the genuine edit is preserved on disk");
       assert.equal(
         r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim(),
-        mergeCommit,
-        "the fold ref stays intact while the block stands",
+        originTip,
+        "a refused from-inside finish leaves the origin ref unmoved",
+      );
+      assert.equal(
+        JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state,
+        "active",
+        "a refused from-inside finish leaves the sidequest active",
       );
     } finally {
       r.destroy();

@@ -302,8 +302,10 @@ refused, so a sidequest never folds into the wrong line of work.
   the sidequest when more than one exists.
 - **From the origin worktree** the fold writes into the checked-out tree.
   **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
-  builds the merged tree at the object level and advances the origin ref by CAS,
-  leaving the origin worktree to refresh lazily on its next command.
+  builds the merged tree at the object level, advances the origin ref by CAS, and
+  then syncs the origin worktree to the fold in the same process. It refuses if
+  the origin worktree has uncommitted changes, so a fold never strands the ref
+  ahead of a stale checkout regardless of what sd version that worktree runs next.
 - `--dry-run` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
   (`configured`, `mode`, `command`, `cwd`).
@@ -395,8 +397,9 @@ sd sidequest finish feature-x
 - **Finish runs from the origin worktree or from inside the sidequest, never
   from an unrelated worktree.** From the origin the merge writes into the
   checked-out tree. From inside it advances the origin ref at the object level and
-  the origin worktree refreshes lazily on its next command. Any third worktree is
-  refused, so a fold never lands on the wrong line of work.
+  then syncs the origin worktree to the fold in the same process, so the checkout
+  never lags the ref. Any third worktree is refused, so a fold never lands on the
+  wrong line of work.
 - **Source lease on prune.** Before deleting the sidequest stream ref, `finish`
   compare-and-swaps it to the exact tip it merged. If a still-running agent
   committed more after the merge, the sidequest is **not** pruned and the later
