@@ -9,6 +9,7 @@ import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
 import { readUndoHistory } from "../journal/undo.js";
 import { productionHost } from "../platform/host.js";
+import { assertInitialized } from "../runtime.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 
@@ -51,6 +52,9 @@ export function registerJournal(globals: SdGlobalOpts) {
   return async (op: string | undefined, opts: JournalOptions) => {
     const io = globals.host ?? productionHost;
     try {
+      // journal uses a bespoke runner rather than runCommand, so it must apply
+      // the initialization gate itself. Only `sd status` is exempt.
+      assertInitialized(globals);
       const rs = await runJournal(globals, op, opts);
       io.out(formatStructured(rs));
     } catch (err) {

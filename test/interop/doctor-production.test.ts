@@ -95,11 +95,11 @@ describe("sd doctor production interop", () => {
     const { repoDir, cleanup } = await initGitRepo(env);
 
     try {
-      // Any mutating sd command bootstraps the workspace, which installs the
-      // interlock and mints the repo identity. `sd status` is the cheapest way
-      // to drive that adoption.
-      const status = await runSd(["status"], repoDir, env);
-      assert.equal(status.status, 0, `sd status should bootstrap the workspace: ${status.stdout}`);
+      // Establishing the workspace installs the interlock and mints the repo
+      // identity. `sd init` is the single mechanism that creates `.sd`; sd status
+      // no longer bootstraps as a side effect.
+      const init = await runSd(["init"], repoDir, env);
+      assert.equal(init.status, 0, `sd init should establish the workspace: ${init.stdout}`);
 
       const result = await runSd(["doctor"], repoDir, env);
       assert.equal(result.status, 0, `sd doctor should be healthy on a bootstrapped repo: ${result.stdout}`);

@@ -47,6 +47,9 @@ async function createRepo(seed: Array<[string, string, string]> = []): Promise<R
     await git(["commit", "-qm", message]);
   }
 
+  const init = await runSd(["init"], repoRoot, env);
+  assert.equal(init.status, 0, `sd init failed: ${init.stderr || init.stdout}`);
+
   return {
     git,
     sd,

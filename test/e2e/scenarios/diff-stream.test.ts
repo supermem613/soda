@@ -4,6 +4,7 @@ import { fs } from "../../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { buildContext } from "../../../src/context.js";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import {
   buildStreamPreviewManifestRecords,
   buildStreamPreviewFileRecords,
@@ -90,6 +91,7 @@ describe("diff / stream preview", () => {
       r.runGit(["checkout", "main"]);
       commitFile(r, "f.txt", "default\n", "default change");
 
+      await initializeOrAdopt(r.cwd);
       const ctx = await buildContext({
         cwd: r.cwd,
         globals: { workingDir: r.cwd },

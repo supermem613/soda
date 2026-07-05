@@ -11,12 +11,13 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
-import { ensureRepoIdentity } from "../workspace/repoIdentity.js";
+import { repoIdentity } from "../workspace/repoIdentity.js";
+import { initializeOrAdopt } from "../workspace/initialize.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
-import { inspectGitInterlock, installGitInterlock } from "../git/interlock.js";
+import { inspectGitInterlock } from "../git/interlock.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -460,13 +461,14 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
   if (present) {
     return { name: "repo-identity", ok: true, detail: "repo identity is initialized" };
   }
-  // A single `--fix` must fully adopt a git-only repo. The interlock check later
-  // in this run creates the `.sd` workspace when it installs hooks, and a
-  // workspace without an id fails loud everywhere afterward. So mint the id here
-  // as part of adoption, even before `.sd` exists, so the run converges healthy
-  // in one pass instead of leaving a half-adopted workspace for a second --fix.
+  // A single `--fix` must fully adopt a git-only repo. Adoption runs through the
+  // one initializeOrAdopt primitive so doctor produces the same complete `.sd`
+  // workspace (durable id, meta, and interlock hooks) that `sd init` does. It is
+  // identity-first and idempotent, so the run converges healthy in one pass and
+  // the later interlock check sees a workspace it never has to half-create.
   if (fix) {
-    const identity = ensureRepoIdentity(repoRoot);
+    await initializeOrAdopt(repoRoot);
+    const identity = repoIdentity(repoRoot);
     return {
       name: "repo-identity",
       ok: true,
@@ -657,7 +659,11 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
     };
   }
 
-  const repaired = installGitInterlock(repoRoot);
+  // Repair also routes through initializeOrAdopt so a repo that kept its id but
+  // lost hooks (or meta) comes back to the same complete workspace, with exactly
+  // one adoption codepath. It is idempotent, so present id and meta are untouched.
+  await initializeOrAdopt(repoRoot);
+  const repaired = inspectGitInterlock(repoRoot);
   if (repaired.healthy) {
     return {
       name: "git-interlock",

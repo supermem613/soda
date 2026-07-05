@@ -13,9 +13,9 @@ describe("legacy sidequest migration carries repo identity", () => {
   it("stamps repoIdentity on entries folded from a legacy per-repo registry so they resolve", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      // Bootstrap the repo's soda workspace (and its repo identity) before
+      // Establish the repo's soda workspace (and its repo identity) before
       // planting a legacy per-repo registry beside it.
-      assert.equal((await r.runSd(["status"])).status, 0, "status bootstraps the workspace");
+      assert.equal((await r.runSd(["init"])).status, 0, "sd init establishes the workspace");
       const workspaceDir = r.workspaceRepoDir();
       fs.mkdirSync(workspaceDir, { recursive: true });
       const legacyPath = path.join(workspaceDir, "sidequests.json");

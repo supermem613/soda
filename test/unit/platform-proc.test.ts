@@ -28,8 +28,10 @@ describe("platform process seam", () => {
     // sd's own git invocations carry an empty core.hooksPath so git skips hook
     // lookup entirely. Without it, every ref-updating op still launches the
     // interlock hook subprocess even though the hook body short-circuits, which
-    // dominated interop runtime on Windows.
-    assert.match(source, /spawnSync\("git", \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
+    // dominated interop runtime on Windows. runGitRaw prepends this via
+    // trustedGitPrefix, so assert the helper mints the empty-hooksPath override.
+    assert.match(source, /function trustedGitPrefix\(\): string\[\] \{\s*return \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
+    assert.match(source, /spawnSync\("git", \[\.\.\.trustedGitPrefix\(\), \.\.\.args\]/);
   });
 
   it("does not respawn sd vdiff as a detached worker", () => {

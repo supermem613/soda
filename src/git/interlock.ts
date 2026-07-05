@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
 import { runGitRaw } from "../platform/proc.js";
+import { localConfigValue, noteLocalConfigWrite, noteLocalConfigUnset } from "./configCache.js";
 import { ensureDir, gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 
 const REQUIRED_HOOKS = ["pre-commit", "reference-transaction", "pre-push"] as const;
@@ -67,12 +68,7 @@ function managedHooksDir(repoRoot: string): string {
 }
 
 function inspectConfiguredHooksPath(repoRoot: string): string | null {
-  const result = runGitRaw(["config", "--get", "--local", "core.hooksPath"], { cwd: repoRoot });
-  if (result.status === 0) {
-    const value = result.stdout.toString("utf8").trim();
-    return value.length > 0 ? value : null;
-  }
-  return null;
+  return localConfigValue(repoRoot, "core.hooksPath");
 }
 
 function isSodaManagedHooksPath(hooksPath: string, repoRoot: string): boolean {
@@ -169,11 +165,11 @@ function gitConfigHooksPath(hooksDir: string): string {
   return hooksDir.replace(/\\/g, "/");
 }
 
-export function inspectGitInterlock(repoRoot: string): GitInterlockInspection {
+export function inspectGitInterlock(repoRoot: string, options?: { configuredHooksPath?: string | null }): GitInterlockInspection {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
   const hooksDir = managedHooksDir(resolvedRepoRoot);
-  const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const configuredHooksPath = options && "configuredHooksPath" in options ? (options.configuredHooksPath ?? null) : inspectConfiguredHooksPath(resolvedRepoRoot);
   const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
   const hooks = inspectManagedHooks(hooksDir);
   const missingHooks = hooks.filter((hook) => !hook.exists).map((hook) => hook.name);
@@ -257,6 +253,7 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
     if (result.status !== 0 && result.status !== 5) {
       throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
     }
+    noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
     items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed" });
   } else if (configuredHooksPath) {
     items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "user-owned hooks path" });
@@ -303,10 +300,14 @@ export function installGitInterlock(repoRoot: string): GitInterlockInspection {
   }
 
   const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
-  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
-  if (!configuredHooksPath || isManaged) {
-    runGitRaw(["config", "core.hooksPath", gitConfigHooksPath(hooksDir)], { cwd: resolvedRepoRoot });
+  let effectiveHooksPath = configuredHooksPath;
+  // The managed core.hooksPath is written only when unset. It is never rewritten when already managed. The follow-up inspection reuses the known value so install issues a single config read on an already managed repo.
+  if (!configuredHooksPath) {
+    const managedValue = gitConfigHooksPath(hooksDir);
+    runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
+    noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", managedValue);
+    effectiveHooksPath = managedValue;
   }
 
-  return inspectGitInterlock(resolvedRepoRoot);
+  return inspectGitInterlock(resolvedRepoRoot, { configuredHooksPath: effectiveHooksPath });
 }

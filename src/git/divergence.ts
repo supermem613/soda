@@ -200,6 +200,21 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
   const startedAt = Date.now();
 
   let attempts = 0;
+  const ours = revParse(localRef, cwd);
+  if (!ours) {
+    throw new ReconcileError("no-upstream", `sd ${label}: local branch ${branch} has no commits.`);
+  }
+  // The local tip and every git tree are immutable for a given sha, and the retry loop never advances the local ref until it returns. Read the tip once here and memoize ls-tree results by sha so a CAS-retry storm does not re-read the same trees each attempt.
+  const treeCache = new Map<string, Map<string, TreeEntry>>();
+  const lsTreeBlobsCached = (sha: string): Map<string, TreeEntry> => {
+    const cached = treeCache.get(sha);
+    if (cached) {
+      return cached;
+    }
+    const map = lsTreeBlobs(sha, cwd);
+    treeCache.set(sha, map);
+    return map;
+  };
   for (;;) {
     attempts += 1;
     const emit = (
@@ -219,14 +234,10 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
       emit("retry", "retrying after remote contention");
       await sleep(backoffMs(attempts));
     }
- 
+
     emit("fetch", `fetching ${upstreamLabel}`);
     const theirs = learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd, label);
 
-    const ours = revParse(localRef, cwd);
-    if (!ours) {
-      throw new ReconcileError("no-upstream", `sd ${label}: local branch ${branch} has no commits.`);
-    }
     emit("classify", `comparing local branch with ${upstreamLabel}`);
 
     // Upstream branch does not exist yet: publish ours as the first version,
@@ -289,9 +300,9 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     }
 
     const plan = planReconcile(
-      lsTreeBlobs(base, cwd),
-      lsTreeBlobs(ours, cwd),
-      lsTreeBlobs(theirs, cwd),
+      lsTreeBlobsCached(base),
+      lsTreeBlobsCached(ours),
+      lsTreeBlobsCached(theirs),
       cwd,
     );
     if (plan.conflicts.length > 0) {

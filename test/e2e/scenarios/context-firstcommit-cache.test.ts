@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "../harness.js";
 import { buildContext } from "../../../src/context.js";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { getGitBackend, setGitBackend, type GitBackend } from "../../../src/platform/proc.js";
 
 describe("context boot: root-commit sha cache", () => {
@@ -15,8 +16,9 @@ describe("context boot: root-commit sha cache", () => {
     const rootSha = r.runGit(["rev-list", "--max-parents=0", "HEAD"]).stdout.trim();
     assert.ok(rootSha.length > 0, "seed repo must have a root commit");
 
-    // First build bootstraps meta.json and caches the root-commit sha.
-    await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+    // Establish the workspace once. initializeOrAdopt caches the root-commit sha
+    // in meta.json, exactly as the establishing verbs do in production.
+    await initializeOrAdopt(r.cwd);
 
     const real = getGitBackend();
     assert.ok(real, "harness must have an active git backend");

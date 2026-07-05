@@ -35,6 +35,8 @@ if (process.env.SODA_TEST_PAL === "production") {
         assert.equal((await runGit(["add", "app.txt"], repoDir, env)).status, 0, "git add");
         assert.equal((await runGit(["commit", "-m", "c1"], repoDir, env)).status, 0, "git commit");
 
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
+
         const start = await runSd(["sidequest", "start", "solo", "--root", sqRoot], repoDir, env);
         assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 

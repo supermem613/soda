@@ -104,6 +104,29 @@ export async function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv
   return runProcess("git", args, cwd, env);
 }
 
+let trustedHooksDir: string | null = null;
+
+/**
+ * The `-c` prefix that makes a raw git subprocess bypass soda's git interlock,
+ * mirroring the trusted git calls soda itself makes internally. Interop tests
+ * that seed base history or fabricate divergent commits in an already
+ * soda-established repo must use this: the establishing verbs now install the
+ * interlock eagerly, so plain `git commit`/`git push` would trip the hooks.
+ * Enforcement of the interlock against genuine user git is covered separately by
+ * the git-interlock interop suites, which keep using raw git.
+ */
+function trustedGitArgs(): string[] {
+  if (trustedHooksDir === null) {
+    trustedHooksDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-interop-no-hooks-")).replace(/\\/g, "/");
+  }
+  return ["-c", `core.hooksPath=${trustedHooksDir}`, "-c", "soda.gitInterlock.allow=true"];
+}
+
+/** Run a raw git subprocess with soda's interlock bypass. See trustedGitArgs. */
+export async function runGitTrusted(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+  return runProcess("git", [...trustedGitArgs(), ...args], cwd, env);
+}
+
 export async function runSd(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   return runProcess(process.execPath, [cliPath, ...args], cwd, env);
 }
