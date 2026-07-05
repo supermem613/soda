@@ -28,7 +28,12 @@ async function createRepo(seed: Array<[string, string, string]> = []): Promise<R
   const home = mkTempDir("soda-real-fixture-home-");
   const env = makeEnv(home);
 
-  const git = async (args: string[]) => runGit(args, repoRoot, env);
+  // These helpers drive trusted setup plumbing (commit, reset, gc) against
+  // repos that sd later bootstraps with the git interlock. Raw ref-updating git
+  // would trip the interlock hooks, so setup git carries the same allow flag
+  // sd uses for its own git. The interlock's block on real user git is covered
+  // by git-interlock.test.ts, which calls runGit without this flag.
+  const git = async (args: string[]) => runGit(["-c", "soda.gitInterlock.allow=true", ...args], repoRoot, env);
   const sd = async (args: string[]) => runSd(args, repoRoot, env);
 
   await git(["init"]);

@@ -9,6 +9,7 @@ import {
   buildStreamPreviewFileRecords,
 } from "../../../src/commands/diff.js";
 import { createPerfSink } from "../../../src/vdiff/perf.js";
+import { mutateGlobalSidequests } from "../../../src/workspace/globalSidequests.js";
 import { TestRepo } from "../harness.js";
 
 interface DiffRecord {
@@ -196,6 +197,50 @@ describe("diff / stream preview", () => {
       assert.match(edited.diff ?? "", /-base/, "pending edit remains anchored to the stream creation base");
       assert.match(edited.diff ?? "", /\+pending/, "pending edit replaces the committed stream tip in the aggregate preview");
       assert.doesNotMatch(edited.diff ?? "", /\+feature/, "aggregate preview does not stop at the committed tip");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("anchors a refreshed sidequest preview to the merged-in origin, not a stale recorded base", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-refresh-")));
+    try {
+      const forkSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      assert.equal(start.status, 0, start.stderr || start.stdout);
+      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const sqPath = started.data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "own.txt"), "sidequest work\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0);
+
+      commitFile(r, "main.txt", "from main\n", "main advances after fork");
+
+      const refresh = await r.runSdIn(sqPath, ["sidequest", "refresh", "feat"]);
+      assert.equal(refresh.status, 0, refresh.stderr || refresh.stdout);
+      const refreshData = (JSON.parse(refresh.stdout) as { data: Array<{ status?: string }> }).data;
+      assert.equal(refreshData[0].status, "refreshed", "refresh merged origin into the stream");
+
+      // Represent the real-world stale-base state: a refresh recorded by an older
+      // sd that never advanced baseSha past the fork point. The diff must still
+      // categorize correctly by deriving the base from git, not this cache.
+      await mutateGlobalSidequests(r.home, (registry) => {
+        registry.sidequests.feat.baseSha = forkSha;
+      });
+
+      const out = await r.runSdIn(sqPath, ["diff", "--stream", "."]);
+      assert.equal(out.status, 0, out.stderr);
+      const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
+
+      const own = fileRecord(data, "own.txt");
+      assert.equal(own.action, "add", "the sidequest's own change is reported");
+      assert.equal(own.cl, "feat", "the own change is tagged with the stream name");
+
+      const mainRecord = data.find((d) => d.kind === "file" && d.path === "main.txt");
+      assert.equal(mainRecord, undefined, "origin content merged in by refresh is not shown as a stream change");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

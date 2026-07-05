@@ -13,6 +13,7 @@ interface StreamPreviewTargetOptions {
   tip: string | null;
   defaultBaseRef?: string | null;
   baseSha?: string | null;
+  originTip?: string | null;
   remoteBaseRef?: string | null;
 }
 
@@ -29,6 +30,7 @@ export function resolveStreamPreviewTarget(options: StreamPreviewTargetOptions):
     defaultTip: options.defaultTip,
     tip: options.tip,
     baseSha: options.baseSha,
+    originTip: options.originTip,
     remoteBaseRef: options.remoteBaseRef,
   });
 
@@ -43,10 +45,15 @@ interface StreamPreviewBaseOptions {
   defaultTip: string | null;
   tip: string | null;
   baseSha?: string | null;
+  originTip?: string | null;
   remoteBaseRef?: string | null;
 }
 
 export function resolveStreamPreviewBase(options: StreamPreviewBaseOptions): string | null {
+  const originBase = mergeBase(options.repoRoot, options.originTip ?? null, options.tip);
+  if (originBase) {
+    return originBase;
+  }
   if (options.baseSha) {
     return options.baseSha;
   }
