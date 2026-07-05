@@ -54,6 +54,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git status` | `sd status` | ✅ Branch, upstream divergence, and opened files grouped by changelist. |
+| `git remote get-url origin` | `sd status` | ✅ `data.summary.remoteUrl` carries the raw origin URL and `data.summary.repository` the normalized `owner/name`; both are `null` when no remote is configured. |
 | `git add <f>` (stage an edit) | (just edit the file) | ✅ Auto-discovered into the `default` changelist on the next `sd` command. No mark step. |
 | `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
 | `git rm <f>` | (just delete the file) | ✅ Auto-discovered as a delete; `sd submit` lands the removal. |
