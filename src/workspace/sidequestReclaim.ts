@@ -120,6 +120,46 @@ export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
 }
 
 /**
+ * Best-effort reclaim of a worktree's disk footprint WITHOUT removing the
+ * directory itself: delete every entry under `dir` except the `.git` link.
+ *
+ * A from-inside sidequest finish stands in the worktree as its process cwd, so
+ * it cannot remove the directory it runs in, and a follow-up `sd status` there
+ * still resolves the repo through `.git`. Emptying the heavy checkout (working
+ * files, build outputs, installed deps) reclaims the disk now while leaving a
+ * valid, if empty, git worktree that a later `sidequest start` or
+ * `sd doctor --fix` sweep removes cleanly. Never throws: a locked entry simply
+ * survives to the next reclaim.
+ */
+export function hollowWorktreeDir(dir: string): void {
+  let children: string[];
+  try {
+    children = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const child of children) {
+    // Keep the `.git` link so the dir stays a resolvable git worktree: the
+    // running command's cwd and a follow-up status still find the repo, and the
+    // later sweep can remove it through git's admin record.
+    if (child === ".git") {
+      continue;
+    }
+    const target = path.join(dir, child);
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      clearReadOnlyRecursive(target);
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+      } catch {
+        // Best-effort: a still-locked entry is reclaimed on a later sweep.
+      }
+    }
+  }
+}
+
+/**
  * Reclaim THIS repo's `orphaned` sidequest entries best-effort. Used at
  * `sidequest start` so a husk left by an earlier finish/abandon is cleaned before
  * new work begins. The global registry is shared across repos, so this is scoped

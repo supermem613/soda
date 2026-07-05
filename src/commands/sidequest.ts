@@ -17,7 +17,7 @@ import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
 import { mutateState } from "../workspace/pending.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
-import { resolveSidequestRoot, tryRemoveWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
+import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
@@ -1046,7 +1046,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   // this same process (see finishFromInside).
   if (fromInside) {
     if (theirs === ours || isAncestor(theirs, ours, entry.repoRoot)) {
-      const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours, reclaimWorktreeDir: false }, ctx.homeDir);
+      const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours, worktree: "hollow" }, ctx.homeDir);
       const { cleanup, reason } = finishCleanup(outcome);
       if (outcome === "leaseFailed") {
         await markFinishing(entry.name, ctx.homeDir);
@@ -1412,7 +1412,7 @@ async function finishFromInside(
     s.staleCheckout = { from: ours, to: mergeCommit };
   });
   await refreshStaleCheckout(ctx.workspaceDir, entry.originWtName, entry.repoRoot);
-  const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit, reclaimWorktreeDir: false }, ctx.homeDir);
+  const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit, worktree: "hollow" }, ctx.homeDir);
   const { cleanup, reason } = finishCleanup(outcome);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name, ctx.homeDir);
@@ -1531,30 +1531,39 @@ export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orp
 
 /**
  * Retire a sidequest: delete its stream ref, tear down its soda bookkeeping, and
- * BEST-EFFORT remove its worktree directory. Everything is resolved from the
- * entry's `repoRoot` backlink, so prune works the same whether invoked from inside
- * the origin repo (finish) or from anywhere (abandon).
+ * reclaim its worktree directory. Everything is resolved from the entry's
+ * `repoRoot` backlink, so prune works the same whether invoked from inside the
+ * origin repo (finish) or from anywhere (abandon).
  *
  * When `leaseTip` is set (a finish prune), the stream-ref delete is a CAS to that
  * tip and is done FIRST: if the sidequest advanced past it the delete fails,
  * nothing else is touched, and this returns `leaseFailed` instead of stranding
  * live commits.
  *
- * Once the ref is deleted the fold is irreversible, so this never rolls back and
- * never throws on a removal failure. A directory that cannot be removed (e.g. a
- * process cwd pins it) leaves the entry `orphaned` with `mergedCommit` recorded;
- * it is reclaimed later by `sidequest start` or `sd doctor --fix`. A clean removal
- * drops the global registry entry entirely and returns `removed`. If the origin
- * repo is gone, the worktree dir is best-effort removed and the entry dropped.
+ * `worktree` selects how the checkout is reclaimed, always AFTER the fold is
+ * durable and never rolling back or throwing on a reclaim failure:
+ *   - "remove" (from the origin worktree, or abandon): best-effort remove the
+ *     whole directory. A clean removal drops the registry entry and returns
+ *     `removed`; a directory that cannot be removed (a process cwd pins it)
+ *     leaves the entry `orphaned` with `mergedCommit` recorded, reclaimed later
+ *     by `sidequest start` or `sd doctor --fix`.
+ *   - "hollow" (from inside the sidequest): the process stands in the dir as its
+ *     cwd and cannot remove it, so empty the heavy checkout in place, keep the
+ *     dir plus its `.git` link, and mark the entry `orphaned`. The dangling husk
+ *     is removed by the same later sweep. Keeping the dir lets this command's own
+ *     journal capture and a follow-up `sd status` still resolve the worktree.
+ *
+ * If the origin repo is gone, the worktree dir is best-effort removed and the
+ * entry dropped.
  */
 async function pruneSidequest(
   entry: SidequestEntry,
-  opts: { leaseTip: string | null; mergedCommit: string | null; reclaimWorktreeDir?: boolean },
+  opts: { leaseTip: string | null; mergedCommit: string | null; worktree?: "remove" | "hollow" },
   homeDir: string,
 ): Promise<PruneOutcome> {
-  const reclaimWorktreeDir = opts.reclaimWorktreeDir ?? true;
+  const worktreeMode = opts.worktree ?? "remove";
   if (!repoPresent(entry)) {
-    if (reclaimWorktreeDir && fs.existsSync(entry.path)) {
+    if (fs.existsSync(entry.path)) {
       fs.rmSync(entry.path, { recursive: true, force: true });
     }
     await mutateGlobalSidequests(homeDir, (s) => {
@@ -1583,10 +1592,18 @@ async function pruneSidequest(
     delete s.streams[entry.stream];
   });
 
-  // Finishing from inside the sidequest cannot remove the worktree it stands in
-  // (it is the process cwd), so it never reclaims the dir: the husk is left
-  // orphaned for the origin worktree or 'sd doctor --fix' to reclaim later.
-  if (reclaimWorktreeDir && tryRemoveWorktreeDir(repoRoot, entry.path)) {
+  // From inside the sidequest the process cwd pins the dir, so it cannot be
+  // removed here: empty the checkout in place to reclaim its disk, keep the dir
+  // as a terminal orphaned husk, and let the later sweep remove the empty shell.
+  if (worktreeMode === "hollow") {
+    hollowWorktreeDir(entry.path);
+    await markOrphaned(entry, homeDir, opts.mergedCommit);
+    return "orphaned";
+  }
+
+  // From the origin worktree (or abandon) the dir is not this process's cwd, so
+  // remove it outright. A clean removal drops the entry entirely.
+  if (tryRemoveWorktreeDir(repoRoot, entry.path)) {
     await mutateGlobalSidequests(homeDir, (s) => {
       delete s.sidequests[entry.name];
     });
@@ -1595,16 +1612,21 @@ async function pruneSidequest(
 
   // The directory is pinned. Keep the entry as a terminal orphan to reclaim later;
   // do NOT roll back or throw — the merge already happened.
+  await markOrphaned(entry, homeDir, opts.mergedCommit);
+  return "orphaned";
+}
+
+/** Flip an entry to the terminal `orphaned` state, recording the merge commit. */
+async function markOrphaned(entry: SidequestEntry, homeDir: string, mergedCommit: string | null): Promise<void> {
   await mutateGlobalSidequests(homeDir, (s) => {
     const e = s.sidequests[entry.name];
     if (e) {
       e.state = "orphaned";
-      if (opts.mergedCommit) {
-        e.mergedCommit = opts.mergedCommit;
+      if (mergedCommit) {
+        e.mergedCommit = mergedCommit;
       }
     }
   });
-  return "orphaned";
 }
 
 function reviewCommandsForCommit(commit: string | null): string[] {
