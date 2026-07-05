@@ -34,7 +34,7 @@ if (process.env.SODA_TEST_PAL === "production") {
 
       try {
         await initRepoWithBaseline(env, repoDir);
-        assert.equal((await runSd(["status"], repoDir, env)).status, 0, "sd status bootstrap");
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
 
         fs.writeFileSync(path.join(repoDir, "tracked.txt"), "changed\n");
         assert.equal((await runGit(["add", "tracked.txt"], repoDir, env)).status, 0, "git add tracked.txt");
@@ -62,7 +62,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         assert.equal((await runGit(["init", "--bare", remoteDir], root, env)).status, 0, "remote init");
         await initRepoWithBaseline(env, repoDir);
         assert.equal((await runGit(["remote", "add", "origin", remoteDir], repoDir, env)).status, 0, "remote add");
-        assert.equal((await runSd(["status"], repoDir, env)).status, 0, "sd status bootstrap");
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
 
         const push = await runGit(["push", "origin", "main"], repoDir, env);
         assert.notEqual(push.status, 0, `expected raw git push to be blocked, got: ${combineOutput(push)}`);

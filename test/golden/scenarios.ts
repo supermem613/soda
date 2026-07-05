@@ -95,9 +95,10 @@ export const scenarios: GoldenScenario[] = [
   },
   {
     name: "status-clean",
-    description: "sd status on a clean workspace (nested branch/files/conflicts shape)",
+    description: "sd status on a clean initialized workspace (nested branch/files/conflicts shape)",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      await repo.runSd(["init"]);
       return { repo, result: await repo.runSd(["status"]) };
     },
   },
@@ -106,6 +107,16 @@ export const scenarios: GoldenScenario[] = [
     description: "sd status after editing a tracked file",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+      await repo.runSd(["init"]);
+      repo.writeFile("a.txt", "a edited\n");
+      return { repo, result: await repo.runSd(["status"]) };
+    },
+  },
+  {
+    name: "status-uninitialized",
+    description: "sd status on a git repo soda has never initialized (git-only degraded snapshot)",
+    run: async () => {
+      const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]], autoInit: false });
       repo.writeFile("a.txt", "a edited\n");
       return { repo, result: await repo.runSd(["status"]) };
     },
