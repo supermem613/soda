@@ -381,7 +381,7 @@ export class MemGitBackend {
       return this.merge(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "diff") {
-      return this.diffVerb(this.repoFor(opts.cwd), argv);
+      return this.diffVerb(this.repoFor(opts.cwd), argv, opts);
     }
     if (sub === "rebase") {
       return this.rebase(this.repoFor(opts.cwd), argv, opts);
@@ -1769,6 +1769,50 @@ export class MemGitBackend {
   }
 
   /**
+   * A/M/D name-status between a commit's tree and the LIVE working tree, the
+   * `git diff --name-status <commit>` form. Mirrors `status`'s worktree walk:
+   * untracked files that git would flag are reported as additions. Ignores the
+   * index because soda never stages into the main index.
+   */
+  private treeWorktreeNameStatus(
+    repo: MemGitRepo,
+    base: string,
+    cwd: string,
+  ): Array<{ status: "A" | "M" | "D"; path: string }> {
+    const baseMap = new Map<string, string>();
+    for (const e of repo.lsTreeRecursive(base)) {
+      baseMap.set(e.path, e.oid);
+    }
+    const ignored = this.loadIgnore(cwd);
+    const seen = new Set<string>();
+    const out: Array<{ status: "A" | "M" | "D"; path: string }> = [];
+    for (const rel of this.walkWorktree(cwd)) {
+      if (ignored(rel)) {
+        continue;
+      }
+      seen.add(rel);
+      const abs = path.join(cwd, rel);
+      if (!fs.existsSync(abs)) {
+        continue;
+      }
+      const worktreeOid = repo.hashBlobNoWrite(fs.readFileSync(abs));
+      const baseOid = baseMap.get(rel);
+      if (baseOid === undefined) {
+        out.push({ status: "A", path: rel });
+      } else if (baseOid !== worktreeOid) {
+        out.push({ status: "M", path: rel });
+      }
+    }
+    for (const rel of baseMap.keys()) {
+      if (!seen.has(rel)) {
+        out.push({ status: "D", path: rel });
+      }
+    }
+    out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return out;
+  }
+
+  /**
    * Unified patch between two commits, per changed file, fully in-process. The
    * hunk bodies come from the handrolled diff (diffHunks); the file header is
    * the standard diff --git / --- / +++ shell with commit-relative paths.
@@ -1793,7 +1837,7 @@ export class MemGitBackend {
   }
 
   /** Rewrite `git diff --no-index` temp-path headers to a/<path> b/<path>. */
-  private diffVerb(repo: MemGitRepo, args: string[]): BackendResult {
+  private diffVerb(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     // Staged-index guard: `diff --cached --quiet HEAD -- <path>`. Exit 0 when
     // the index matches HEAD for the path (soda never stages into the main
     // index, so this is the normal case), 1 when they differ.
@@ -1842,6 +1886,22 @@ export class MemGitBackend {
         return fail(`fatal: bad revision '${b}'\n`, 128);
       }
       const entries = this.treeNameStatus(repo, oldC, newC);
+      if (args.includes("-z")) {
+        return ok(entries.map((e) => `${e.status}\0${e.path}\0`).join(""));
+      }
+      return ok(entries.map((e) => `${e.status}\t${e.path}\n`).join(""));
+    }
+    // `git diff --name-status <commit>`: compare a commit's tree to the LIVE
+    // working tree (not another commit). soda uses this to tell a purely stale
+    // origin checkout (empty diff) from genuine uncommitted work after a
+    // from-inside sidequest finish.
+    const singleRevs = args.slice(1).filter((a) => !a.startsWith("-"));
+    if (singleRevs.length === 1 && args.includes("--name-status")) {
+      const base = repo.tryResolveOid(singleRevs[0]);
+      if (!base) {
+        return fail(`fatal: bad revision '${singleRevs[0]}'\n`, 128);
+      }
+      const entries = this.treeWorktreeNameStatus(repo, base, opts.cwd);
       if (args.includes("-z")) {
         return ok(entries.map((e) => `${e.status}\0${e.path}\0`).join(""));
       }

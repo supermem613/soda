@@ -324,6 +324,20 @@ export interface WorkspaceState {
   version: 1;
   lastKnownHEAD: string | null;
   lastReconcileAt: string | null;
+  /**
+   * Set by a from-inside sidequest finish that advanced this worktree's origin
+   * ref out of band. The origin worktree's HEAD is `to`, but its files are still
+   * the pre-finish `from` checkout. The next command in this worktree syncs the
+   * checkout to `to` (only when the worktree still matches `from`) and clears
+   * this marker. Genuine uncommitted work blocks loudly instead.
+   */
+  staleCheckout?: StaleCheckout | null;
+}
+
+/** Pending origin-worktree refresh recorded by a from-inside sidequest finish. */
+export interface StaleCheckout {
+  from: string;
+  to: string;
 }
 
 /** A hidden, named line of work (Phase A: jj-style stream). */

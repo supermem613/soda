@@ -173,7 +173,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses to finish from inside the sidequest; finishing must run from the origin worktree", async () => {
+  it("finishes from inside the sidequest, folding the work into the origin ref", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -183,13 +183,26 @@ describe("sd sidequest — native worktree lifecycle", () => {
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
+      const originBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
-      assert.notEqual(finish.status, 0, "finish from inside the sidequest is refused");
-      assert.match(JSON.parse(finish.stdout).error, /origin|inside|started/i, "the refusal explains where to run finish");
+      assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
+      const fin = JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
+      assert.equal(fin.status, "finished", "finish from inside lands the merge");
+      assert.deepEqual(fin.parents, [originBefore, featTip], "the fold records a 2-parent merge of origin and stream tips");
 
-      assert.ok(fs.existsSync(sqPath), "the sidequest worktree is intact after a refused finish");
-      assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
+      const originAfter = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(originAfter, fin.commit, "the origin ref advances to the merge commit");
+      assert.equal(
+        r.runGit(["rev-parse", `${originAfter}:app.txt`]).stdout.trim(),
+        r.runGit(["rev-parse", `${featTip}:app.txt`]).stdout.trim(),
+        "the merged tree carries the sidequest's app.txt",
+      );
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/feat"]).status,
+        0,
+        "the folded sidequest stream ref is deleted under lease",
+      );
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
