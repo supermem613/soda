@@ -970,11 +970,11 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   // Nothing to fold: the origin already contains the sidequest tip.
   if (theirs === ours || isAncestor(theirs, ours, ctx.repoRoot)) {
     const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours }, ctx.homeDir);
+    const { cleanup, reason } = finishCleanup(outcome);
     if (outcome === "leaseFailed") {
       await markFinishing(entry.name, ctx.homeDir);
-      return finishResult(entry.name, ours, null, "finishing", bypassCheck);
     }
-    return finishResult(entry.name, ours, null, outcome === "removed" ? "pruned" : "orphaned", bypassCheck);
+    return finishResult(entry.name, ours, null, cleanup, reason, bypassCheck);
   }
 
   let targetRef: string;
@@ -1042,11 +1042,11 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   // dir that cannot be removed leaves the entry orphaned (set inside prune), with
   // the merge already committed and folded.
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
+  const { cleanup, reason } = finishCleanup(outcome);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name, ctx.homeDir);
-    return finishResult(entry.name, mergeCommit, [ours, theirs], "finishing", bypassCheck);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed" ? "pruned" : "orphaned", bypassCheck);
+  return finishResult(entry.name, mergeCommit, [ours, theirs], cleanup, reason, bypassCheck);
 }
 
 /** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
@@ -1312,6 +1312,17 @@ function dirtyPorcelainPaths(porcelain: string): string[] {
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */
 type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
 
+export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null } {
+  switch (outcome) {
+    case "removed":
+      return { cleanup: "pruned", reason: null };
+    case "orphaned":
+      return { cleanup: "orphaned", reason: null };
+    case "leaseFailed":
+      return { cleanup: "finishing", reason: "stream advanced during finish; sidequest marked finishing, retry sd sidequest finish" };
+  }
+}
+
 /**
  * Retire a sidequest: delete its stream ref, tear down its soda bookkeeping, and
  * BEST-EFFORT remove its worktree directory. Everything is resolved from the
@@ -1421,6 +1432,7 @@ function finishResult(
   commit: string | null,
   parents: [string, string] | null,
   cleanup: "pruned" | "orphaned" | "finishing",
+  reason: string | null,
   checkBypassed: boolean,
 ): StructuredResult {
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
@@ -1434,6 +1446,7 @@ function finishResult(
       commit,
       parents: parents ?? [],
       cleanup,
+      reason,
       finishCheck: { bypassed: checkBypassed },
       receipt: {
         mergeCommit,
