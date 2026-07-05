@@ -393,6 +393,23 @@ describe("sd sidequest finish flow", () => {
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "a failing finish check must block finish");
       assert.match(finish.stdout, /finish check for sidequest feat failed/i, "finish reports the failed check");
+      const failure = JSON.parse(finish.stdout) as {
+        detail?: {
+          sidequest?: { name?: string; state?: string };
+          finishCheck?: { command?: string; cwd?: string; exitCode?: number };
+          next?: string[];
+        };
+      };
+      assert.equal(failure.detail?.sidequest?.name, "feat", "finish-check failure names the sidequest");
+      assert.equal(failure.detail?.sidequest?.state, "active", "finish-check failure reports the sidequest remains active");
+      assert.equal(failure.detail?.finishCheck?.command, "node -e process.exitCode=1", "finish-check failure reports the command");
+      assert.equal(failure.detail?.finishCheck?.cwd, sqPath, "finish-check failure reports the check cwd");
+      assert.equal(failure.detail?.finishCheck?.exitCode, 1, "finish-check failure reports the check exit code");
+      assert.deepEqual(
+        failure.detail?.next,
+        ["fix the failing check in the sidequest worktree", "sd sidequest finish feat"],
+        "finish-check failure reports the next lifecycle steps",
+      );
 
       const originHeadAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(originHeadAfter, originHeadBefore, "a failing finish check leaves origin unmerged");

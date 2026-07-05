@@ -1003,7 +1003,29 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
     if (finishCheck.status === "failed") {
       throw new SodaError({
         sdMessage: `soda: finish check for sidequest ${entry.name} failed (${finishCheck.reason}).`,
-        hint: `Fix the failing check in the sidequest worktree, then run 'sd sidequest finish ${entry.name}' again.`,
+        hint: `Fix the failing check in the sidequest worktree, then run 'sd sidequest finish ${entry.name}' again. The sidequest remains active.`,
+        detail: {
+          sidequest: {
+            name: entry.name,
+            state: "active",
+            path: entry.path,
+            stream: entry.stream,
+          },
+          finishCheck: {
+            status: finishCheck.status,
+            command: finishCheck.command,
+            cwd: entry.path,
+            exitCode: finishCheck.exitCode,
+            timedOut: finishCheck.timedOut,
+            durationMs: finishCheck.durationMs,
+            ...(finishCheck.stdout ? { stdout: finishCheck.stdout } : {}),
+            ...(finishCheck.stderr ? { stderr: finishCheck.stderr } : {}),
+          },
+          next: [
+            "fix the failing check in the sidequest worktree",
+            `sd sidequest finish ${entry.name}`,
+          ],
+        },
       });
     }
   }
