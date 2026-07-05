@@ -87,7 +87,10 @@ For sidequest discovery and review, use the built-in sidequest workflow:
   the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
   records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
 - When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
-  created for that sidequest.
+  created for that sidequest. Never claim a sidequest is finished from an in-flight
+  Atrium operation, a submitted sidequest commit, or a clean `sd status` alone. First inspect
+  the terminal finish result, then confirm `sd sidequest list` no longer reports that
+  sidequest as `active` and that any remaining entry is `orphaned` with `mergedCommit`.
 - `sd sidequest history` for recent finished sidequests.
 - `sd sidequest inspect <mergeCommit|name>` to inspect finished sidequests.
 

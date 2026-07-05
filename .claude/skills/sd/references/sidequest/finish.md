@@ -68,6 +68,10 @@ sd config unset sidequest.finishCheck
   recording `Sidequest-Finish-Check: bypassed via --force` on the merge commit
   and `finishCheck.bypassed: true` in the result. Use it only when a fold must
   land despite a red or unrunnable check.
+- A submitted commit inside the sidequest is not a finished sidequest. A clean
+  `sd status` only proves the sidequest worktree has no opened files. Finish is
+  complete only after the finish command returns a successful terminal result
+  and `sd sidequest list` confirms the sidequest is no longer `active`.
 
 ## Standard path
 
@@ -101,6 +105,17 @@ sd sidequest history
 ```
 
 `sd sidequest history` lists recently finished sidequests using the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+
+After any finish attempt, verify the lifecycle state before reporting success:
+
+```text
+sd sidequest list
+```
+
+If the target sidequest is still `active`, finish did not land. Report the
+blocking error and the configured `finishCheck` command instead of saying the
+sidequest finished. If the target remains only as `orphaned`, require
+`mergedCommit` to match the finish receipt before calling it folded.
 
 ## Cleanup receipt
 
