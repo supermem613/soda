@@ -9,6 +9,7 @@ import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResul
 import { auditSidequestIdentity, repairSidequestIdentity } from "../doctor/identityBackfill.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
+import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
@@ -353,7 +354,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
     await checkGitInterlock(globals, fix),
-    await checkSemanticRecovery(globals),
+    await checkSemanticRecovery(globals, fix),
   ];
   return checks;
 }
@@ -693,15 +694,18 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
   };
 }
 
-async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult> {
+async function checkSemanticRecovery(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   try {
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    const workspaceDir = repoWorkspaceDir(repoRoot);
+    const wtName = worktreeName(repoRoot);
     const ctx = {
       repoRoot,
-      workspaceDir: repoWorkspaceDir(repoRoot),
-      wtName: worktreeName(repoRoot),
+      workspaceDir,
+      wtName,
       homeDir: (globals.host ?? { homeDir: () => process.env.USERPROFILE ?? process.env.HOME ?? "" }).homeDir(),
     } as Parameters<typeof scanRecoveryArtifacts>[0];
+    const artifacts = scanRecoveryArtifacts(ctx);
     // Only a LIVE sidequest (active or finishing) with a missing worktree or
     // stream ref is corrupt. An orphaned husk legitimately has its stream ref and
     // worktree gone (its terminal state after a finish or abandon); reclaiming it
@@ -709,13 +713,9 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
     // a carry journal is normal recoverable state and never fails doctor. Details
     // are surfaced inline here so the operator does not have to run
     // `sd recovery scan` or `sd sidequest diagnose` to see what is wrong.
-    const broken = scanRecoveryArtifacts(ctx).sidequests.filter(
-      (sq) => sq.issue !== null && sq.state !== "orphaned",
-    );
-    if (broken.length === 0) {
-      return { name: "semantic-recovery", ok: true, detail: "no corrupt sidequest recovery state" };
-    }
-    const records: DoctorRecord[] = broken.map((sq) => ({
+    const broken = artifacts.sidequests.filter((sq) => sq.issue !== null && sq.state !== "orphaned");
+    const staleCheckouts = artifacts.staleCheckouts;
+    const brokenRecords: DoctorRecord[] = broken.map((sq) => ({
       recordType: "issue",
       name: "semantic-recovery",
       ok: false,
@@ -724,10 +724,61 @@ async function checkSemanticRecovery(globals: SdGlobalOpts): Promise<CheckResult
       detail: describeRecoverySidequest(sq),
       action: recommendRecoverySidequest(sq),
     }));
+    const markerRecords: DoctorRecord[] = staleCheckouts.map((marker) => ({
+      recordType: fix ? "fix" : "issue",
+      name: "semantic-recovery",
+      ok: false,
+      issueKind: "stale-checkout-marker",
+      path: marker.worktree,
+      detail: `stale checkout marker from ${marker.from} to ${marker.to} in worktree ${marker.worktree}`,
+      action: marker.action,
+    }));
+    if (broken.length === 0 && staleCheckouts.length === 0) {
+      return { name: "semantic-recovery", ok: true, detail: "no corrupt sidequest recovery state" };
+    }
+    if (fix) {
+      const repaired = await Promise.all(staleCheckouts.map(async (marker) => {
+        if (marker.worktree === wtName && ctx.staleCheckoutRefresh?.refreshed) {
+          return {
+            ...marker,
+            refreshed: true,
+          };
+        }
+        const result = await refreshStaleCheckout(workspaceDir, marker.worktree, repoRoot);
+        return {
+          ...marker,
+          refreshed: result.refreshed,
+        };
+      }));
+      const records: DoctorRecord[] = [
+        ...brokenRecords,
+        ...repaired.map((marker) => ({
+          recordType: "fix",
+          name: "semantic-recovery",
+          ok: marker.refreshed,
+          issueKind: "stale-checkout-marker",
+          path: marker.worktree,
+          detail: marker.refreshed
+            ? `repaired stale checkout marker from ${marker.from} to ${marker.to} in worktree ${marker.worktree}`
+            : `stale checkout marker from ${marker.from} to ${marker.to} in worktree ${marker.worktree} could not be repaired`,
+          action: marker.refreshed ? "repaired stale checkout marker" : "manual action required",
+          fixStatus: marker.refreshed ? "repaired" : "failed",
+        })),
+      ];
+      return {
+        name: "semantic-recovery",
+        ok: broken.length === 0 && repaired.every((marker) => marker.refreshed),
+        detail: broken.length === 0
+          ? (repaired.length > 0 ? `${repaired.length} stale checkout marker(s) repaired` : "no corrupt sidequest recovery state")
+          : `${broken.length} corrupt sidequest(s) need recovery`,
+        records,
+      };
+    }
+    const records: DoctorRecord[] = [...brokenRecords, ...markerRecords];
     return {
       name: "semantic-recovery",
       ok: false,
-      detail: `${broken.length} corrupt sidequest(s) need recovery`,
+      detail: `${broken.length} corrupt sidequest(s) need recovery${staleCheckouts.length > 0 ? `; ${staleCheckouts.length} stale checkout marker(s) need repair` : ""}`,
       records,
     };
   } catch (err) {

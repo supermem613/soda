@@ -5,9 +5,16 @@ import { mainGitDir } from "../git/head.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
-import { worktreesRoot } from "../workspace/paths.js";
+import { statePath, worktreesRoot } from "../workspace/paths.js";
 import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
-import type { SdContext } from "../context.js";
+
+export interface RecoveryScanContext {
+  repoRoot: string;
+  workspaceDir: string;
+  wtName: string;
+  homeDir: string;
+  staleCheckoutRefresh?: { refreshed: false } | { refreshed: true; from: string; to: string };
+}
 
 export interface RecoverySidequest {
   kind: "sidequest";
@@ -21,14 +28,23 @@ export interface RecoverySidequest {
   mergedCommit?: string;
 }
 
+export interface RecoveryStaleCheckoutMarker {
+  kind: "stale-checkout-marker";
+  worktree: string;
+  from: string;
+  to: string;
+  action: string;
+}
+
 export interface RecoveryArtifacts {
   sidequests: RecoverySidequest[];
   shelves: Array<{ kind: "shelf"; name: string }>;
   carryJournals: Array<{ kind: "carry-journal"; worktree: string }>;
+  staleCheckouts: RecoveryStaleCheckoutMarker[];
   count: number;
 }
 
-export function scanRecoveryArtifacts(ctx: SdContext): RecoveryArtifacts {
+export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifacts {
   const hereIdentity = tryRepoIdentity(path.dirname(mainGitDir(ctx.repoRoot)));
   const sidequests = Object.values(readGlobalSidequests(ctx.homeDir).sidequests)
     .filter((entry) =>
@@ -54,7 +70,8 @@ export function scanRecoveryArtifacts(ctx: SdContext): RecoveryArtifacts {
   const carryJournals = listWorktreeNames(ctx.workspaceDir)
     .filter((wtName) => carryJournalExists(ctx.workspaceDir, wtName))
     .map((wtName) => ({ kind: "carry-journal" as const, worktree: wtName }));
-  return { sidequests, shelves, carryJournals, count: sidequests.length + shelves.length + carryJournals.length };
+  const staleCheckouts = readStaleCheckoutMarkers(ctx.workspaceDir, ctx.wtName, ctx.staleCheckoutRefresh);
+  return { sidequests, shelves, carryJournals, staleCheckouts, count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length };
 }
 
 function listWorktreeNames(workspaceDir: string): string[] {
@@ -63,4 +80,36 @@ function listWorktreeNames(workspaceDir: string): string[] {
     return [];
   }
   return fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+}
+
+function readStaleCheckoutMarkers(workspaceDir: string, wtName: string, staleCheckoutRefresh?: { refreshed: false } | { refreshed: true; from: string; to: string }): RecoveryStaleCheckoutMarker[] {
+  if (staleCheckoutRefresh?.refreshed) {
+    return [{
+      kind: "stale-checkout-marker",
+      worktree: wtName,
+      from: staleCheckoutRefresh.from,
+      to: staleCheckoutRefresh.to,
+      action: "run sd recovery fix",
+    }];
+  }
+  return listWorktreeNames(workspaceDir)
+    .map((entryWtName) => {
+      const stateFile = statePath(workspaceDir, entryWtName);
+      if (!fs.existsSync(stateFile)) {
+        return null;
+      }
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as { staleCheckout?: { from?: unknown; to?: unknown } };
+      const staleCheckout = state.staleCheckout;
+      if (!staleCheckout || typeof staleCheckout.from !== "string" || typeof staleCheckout.to !== "string") {
+        return null;
+      }
+      return {
+        kind: "stale-checkout-marker" as const,
+        worktree: entryWtName,
+        from: staleCheckout.from,
+        to: staleCheckout.to,
+        action: "run sd recovery fix",
+      };
+    })
+    .filter((entry): entry is RecoveryStaleCheckoutMarker => entry !== null);
 }
