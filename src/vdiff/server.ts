@@ -1,7 +1,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { renderVdiffHtml, type VdiffRecord } from "./html.js";
-import { createPerfSink, type PerfRecorder } from "./perf.js";
+import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 
 export interface VdiffServer {
   url: string;

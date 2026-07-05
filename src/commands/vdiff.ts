@@ -6,7 +6,7 @@ import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer } from "../vdiff/server.js";
-import { createPerfSink, type PerfRecorder } from "../vdiff/perf.js";
+import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";

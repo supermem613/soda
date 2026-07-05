@@ -14,7 +14,7 @@ import { renderClDiffTargets, type ClDiffTarget, type RenderedClDiff } from "../
 import { enumerateCommittedHistoryItems, enumerateCommittedHistoryManifestItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
-import type { PerfRecorder } from "../vdiff/perf.js";
+import type { PerfRecorder } from "../platform/perf.js";
 import { currentStream, readStreams, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";

@@ -4,7 +4,7 @@ import path from "node:path";
 import { git } from "../git/plumbing.js";
 import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
 import { buildContentReference, createBundleStore, toTextContent, toFullText, type DiffBundleStore } from "../diff/bundleStore.js";
-import type { PerfRecorder } from "../vdiff/perf.js";
+import type { PerfRecorder } from "../platform/perf.js";
 import { fullContextUnifiedDiff } from "../vdiff/expandDiff.js";
 
 export interface ClDiffTarget {
