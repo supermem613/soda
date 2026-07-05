@@ -134,6 +134,10 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["dev", "git-interlock", "disable"], summary: "Disable raw git interlock hooks locally for this repo.", effect: "local", input: { positionals: [], flags: [{ name: "--reason", type: "string", summary: "Reason for the bypass." }] }, output: { documented: false }, examples: ["dev git-interlock disable"] },
   { path: ["dev", "git-interlock", "enable"], summary: "Enable raw git interlock hooks for this repo.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev git-interlock enable"] },
   { path: ["dev", "git-interlock", "status"], summary: "Report the local git interlock bypass state.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev git-interlock status"] },
+  { path: ["dev", "perf"], summary: "Manage the sd performance-breakdown toggle.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf status", "dev perf on"] },
+  { path: ["dev", "perf", "on"], summary: "Enable perf breakdown capture for every sd command in this repo.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf on"] },
+  { path: ["dev", "perf", "off"], summary: "Disable perf breakdown capture in this repo.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf off"] },
+  { path: ["dev", "perf", "status"], summary: "Report whether perf breakdown capture is enabled.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf status"] },
 ];
 
 function pathMatchesPrefix(path: string[], prefix: string[]): boolean {
