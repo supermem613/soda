@@ -6,6 +6,7 @@
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import { fs } from "./hostFs.js";
+import os from "node:os";
 import path from "node:path";
 
 export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
@@ -90,12 +91,40 @@ export function getGitBackend(): GitBackend | null {
   return activeBackend;
 }
 
+// sd's own git invocations are trusted: they always bypass the sd git-interlock.
+// The interlock hooks are POSIX shell scripts, so on Windows git must launch a
+// sh.exe subprocess to run them on every ref transaction even though they exit 0
+// immediately for allow=true. That launch costs ~1-2s per update-ref, which
+// dominated submit wall time. Pointing core.hooksPath at an empty directory
+// means git finds no hook files and launches nothing. allow=true is retained so
+// the behavior is correct even if a git build ignores an empty hooks dir.
+let cachedNoHooksDir: string | null = null;
+function noHooksDir(): string {
+  if (cachedNoHooksDir === null) {
+    const dir = path.join(os.tmpdir(), "sd-no-hooks");
+    fs.mkdirSync(dir, { recursive: true });
+    // Forward slashes only. git config treats backslashes in a value as escape
+    // sequences, so a Windows path must be normalized before it reaches `-c`.
+    cachedNoHooksDir = dir.replace(/\\/g, "/");
+  }
+  return cachedNoHooksDir;
+}
+
+/**
+ * The `-c` config prefix every trusted sd git subprocess carries. It disarms
+ * the sd git-interlock two ways: allow=true short-circuits the hook logic, and
+ * an empty core.hooksPath stops git from launching the hook process at all.
+ */
+export function trustedGitConfigArgs(): string[] {
+  return ["-c", "soda.gitInterlock.allow=true", "-c", `core.hooksPath=${noHooksDir()}`];
+}
+
 /** Run git, via the active backend when bound, else as a real subprocess. */
 export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   if (activeBackend) {
     return activeBackend.run(args, opts);
   }
-  const r = spawnSync("git", ["-c", "soda.gitInterlock.allow=true", ...args], hiddenSpawnSyncOptions({
+  const r = spawnSync("git", [...trustedGitConfigArgs(), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,
