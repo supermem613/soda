@@ -59,7 +59,7 @@ describe("stream identity", () => {
     }
   });
 
-  it("resolves a named stream when HEAD is attached to a worktree branch", () => {
+  it("diagnoses a named stream whose HEAD is attached to a worktree branch", () => {
     const repoRoot = makeRepoFixture();
     try {
       writeHead(repoRoot, "ref: refs/heads/feature\n");
@@ -80,7 +80,7 @@ describe("stream identity", () => {
       assert.equal(resolved.binding.kind, "named-stream");
       assert.equal(resolved.binding.branchRef, null);
       assert.equal(resolved.attachedBranchRef, "refs/heads/feature");
-      assert.deepEqual(resolved.diagnostics, []);
+      assert.ok(resolved.diagnostics.some((d) => d.kind === "named-stream-attached-head"));
     } finally {
       cleanup(repoRoot);
     }

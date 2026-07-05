@@ -85,6 +85,12 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
   `refs/sd/streams/<name>` and moves the detached HEAD to the new commit; the
   base branch is **untouched**. On `default` it advances the bound branch as it
   always has.
+- **A named stream requires a detached HEAD; `sd doctor` repairs a stray attachment.**
+  If a worktree's current stream is a named stream while HEAD is attached to a git
+  branch, `sd submit` targets `refs/sd/streams/<name>` while `sd sync` reconciles the
+  attached branch, so the two never converge. `sd doctor` reports this as
+  `named-stream-attached-head`, and `sd doctor --fix` rebinds the worktree to the
+  `default` stream on the attached branch.
 - **Storage.** `.sd/streams.json` uses `schemaVersion: 3` and stores the current
   stream plus the explicit current bindings for the default stream and any bound
   streams. The refs are the source of truth for commits; `streams.json` caches

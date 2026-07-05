@@ -376,7 +376,8 @@ export type StreamIdentityDiagnosticKind =
   | "missing-default-binding"
   | "detached-head"
   | "branch-upstream-mismatch"
-  | "remote-upstream-mismatch";
+  | "remote-upstream-mismatch"
+  | "named-stream-attached-head";
 
 export interface StreamIdentityDiagnostic {
   kind: StreamIdentityDiagnosticKind;
