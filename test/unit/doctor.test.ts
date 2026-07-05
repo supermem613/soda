@@ -376,4 +376,72 @@ describe("doctor", () => {
       }
     });
   });
+
+  it("backfills a missing repoIdentity on an active sidequest so it resolves again", async () => {
+    const { dir, repo, home } = createDoctorFixture();
+    await withMockGitBackend(async () => {
+      try {
+        // The repo has a minted identity, but a sidequest entry written before
+        // the repoIdentity field existed carries only the repoRoot backlink. Such
+        // an entry is invisible to identity-scoped `sd sidequest` resolution until
+        // it is backfilled.
+        const identity = ensureRepoIdentity(repo);
+        const sqPath = path.join(home, ".sd", "sidequests", "legacy-sq");
+        fs.mkdirSync(sqPath, { recursive: true });
+        // Give the husk content and a .git so integrity repair retains it (does
+        // not delete it as empty bookkeeping) and this test isolates the
+        // identity backfill.
+        fs.mkdirSync(path.join(sqPath, ".git"), { recursive: true });
+        fs.writeFileSync(path.join(sqPath, "keep.txt"), "keep\n", "utf8");
+        const registryPath = path.join(home, ".sd", "sidequests.json");
+        fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+        fs.writeFileSync(
+          registryPath,
+          JSON.stringify({
+            version: 2,
+            sidequests: {
+              "legacy-sq": {
+                name: "legacy-sq",
+                path: sqPath,
+                wtName: "legacy-sq",
+                originWtName: "main",
+                repoRoot: repo,
+                stream: "legacy-sq",
+                originStream: "default",
+                originRef: "refs/heads/main",
+                baseSha: "0".repeat(40),
+                state: "active",
+                createdAt: new Date(0).toISOString(),
+              },
+            },
+          }),
+          "utf8",
+        );
+
+        const { runChecks } = await import("../../src/commands/doctor.js");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+
+        const before = await runChecks(globals, false);
+        const beforeCheck = before.find((c) => c.name === "sidequest-identity");
+        assert.ok(beforeCheck, "a sidequest-identity check is reported");
+        assert.equal(beforeCheck!.ok, false, "an active sidequest missing its repo identity is detected");
+
+        const after = await runChecks(globals, true);
+        const afterCheck = after.find((c) => c.name === "sidequest-identity");
+        assert.ok(afterCheck, "a sidequest-identity check is reported after --fix");
+        assert.equal(afterCheck!.ok, true, "--fix backfills the missing repo identity");
+
+        const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
+          sidequests: Record<string, { repoIdentity?: string }>;
+        };
+        assert.equal(
+          registry.sidequests["legacy-sq"].repoIdentity,
+          String(identity),
+          "the backfilled identity equals the identity computed from the entry's repoRoot",
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
 });
