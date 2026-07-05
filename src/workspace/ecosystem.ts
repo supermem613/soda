@@ -13,6 +13,12 @@ export interface SetupPlan {
   reason: string;
 }
 
+export interface CheckPlan {
+  manager: PackageManager;
+  runArgs: string[];
+  reason: string;
+}
+
 export function detectSetupPlan(worktreePath: string): SetupPlan | null {
   const rushJsonPath = path.join(worktreePath, 'rush.json');
   if (fs.existsSync(rushJsonPath)) {
@@ -108,5 +114,46 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
     hintOnly: false,
     viaCorepack: false,
     reason: 'package.json only',
+  };
+}
+
+const NPM_NO_TEST_STUB = 'echo "Error: no test specified" && exit 1';
+
+export function detectCheckPlan(worktreePath: string): CheckPlan | null {
+  if (fs.existsSync(path.join(worktreePath, 'rush.json'))) {
+    return null;
+  }
+
+  const packageJsonPath = path.join(worktreePath, 'package.json');
+  if (!fs.existsSync(packageJsonPath)) {
+    return null;
+  }
+
+  let packageJson: { scripts?: { test?: unknown } } | undefined;
+  try {
+    const packageJsonContents = fs.readFileSync(packageJsonPath, 'utf8');
+    packageJson = JSON.parse(packageJsonContents) as { scripts?: { test?: unknown } };
+  } catch {
+    return null;
+  }
+
+  const testScript = packageJson?.scripts?.test;
+  if (typeof testScript !== 'string' || testScript.trim().length === 0) {
+    return null;
+  }
+
+  if (testScript.trim() === NPM_NO_TEST_STUB) {
+    return null;
+  }
+
+  const setup = detectSetupPlan(worktreePath);
+  if (!setup) {
+    return null;
+  }
+
+  return {
+    manager: setup.manager,
+    runArgs: ['run', 'test'],
+    reason: 'scripts.test',
   };
 }

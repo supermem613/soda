@@ -27,6 +27,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon")
     .option("--dry-run", "finish: report the finish plan without mutating")
+    .option("--force", "finish: skip the configured finish check and record the bypass on the merge commit")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");

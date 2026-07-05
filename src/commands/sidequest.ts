@@ -10,7 +10,7 @@ import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
-import { runSidequestSetup, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
+import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
@@ -50,7 +50,7 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string }) => {
+  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string }) => {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     if (verb === "help") {
@@ -70,7 +70,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
         }
         if (verb === "finish") {
-          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun));
+          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force));
         }
         return refreshSidequest(ctx, name);
       });
@@ -830,7 +830,7 @@ function resolveFinishTarget(ctx: SdContext, name: string | undefined): Sideques
   });
 }
 
-async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun: boolean): Promise<StructuredResult> {
+async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun: boolean, force: boolean): Promise<StructuredResult> {
   const entry = resolveFinishTarget(ctx, name);
 
   // An orphaned sidequest is terminal: its work was already folded (or
@@ -877,6 +877,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   if (dryRun) {
     const streamTip = safeStreamTip(entry);
     const tipCommit = streamTip ?? entry.baseSha;
+    const dryRunCheckConfig = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+      .resolve("sidequest.finishCheck")?.value;
+    const finishCheck = planSidequestCheck(entry.path, dryRunCheckConfig);
     return structured("sidequest", [{
       status: "planned",
       name: entry.name,
@@ -886,6 +889,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
       incoming: streamTip,
       base: entry.baseSha,
       tip: tipCommit,
+      finishCheck,
       review: {
         diffCommand: `sd diff --stream ${entry.name}`,
         vdiffCommand: `sd vdiff --stream ${entry.name}`,
@@ -904,6 +908,36 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     throw new SodaError({
       sdMessage: `soda: sidequest ${entry.name} metadata is stale; baseSha ${entry.baseSha} no longer matches merge-base ${expectedBase}.`,
       hint: `Run 'sd sidequest diagnose ${entry.name}', then 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.`,
+    });
+  }
+
+  // Gate the fold on a configured check. Run it in the refreshed sidequest
+  // worktree where deps are present, BEFORE the merge exists, so a failing tree
+  // never lands in origin. off/unset is today's ungated behavior; auto skips
+  // loudly when there is no real test script.
+  const finishCheckConfig = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+    .resolve("sidequest.finishCheck")?.value;
+  // --force bypasses the gate for the rare case an operator must fold despite a
+  // red or unrunnable check. It is only a real bypass when a check is actually
+  // configured; on off/unset there is nothing to skip, so no bypass is recorded.
+  const bypassCheck = force && planSidequestCheck(entry.path, finishCheckConfig).configured;
+  if (!force) {
+    const finishCheck = runSidequestCheck(entry.path, finishCheckConfig);
+    if (finishCheck.status === "failed") {
+      throw new SodaError({
+        sdMessage: `soda: finish check for sidequest ${entry.name} failed (${finishCheck.reason}).`,
+        hint: `Fix the failing check in the sidequest worktree, then run 'sd sidequest finish ${entry.name}' again.`,
+      });
+    }
+  }
+  // The check can take a while; in multi-agent operation origin may advance
+  // during the run. Re-check staleness immediately before merging so a
+  // concurrent origin update is never silently overwritten.
+  const originTipAfterCheck = revParse(entry.originRef, entry.repoRoot);
+  if (originTipAfterCheck && originTipAfterCheck !== entry.baseSha) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} must be refreshed before finish can touch the origin.`,
+      hint: `Run 'sd sidequest refresh ${entry.name}', resolve conflicts inside the sidequest, then run 'sd sidequest finish ${entry.name}'.`,
     });
   }
 
@@ -938,9 +972,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
     const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: ours }, ctx.homeDir);
     if (outcome === "leaseFailed") {
       await markFinishing(entry.name, ctx.homeDir);
-      return finishResult(entry.name, ours, null, false);
+      return finishResult(entry.name, ours, null, false, bypassCheck);
     }
-    return finishResult(entry.name, ours, null, outcome === "removed");
+    return finishResult(entry.name, ours, null, outcome === "removed", bypassCheck);
   }
 
   let targetRef: string;
@@ -998,7 +1032,7 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
 
   // Clean merge: finalize the 2-parent commit now. The attached-branch guard in
   // finalizeMerge keeps HEAD attached when the target is the default branch.
-  const finishDescription = buildFinishSidequestDescription(entry, currentRef.name, theirs);
+  const finishDescription = buildFinishSidequestDescription(entry, currentRef.name, theirs, bypassCheck);
   await finalizeMerge(ctx, { d: finishDescription });
   const mergeCommit = revParse("HEAD", ctx.repoRoot);
 
@@ -1010,9 +1044,9 @@ async function finishSidequest(ctx: SdContext, name: string | undefined, dryRun:
   const outcome = await pruneSidequest(entry, { leaseTip: theirs, mergedCommit: mergeCommit }, ctx.homeDir);
   if (outcome === "leaseFailed") {
     await markFinishing(entry.name, ctx.homeDir);
-    return finishResult(entry.name, mergeCommit, [ours, theirs], false);
+    return finishResult(entry.name, mergeCommit, [ours, theirs], false, bypassCheck);
   }
-  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed");
+  return finishResult(entry.name, mergeCommit, [ours, theirs], outcome === "removed", bypassCheck);
 }
 
 /** Mark a sidequest `finishing`: a conflicted or lease-failed finish awaiting resolve + submit. */
@@ -1363,8 +1397,8 @@ function reviewCommandsForStream(stream: string): string[] {
   return [`sd diff --stream ${stream}`, `sd vdiff --stream ${stream}`];
 }
 
-function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string): string {
-  return [
+function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string, checkBypassed: boolean): string {
+  const lines = [
     `Finish sidequest ${entry.name} into ${currentRefName}`,
     "",
     `Sidequest-Name: ${entry.name}`,
@@ -1373,7 +1407,13 @@ function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: 
     `Sidequest-Stream: ${entry.stream}`,
     `Sidequest-Origin-Stream: ${entry.originStream}`,
     `Sidequest-Origin-Ref: ${entry.originRef}`,
-  ].join("\n");
+  ];
+  // Durable audit: a --force fold records the skipped gate on the merge commit
+  // itself, so history shows a sidequest landed without passing its check.
+  if (checkBypassed) {
+    lines.push("Sidequest-Finish-Check: bypassed via --force");
+  }
+  return lines.join("\n");
 }
 
 function finishResult(
@@ -1381,6 +1421,7 @@ function finishResult(
   commit: string | null,
   parents: [string, string] | null,
   pruned: boolean,
+  checkBypassed: boolean,
 ): StructuredResult {
   // Single mutating result, List shape like submit/pack/undo. `parents` is an
   // explicit array (never a cardinality-varying scalar, OUTPUT.md s7); it is the
@@ -1393,6 +1434,7 @@ function finishResult(
       commit,
       parents: parents ?? [],
       pruned,
+      finishCheck: { bypassed: checkBypassed },
       receipt: {
         mergeCommit,
         parents: parents ?? [],

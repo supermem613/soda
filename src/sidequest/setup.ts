@@ -1,7 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { detectSetupPlan, type PackageManager } from "../workspace/ecosystem.js";
-import { runSetup } from "../platform/proc.js";
+import { detectSetupPlan, detectCheckPlan, type PackageManager } from "../workspace/ecosystem.js";
+import { runSetup, runCheck } from "../platform/proc.js";
 
 export type SetupMode = "auto" | "install" | "off";
 
@@ -73,4 +73,96 @@ export function runSidequestSetup(worktreePath: string, mode: SetupMode): SetupO
     return { status: "failed", reason: "dependency install timed out", manager: plan.manager, command, nodeWarning };
   }
   return { status: "failed", reason: result.stderr.trim() || `install exited ${result.status}`, manager: plan.manager, command, nodeWarning };
+}
+
+export interface FinishCheckOutcome {
+  status: "passed" | "skipped" | "failed";
+  reason: string;
+  command?: string;
+  manager?: PackageManager;
+  exitCode?: number;
+  timedOut?: boolean;
+  durationMs?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+function truncateCheckOutput(text: string): string {
+  const cap = 4000;
+  const trimmed = text.trim();
+  return trimmed.length > cap ? trimmed.slice(-cap) : trimmed;
+}
+
+// Run the configured sidequest.finishCheck in the refreshed sidequest worktree
+// before finish folds it into origin. off/unset skips; auto resolves a real
+// test script via detectCheckPlan and skips loudly when there is none; any
+// other value is an explicit command split on whitespace. A non-zero exit or a
+// timeout (status 124) is a hard failure the caller must block on.
+export function runSidequestCheck(worktreePath: string, configured: string | undefined): FinishCheckOutcome {
+  if (!configured || configured === "off") {
+    return { status: "skipped", reason: "sidequest.finishCheck is off" };
+  }
+  let tool: string;
+  let args: string[];
+  let manager: PackageManager | undefined;
+  if (configured === "auto") {
+    const plan = detectCheckPlan(worktreePath);
+    if (!plan) {
+      return { status: "skipped", reason: "no test script detected" };
+    }
+    tool = plan.manager;
+    args = plan.runArgs;
+    manager = plan.manager;
+  } else {
+    const tokens = configured.trim().split(/\s+/);
+    tool = tokens[0];
+    args = tokens.slice(1);
+  }
+  const command = [tool, ...args].join(" ");
+  const started = Date.now();
+  const result = runCheck(tool, args, worktreePath);
+  const durationMs = Date.now() - started;
+  if (result.status === 0) {
+    return { status: "passed", reason: "finish check passed", command, manager, exitCode: 0, timedOut: false, durationMs };
+  }
+  const timedOut = result.status === 124;
+  return {
+    status: "failed",
+    reason: timedOut ? "finish check timed out" : `finish check exited with code ${result.status}`,
+    command,
+    manager,
+    exitCode: result.status,
+    timedOut,
+    durationMs,
+    stdout: truncateCheckOutput(result.stdout),
+    stderr: truncateCheckOutput(result.stderr),
+  };
+}
+
+export interface FinishCheckPlan {
+  configured: boolean;
+  mode: "off" | "auto" | "explicit";
+  command: string | null;
+  cwd: string;
+}
+
+// Resolve what runSidequestCheck WOULD run without executing it, so the finish
+// dry-run can surface the gate command before an operator commits to it.
+// detectCheckPlan only reads package.json, so planning stays non-mutating. auto
+// with no detectable test script reports a null command, mirroring the loud
+// skip runSidequestCheck performs at finish time.
+export function planSidequestCheck(worktreePath: string, configured: string | undefined): FinishCheckPlan {
+  if (!configured || configured === "off") {
+    return { configured: false, mode: "off", command: null, cwd: worktreePath };
+  }
+  if (configured === "auto") {
+    const plan = detectCheckPlan(worktreePath);
+    return {
+      configured: true,
+      mode: "auto",
+      command: plan ? [plan.manager, ...plan.runArgs].join(" ") : null,
+      cwd: worktreePath,
+    };
+  }
+  return { configured: true, mode: "explicit", command: configured.trim(), cwd: worktreePath };
 }

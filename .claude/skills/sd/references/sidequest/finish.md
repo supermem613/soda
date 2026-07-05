@@ -4,7 +4,35 @@ Finish is refresh-first. The origin should only be touched after the sidequest h
 
 Do not finish a sidequest while the repo has known failing tests. Fix or
 explicitly isolate the failures first, then rerun the smallest relevant test
-command before finishing.
+command before finishing. To enforce this automatically, configure the finish
+check gate (see below) so a red tree cannot be folded at all.
+
+## Finish check gate
+
+`sidequest.finishCheck` gates finish on a check that must pass before the fold
+touches the origin. It is tri-state:
+
+| Value | Behavior |
+| --- | --- |
+| unset / `off` | No gate (default). |
+| `auto` | Run the detected package-manager test script; skip loudly if there is no real test script. |
+| any other value | Run it as an explicit command, split on whitespace (for example `npm run ci`). |
+
+```text
+sd config set sidequest.finishCheck auto
+sd config set sidequest.finishCheck "npm run ci"
+sd config unset sidequest.finishCheck
+```
+
+- The check runs in the refreshed sidequest worktree before the merge exists. A
+  failure blocks finish, leaves the origin untouched, and keeps the sidequest
+  active so it can be fixed and finished again.
+- `sd sidequest finish <name> --dry-run` reports the resolved gate as
+  `finishCheck: { configured, mode, command, cwd }` without running it.
+- `sd sidequest finish <name> --force` skips the gate and audits the bypass by
+  recording `Sidequest-Finish-Check: bypassed via --force` on the merge commit
+  and `finishCheck.bypassed: true` in the result. Use it only when a fold must
+  land despite a red or unrunnable check.
 
 ## Standard path
 

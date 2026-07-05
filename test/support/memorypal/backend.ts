@@ -175,6 +175,23 @@ export class MemGitBackend {
     return { status: 0, stdout: "", stderr: "" };
   }
 
+  // A sidequest finish check runs a real subprocess in production, but e2e
+  // sidequest worktrees live only in memfs, so a real spawn with that cwd
+  // ENOENTs. Serve the check in-process instead by honoring the exit code the
+  // configured command literally sets, e.g. `node -e process.exitCode=1`.
+  runCheck(tool: string, args: string[], _cwd: string): CommandResult {
+    const command = [tool, ...args].join(" ");
+    const explicit = command.match(/process\.exitCode\s*=\s*(\d+)/);
+    if (explicit) {
+      return { status: Number(explicit[1]), stdout: "", stderr: "" };
+    }
+    const exitCall = command.match(/\bexit\s+(\d+)/);
+    if (exitCall) {
+      return { status: Number(exitCall[1]), stdout: "", stderr: "" };
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  }
+
   reset(): void {
     this.repos.clear();
     this.scratchIndexes.clear();

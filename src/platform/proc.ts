@@ -58,6 +58,8 @@ export interface GitBackend {
   selfBuild?(repoRoot: string): CommandResult;
   /** Run a package-manager install/build. Optional; defaults real. */
   runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
+  /** Run an arbitrary user-configured check command in a worktree. Optional; defaults real. */
+  runCheck?(tool: string, args: string[], cwd: string): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -73,6 +75,23 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
     ...options,
     windowsHide: true,
   };
+}
+
+// Run a command trying the direct launch first, then retrying through a shell
+// only when Windows fails to resolve the executable. A bare binary like `node`
+// runs fine without a shell, but a Windows package-manager shim like `npm.cmd`
+// is not found by spawnSync without one and surfaces ENOENT/EINVAL/UNKNOWN. The
+// shell retry never changes cwd, so a check always runs where the caller asked.
+function spawnSyncWithShellFallback(tool: string, args: string[], options: SpawnSyncOptionsWithBufferEncoding) {
+  const direct = spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: false }));
+  if (process.platform !== "win32" || !direct.error) {
+    return direct;
+  }
+  const code = (direct.error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
+    return spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: true }));
+  }
+  return direct;
 }
 
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
@@ -281,6 +300,29 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
   }));
+  if (r.error) {
+    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
+  }
+  return commandResult(r);
+}
+
+/**
+ * Named: run an arbitrary user-configured check command (e.g. a test runner) in
+ * a worktree, capturing output. Unlike runSetup the tool is not restricted to a
+ * package manager, so an explicit sidequest.finishCheck command can run. Backend
+ * serves it in-process when bound, else it spawns for real. Returns status 124
+ * on timeout and -1 when the process could not be spawned.
+ */
+export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
+  if (activeBackend?.runCheck) {
+    return activeBackend.runCheck(tool, args, cwd);
+  }
+  const r = spawnSyncWithShellFallback(tool, args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: MAX_GIT_BUFFER,
+  });
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
