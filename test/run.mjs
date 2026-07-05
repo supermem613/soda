@@ -245,7 +245,11 @@ function loadBudgets(path) {
 }
 
 function defaultConcurrency(patterns, env = process.env) {
-  const cpuLimit = Math.min(cpus().length, 8);
+  // Heavy real-subprocess interop files oversubscribe the machine past four
+  // concurrent lanes: a single sync file measured 31.6s alone versus 68s under
+  // eight-way load. Cap the default at four so interop and CI trade a little
+  // idle core headroom for far less per-process contention.
+  const cpuLimit = Math.min(cpus().length, 4);
   const isE2eOnly = patterns.every((p) => p.split("\\").join("/").startsWith("test/e2e/"));
   const raw = env.SODA_TEST_CONCURRENCY
    ?? (isE2eOnly ? env.SODA_TEST_E2E_CONCURRENCY : undefined)

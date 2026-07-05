@@ -3,10 +3,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
-import type { SdContext } from "../context.js";
+import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
-import { originUrl, revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
@@ -157,7 +157,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
 
   // No remote to reconcile against: there is nothing to pull or publish, so
   // report the workspace as already current rather than erroring.
-  if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+  if (!hasConfiguredOrigin(ctx, remote)) {
     return upToDate(label, branch, `${remote}/${target}`);
   }
 
@@ -405,7 +405,7 @@ async function integrateStreamBranch(
 ): Promise<ResultSet> {
   const remote = opts.remote ?? "origin";
   const upstream = `${remote}/${target}`;
-  if (remote === "origin" && !originUrl(ctx.repoRoot)) {
+  if (!hasConfiguredOrigin(ctx, remote)) {
     throw new SodaError({
       sdMessage: "soda: no remote 'origin' configured.",
       hint: "Add a remote, or pass -r <remote> to name one.",
@@ -1214,7 +1214,7 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
   // fetch it and prefer the remote default tip when it fast-forwards the local
   // default. Preview computes against this prospective tip without moving refs;
   // a live reconcile advances the local default ref to it.
-  const remoteApplies = !(remote === "origin" && !originUrl(ctx.repoRoot));
+  const remoteApplies = hasConfiguredOrigin(ctx, remote);
   const localDefault = revParse(`refs/heads/${defaultBranch}`, ctx.repoRoot);
   let defaultTip = localDefault;
   if (remoteApplies) {

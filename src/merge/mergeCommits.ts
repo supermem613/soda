@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
-import { git, catBlob, hashObjectStdin } from "../git/plumbing.js";
+import { git, catBlobsBatch, hashObjectStdin } from "../git/plumbing.js";
 import { mergeTips } from "./mergeTips.js";
 
 /** A blob entry in a commit tree: its mode and sha. */
@@ -77,8 +77,15 @@ function lsTree(ref: string, repoRoot: string): Map<string, TreeEntry> {
   return out;
 }
 
-function blobBytes(entry: TreeEntry | null, repoRoot: string): Buffer | null {
-  return entry === null ? null : catBlob(entry.sha, repoRoot);
+function blobFrom(entry: TreeEntry | null, cache: Map<string, Buffer | null>): Buffer | null {
+  if (entry === null) {
+    return null;
+  }
+  const bytes = cache.get(entry.sha);
+  if (bytes === undefined || bytes === null) {
+    throw new Error(`git cat-file failed for ${entry.sha}`);
+  }
+  return bytes;
 }
 
 /** Full tree-entry identity: mode AND sha, or null when the path is absent. A
@@ -148,6 +155,41 @@ export function mergeCommits(
 
   const allPaths = new Set<string>([...baseMap.keys(), ...oursMap.keys(), ...theirsMap.keys()]);
 
+  // Collect every blob the merge will read, then fetch them in one batched
+  // `cat-file --batch` instead of one `cat-file blob <sha>` spawn per side per
+  // changed path. Mirrors the read decisions of the main loop below exactly, so
+  // the lazy economy holds: only changed paths' blobs are read.
+  const neededShas = new Set<string>();
+  for (const p of allPaths) {
+    const b = baseMap.get(p) ?? null;
+    const o = oursMap.get(p) ?? null;
+    const t = theirsMap.get(p) ?? null;
+    const changedOurs = entryId(o) !== entryId(b);
+    const changedTheirs = entryId(t) !== entryId(b);
+    if (!changedOurs) {
+      if (changedTheirs && t) {
+        neededShas.add(t.sha);
+      }
+      continue;
+    }
+    if (!changedTheirs) {
+      if (o) {
+        neededShas.add(o.sha);
+      }
+      continue;
+    }
+    if (b) {
+      neededShas.add(b.sha);
+    }
+    if (o) {
+      neededShas.add(o.sha);
+    }
+    if (t) {
+      neededShas.add(t.sha);
+    }
+  }
+  const blobCache = catBlobsBatch([...neededShas], repoRoot);
+
   const conflicts: MergeConflictRecord[] = [];
   const cleanWrites: CleanWrite[] = [];
   // Index edits to apply over `theirs` to build the merged tree. A conflict path
@@ -167,21 +209,21 @@ export function mergeCommits(
     // worktree write. A path neither side changed needs nothing.
     if (!changedOurs) {
       if (changedTheirs) {
-        cleanWrites.push({ path: p, bytes: blobBytes(t, repoRoot), mode: t?.mode ?? null });
+        cleanWrites.push({ path: p, bytes: blobFrom(t, blobCache), mode: t?.mode ?? null });
       }
       continue;
     }
     if (!changedTheirs) {
       // Ours-only change: apply ours to the tree and the worktree.
       indexEdits.push({ path: p, entry: o });
-      cleanWrites.push({ path: p, bytes: blobBytes(o, repoRoot), mode: o?.mode ?? null });
+      cleanWrites.push({ path: p, bytes: blobFrom(o, blobCache), mode: o?.mode ?? null });
       continue;
     }
 
     // Both sides changed this path. Defer to the blob engine.
-    const baseBuf = blobBytes(b, repoRoot);
-    const oursBuf = blobBytes(o, repoRoot);
-    const theirsBuf = blobBytes(t, repoRoot);
+    const baseBuf = blobFrom(b, blobCache);
+    const oursBuf = blobFrom(o, blobCache);
+    const theirsBuf = blobFrom(t, blobCache);
     const outcome = mergeTips(repoRoot, { base: baseBuf, ours: oursBuf, theirs: theirsBuf });
 
     if (outcome.kind === "clean-delete") {
