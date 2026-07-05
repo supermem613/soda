@@ -178,17 +178,21 @@ describe("sd sidequest — finish from inside syncs the origin worktree (real gi
       const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
 
       // The hollowed worktree keeps `.git` with a full HEAD but an empty tree.
-      // An orphaned sidequest is terminal, so `sd status` from inside must report
-      // the husk (orphaned + reclaim hint) as CLEAN, never surface the emptied
-      // checkout as a wall of phantom deletions.
+      // An orphaned sidequest is terminal, so `sd status` from inside must present
+      // it for what it is: a finished sidequest awaiting reclaim, carrying its full
+      // sidequest state, not a live-workspace snapshot.
       const status = await runSd(["status"], sqPath, env);
       assert.equal(status.status, 0, `status from inside the husk failed: ${status.stderr || status.stdout}`);
       const summary = (JSON.parse(status.stdout) as { data: { summary: Record<string, unknown> } }).data.summary;
-      assert.equal(summary.sidequestState, "orphaned", "status reports the terminal orphaned husk");
-      assert.equal(summary.mergeCommit, mergeCommit, "status reports the fold merge commit for the husk");
-      assert.equal(summary.opened, 0, "the terminal husk reports no opened files");
-      assert.equal(summary.deleted, 0, "the terminal husk reports no phantom deletions");
+      assert.equal(summary.terminal, true, "status marks the husk as a terminal worktree");
       assert.equal(summary.clean, true, "the terminal husk reports clean");
+      assert.equal(summary.sidequestState, "orphaned", "status reports the terminal orphaned husk");
+      assert.equal(summary.sidequestOutcome, "finished", "status reports the husk was finished");
+      assert.equal(summary.sidequestName, "feat", "status reports the sidequest name");
+      assert.equal(summary.sidequestStream, "feat", "status reports the sidequest stream");
+      assert.equal(summary.sidequestOriginStream, "default", "status reports the sidequest origin stream");
+      assert.equal(summary.mergeCommit, mergeCommit, "status reports the fold merge commit for the husk");
+      assert.match(String(summary.reclaimHint), /sd doctor --fix|start a new sidequest/, "status includes a reclaim hint");
 
       // Auto-discovery must also yield nothing, so a `sd submit` from inside the
       // husk can never record the emptied checkout as a delete-everything commit.

@@ -15,7 +15,7 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { sidequestEntryForWorktree, isOrphanedSidequestWorktree } from "../sidequest/active.js";
+import { sidequestEntryForWorktree, type SidequestRegistryEntry } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
@@ -100,6 +100,17 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   if (!isWorkspaceInitialized(repoRoot)) {
     return buildGitOnlyStatus(repoRoot, wtName, homeDir);
   }
+  // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
+  // checkout (or an abandon left it pinned), keeping `.git` so the dir still
+  // resolves as an initialized worktree. Its branch/stream/opened state describes
+  // a line of work that no longer lives here, so reporting the normal live
+  // snapshot reads as if the sidequest were active. Present it for what it is: a
+  // finished/abandoned sidequest awaiting reclaim, carrying its full sidequest
+  // state and nothing that pretends the worktree is live.
+  const orphaned = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
+  if (orphaned?.state === "orphaned") {
+    return buildOrphanedSidequestStatus(repoRoot, wtName, orphaned);
+  }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
   const head = readHeadDirect(repoRoot);
@@ -111,12 +122,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const pending = readPending(workspaceDir, wtName);
   const diagnostics = readPendingStaleOpenedDiagnostics(pending, repoRoot);
   const gitState = readStatusGitState(repoRoot, pending);
-  // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
-  // checkout but kept `.git`, so git reports the emptied tree as a wall of
-  // deletions. The work is already folded, so surface no pending files; the
-  // orphaned summary below tells the user to reclaim it.
-  const orphanedHusk = isOrphanedSidequestWorktree(repoRoot, wtName, homeDir);
-  const files = orphanedHusk ? [] : currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
+  const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   const conflicts = carried.length;
   const defaultOpened = files.filter((file) => file.cl === DEFAULT_CL).length;
@@ -174,7 +180,6 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     gitStateToken: gitState.token,
     sodaStateToken,
   };
-  attachOrphanedSidequestSummary(summaryView, repoRoot, wtName, homeDir);
   if (blockedSubmit.length > 0) {
     Object.assign(summaryView, { blockedSubmit });
   }
@@ -269,6 +274,43 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string):
   return new StructuredResult("status", {
     summary: summaryView,
     files: fileRecords,
+    conflicts: [],
+    diagnostics: [],
+  });
+}
+
+function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry): StructuredResult {
+  const head = readHeadDirect(repoRoot);
+  const mergeCommit = entry.mergedCommit ?? entry.mergeCommit;
+  const finished = Boolean(mergeCommit);
+  const reclaimHint = finished
+    ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.`
+    : "This sidequest was abandoned; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.";
+
+  // A terminal husk carries its full sidequest state and nothing that pretends the
+  // worktree is a live line of work. `terminal`/`sidequestState` are the
+  // discriminators a prompt or agent checks before reading any other field.
+  const summaryView: Record<string, unknown> = {
+    repoRoot,
+    worktree: wtName,
+    initialized: true,
+    terminal: true,
+    clean: true,
+    head: head.sha ?? "",
+    sidequestState: "orphaned",
+    sidequestOutcome: finished ? "finished" : "abandoned",
+    sidequestName: entry.name ?? "",
+    sidequestStream: entry.stream ?? "",
+    sidequestOriginStream: entry.originStream ?? "",
+    ...(entry.baseSha ? { sidequestBase: entry.baseSha } : {}),
+    ...(entry.owner ? { sidequestOwner: entry.owner } : {}),
+    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
+    reclaimHint,
+  };
+
+  return new StructuredResult("status", {
+    summary: summaryView,
+    files: [],
     conflicts: [],
     diagnostics: [],
   });

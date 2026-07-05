@@ -5,12 +5,18 @@ import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 type SidequestRegistryEntry = {
   wtName?: string;
   repoRoot?: string;
+  path?: string;
   state?: string;
   stream?: string;
+  originStream?: string;
+  owner?: string;
+  baseSha?: string;
   name?: string;
   mergedCommit?: string;
   mergeCommit?: string;
 };
+
+export type { SidequestRegistryEntry };
 
 function findSidequestRegistryEntry(repoRoot: string, wtName: string, homeDir?: string, expectedState?: string): SidequestRegistryEntry | undefined {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
