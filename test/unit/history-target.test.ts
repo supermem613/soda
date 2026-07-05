@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { readBatchedBlobContents } from "../../src/diff/historyTarget.js";
 import { runGitRaw } from "../../src/platform/proc.js";
+import { removeTempDir } from "../support/temp.js";
 
 function runGit(cwd: string, args: string[]): void {
   const result = runGitRaw(args, { cwd });
@@ -30,7 +31,7 @@ describe("batched history-target blob lookup", () => {
       assert.equal(result.get("missing.txt"), null);
       assert.deepEqual(result.get("dir/bin.dat"), Buffer.from([0, 1, 2, 255]));
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDir(repoRoot);
     }
   });
 });

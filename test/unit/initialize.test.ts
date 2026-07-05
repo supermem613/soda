@@ -7,6 +7,7 @@ import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import os from "node:os";
 import path from "node:path";
+import { removeTempDir } from "../support/temp.js";
 
 function runGit(cwd: string, args: string[]): void {
   const result = runGitRaw(args, { cwd });
@@ -41,7 +42,7 @@ describe("initializeOrAdopt", () => {
 
       assert.equal(fs.existsSync(path.join(workspaceDir, "meta.json")), true);
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDir(repoRoot);
     }
   });
 
@@ -65,7 +66,7 @@ describe("initializeOrAdopt", () => {
       assert.equal(secondMeta, firstMeta);
       assert.equal(first.repoId, second.repoId);
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDir(repoRoot);
     }
   });
 
@@ -89,7 +90,7 @@ describe("initializeOrAdopt", () => {
       const persisted = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       assert.equal(persisted.originUrl, remoteUrl);
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDir(repoRoot);
     }
   });
 
@@ -105,7 +106,7 @@ describe("initializeOrAdopt", () => {
       const repoIdContent = fs.readFileSync(repoIdPath, "utf8");
       assert.ok(repoIdContent.trim().length > 0);
     } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDir(repoRoot);
     }
   });
 });
