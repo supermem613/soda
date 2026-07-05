@@ -4,6 +4,7 @@ import { structured } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { runGlobalCommand } from "../runtime.js";
+import { initializeOrAdopt } from "../workspace/initialize.js";
 
 function resolveTarget(globals: SdGlobalOpts, targetPath?: string): string {
   return path.resolve(globals.workingDir ?? process.cwd(), targetPath ?? ".");
@@ -19,6 +20,9 @@ export function registerInit(globals: SdGlobalOpts) {
           sdMessage: `sd init: could not initialize '${targetDir}': ${result.stderr.trim() || "git init failed."}`,
         });
       }
+      // The single mechanism that creates the .sd workspace: init defers all
+      // workspace creation to initializeOrAdopt after git init succeeds.
+      await initializeOrAdopt(targetDir);
       return structured("init", { repoRoot: targetDir, branch: "main" });
     });
   };

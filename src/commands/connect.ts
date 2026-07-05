@@ -4,6 +4,7 @@ import { structured } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { runGlobalCommand } from "../runtime.js";
+import { initializeOrAdopt } from "../workspace/initialize.js";
 
 function resolveTarget(globals: SdGlobalOpts, targetPath?: string): string {
   return path.resolve(globals.workingDir ?? process.cwd(), targetPath ?? ".");
@@ -32,6 +33,9 @@ export function registerConnect(globals: SdGlobalOpts) {
           sdMessage: `sd connect: could not connect '${targetDir}' to '${resolvedRemote}': ${result.stderr.trim() || "git remote connect failed."}`,
         });
       }
+      // Adopt the connected repo through the one workspace-creation mechanism so
+      // it lands with a complete .sd (id + meta + interlock).
+      await initializeOrAdopt(targetDir);
       return structured("connect", { repoRoot: targetDir, remoteUrl: resolvedRemote, remote: "origin", branch: "main" });
     });
   };

@@ -17,6 +17,14 @@ sd-powered repos install managed local hooks under `.sd/git-hooks` so raw
 public off-ramp: it removes the managed hook config and the repo `.sd/`
 workspace so the checkout returns to plain Git.
 
+The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
+`sd init`, `sd clone`, and `sd connect` (or `sd doctor --fix`), which all route
+through the shared `initializeOrAdopt` primitive. Every other command requires an
+adopted repo and fails loud with `run \`sd init\`` until then. The one exception
+is `sd status`: on an un-adopted repo it returns a git-only snapshot flagged
+`"initialized": false` and creates nothing. If a command reports `run \`sd init\``,
+adopt the repo once with `sd init` and retry.
+
 soda command output is **JSON-only** — parse the `data` field. The only text
 exceptions are `sd help` and `--help` usage screens.
 
@@ -44,6 +52,7 @@ layering unrelated attempts into `default` after a verified state exists.
 
 | You'd reach for | Use instead |
 | --- | --- |
+| `git init` / adopt a repo | `sd init` (one-time; `sd clone` / `sd connect` adopt for you) |
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd reopen -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |

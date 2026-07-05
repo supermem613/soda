@@ -227,6 +227,7 @@ describe("stream / status awareness", () => {
   it("sd status refuses a legacy stream schema and points to doctor repair", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
+      assert.equal((await r.runSd(["init"])).status, 0, "sd init establishes the workspace");
       const p = path.join(r.cwd, ".sd", "streams.json");
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(
@@ -259,6 +260,7 @@ describe("stream / status awareness", () => {
   it("sd status refuses mixed stream schema markers and points to doctor repair", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
+      assert.equal((await r.runSd(["init"])).status, 0, "sd init establishes the workspace");
       const p = path.join(r.cwd, ".sd", "streams.json");
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(

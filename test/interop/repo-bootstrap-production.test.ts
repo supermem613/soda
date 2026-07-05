@@ -20,6 +20,9 @@ describe("repo bootstrap production smoke", () => {
       assert.equal((await runGit(["add", "tracked.txt"], repoDir, env)).status, 0);
       assert.equal((await runGit(["commit", "-m", "base"], repoDir, env)).status, 0, "base commit");
 
+      const init = await runSd(["init"], repoDir, env);
+      assert.equal(init.status, 0, `sd init failed: ${init.stderr || init.stdout}`);
+
       fs.writeFileSync(path.join(repoDir, "tracked.txt"), "staged\n");
       assert.equal((await runGit(["add", "tracked.txt"], repoDir, env)).status, 0, "stage unrelated content");
       fs.writeFileSync(path.join(repoDir, "tracked.txt"), "submitted\n");

@@ -5,6 +5,7 @@ import { structured } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { runGlobalCommand } from "../runtime.js";
+import { initializeOrAdopt } from "../workspace/initialize.js";
 
 function resolveTarget(globals: SdGlobalOpts, targetPath: string): string {
   return path.resolve(globals.workingDir ?? process.cwd(), targetPath);
@@ -44,6 +45,9 @@ export function registerClone(globals: SdGlobalOpts) {
           sdMessage: `sd clone: could not clone '${resolvedRemote}' to '${targetDir}': ${result.stderr.trim() || "git clone failed."}`,
         });
       }
+      // Adopt the freshly cloned repo through the one workspace-creation
+      // mechanism so the clone lands with a complete .sd (id + meta + interlock).
+      await initializeOrAdopt(targetDir);
       return structured("clone", { repoRoot: targetDir, remoteUrl: resolvedRemote, remote: "origin", branch: "main" });
     });
   };

@@ -134,12 +134,18 @@ Then in any git repo:
 
 ```bash
 cd ~/repos/my-git-project
-sd status
+sd init             # adopt the repo: creates the .sd workspace (one-time)
 # edit src/foo.ts in your editor — soda auto-discovers the change
 sd opened
 sd submit -d "fix foo"
 sd history
 ```
+
+`sd init` is the one-time adoption step. `sd clone` and `sd connect` adopt for
+you as their final step, so a fresh clone is immediately soda-ready. Every
+repo-scoped command needs an adopted repo and fails loud with `run \`sd init\``
+until then. The one exception is `sd status`: on an un-adopted repo it returns a
+git-only snapshot flagged `"initialized": false` and creates nothing.
 
 Requires Node 22+ and git on PATH.
 
@@ -170,6 +176,19 @@ including replay across machines and reconciling shared branches.
 45 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
+### Setup & adoption
+
+These are the only commands that create the `.sd` workspace, all through the
+shared `initializeOrAdopt` primitive. Every other command requires an already
+adopted repo.
+
+| Command | What it does |
+| --- | --- |
+| `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. Idempotent — a no-op success on an already-adopted repo. |
+| `sd clone <url> <dir>` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. |
+| `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
+| `sd doctor [--fix]` | Diagnose the workspace; `--fix` repairs or adopts a git-only repo through the same primitive. |
+
 ### Changelists & chunks
 
 soda has no mark-for-edit step: edit, add, or delete files normally and the
@@ -193,7 +212,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
-| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. |
+| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. |
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
 | `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
@@ -272,7 +291,11 @@ it into prompt environment variables lives in
 [`extensions/oh-my-posh`](./extensions/oh-my-posh/).
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
-the repo root, a sibling of `.git`:
+the repo root, a sibling of `.git`. `.sd/` is created by exactly one mechanism,
+the `initializeOrAdopt` primitive, reached only through `sd init`, `sd clone`,
+`sd connect`, or `sd doctor --fix`. No other command ever creates it; they fail
+loud with `run \`sd init\`` on an un-adopted repo (only `sd status` degrades
+gracefully to a git-only snapshot with `"initialized": false`).
 
 ```
 <repo>/.sd/
@@ -292,9 +315,9 @@ The stream registry at `.sd/streams.json` uses `schemaVersion: 3` and records th
 current stream plus the explicit current bindings (including the default stream's
 branch binding). `.sd/` lives next to the **common** `.git`, so every linked
 worktree shares one `.sd` while keeping its own per-worktree state under
-`worktrees/<wt>/`. soda adds `/.sd/` to `.git/info/exclude` on first run —
-per-clone and uncommitted, so it never shows up as untracked and never touches
-the shared `.gitignore`.
+`worktrees/<wt>/`. soda adds `/.sd/` to `.git/info/exclude` when it adopts the
+repo — per-clone and uncommitted, so it never shows up as untracked and never
+touches the shared `.gitignore`.
 
 The git history itself is untouched: soda writes no commits or trailers until
 you run `sd submit`. It does install managed local hooks under `.sd/git-hooks`

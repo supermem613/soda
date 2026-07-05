@@ -19,6 +19,22 @@ const SNAPSHOT_PREFIX = "undo/snapshots";
 const HISTORY_PATH = "undo/history.json";
 const NON_UNDOABLE_COMMANDS = new Set(["undo", "redo", "opened"]);
 
+// Workspace entries that are not undoable changelist state. Capture skips them
+// so their presence never perturbs the snapshot hash, and restore preserves
+// them so an undo or redo never destroys repo identity, the init descriptor,
+// the interlock install, transient locks, derived state, or undo bookkeeping.
+// The two sides must agree: an entry the snapshot omits but restore wipes would
+// be lost forever after the first undo or redo.
+const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
+  "journal",
+  "carry-guard",
+  "git-hooks",
+  "meta.json",
+  "repo-id",
+  ".lock",
+  "state.json",
+]);
+
 function isNonUndoableCommand(command: string): boolean {
   return NON_UNDOABLE_COMMANDS.has(command);
 }
@@ -341,10 +357,10 @@ async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<
 function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void {
   if (fs.existsSync(workspaceDir)) {
     for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
-      // `journal` is undo bookkeeping and `repo-id` is the durable repo identity;
-      // `git-hooks` is the git interlock install managed by bootstrap/`sd doctor`.
-      // None is undoable workspace state, so restore must not wipe them.
-      if (entry.name === "journal" || entry.name === "repo-id" || entry.name === "git-hooks") {
+      // Preserve everything the snapshot deliberately omits (repo identity, init
+      // descriptor, interlock install, locks, derived state, undo bookkeeping).
+      // Wiping an omitted entry would destroy it, since restore never re-creates it.
+      if (NON_UNDOABLE_WORKSPACE_ENTRIES.has(entry.name)) {
         continue;
       }
       fs.rmSync(path.join(workspaceDir, entry.name), { recursive: true, force: true });
@@ -494,10 +510,7 @@ function workspaceFiles(workspaceDir: string): string[] {
         walk(abs, rel);
       } else if (entry.isFile()) {
         if (
-          entry.name === "meta.json"
-          || entry.name === "repo-id"
-          || entry.name === ".lock"
-          || entry.name === "state.json"
+          NON_UNDOABLE_WORKSPACE_ENTRIES.has(entry.name)
           || rel.split("/").includes("carry-guard")
         ) {
           continue;

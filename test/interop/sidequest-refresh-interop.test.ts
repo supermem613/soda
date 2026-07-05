@@ -24,6 +24,8 @@ if (process.env.SODA_TEST_PAL === "production") {
         assert.equal((await runGit(["add", "app.txt"], repoDir, env)).status, 0, "git add");
         assert.equal((await runGit(["commit", "-m", "c1"], repoDir, env)).status, 0, "git commit");
 
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
+
         const parentStart = await runSd(["sidequest", "start", "parent", "--root", sqRoot], repoDir, env);
         assert.equal(parentStart.status, 0, `parent start failed: ${parentStart.stderr || parentStart.stdout}`);
         const parentSqPath = (JSON.parse(parentStart.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
