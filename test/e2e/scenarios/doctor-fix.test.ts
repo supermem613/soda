@@ -72,6 +72,9 @@ describe("sd doctor health checks", () => {
   it("omits healthy semantic recovery diagnostics", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
+      // Adopt the repo so the managed git interlock is healthy; a git-only repo
+      // is deliberately flagged by plain `sd doctor` until `sd doctor --fix`.
+      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
       const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 0, read.stdout);
       const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
@@ -115,6 +118,9 @@ describe("sd doctor health checks", () => {
   it("ignores broken active sidequests that belong to a different repo", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
+      // Adopt the repo so the managed git interlock is healthy; a git-only repo
+      // is deliberately flagged by plain `sd doctor` until `sd doctor --fix`.
+      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
       const unrelatedRepo = path.join(r.home, "other-repo");
       const unrelatedWorktree = path.join(r.home, ".sd", "sidequests", "other-broken");

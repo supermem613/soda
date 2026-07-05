@@ -21,6 +21,7 @@ import { buildGlobalContext, type GlobalCtx } from "./context.js";
 import { currentStream, readStreams } from "./workspace/streams.js";
 import { DEFAULT_STREAM } from "./domain/types.js";
 import { beginUndoCapture, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
+import { isJournalCaptureExempt } from "./journal/captureContract.js";
 
 export { depotToRepoRel };
 
@@ -38,8 +39,6 @@ export interface JournalCapture {
   undo?: UndoCaptureHandle;
   undoWarningIssued?: boolean;
 }
-
-const JOURNAL_CAPTURE_EXEMPT = new Set(["help", "schema", "status", "update", "doctor", "opened", "diff", "journal", "uninit"]);
 
 /**
  * Standardized command runner. Builds context, runs the command, formats
@@ -175,10 +174,6 @@ export function maybeWriteJournalSentinel(command: string | null | undefined, gl
 
   appendRecord(resolveJournalSinkDir(globals), record);
   io?.err(`soda: warning: missing journal begin/sentinel forensics for command=${command} event evidence=${sentinelEventId}\n`);
-}
-
-function isJournalCaptureExempt(command: string): boolean {
-  return JOURNAL_CAPTURE_EXEMPT.has(command);
 }
 
 function resolveJournalSinkDir(globals: SdGlobalOpts): string {

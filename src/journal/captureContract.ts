@@ -13,6 +13,8 @@ export const JOURNAL_CAPTURE_EXEMPT: ReadonlyMap<string, string> = new Map([
   ["diff", "read-only diff rendering; reports auto-discovery as an overlay without writing workspace state"],
   ["help", "usage text handled by commander"],
   ["journal", "reads the recorder; must not record itself (avoids self-noise and recursion)"],
+  ["uninit", "tears down the workspace and its journal; cannot record a begin/end into state it is deleting"],
+  ["dev", "developer-only git interlock toggle that writes plain text directly and never touches workspace state"],
 ]);
 
 export function isJournalCaptureExempt(command: string): boolean {

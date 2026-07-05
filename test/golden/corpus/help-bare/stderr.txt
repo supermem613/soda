@@ -83,6 +83,9 @@ Commands:
   - sync [options]
     Reconcile inbound and publish the current branch (pull + push)
 
+  - uninit [options]
+    Remove soda-managed git interlock state and the repo workspace
+
   == History and files ==
   - describe [options] <cls...>
     Describe one or more changelists (submitted = commit)
@@ -153,5 +156,9 @@ Commands:
 
   - update [options]
     Self-update: git pull, npm install, and rebuild sd
+
+  == Other ==
+  - dev [options] [command]
+    Developer-only commands
 
 Run 'sd help <command>' for details on a command.

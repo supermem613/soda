@@ -319,14 +319,16 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
   } catch {
     return { name: "repo-identity", ok: true, detail: "not in a repo; skipped" };
   }
-  if (!fs.existsSync(workspaceDir)) {
-    return { name: "repo-identity", ok: true, detail: "no soda workspace yet; nothing to initialize" };
-  }
   const idFile = path.join(workspaceDir, "repo-id");
   const present = fs.existsSync(idFile) && fs.readFileSync(idFile, "utf8").trim().length > 0;
   if (present) {
     return { name: "repo-identity", ok: true, detail: "repo identity is initialized" };
   }
+  // A single `--fix` must fully adopt a git-only repo. The interlock check later
+  // in this run creates the `.sd` workspace when it installs hooks, and a
+  // workspace without an id fails loud everywhere afterward. So mint the id here
+  // as part of adoption, even before `.sd` exists, so the run converges healthy
+  // in one pass instead of leaving a half-adopted workspace for a second --fix.
   if (fix) {
     const identity = ensureRepoIdentity(repoRoot);
     return {
@@ -335,6 +337,9 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
       detail: `initialized repo identity ${identity}`,
       records: [{ recordType: "fix", name: "repo-identity", ok: true, path: idFile, detail: "minted missing repo identity", fixStatus: "fixed" }],
     };
+  }
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "repo-identity", ok: true, detail: "no soda workspace yet; nothing to initialize" };
   }
   return {
     name: "repo-identity",

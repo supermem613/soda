@@ -342,8 +342,9 @@ function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void 
   if (fs.existsSync(workspaceDir)) {
     for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
       // `journal` is undo bookkeeping and `repo-id` is the durable repo identity;
-      // neither is undoable workspace state, so restore must not wipe them.
-      if (entry.name === "journal" || entry.name === "repo-id") {
+      // `git-hooks` is the git interlock install managed by bootstrap/`sd doctor`.
+      // None is undoable workspace state, so restore must not wipe them.
+      if (entry.name === "journal" || entry.name === "repo-id" || entry.name === "git-hooks") {
         continue;
       }
       fs.rmSync(path.join(workspaceDir, entry.name), { recursive: true, force: true });
@@ -480,7 +481,11 @@ function workspaceFiles(workspaceDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === "journal" || entry.name === "carry-guard") {
+      // `journal`/`carry-guard` are undo bookkeeping. `git-hooks` is the git
+      // interlock install: tooling state managed by bootstrap and `sd doctor`,
+      // not undoable changelist state, so its presence must not perturb the
+      // snapshot hash or a redo will falsely see "workspace changed".
+      if (entry.name === "journal" || entry.name === "carry-guard" || entry.name === "git-hooks") {
         continue;
       }
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
