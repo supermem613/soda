@@ -336,6 +336,68 @@ export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map
 }
 
 /**
+ * Read many blobs by sha in a single `git cat-file --batch` spawn. Returns a
+ * map from input sha to bytes, or null when the object is missing or is not a
+ * blob. De-duplicates input; returns an empty map for empty input (no spawn).
+ *
+ * Hot path: the tree-level merge engine needs every changed blob across base,
+ * ours, and theirs. Reading them one `cat-file blob <sha>` spawn at a time cost
+ * one subprocess per side per changed path on the reconcile path; this collapses
+ * all of them into one spawn.
+ */
+export function catBlobsBatch(shas: string[], cwd: string): Map<string, Buffer | null> {
+  const out = new Map<string, Buffer | null>();
+  if (shas.length === 0) {
+    return out;
+  }
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const sha of shas) {
+    if (seen.has(sha)) {
+      continue;
+    }
+    seen.add(sha);
+    unique.push(sha);
+    out.set(sha, null);
+  }
+  const batch = gitBuf(["cat-file", "--batch"], { cwd, stdin: `${unique.join("\n")}\n` });
+  if (batch.status !== 0) {
+    return out;
+  }
+  const stdout = batch.stdout ?? Buffer.alloc(0);
+  let offset = 0;
+  // git echoes responses in request order, so walk `unique` in lockstep with
+  // the stream: `<sha> <type> <size>\n<body>\n` per hit, `<sha> missing\n` per miss.
+  for (const sha of unique) {
+    const headerEnd = stdout.indexOf(0x0a, offset);
+    if (headerEnd < 0) {
+      break;
+    }
+    const header = stdout.subarray(offset, headerEnd).toString("utf8");
+    offset = headerEnd + 1;
+    if (/^[0-9a-f]{40,64} missing$/.test(header)) {
+      continue;
+    }
+    const m = header.match(/^([0-9a-f]{40,64}) (\S+) (\d+)$/);
+    if (!m) {
+      continue;
+    }
+    const [, , type, sizeText] = m;
+    const size = Number.parseInt(sizeText, 10);
+    const contentStart = offset;
+    const contentEnd = contentStart + size;
+    if (contentEnd + 1 > stdout.length) {
+      break;
+    }
+    if (type === "blob") {
+      out.set(sha, stdout.subarray(contentStart, contentEnd));
+    }
+    offset = contentEnd + 1;
+  }
+  return out;
+}
+
+/**
  * git rev-list <a>..<b> --count → number of commits b ahead of a.
  */
 export function revListCount(from: string, to: string, cwd: string): number {
