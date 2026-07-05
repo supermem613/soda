@@ -523,7 +523,8 @@ async function buildStreamPreviewDiffTargets(
   const tipSha = await runPerfSpanAsync(perf, "vdiff:stream-preview:resolve-tip", async () =>
     resolveStreamTipSha(ctx.repoRoot, streamName, defaultTip),
   );
-  const baseSha = runPerfSpan(perf, "vdiff:stream-preview:resolve-base", () => resolveStreamBaseSha(ctx, streamName));
+  const origin = runPerfSpan(perf, "vdiff:stream-preview:resolve-base", () => resolveStreamOrigin(ctx, streamName));
+  const originTip = origin.originRef ? pal.history.revParse(origin.originRef, ctx.repoRoot) : null;
   const previewTarget = runPerfSpan(perf, "vdiff:stream-preview:resolve-target", () =>
     resolveStreamPreviewTarget({
       repoRoot: ctx.repoRoot,
@@ -531,7 +532,8 @@ async function buildStreamPreviewDiffTargets(
       defaultTip,
       tip: tipSha,
       defaultBaseRef: null,
-      baseSha,
+      baseSha: origin.baseSha,
+      originTip,
       remoteBaseRef: null,
     }),
   );
@@ -614,12 +616,12 @@ async function resolveRequestedStreamName(ctx: SdContext, streamName: string): P
   return streamName;
 }
 
-function resolveStreamBaseSha(ctx: SdContext, streamName: string): string | null {
+function resolveStreamOrigin(ctx: SdContext, streamName: string): { baseSha: string | null; originRef: string | null } {
   const registry = readGlobalSidequests(ctx.homeDir);
   const entry = Object.values(registry.sidequests).find(
     (sidequest) => sidequest.stream === streamName && sidequest.state !== "orphaned",
   );
-  return entry?.baseSha ?? null;
+  return { baseSha: entry?.baseSha ?? null, originRef: entry?.originRef ?? null };
 }
 
 function makeEmptyTree(repoRoot: string): string {
