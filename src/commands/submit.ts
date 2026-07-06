@@ -14,6 +14,7 @@ import { hashObjectForPath, hashObjectForPathNoWrite, revParse } from "../git/pl
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
+import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership, dropAssignments, dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
@@ -296,7 +297,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // (the old approach) overwrites the whole index and would clobber anything
     // the user staged via `git add` outside soda's view. The same helper backs
     // merge finalize, so the two paths cannot drift.
-    refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
+    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
 
     return { newSha, files: submittedDepotFiles };
   });
@@ -504,33 +505,6 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
 }
 
 /**
- * Refresh the user's real .git/index to match a commit for a specific set of
- * paths, without resetting the whole index (which would clobber work the user
- * staged outside soda). Mirrors normal submit's path-by-path index refresh.
- */
-function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: string[]): void {
-  for (const rel of paths) {
-    const ls = pal.commit.lsTreePath(commit, rel, repoRoot);
-    const line = ls.stdout.trim();
-    if (!line) {
-      const r = pal.index.updateIndexForceRemove(rel, { cwd: repoRoot });
-      if (r.status !== 0) {
-        process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
-      }
-      continue;
-    }
-    const m = line.match(/^(\d+) \w+ ([0-9a-f]+)\t/);
-    if (!m) {
-      continue;
-    }
-    const r = pal.index.updateIndexCacheinfo(m[1], m[2], rel, { cwd: repoRoot });
-    if (r.status !== 0) {
-      process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
-    }
-  }
-}
-
-/**
  * Finalize a pending merge transaction as a correct 2-parent commit. Refuses
  * while any conflict record remains, compare-and-swaps the local target ref so a
  * concurrent submit can never silently clobber, then builds the merge tree from
@@ -658,7 +632,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // Refresh the user's real .git/index for the merged paths so `git status` is
     // clean after the merge, mirroring normal submit. Only the merged paths are
     // touched, so independently staged work outside the merge survives.
-    refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
+    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
     return { newSha, union, txn: t };
   });
 
