@@ -58,6 +58,13 @@ environment variables.
   stdout stays JSON-only, so the report never pollutes the command envelope. A
   failed report write is forensic only and never changes the command result.
 
+## Contract-card rule for git usage
+
+Any git usage that is part of soda's git call graph and can affect stdout or
+status while also leaving durable side effects needs a contract card. Consider
+refs, index, objects, worktree, remote state, conflict state, and config as the
+side effects that must be accounted for.
+
 ## The report
 
 The report is JSON. The top-level object contains:
