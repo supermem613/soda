@@ -7,14 +7,16 @@ import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
+import { drainPendingChangelist, writeJsonAtomic } from "../workspace/pending.js";
+import { pendingPath } from "../workspace/paths.js";
 
 /**
  * `sd shelf save <cl>` — back a pending CL up to a workspace DPK.
  *
  * Pack all opened files in the CL into <repo>/.sd/shelves/<cl>.dpk.
- * Non-destructive: the working tree and the pending CL are untouched, so shelf
- * is a safety snapshot the user can inspect or remove later with the shelf
- * subcommands.
+ * The working tree stays intact, and once the archive is durably written the
+ * source CL is drained from pending state so the shelf is an inspectable
+ * snapshot the user can later restore or delete.
  * soda never writes to git stash.
  */
 export function registerShelveSave(globals: SdGlobalOpts) {
@@ -33,6 +35,8 @@ export function registerShelveSave(globals: SdGlobalOpts) {
           throw new SodaError({ sdMessage: `soda: no opened files in change ${target}.` });
         }
         await writeShelfArchive(ctx.workspaceDir, target, b.manifestText, b.entries);
+        drainPendingChangelist(b.pending, target, b.records.map((record) => record.depotSpec));
+        writeJsonAtomic(pendingPath(ctx.workspaceDir, ctx.wtName), b.pending);
         return b;
       });
       rs.addRecord(
