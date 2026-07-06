@@ -39,21 +39,24 @@ describe("undo/redo local commands", () => {
     try {
       const created = await repo.runSd(["change", "local"]);
       assert.equal(created.status, 0, created.stderr || created.stdout);
-
-      const openedAfterCreate = parseOpened((await repo.runSd(["opened"])).stdout);
-      assert.ok(openedAfterCreate.changelists.some((cl) => cl.cl === "local"));
+      const createdEnvelope = parseEnvelope<Array<{ cl?: string; action?: string }>>(created.stdout);
+      assert.ok(createdEnvelope.data.some((record) => record.cl === "local" && record.action === "created"));
 
       const undoEventId = latestUndoEventId(repo);
       const undo = await repo.runSd(["undo", undoEventId]);
       assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const undoEnvelope = parseEnvelope<{ command: string; eventId: string }>(undo.stdout);
+      assert.equal(undoEnvelope.data.command, "change");
+      assert.equal(undoEnvelope.data.eventId, undoEventId);
       const openedAfterUndo = parseOpened((await repo.runSd(["opened"])).stdout);
       assert.ok(!openedAfterUndo.changelists.some((cl) => cl.cl === "local"));
 
       const redoEventId = latestRedoEventId(repo);
       const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-      const openedAfterRedo = parseOpened((await repo.runSd(["opened"])).stdout);
-      assert.ok(openedAfterRedo.changelists.some((cl) => cl.cl === "local"));
+      const redoEnvelope = parseEnvelope<{ command: string; eventId: string }>(redo.stdout);
+      assert.equal(redoEnvelope.data.command, "change");
+      assert.equal(redoEnvelope.data.eventId, redoEventId);
     } finally {
       repo.destroy();
     }

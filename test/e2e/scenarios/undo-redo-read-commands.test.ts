@@ -56,6 +56,8 @@ describe("undo/redo read-only command matrix", () => {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
       const shelved = await repo.runSd(["shelf", "save", "default"]);
       assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
+      const restored = await repo.runSd(["shelf", "restore", "default"]);
+      assert.equal(restored.status, 0, restored.stderr || restored.stdout);
       const submitted = await repo.runSd(["submit", "-d", "edit read-preserves-redo"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
 
