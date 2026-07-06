@@ -30,6 +30,9 @@ Commands:
   - abort [options]
     Abort the active conflict transaction
 
+  - assign [options] <files...>
+    Move opened files between pending changelists
+
   - change [options] [cl]
     Create, delete, or protect/unprotect a named pending changelist
 
@@ -38,9 +41,6 @@ Commands:
 
   - continue [options]
     Continue the active conflict transaction after resolution
-
-  - reopen [options] <files...>
-    Move opened files between pending changelists
 
   - resolve [options] <file>
     Clear a carried conflict after reconciling the file

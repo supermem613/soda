@@ -72,13 +72,13 @@ describe("cli / unknown command", () => {
 });
 
 describe("cli / double-dash passthrough", () => {
-  it("`sd reopen -c side -- --weird-name.txt` treats --weird-name.txt as a positional", async () => {
+  it("`sd assign -c side -- --weird-name.txt` treats --weird-name.txt as a positional", async () => {
     const r = new TestRepo({ seed: [["--weird-name.txt", "weird\n", "first"]] });
     try {
       // Make the flag-named file a real working-tree change so auto-discovery
       // opens it, then route it into a CL addressing it after `--`.
       r.writeFile("--weird-name.txt", "weird2\n");
-      const out = await r.runSd(["reopen", "-c", "side", "--", "--weird-name.txt"]);
+      const out = await r.runSd(["assign", "-c", "side", "--", "--weird-name.txt"]);
       // Acceptable outcomes:
       //   (a) success with the file opened in the target CL
       //   (b) failure with a clear error if path resolution treats --weird as

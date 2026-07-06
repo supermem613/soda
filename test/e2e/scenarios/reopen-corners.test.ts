@@ -1,16 +1,16 @@
-// E2E scenarios for sd reopen — moving opened files between pending CLs.
+// E2E scenarios for sd assign — moving opened files between pending CLs.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "../harness.js";
 
-describe("reopen / basic", () => {
+describe("assign / basic", () => {
   it("moves a file from default CL into a numbered CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]); // default CL
       const sideCl = await r.newCl("side");
-      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt"]);
+      const move = await r.runSd(["assign", "-c", sideCl, "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
 
       const sideListing = await r.runSd(["opened", "-c", sideCl]);
@@ -21,7 +21,7 @@ describe("reopen / basic", () => {
 
       const all = (await r.runSd(["opened", "-a"])).stdout;
       const matches = (all.match(/a\.txt/g) ?? []).length;
-      assert.equal(matches, 1, `reopen left ${matches} entries for a.txt — expected 1`);
+      assert.equal(matches, 1, `assign left ${matches} entries for a.txt — expected 1`);
     } finally {
       r.destroy();
     }
@@ -32,13 +32,13 @@ describe("reopen / basic", () => {
     try {
       const sideCl = await r.newCl("side");
       await r.open("edit", ["a.txt"], { cl: sideCl });
-      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt"]);
-      assert.equal(move.status, 0, `reopen-to-same-CL must succeed: ${move.stderr}`);
+      const move = await r.runSd(["assign", "-c", sideCl, "a.txt"]);
+      assert.equal(move.status, 0, `assign-to-same-CL must succeed: ${move.stderr}`);
       assert.match(move.stdout, /already in change/i);
 
       const all = (await r.runSd(["opened", "-a"])).stdout;
       const matches = (all.match(/a\.txt/g) ?? []).length;
-      assert.equal(matches, 1, "no-op reopen must not duplicate entries");
+      assert.equal(matches, 1, "no-op assign must not duplicate entries");
     } finally {
       r.destroy();
     }
@@ -49,7 +49,7 @@ describe("reopen / basic", () => {
     try {
       const sideCl = await r.newCl("side");
       await r.open("edit", ["a.txt"], { cl: sideCl });
-      const move = await r.runSd(["reopen", "-c", "default", "a.txt"]);
+      const move = await r.runSd(["assign", "-c", "default", "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
       assert.match((await r.runSd(["opened"])).stdout, /a\.txt/);
     } finally {
@@ -67,7 +67,7 @@ describe("reopen / basic", () => {
     try {
       await r.open("edit", ["a.txt", "b.txt"]);
       const sideCl = await r.newCl("side");
-      const move = await r.runSd(["reopen", "-c", sideCl, "a.txt", "b.txt"]);
+      const move = await r.runSd(["assign", "-c", sideCl, "a.txt", "b.txt"]);
       assert.equal(move.status, 0, move.stderr);
       const sideOut = (await r.runSd(["opened", "-c", sideCl])).stdout;
       assert.match(sideOut, /a\.txt/);
@@ -76,16 +76,36 @@ describe("reopen / basic", () => {
       r.destroy();
     }
   });
+
+  it("prunes an emptied named CL after moving the last file out", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const source = await r.newCl("source");
+      await r.open("edit", ["a.txt"], { cl: source, content: "A\n" });
+      const target = await r.newCl("target");
+      const move = await r.runSd(["assign", "-c", target, "a.txt"]);
+      assert.equal(move.status, 0, move.stderr);
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === source), false, "emptied source CL should be pruned");
+      const targetCl = opened.data.changelists.find((c) => c.cl === target);
+      assert.ok(targetCl?.files.some((f) => f.path === "a.txt"), "file should survive in target CL");
+    } finally {
+      r.destroy();
+    }
+  });
 });
 
-describe("reopen / errors", () => {
+describe("assign / errors", () => {
   it("refuses without -c", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
-      const out = await r.runSd(["reopen", "a.txt"]);
-      assert.notEqual(out.status, 0, "reopen without -c must fail");
-      assert.match(out.stderr + out.stdout, /usage|changelist|reopen/i);
+      const out = await r.runSd(["assign", "a.txt"]);
+      assert.notEqual(out.status, 0, "assign without -c must fail");
+      assert.match(out.stderr + out.stdout, /usage|changelist|assign/i);
     } finally {
       r.destroy();
     }
@@ -95,7 +115,7 @@ describe("reopen / errors", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("side");
-      const out = await r.runSd(["reopen", "-c", cl, "a.txt"]);
+      const out = await r.runSd(["assign", "-c", cl, "a.txt"]);
       assert.notEqual(out.status, 0);
       assert.match(out.stderr + out.stdout, /not opened/i);
     } finally {

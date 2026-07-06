@@ -4,9 +4,9 @@
 // normalization, symlinks, reserved Windows names.
 //
 // soda has no mark-for-edit verbs. A path enters a changelist through
-// auto-discovery (real working-tree drift) or through `sd reopen -c <cl>
+// auto-discovery (real working-tree drift) or through `sd assign -c <cl>
 // <path>`, which is the surviving path-argument surface. The boundary is
-// enforced when a path argument is resolved to a depot path, so reopen is
+// enforced when a path argument is resolved to a depot path, so assign is
 // the verb these tests probe.
 
 import { describe, it } from "node:test";
@@ -58,8 +58,8 @@ describe("paths / boundary", () => {
   it("refuses opening a path that traverses out of repo (../../etc/passwd)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = await r.runSd(["reopen", "-c", "esc", "../../etc/passwd"]);
-      assert.notEqual(out.status, 0, "traversal reopen must be refused");
+      const out = await r.runSd(["assign", "-c", "esc", "../../etc/passwd"]);
+      assert.notEqual(out.status, 0, "traversal assign must be refused");
       assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
     } finally {
       r.destroy();
@@ -85,9 +85,9 @@ describe("paths / boundary", () => {
         fs.mkdirSync(sibling, { recursive: true });
         const victim = path.join(sibling, "victim.txt");
         fs.writeFileSync(victim, "victim\n");
-        const out = await r.runSd(["reopen", "-c", "esc", victim]);
+        const out = await r.runSd(["assign", "-c", "esc", victim]);
         assert.notEqual(out.status, 0,
-          `boundary slip: reopen of sibling-with-prefix succeeded; depot path would escape repo. stdout=${out.stdout}`);
+          `boundary slip: assign of sibling-with-prefix succeeded; depot path would escape repo. stdout=${out.stdout}`);
         assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
         fs.rmSync(sibling, { recursive: true, force: true });
       } finally {
@@ -103,7 +103,7 @@ describe("paths / .git refusal", () => {
   it("refuses opening .git/config", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = await r.runSd(["reopen", "-c", "g", ".git/config"]);
+      const out = await r.runSd(["assign", "-c", "g", ".git/config"]);
       assert.notEqual(out.status, 0, "must refuse .git/config");
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -114,7 +114,7 @@ describe("paths / .git refusal", () => {
   it("refuses opening paths under .git/", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = await r.runSd(["reopen", "-c", "g", ".git/objects/info/packs"]);
+      const out = await r.runSd(["assign", "-c", "g", ".git/objects/info/packs"]);
       assert.notEqual(out.status, 0);
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -126,7 +126,7 @@ describe("paths / .git refusal", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile(".git/sneak.txt", "evil\n");
-      const out = await r.runSd(["reopen", "-c", "g", ".git/sneak.txt"]);
+      const out = await r.runSd(["assign", "-c", "g", ".git/sneak.txt"]);
       assert.notEqual(out.status, 0);
       assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
     } finally {
@@ -140,12 +140,12 @@ describe("paths / normalization", () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/c.txt", "y\n");
-      const re = await r.runSd(["reopen", "-c", "norm", "a/b/../c.txt"]);
+      const re = await r.runSd(["assign", "-c", "norm", "a/b/../c.txt"]);
       assert.equal(re.status, 0, re.stderr);
       const files = openedFiles(await r.runSd(["opened"]));
       assert.ok(files.some((f) => f.path === "a/c.txt"), `//depot/a/c.txt missing from opened data: ${JSON.stringify(files)}`);
       // Second open via canonical path must be a no-op, not duplicate.
-      await r.runSd(["reopen", "-c", "norm", "a/c.txt"]);
+      await r.runSd(["assign", "-c", "norm", "a/c.txt"]);
       const matches = openedFiles(await r.runSd(["opened", "-a"])).filter((f) => f.path === "a/c.txt").length;
       assert.equal(matches, 1, "duplicate entry created from non-canonical path");
     } finally {
@@ -157,7 +157,7 @@ describe("paths / normalization", () => {
     const r = new TestRepo({ seed: [["a/b/c.txt", "x\n", "first"]] });
     try {
       r.writeFile("a/b/c.txt", "y\n");
-      const re = await r.runSd(["reopen", "-c", "norm", "a/b//c.txt"]);
+      const re = await r.runSd(["assign", "-c", "norm", "a/b//c.txt"]);
       assert.equal(re.status, 0, re.stderr);
       const files = openedFiles(await r.runSd(["opened"]));
       assert.ok(files.some((f) => f.path === "a/b/c.txt"), `//depot/a/b/c.txt missing from opened data: ${JSON.stringify(files)}`);
@@ -169,8 +169,8 @@ describe("paths / normalization", () => {
   it("rejects opening a path that names a directory", async () => {
     const r = new TestRepo({ seed: [["a/c.txt", "x\n", "first"]] });
     try {
-      const out = await r.runSd(["reopen", "-c", "d", "a/"]);
-      assert.notEqual(out.status, 0, "directory reopen must be refused");
+      const out = await r.runSd(["assign", "-c", "d", "a/"]);
+      assert.notEqual(out.status, 0, "directory assign must be refused");
       assert.match(parseError(out).error, /directory|not a file|invalid|not opened|not a tracked/i);
     } finally {
       r.destroy();
@@ -185,7 +185,7 @@ describe("paths / windows-specific", () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       try {
         for (const reserved of ["CON", "PRN", "NUL"]) {
-          const out = await r.runSd(["reopen", "-c", "w", reserved]);
+          const out = await r.runSd(["assign", "-c", "w", reserved]);
           assert.notEqual(out.status, 0, `${reserved} must be refused`);
           assert.match(parseError(out).error, /reserved|invalid|not a file|no such|not opened/i);
         }
@@ -208,7 +208,7 @@ describe("paths / windows-specific", () => {
           // OS refused to write the long path itself — nothing to test.
           return;
         }
-        const out = await r.runSd(["reopen", "-c", "w", rel]);
+        const out = await r.runSd(["assign", "-c", "w", rel]);
         // Either success or clear failure — must not crash with internal error.
         assert.notEqual(out.status, 2, `internal error on long path: ${out.stderr}`);
         if (out.status !== 0) {
@@ -221,15 +221,15 @@ describe("paths / windows-specific", () => {
   );
 
   it(
-    "dedups repeated reopen according to platform case rules",
+    "dedups repeated assign according to platform case rules",
     async () => {
       const r = new TestRepo({ seed: [["Foo.txt", "x\n", "first"]] });
       try {
         r.writeFile("Foo.txt", "y\n");
-        const first = await r.runSd(["reopen", "-c", "case", "Foo.txt"]);
+        const first = await r.runSd(["assign", "-c", "case", "Foo.txt"]);
         assert.equal(first.status, 0, first.stderr);
         const secondPath = process.platform === "win32" ? "FOO.TXT" : "Foo.txt";
-        const second = await r.runSd(["reopen", "-c", "case", secondPath]);
+        const second = await r.runSd(["assign", "-c", "case", secondPath]);
         assert.equal(second.status, 0, second.stderr);
         const matches = openedFiles(await r.runSd(["opened", "-a"])).filter((f) => f.path.toLowerCase() === "foo.txt").length;
         assert.equal(matches, 1, "case-only re-open created duplicate entry");
@@ -252,8 +252,8 @@ describe("paths / unicode", () => {
         r.runGit(["add", "--", nfc]);
         r.runGit(["commit", "-qm", "init"]);
         r.writeFile(nfc, "y\n");
-        await r.runSd(["reopen", "-c", "u", nfc]);
-        const second = await r.runSd(["reopen", "-c", "u", nfd]);
+        await r.runSd(["assign", "-c", "u", nfc]);
+        const second = await r.runSd(["assign", "-c", "u", nfd]);
         assert.equal(second.status, 0, second.stderr);
         const ents = r.readPending().changelists["u"].files.filter((f) => /caf/.test(f.depotPath));
         if (process.platform === "linux") {
