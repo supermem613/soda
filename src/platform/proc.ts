@@ -49,6 +49,7 @@ export interface WindowLaunch {
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
+  hasRepo?(repoRoot: string): boolean;
   /** Initialize a repository at repoRoot. Optional; defaults real. */
   init?(repoRoot: string, opts: ProcRunOpts): CommandResult;
   /** Clone repoUrl into targetPath. Optional; defaults real. */

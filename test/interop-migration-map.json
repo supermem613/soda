@@ -238,17 +238,6 @@
       }
     },
     {
-      "file": "test/interop/streamIdentity.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/update-production.test.ts",
       "classification": "smoke-ring",
       "destination": null,

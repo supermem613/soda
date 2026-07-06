@@ -31,6 +31,10 @@ class RecordingGitBackend implements GitBackend {
     return this.inner.readHead(repoRoot);
   }
 
+  hasRepo(repoRoot: string): boolean {
+    return this.inner.hasRepo?.(repoRoot) ?? true;
+  }
+
   init(repoRoot: string, opts: ProcRunOpts): CommandResult {
     this.record(["init", repoRoot]);
     return this.inner.init ? this.inner.init(repoRoot, opts) : this.commandResult(this.inner.run(["init"], { ...opts, cwd: repoRoot }));

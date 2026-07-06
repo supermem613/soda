@@ -10,7 +10,6 @@
     "test/interop/journal-sink.test.ts",
     "test/interop/repo-identity-interop.test.ts",
     "test/interop/repo-identity-win32-interop.test.ts",
-    "test/interop/streamIdentity.test.ts",
     "test/interop/doctor-production.test.ts",
     "test/interop/repo-bootstrap-production.test.ts",
     "test/interop/status-startup-production.test.ts",
@@ -166,12 +165,6 @@
       "notes": "review pending runtime validation"
     },
     "test/interop/status-startup-production.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/streamIdentity.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",
