@@ -82,6 +82,15 @@ back into the origin without the cwd being inside it. Per-worktree soda state
 still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
 registry of which sidequests exist went global.
 
+For sparse sidequests, `sd sidequest start --sparse <paths...>` changes the
+checkout mechanics: it creates a no-checkout worktree (`git worktree add
+--detach --no-checkout`), initializes cone-mode sparse-checkout, and
+materializes only the requested tracked paths. The sidequest still shares the
+object store and `.sd/` state, but the worktree starts as a sparse checkout
+that excludes unrelated tracked files. Invalid sparse paths are rejected before
+the sidequest is registered, so a failed sparse start does not leave an active
+sidequest entry.
+
 ### Recovery for stale checkout markers
 
 If a from-inside finish advanced the origin ref but the origin checkout still
@@ -126,6 +135,12 @@ detects the project's package manager from the checkout and runs a
 | `package.json` only | `npm install --no-audit --no-fund` |
 | none of the above | Skipped silently (not a Node project). |
 
+For sparse sidequests, bootstrap is scoped to the materialized tree rather than
+the whole worktree. In Yarn Berry workspaces, `sd sidequest start --sparse ...`
+uses `yarn workspaces focus` when the `workspace-tools` plugin is available; if
+it is missing, the bootstrap fails clearly on the start record. Non-sparse setup
+still runs the full install path.
+
 The outcome is reported on the start record as `bootstrapStatus`
 (`installed` / `skipped` / `failed`) with `bootstrapCommand`, `bootstrapReason`,
 and any `bootstrapHint` or `bootstrapNodeWarning`, and is persisted on the
@@ -167,6 +182,12 @@ sd sidequest start feature-x --owner worker-a
 # -> creates refs/sd/streams/feature-x at HEAD,
 #    git worktree add --detach <root>/feature-x,
 #    registers the sidequest. The JSON "path" is where it lives.
+
+# A sparse sidequest creates a no-checkout worktree and only materializes the
+# requested tracked paths.
+sd sidequest start feature-x --sparse src/cli docs
+# -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
+#    and rejects invalid sparse paths before the sidequest is registered.
 
 # Work in the sidequest dir (a separate checkout). soda's CLI cannot move your
 # shell, so cd there yourself; an agent just uses the returned path as its cwd.

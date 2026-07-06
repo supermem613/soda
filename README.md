@@ -236,7 +236,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). Returns the worktree `path` so an agent can work there. |
+| `sd sidequest start <name> [--root <dir>] [--sparse <paths...>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths, ideal for large repos; returns the worktree `path` so an agent can work there. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead` — commits the origin gained since the fork point). |
 | `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |

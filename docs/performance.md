@@ -5,6 +5,8 @@ command, not just `sd vdiff`. It is off by default and adds zero overhead when
 disabled: the off path costs one repo-root filesystem walk plus one `existsSync`
 of the toggle marker, and never spawns a git subprocess.
 
+Large-repo sidequests can be started sparsely to avoid materializing the full worktree; that lowers checkout cost. Full sidequest checkouts still use capped parallel checkout config so checkout work stays bounded.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads
@@ -72,6 +74,18 @@ Span vocabulary:
 Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
 dominant work item.
+
+## Large sidequest checkouts
+
+`sd sidequest start --sparse <paths...>` is the large-repo path when an agent only
+needs a slice of the tree. It creates the sidequest worktree without checking out
+every tracked file, initializes cone-mode sparse-checkout, then materializes only
+the requested tracked paths. That keeps object storage shared with the origin
+while avoiding the working-tree cost of files outside the sparse cone.
+
+Full sidequest starts still use `git worktree add`, but soda passes capped
+parallel checkout config for large tracked-file counts so normal checkouts can
+use worker threads without oversubscribing the machine.
 
 ## Cleanup
 

@@ -324,7 +324,7 @@ branches' history — stays git's job.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd client` / `sd clients` / `sd workspace` / `sd workspaces` | ⛔ | No depot client view. Use git worktrees / sparse-checkout. |
+| `sd client` / `sd clients` / `sd workspace` / `sd workspaces` | ⛔ | No depot client view. Use git worktrees / sparse-checkout, or `sd sidequest start --sparse <paths...>` for sparse local worktrees. |
 | `sd flush` | ⛔ | Fake sync. No git equivalent needed. |
 | `sd reconcile` | ⛔ | soda auto-discovers edits into `default`; no separate verb. |
 | Client view remapping | ⛔ | The DPK `//depot/<rel>` prefix is a frozen serialization convention, not a user path model. |
