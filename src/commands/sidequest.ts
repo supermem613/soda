@@ -23,6 +23,7 @@ import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { mergeCommits } from "../merge/mergeCommits.js";
 import { updateRefCas } from "../git/refs.js";
+import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
 import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
@@ -637,7 +638,7 @@ async function recoverSidequest(name: string, to: string | undefined, homeDir: s
   if (!tip) {
     throw new SodaError({ sdMessage: `soda: recovery tip ${to} is not a commit in ${entry.repoRoot}.` });
   }
-  assertSidequestClean(entry, "recover");
+  await assertSidequestClean(entry, "recover");
   const originTip = revParse(entry.originRef, entry.repoRoot);
   const mergeBase = originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || entry.baseSha : entry.baseSha;
   const update = pal.refs.updateRef(`refs/sd/streams/${entry.stream}`, tip, entry.repoRoot);
@@ -736,7 +737,7 @@ function resolveRefreshTarget(ctx: SdContext, name: string | undefined): Sideque
 
 async function refreshSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
   const entry = resolveRefreshTarget(ctx, name);
-  assertSidequestClean(entry, "refresh");
+  await assertSidequestClean(entry, "refresh");
   const originTip = revParse(entry.originRef, entry.repoRoot);
   if (!originTip) {
     throw new SodaError({ sdMessage: `soda: could not resolve origin ref ${entry.originRef} for sidequest ${entry.name}.` });
@@ -935,7 +936,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
 
   // Sidequest-side safety: never finish over unfinished work in the sidequest,
   // or its uncommitted state would be silently lost when the sidequest is pruned.
-  assertSidequestClean(entry, "finish");
+  await assertSidequestClean(entry, "finish");
 
   const theirs = revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
   if (!theirs) {
@@ -1216,7 +1217,7 @@ async function abandonSidequest(name: string | undefined, force: boolean, homeDi
     const safeMatches = [...matches].sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of safeMatches) {
       if (!force) {
-        assertSidequestClean(entry, "abandon");
+        await assertSidequestClean(entry, "abandon");
       }
       const outcome = await pruneSidequest(entry, { leaseTip: null, mergedCommit: null }, homeDir);
       if (outcome === "orphaned") {
@@ -1250,7 +1251,7 @@ async function abandonSidequest(name: string | undefined, force: boolean, homeDi
     throw new SodaError({ sdMessage: `soda: no such sidequest ${currentName}.`, hint: "Run 'sd sidequest' to list sidequests." });
   }
   if (!force) {
-    assertSidequestClean(entry, "abandon");
+    await assertSidequestClean(entry, "abandon");
   }
   const outcome = await pruneSidequest(entry, { leaseTip: null, mergedCommit: null }, homeDir);
 
@@ -1420,7 +1421,7 @@ async function finishFromInside(
   return finishResult(entry.name, mergeCommit, [ours, theirs], cleanup, reason, bypassCheck);
 }
 
-function assertSidequestClean(entry: SidequestEntry, verb: string): void {
+async function assertSidequestClean(entry: SidequestEntry, verb: string): Promise<void> {
   // Nothing on disk to lose: a worktree that is already gone cannot strand work.
   if (!fs.existsSync(entry.path)) {
     return;
@@ -1436,7 +1437,7 @@ function assertSidequestClean(entry: SidequestEntry, verb: string): void {
     });
   }
   if (status.stdout.trim().length > 0) {
-    healStaleCleanIndexEntries(entry.path, status.stdout);
+    await healStaleCleanIndexEntries(entry.path, status.stdout);
   }
   const healedStatus = pal.index.statusPorcelain(entry.path);
   if (healedStatus.status !== 0) {
@@ -1470,17 +1471,18 @@ function allDirtyPathsEqualHead(repoRoot: string, porcelain: string): boolean {
   return paths.length > 0 && paths.every((rel) => pathEqualsHead(repoRoot, rel));
 }
 
-function healStaleCleanIndexEntries(repoRoot: string, porcelain: string): void {
-  for (const rel of dirtyPorcelainPaths(porcelain)) {
-    if (!pathEqualsHead(repoRoot, rel)) {
-      continue;
-    }
-    const treeEntry = pal.commit.lsTreePath("HEAD", rel, repoRoot).stdout.trim();
-    const match = treeEntry.match(/^(\d+) \w+ ([0-9a-f]+)\t/);
-    if (!match) {
-      continue;
-    }
-    pal.index.updateIndexCacheinfo(match[1], match[2], rel, { cwd: repoRoot });
+async function healStaleCleanIndexEntries(repoRoot: string, porcelain: string): Promise<void> {
+  // Only heal PHANTOMS: dirty paths whose worktree already equals HEAD, so the
+  // sole fix is settling the stale real-index entry back to HEAD. The shared
+  // refresh batches the whole set into one lock-taking write and retries under
+  // contention, mirroring submit, so a briefly held index lock cannot leave a
+  // phantom behind. The per-path checkout then settles each worktree stat entry.
+  const stalePaths = dirtyPorcelainPaths(porcelain).filter((rel) => pathEqualsHead(repoRoot, rel));
+  if (stalePaths.length === 0) {
+    return;
+  }
+  await refreshUserIndexFromCommit(repoRoot, "HEAD", stalePaths);
+  for (const rel of stalePaths) {
     pal.worktree.checkoutPath("HEAD", rel, repoRoot);
   }
 }
