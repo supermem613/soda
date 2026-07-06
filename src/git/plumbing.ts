@@ -139,6 +139,54 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
 }
 
 /**
+ * Repo-relative paths whose tracked content differs from HEAD, via ONE
+ * `git diff --name-only -z HEAD` spawn. This is git's own content comparison
+ * with clean filters and gitattributes applied, so unlike `git status` it is
+ * immune to a stale index stat that reports a byte-identical file as modified.
+ * Returns null when the diff spawn fails so callers never suppress a
+ * possibly-real edit on error.
+ */
+export function modifiedAgainstHead(cwd: string): Set<string> | null {
+  const r = git(["diff", "--name-only", "-z", "HEAD"], { cwd });
+  if (r.status !== 0) {
+    return null;
+  }
+  const out = new Set<string>();
+  for (const rel of r.stdout.split("\0")) {
+    if (rel) {
+      out.add(rel);
+    }
+  }
+  return out;
+}
+
+/**
+ * From candidate paths that git status flagged as edits, return the subset that
+ * is NOT a real edit: byte-identical to HEAD after filters, i.e. a phantom from
+ * a stale index stat. Such a phantom has an empty `sd diff`, so auto-opening it
+ * yields a no-op record that `sd revert` clears yet the next command
+ * re-discovers. editRels must be repo-relative forward-slash paths (git status
+ * form). Costs ONE `git diff` spawn only when editRels is non-empty; on any
+ * diff failure nothing is suppressed, so a possibly-real edit is never dropped.
+ */
+export function phantomEditPaths(cwd: string, editRels: string[]): Set<string> {
+  const phantoms = new Set<string>();
+  if (editRels.length === 0) {
+    return phantoms;
+  }
+  const realEdits = modifiedAgainstHead(cwd);
+  if (realEdits === null) {
+    return phantoms;
+  }
+  for (const rel of editRels) {
+    if (!realEdits.has(rel)) {
+      phantoms.add(rel);
+    }
+  }
+  return phantoms;
+}
+
+/**
  * Read blob content by sha from the user's git store.
  */
 export function catBlob(sha: string, cwd: string): Buffer {

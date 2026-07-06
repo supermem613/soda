@@ -38,6 +38,22 @@ export function sidequestEntryForWorktree(repoRoot: string, wtName: string, home
 }
 
 /**
+ * Find the terminal `orphaned` sidequest whose worktree directory is `dirPath`,
+ * keyed on the recorded `path` rather than a resolved git root. An empty husk (a
+ * from-inside finish that removed the checkout AND its `.git` link, awaiting the
+ * reclaim sweep) no longer resolves as a git worktree, so the wtName+repoRoot
+ * lookup cannot reach it and the recorded `path` is the only stable handle left.
+ * Returns undefined when no orphaned husk is registered at that path.
+ */
+export function orphanedSidequestEntryByPath(dirPath: string, homeDir?: string): SidequestRegistryEntry | undefined {
+  const resolved = path.resolve(dirPath);
+  const registry = readGlobalSidequests(homeDir) as { sidequests?: Record<string, SidequestRegistryEntry> };
+  return Object.values(registry.sidequests ?? {}).find(
+    (entry) => entry.state === "orphaned" && typeof entry.path === "string" && path.resolve(entry.path) === resolved,
+  );
+}
+
+/**
  * True when this worktree is a terminal `orphaned` sidequest husk. A from-inside
  * finish hollows the checkout but keeps the dir + its `.git`, so the worktree is
  * a live git worktree with a full HEAD and an empty tree. Callers use this to
