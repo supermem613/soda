@@ -23,7 +23,7 @@ The current inventory run reports:
 
 - One memory-scenario file
 - Four migrated sync scenarios
-- 22 remaining production/smoke-ring entries
+- 20 remaining production/smoke-ring entries
 
 The inventory workflow is refreshed with:
 

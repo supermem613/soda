@@ -5,8 +5,6 @@
     "test/interop/sidequest-refresh-interop.test.ts",
     "test/interop/sidequest-finish-inside-interop.test.ts",
     "test/interop/sidequest-finish-batch-interop.test.ts",
-    "test/interop/history-target.test.ts",
-    "test/interop/initialize.test.ts",
     "test/interop/journal-sink.test.ts",
     "test/interop/repo-identity-interop.test.ts",
     "test/interop/repo-identity-win32-interop.test.ts",
@@ -51,18 +49,6 @@
       "notes": "review pending runtime validation"
     },
     "test/interop/git-assumptions-guard.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/history-target.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/initialize.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",

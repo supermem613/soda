@@ -28,28 +28,6 @@
       }
     },
     {
-      "file": "test/interop/history-target.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/initialize.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/journal-sink.test.ts",
       "classification": "smoke-ring",
       "destination": null,
