@@ -8,7 +8,7 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { originUrl, repositoryFromRemoteUrl } from "../git/plumbing.js";
+import { originUrl, phantomEditPaths, repositoryFromRemoteUrl } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
@@ -479,6 +479,22 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
     };
     const prev = discovered.get(key);
     discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
+  }
+
+  // Content-truth guard (mirrors autoDiscovery): git status v2 reports a file
+  // modified from a stale non-zero index stat even when its filtered content
+  // equals HEAD. Such phantom edits have an empty diff and must not surface as
+  // opened. Drop discovered edits absent from git's own HEAD diff. Costs one
+  // `git diff` spawn only when discovered edits exist; explicit pending records
+  // are unaffected because they are not part of `discovered`.
+  const editEntries = [...discovered.entries()].filter(([, f]) => f.action === "edit");
+  if (editEntries.length > 0) {
+    const phantoms = phantomEditPaths(repoRoot, editEntries.map(([, f]) => f.path));
+    for (const [key, f] of editEntries) {
+      if (phantoms.has(f.path)) {
+        discovered.delete(key);
+      }
+    }
   }
   return {
     upstream,
