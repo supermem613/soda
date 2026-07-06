@@ -54,10 +54,15 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean }) => {
+  return async (
+    op: string | undefined,
+    name: string | undefined,
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[] },
+  ) => {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
+    const sparsePaths = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -72,7 +77,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePaths);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
@@ -134,6 +139,22 @@ function parseOwnerFromArgv(argv: string[]): string | undefined {
   return undefined;
 }
 
+function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
+  const sparseIndex = argv.findIndex((arg) => arg === "--sparse");
+  if (sparseIndex < 0) {
+    return undefined;
+  }
+  const paths: string[] = [];
+  for (let i = sparseIndex + 1; i < argv.length; i++) {
+    const current = argv[i];
+    if (current.startsWith("--")) {
+      break;
+    }
+    paths.push(current);
+  }
+  return paths.length > 0 ? paths : undefined;
+}
+
 /** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
  * finish works regardless of which commander registration parsed the flags. */
 function parseAllFromArgv(argv: string[]): boolean {
@@ -156,7 +177,14 @@ function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
 }
 
-async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string, owner?: string): Promise<ResultSet> {
+async function startSidequest(
+  ctx: SdContext,
+  name: string,
+  rootOpt: string | undefined,
+  setupOpt?: string,
+  owner?: string,
+  sparsePaths?: string[],
+): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
   await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
@@ -219,12 +247,27 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     throw new SodaError({ sdMessage: `soda: failed to create sidequest stream ref: ${mk.stderr.trim()}` });
   }
 
-  // Add the linked worktree, detached at the stream tip. --detach is required so
-  // two worktrees never share a branch checkout.
-  const add = pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
+  const sparse = Boolean(sparsePaths && sparsePaths.length > 0);
+  const add = sparse
+    ? pal.worktree.addNoCheckout(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot)
+    : pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
   if (add.status !== 0) {
     pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
     throw new SodaError({ sdMessage: `soda: failed to add sidequest worktree: ${add.stderr.trim()}` });
+  }
+  if (sparse) {
+    const init = pal.worktree.sparseCheckoutInitCone(sqPath);
+    if (init.status !== 0) {
+      pal.worktree.removeForce(sqPath, ctx.repoRoot);
+      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      throw new SodaError({ sdMessage: `soda: failed to initialize sparse checkout in sidequest worktree: ${init.stderr.trim()}` });
+    }
+    const set = pal.worktree.sparseCheckoutSet(sparsePaths!, sqPath);
+    if (set.status !== 0) {
+      pal.worktree.removeForce(sqPath, ctx.repoRoot);
+      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      throw new SodaError({ sdMessage: `soda: failed to set sparse checkout paths for sidequest worktree: ${set.stderr.trim()}` });
+    }
   }
   const wtName = worktreeName(sqPath);
   const createdAt = new Date().toISOString();

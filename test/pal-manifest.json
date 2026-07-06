@@ -27,7 +27,9 @@
     "test/interop/sparse-worktree-ops.test.ts",
     "test/interop/git-assumptions-guard.test.ts",
     "test/interop/sd-git-sync-contention.test.ts",
-    "test/interop/sd-git-sync-two-way.test.ts"
+    "test/interop/sd-git-sync-two-way.test.ts",
+    "test/interop/sidequest-sparse-start.test.ts",
+    "test/interop/sidequest-sparse-status.test.ts"
   ],
   "platformExcludes": {
     "win32": [
