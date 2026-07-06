@@ -234,7 +234,7 @@ describe("test runner", () => {
   it("routes precompiled CI interop files to the production PAL", () => {
     const routing = resolveRouting({ mode: "ci", precompiled: true });
  
-    assert.equal(routing.palFor("test/interop/sidequest-refresh-interop.test.js"), "production");
+    assert.equal(routing.palFor("test/interop/vdiff-blame.test.js"), "production");
     assert.equal(routing.palFor("test/interop/journal-sink.test.js"), "production");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
   });

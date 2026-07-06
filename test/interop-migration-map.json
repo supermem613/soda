@@ -28,28 +28,6 @@
       }
     },
     {
-      "file": "test/interop/repo-identity-interop.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/repo-identity-win32-interop.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/sd-git-concurrency.test.js",
       "classification": "smoke-ring",
       "destination": null,
@@ -72,17 +50,6 @@
       }
     },
     {
-      "file": "test/interop/sd-git-real-fixtures.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/sd-git-sync-two-way.test.ts",
       "classification": "memory-scenario",
       "destination": "memory",
@@ -92,17 +59,6 @@
         "kind": "contract-card",
         "card": "interop/sd-git-sync-two-way",
         "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by MemoryPal"
-      }
-    },
-    {
-      "file": "test/interop/sidequest-refresh-interop.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
       }
     },
     {

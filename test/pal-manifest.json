@@ -1,13 +1,9 @@
 {
   "comment": "Production interop files require real filesystem, real git, subprocess, or platform semantics that the memory PAL cannot provide. Default mode excludes these files before collection; CI mode routes them to production.",
   "interop": [
-    "test/interop/sidequest-refresh-interop.test.ts",
     "test/interop/journal-sink.test.ts",
-    "test/interop/repo-identity-interop.test.ts",
-    "test/interop/repo-identity-win32-interop.test.ts",
     "test/interop/vdiff-blame.test.ts",
     "test/interop/posix-exec-bit.test.ts",
-    "test/interop/sd-git-real-fixtures.test.ts",
     "test/interop/sd-git-concurrency.test.ts",
     "test/interop/sd-git-concurrency.test.js"
   ],
@@ -23,12 +19,8 @@
     "win32": [
       "test/interop/posix-exec-bit.test.ts"
     ],
-    "linux": [
-      "test/interop/repo-identity-win32-interop.test.ts"
-    ],
-    "darwin": [
-      "test/interop/repo-identity-win32-interop.test.ts"
-    ]
+    "linux": [],
+    "darwin": []
   },
   "productionEntries": {
     "test/interop/journal-sink.test.ts": {
@@ -38,18 +30,6 @@
       "notes": "review pending runtime validation"
     },
     "test/interop/posix-exec-bit.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/repo-identity-interop.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/repo-identity-win32-interop.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",
@@ -67,23 +47,11 @@
       "reason": "conservative placeholder; destination not yet proven",
       "notes": "review pending runtime validation"
     },
-    "test/interop/sd-git-real-fixtures.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
     "test/interop/sd-git-sync-two-way.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
       "reason": "retained remote-sync smoke ring for the real git reconciler",
       "notes": "production-only smoke for the remote sync path"
-    },
-    "test/interop/sidequest-refresh-interop.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
     },
     "test/interop/vdiff-blame.test.ts": {
       "classification": "smoke-ring",
