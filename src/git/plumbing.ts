@@ -296,6 +296,60 @@ export function lookupBlobsAtBatch(
   return out;
 }
 
+// Windows caps a spawned command line near 32767 bytes. Batched
+// `git ls-tree -r -z <ref> -- <paths>` puts every pathspec on argv, so a very
+// large submit would overflow that limit in a single call. Budget the pathspec
+// bytes well under the cap and leave headroom for the git program path, the
+// trusted -c config prefix, and the fixed ls-tree flags.
+export const LS_TREE_ARGV_BUDGET_BYTES = 30000;
+
+// Split a pathspec list into batches whose joined argv stays within a byte
+// budget. A path that alone exceeds the budget still goes out in its own batch:
+// git accepts one long pathspec, and dropping a path would silently corrupt the
+// read. Input order is preserved so callers that map results by path are
+// unaffected by where the batch boundaries fall.
+export function chunkPathspecsByArgvBudget(paths: string[], budgetBytes: number): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentBytes = 0;
+  for (const p of paths) {
+    // The +1 approximates the single-byte argv separator between pathspecs.
+    const cost = Buffer.byteLength(p, "utf8") + 1;
+    if (current.length > 0 && currentBytes + cost > budgetBytes) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(p);
+    currentBytes += cost;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+// Read `git ls-tree -r -z <ref> -- <paths>` in argv-bounded batches and merge
+// the NUL-delimited stdout. One batch is the common case; a submit large enough
+// to overflow the command line fans out into several bounded spawns. Any batch
+// failure is returned as-is so callers keep their own fail-loud handling.
+export function lsTreeInfoZBatched(
+  ref: string,
+  paths: string[],
+  cwd: string,
+  budgetBytes: number = LS_TREE_ARGV_BUDGET_BYTES,
+): GitResult {
+  let combined = "";
+  for (const chunk of chunkPathspecsByArgvBudget(paths, budgetBytes)) {
+    const r = git(["ls-tree", "-r", "-z", ref, "--", ...chunk], { cwd });
+    if (r.status !== 0) {
+      return r;
+    }
+    combined += r.stdout;
+  }
+  return { status: 0, stdout: combined, stderr: "" };
+}
+
 export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map<string, Buffer | null> {
   const out = new Map<string, Buffer | null>();
   if (paths.length === 0) {
@@ -323,7 +377,7 @@ export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map
     return out;
   }
 
-  const lsTree = git(["ls-tree", "-r", "-z", ref, "--", ...unique], { cwd });
+  const lsTree = lsTreeInfoZBatched(ref, unique, cwd);
   if (lsTree.status !== 0) {
     return out;
   }
