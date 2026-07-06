@@ -33,6 +33,17 @@ node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-
 
 This migration status makes no sub-60s performance claim.
 
+## Remaining smoke-ring rationale
+
+The remaining production-routed smoke-ring entries stay there because each one exercises real git, filesystem, platform, or rendering semantics that are outside MemoryPal coverage:
+
+- `test/interop/journal-sink.test.ts`: validates journal-sink semantics against the real filesystem and process runtime.
+- `test/interop/posix-exec-bit.test.ts`: validates POSIX executable-bit preservation and chmod semantics on the real filesystem.
+- `test/interop/status-phantom-opened-production.test.ts`: validates stale-index phantom change discovery with real git index stat semantics.
+- `test/interop/sd-git-concurrency.test.ts`: validates concurrent sd-git behavior against the real git CLI and repository state transitions.
+- `test/interop/sd-git-concurrency.test.js`: validates the JavaScript entrypoint for concurrent sd-git behavior against the real git CLI and repository state transitions.
+- `test/interop/vdiff-blame.test.ts`: validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads

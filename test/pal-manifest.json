@@ -27,14 +27,14 @@
     "test/interop/journal-sink.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
+      "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate",
+      "notes": "real journal-sink coverage for emitted journal content and persistence semantics"
     },
     "test/interop/posix-exec-bit.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
+      "reason": "validates POSIX executable-bit preservation and chmod semantics on the real filesystem, which depend on platform-specific permissions",
+      "notes": "real POSIX exec-bit coverage for permission and mode semantics"
     },
     "test/interop/status-phantom-opened-production.test.ts": {
       "classification": "smoke-ring",
@@ -45,14 +45,14 @@
     "test/interop/sd-git-concurrency.test.js": {
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
+      "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking",
+      "notes": "real concurrent git coverage for the JavaScript entrypoint"
     },
     "test/interop/sd-git-concurrency.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
+      "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking",
+      "notes": "real concurrent git coverage for the TypeScript entrypoint"
     },
     "test/interop/sd-git-sync-two-way.test.ts": {
       "classification": "smoke-ring",
@@ -63,8 +63,8 @@
     "test/interop/vdiff-blame.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
+      "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path",
+      "notes": "real blame coverage for vdiff annotation and metadata rendering"
     }
   }
 }
