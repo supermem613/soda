@@ -20,4 +20,16 @@ describe("package scripts", () => {
     assert.match(pkg.scripts?.ci ?? "", /\bnpm run test:ci\b/);
     assert.match(pkg.scripts?.["test:ci"] ?? "", /\btest\/run\.mjs\b/);
   });
+
+  it("includes an inventory interop script that targets the inventory tool", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+
+    const inventoryScript = pkg.scripts?.["test:interop:inventory"] ?? "";
+
+    assert.ok(inventoryScript, "expected test:interop:inventory script to exist");
+    assert.match(inventoryScript, /\binventory\b/);
+    assert.match(inventoryScript, /test\/pal-manifest\.json/);
+  });
 });

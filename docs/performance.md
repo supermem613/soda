@@ -5,6 +5,18 @@ command, not just `sd vdiff`. It is off by default and adds zero overhead when
 disabled: the off path costs one repo-root filesystem walk plus one `existsSync`
 of the toggle marker, and never spawns a git subprocess.
 
+## Inventory-first classification
+
+Run the inventory command before changing any interop entry. That inventory-first
+rule keeps the current state visible before classification, deletion, or rewrite.
+
+- `contract-card`: an entry that should be preserved as a contract-card item.
+- `memory scenario`: an entry that should be preserved as a memory scenario.
+- `smoke-ring`: an entry that should be preserved as a smoke-ring item.
+
+No interop entry is deleted before it has been classified into one of these
+destinations.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads

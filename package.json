@@ -15,6 +15,7 @@
     "test:ci": "node test-results/compiled/test/run.mjs --mode ci --precompiled",
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
+    "test:interop:inventory": "node dist/cli.js inventory test/pal-manifest.json",
     "ci": "npm run build && npm run prepare-tests && npm run test:ci",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
