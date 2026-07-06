@@ -14,7 +14,7 @@ const ALLOW = new Set([
   "test/run.mjs",
   "test/no-subprocess-guard.mjs",
   "test/interop/support/real-interop.ts",
-  "test/interop/sidequest-orphan.test.ts",
+  "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
   "test/interop/vdiff-blame.test.ts",
   "test/unit/no-bypass.test.ts",

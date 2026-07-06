@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGit, runSd } from "../../interop/support/real-interop.js";
 
 interface Fixture {
   root: string;

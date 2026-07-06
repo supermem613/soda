@@ -1,10 +1,7 @@
 {
   "comment": "Production interop files require real filesystem, real git, subprocess, or platform semantics that the memory PAL cannot provide. Default mode excludes these files before collection; CI mode routes them to production.",
   "interop": [
-    "test/interop/sidequest-orphan.test.ts",
     "test/interop/sidequest-refresh-interop.test.ts",
-    "test/interop/sidequest-finish-inside-interop.test.ts",
-    "test/interop/sidequest-finish-batch-interop.test.ts",
     "test/interop/journal-sink.test.ts",
     "test/interop/repo-identity-interop.test.ts",
     "test/interop/repo-identity-win32-interop.test.ts",
@@ -102,24 +99,6 @@
       "destination": null,
       "reason": "retained remote-sync smoke ring for the real git reconciler",
       "notes": "production-only smoke for the remote sync path"
-    },
-    "test/interop/sidequest-finish-batch-interop.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/sidequest-finish-inside-interop.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/sidequest-orphan.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
     },
     "test/interop/sidequest-refresh-interop.test.ts": {
       "classification": "smoke-ring",

@@ -17,7 +17,7 @@ import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGit, runSd } from "../../interop/support/real-interop.js";
 
 // Only meaningful on the production PAL (real subprocess + real disk) with a
 // built dist. The husk is only unremovable where a process cwd pins its
