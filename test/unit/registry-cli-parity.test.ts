@@ -72,4 +72,11 @@ describe("registry / CLI surface parity", () => {
     const phantom = topLevelSpecs.map((c) => c.path[0]).filter((name) => !cliNames.has(name));
     assert.deepEqual(phantom, [], `registry catalogs commands the CLI does not define: ${phantom.join(", ")}`);
   });
+
+  it("catalogs the sidequest sparse-worktree switch in the registry", () => {
+    const sidequest = specFor("sidequest");
+    assert.ok(sidequest, "sidequest command missing from registry");
+    const flagNames = new Set(sidequest!.input.flags.map((flag) => flag.name));
+    assert.ok(flagNames.has("--sparse"), "registry omits sidequest --sparse");
+  });
 });

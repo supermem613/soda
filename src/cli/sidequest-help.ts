@@ -12,7 +12,7 @@ export interface SidequestSubcommand {
 }
 
 export const SIDEQUEST_SUBCOMMANDS: readonly SidequestSubcommand[] = [
-  { usage: "sd sidequest start <name> [--owner <id>]", summary: "Fork a stream off the current state into a linked worktree." },
+  { usage: "sd sidequest start <name> [--owner <id>] [--sparse <paths...>]", summary: "Fork a stream off the current state into a linked worktree." },
   { usage: "sd sidequest list [--owner <id>]", summary: "List active sidequests as JSON. Scopes to the current repo, or all repos when run outside one." },
   { usage: "sd sidequest finish [<name>] [--owner <id>] [--all] [--dry-run]", summary: "Fold the sidequest stream back into its origin. --owner/--all finish every matching sidequest in one batch, auto-refreshing co-based entries. --dry-run previews the plan and review commands." },
   { usage: "sd sidequest refresh [<name>]", summary: "Bring current origin changes into the sidequest worktree before finishing." },
@@ -32,6 +32,7 @@ interface SidequestOption {
 const SIDEQUEST_OPTIONS: readonly SidequestOption[] = [
   { flag: "--root <dir>", summary: "start: directory to create the sidequest worktree under." },
   { flag: "--owner <id>", summary: "start/list/abandon/finish: assign or filter by owner id." },
+  { flag: "--sparse <paths...>", summary: "start: create a sparse worktree with the given in-cone paths." },
   { flag: "--all", summary: "finish: fold every sidequest in this repo in one batch." },
   { flag: "--to <tip>", summary: "recover: reset the sidequest stream to this known-good tip." },
   { flag: "--dry-run", summary: "finish: report the finish plan without mutating." },
