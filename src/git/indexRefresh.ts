@@ -18,9 +18,11 @@ function sleepForContention(ms: number): Promise<void> {
  * paths, without resetting the whole index (which would clobber work the user
  * staged outside soda).
  *
- * The commit tree is read for every path in ONE `ls-tree -r -z` spawn. An
- * earlier version spawned one `ls-tree` per path, so a K-file refresh paid K
- * git spawns on top of the batched index write.
+ * The commit tree is read for every path through the batched `ls-tree -r -z`
+ * reader, which splits only into argv-budget-sized spawns so a very large
+ * submit cannot overflow the command line. An earlier version spawned one
+ * `ls-tree` per path, so a K-file refresh paid K git spawns on top of the
+ * batched index write.
  *
  * The whole path set is settled in ONE `update-index --index-info` write. An
  * earlier version issued one `update-index --cacheinfo` per path, so an N-file
