@@ -10,7 +10,7 @@ import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, readBlobsAtBatch, revParse } from "../git/plumbing.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -212,6 +212,14 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     }
     const committedEntries: CommittedEntry[] = [];
     const indexInfoLines: string[] = [];
+    // Prefetch HEAD blobs for every text edit in one ls-tree + one cat-file
+    // batch instead of a `git show HEAD:<path>` spawn per file (readHeadBlob).
+    const headBlobRels = lockedCh.files
+      .filter((f) => f.action === "edit" && f.type === "text")
+      .map((f) => relRepoPath(f.workspacePath, ctx.repoRoot));
+    const headBlobs = head.sha && headBlobRels.length > 0
+      ? readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
+      : new Map<string, Buffer | null>();
     for (const f of lockedCh.files) {
       const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
       if (f.action === "delete") {
@@ -239,7 +247,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         // (HEAD + only this CL's chunks). With no chunk ownership the file
         // is wholly owned, so this is byte-identical to the worktree.
         if (f.action === "edit" && f.type === "text") {
-          const headBytes = readHeadBlob(ctx.repoRoot, rel);
+          const headBytes = headBlobs.get(rel) ?? null;
           if (headBytes !== null) {
             const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
             // Unassigned chunks belong to the file's home: the submitting

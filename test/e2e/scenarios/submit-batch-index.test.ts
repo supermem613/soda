@@ -52,6 +52,13 @@ describe("submit batches index writes", () => {
         updateIndexSpans.length <= 3,
         `expected batched update-index (<=3 spawns) for 6 edited files, got ${updateIndexSpans.length}`,
       );
+      const showSpans = names.filter((n) => n === "git:show");
+      // readHeadBlob was one `git show HEAD:<path>` spawn per text edit (6);
+      // the batched HEAD-blob prefetch replaces them with one ls-tree + cat-file.
+      assert.ok(
+        showSpans.length <= 1,
+        `expected batched HEAD-blob reads (<=1 git:show) for 6 text edits, got ${showSpans.length}`,
+      );
     } finally {
       repo.destroy();
     }
