@@ -757,6 +757,29 @@ export class MemGitBackend {
         repo.updateIndexRemove(path);
       }
     };
+    if (args.includes("--index-info")) {
+      const stdin = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
+      for (const line of stdin.split("\n")) {
+        if (!line) {
+          continue;
+        }
+        const tab = line.indexOf("\t");
+        if (tab < 0) {
+          continue;
+        }
+        const meta = line.slice(0, tab);
+        const p = line.slice(tab + 1);
+        const sp = meta.indexOf(" ");
+        const mode = sp < 0 ? meta : meta.slice(0, sp);
+        const oid = sp < 0 ? "" : meta.slice(sp + 1);
+        if (mode === "0") {
+          remove(p);
+        } else {
+          set(p, mode, oid);
+        }
+      }
+      return ok();
+    }
     if (args.includes("--cacheinfo")) {
       const spec = args[args.indexOf("--cacheinfo") + 1];
       const [mode, oid, ...pathParts] = spec.split(",");

@@ -211,6 +211,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       mode?: string;
     }
     const committedEntries: CommittedEntry[] = [];
+    const indexInfoLines: string[] = [];
     for (const f of lockedCh.files) {
       const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
       if (f.action === "delete") {
@@ -249,15 +250,16 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         }
         const blob = hashObjectForPath(content, ctx.repoRoot, rel);
         const mode = currentFileMode(f.workspacePath);
-        const r = pal.index.updateIndexCacheinfo(mode, blob, rel, { cwd: ctx.repoRoot, env });
-        if (r.status !== 0) {
-          throw new Error(`update-index --add ${rel}: ${r.stderr}`);
-        }
+        indexInfoLines.push(`${mode} ${blob}\t${rel}`);
         committedEntries.push({ rel, action: f.action as "edit" | "add", blob, mode });
       }
       submittedDepotFiles.push(f.depotPath);
     }
 
+    const staged = pal.index.updateIndexInfo(indexInfoLines, { cwd: ctx.repoRoot, env });
+    if (staged.status !== 0) {
+      throw new Error(`update-index --index-info: ${staged.stderr}`);
+    }
     const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
     if (wt.status !== 0) {
       throw new Error(`write-tree: ${wt.stderr}`);
@@ -509,24 +511,44 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
  * staged outside soda). Mirrors normal submit's path-by-path index refresh.
  */
 function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: string[]): void {
+  if (paths.length === 0) {
+    return;
+  }
+  // One batched ls-tree resolves mode+oid for every path; one batched
+  // update-index --index-info writes them. Replaces the per-path ls-tree +
+  // update-index pair that made large submits scale by file count.
+  const ls = pal.commit.lsTreeInfoZ(commit, paths, { cwd: repoRoot });
+  const present = new Map<string, { mode: string; blob: string }>();
+  if (ls.status === 0) {
+    for (const entry of ls.stdout.split("\0")) {
+      if (!entry) {
+        continue;
+      }
+      const tab = entry.indexOf("\t");
+      if (tab < 0) {
+        continue;
+      }
+      const m = entry.slice(0, tab).match(/^(\d+) \w+ ([0-9a-f]+)$/);
+      if (m) {
+        present.set(entry.slice(tab + 1), { mode: m[1], blob: m[2] });
+      }
+    }
+  }
+  const lines: string[] = [];
   for (const rel of paths) {
-    const ls = pal.commit.lsTreePath(commit, rel, repoRoot);
-    const line = ls.stdout.trim();
-    if (!line) {
+    const hit = present.get(rel);
+    if (hit) {
+      lines.push(`${hit.mode} ${hit.blob}\t${rel}`);
+    } else {
       const r = pal.index.updateIndexForceRemove(rel, { cwd: repoRoot });
       if (r.status !== 0) {
         process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
       }
-      continue;
     }
-    const m = line.match(/^(\d+) \w+ ([0-9a-f]+)\t/);
-    if (!m) {
-      continue;
-    }
-    const r = pal.index.updateIndexCacheinfo(m[1], m[2], rel, { cwd: repoRoot });
-    if (r.status !== 0) {
-      process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
-    }
+  }
+  const updated = pal.index.updateIndexInfo(lines, { cwd: repoRoot });
+  if (updated.status !== 0) {
+    process.stderr.write(`soda: warning: failed to update user index (batch): ${updated.stderr.trim()}\n`);
   }
 }
 
