@@ -183,13 +183,14 @@
     },
     {
       "file": "test/interop/sd-git-sync-two-way.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
+      "classification": "memory-scenario",
+      "destination": "memory",
+      "reason": "selected sync scenario now covered by MemoryPal while the remote-sync smoke remains production-only",
+      "notes": "selected memory-scenario for this migration slice; production smoke-ring coverage remains for remote-sync",
       "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
+        "kind": "contract-card",
+        "card": "interop/sd-git-sync-two-way",
+        "reason": "selected sync scenario now covered by MemoryPal while the remote-sync smoke remains production-only"
       }
     },
     {

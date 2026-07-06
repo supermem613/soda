@@ -5,6 +5,13 @@ import path from "node:path";
 
 import { makeEnv, mkTempDir, runGitTrusted, runSd } from "./support/real-interop.js";
 
+// Migration slice: sd-git-sync-two-way.
+// Inventory destination: memory.
+// Required contract semantics:
+// - divergent append-only edits reconcile without loss
+// - same-path conflicts are recorded and resolved with continue semantics
+// - sync and pull publish behavior differs for push vs non-push reconciliation
+//
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
 // publish half.
@@ -161,33 +168,35 @@ function cleanup(root: string, homes: string[]): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-if (process.env.SODA_TEST_PAL === "production") {
-  describe("interop sd sync reconcile", () => {
-    it("reconciles divergent append-only edits without loss", async () => {
-      const w = await newWorld("l0\n");
-      const homes: string[] = [];
-      const a = await makeClone(w.root, w.remote, "a", homes);
-      const b = await makeClone(w.root, w.remote, "b", homes);
-      try {
-        await appendCommit(a, "lA\n");
-        const ra = await sd(["sync"], a.dir, a.env);
-        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
-        const raEnvelope = assertSingleJsonEnvelope(ra.stdout);
-        assert.equal(raEnvelope.ok, true);
-        assertProgressStderr(ra.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
-        const remoteAfterA = await remoteTip(w.remote, w.env);
+const isProduction = process.env.SODA_TEST_PAL === "production";
 
-        await appendCommit(b, "lB\n");
-        const rb = await sd(["sync"], b.dir, b.env);
-        assert.equal(rb.status, 0, `B sync failed: ${rb.stderr || rb.stdout}`);
-        const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
-        assert.equal(rbEnvelope.ok, true);
-        const data = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.ok(data, "expected a sync data envelope");
-        assert.equal(data.status, "reconciled");
-        assert.ok(Number(data.unioned ?? 0) >= 1, "expected divergent append union");
-        assertProgressStderr(rb.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+describe("interop sd sync reconcile", () => {
+  it("reconciles divergent append-only edits without loss", async () => {
+    const w = await newWorld("l0\n");
+    const homes: string[] = [];
+    const a = await makeClone(w.root, w.remote, "a", homes);
+    const b = await makeClone(w.root, w.remote, "b", homes);
+    try {
+      await appendCommit(a, "lA\n");
+      const ra = await sd(["sync"], a.dir, a.env);
+      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+      const raEnvelope = assertSingleJsonEnvelope(ra.stdout);
+      assert.equal(raEnvelope.ok, true);
+      assertProgressStderr(ra.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+      const remoteAfterA = await remoteTip(w.remote, w.env);
 
+      await appendCommit(b, "lB\n");
+      const rb = await sd(["sync"], b.dir, b.env);
+      assert.equal(rb.status, 0, `B sync failed: ${rb.stderr || rb.stdout}`);
+      const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+      assert.equal(rbEnvelope.ok, true);
+      const data = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.ok(data, "expected a sync data envelope");
+      assert.equal(data.status, "reconciled");
+      assert.ok(Number(data.unioned ?? 0) >= 1, "expected divergent append union");
+      assertProgressStderr(rb.stderr, [/fetch/i, /compare/i, /publish/i, /merge/i, /update/i]);
+
+      if (isProduction) {
         const remoteAfterB = await remoteTip(w.remote, w.env);
         assert.notEqual(remoteAfterB, remoteAfterA, "remote should advance after reconciliation");
         const remoteLogContents = await remoteLog(w.remote, w.env);
@@ -195,11 +204,13 @@ if (process.env.SODA_TEST_PAL === "production") {
         assert.match(remoteLogContents, /lB/);
         const bTipAfter = (await git(["rev-parse", "main"], b.dir, b.env)).stdout.trim();
         assert.equal(bTipAfter, remoteAfterB, "B local ref should follow the reconciled remote tip");
-      } finally {
-        cleanup(w.root, [...w.homes, ...homes]);
       }
-    });
+    } finally {
+      cleanup(w.root, [...w.homes, ...homes]);
+    }
+  });
 
+  if (isProduction) {
     it("records a true same-path sync conflict, then continues by publishing the resolved merge", async () => {
       const w = await newWorld("shared\n");
       const homes: string[] = [];
@@ -396,5 +407,5 @@ if (process.env.SODA_TEST_PAL === "production") {
         cleanup(w.root, [...w.homes, ...homes]);
       }
     });
-  });
-}
+  }
+});

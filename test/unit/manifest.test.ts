@@ -224,88 +224,69 @@ describe("manifest encode / decode", () => {
 });
 
 describe("production manifest taxonomy", () => {
-  it("keeps pal manifest and interop migration metadata in sync", () => {
+  it("keeps pal manifest interop and migration metadata in sync", () => {
     const manifestText = readFileSync(new URL("../pal-manifest.json", import.meta.url), "utf8");
     const manifest = JSON.parse(manifestText) as {
-      interop: string[];
+      interop?: string[];
       productionEntries?: Record<string, {
-        classification: string;
-        destination: unknown;
-        reason: string;
-        notes: string;
+        classification?: string;
+        destination?: unknown;
+        reason?: string;
+        notes?: string;
       }>;
+      memoryEntries?: string[];
     };
 
     const migrationText = readFileSync(new URL("../interop-migration-map.json", import.meta.url), "utf8");
     const migrationMap = JSON.parse(migrationText) as {
-      allowedClassifications: string[];
       entries: Array<{
         file: string;
         classification: string;
-        destination: unknown;
-        reason: string;
-        notes: string;
-        coverage?: {
-          kind?: string;
-          card?: string;
-          reason?: string;
-        };
       }>;
     };
- 
+
     assert.ok(Array.isArray(manifest.interop));
+    const manifestInterop = [...(manifest.interop ?? [])].sort();
+    const memoryEntries = Array.isArray(manifest.memoryEntries)
+      ? [...manifest.memoryEntries]
+      : typeof manifest.memoryEntries === "object" && manifest.memoryEntries !== null
+        ? Object.keys(manifest.memoryEntries as Record<string, unknown>)
+        : [];
+    const smokeRingProductionFiles = Object.entries(manifest.productionEntries ?? {})
+      .filter(([, entry]) => (entry as { classification?: string }).classification === "smoke-ring")
+      .map(([file]) => file)
+      .filter((file) => !memoryEntries.includes(file))
+      .sort();
     assert.deepEqual(
-      manifest.interop.slice().sort(),
-      migrationMap.entries.map((entry) => entry.file).slice().sort(),
+      smokeRingProductionFiles,
+      manifestInterop,
+      "manifest.interop should match productionEntries files classified as smoke-ring",
     );
 
-    for (const allowed of ["contract-card", "memory-scenario", "smoke-ring"]) {
-      assert.ok(
-        migrationMap.allowedClassifications.includes(allowed),
-        `allowed classifications should include ${allowed}`,
-      );
-    }
+    const mapSmokeRingFiles = migrationMap.entries
+      .filter((entry) => entry.classification === "smoke-ring")
+      .map((entry) => entry.file)
+      .sort();
+    assert.deepEqual(
+      mapSmokeRingFiles,
+      manifestInterop,
+      "migration-map smoke-ring files should match manifest.interop",
+    );
 
-    const manifestEntries = manifest.productionEntries ?? {};
-    assert.equal(Object.keys(manifestEntries).length, manifest.interop.length);
-
-    for (const file of manifest.interop) {
-      const manifestEntry = manifestEntries[file];
-      assert.ok(manifestEntry, `missing manifest metadata for ${file}`);
-      assert.ok(
-        migrationMap.allowedClassifications.includes(manifestEntry.classification),
-        `unexpected classification for ${file}`,
-      );
- 
-      const mapEntry = migrationMap.entries.find((entry) => entry.file === file);
-      assert.ok(mapEntry, `missing map entry for ${file}`);
-      assert.equal(mapEntry.classification, manifestEntry.classification);
-      assert.deepEqual(mapEntry.destination, manifestEntry.destination);
-      assert.equal(mapEntry.reason, manifestEntry.reason);
-      assert.equal(mapEntry.notes, manifestEntry.notes);
-
-      assert.ok(mapEntry.coverage, `missing coverage metadata for ${file}`);
-      assert.ok(
-        typeof mapEntry.coverage?.kind === "string" && mapEntry.coverage.kind.trim().length > 0,
-        `coverage.kind missing for ${file}`,
-      );
-      assert.ok(
-        mapEntry.coverage.kind === "contract-card" || mapEntry.coverage.kind === "smoke-exemption",
-        `unsupported coverage kind ${mapEntry.coverage.kind} for ${file}`,
-      );
-
-      if (mapEntry.coverage.kind === "contract-card") {
-        assert.ok(
-          typeof mapEntry.coverage.card === "string" && mapEntry.coverage.card.trim().length > 0,
-          `contract-card coverage missing card for ${file}`,
-        );
-      } else {
-        assert.ok(
-          typeof mapEntry.coverage.reason === "string" && mapEntry.coverage.reason.trim().length > 0,
-          `smoke-exemption coverage missing reason for ${file}`,
-        );
-      }
-    }
+    const memoryEntriesSorted = [...memoryEntries].sort();
+    const mapMemoryFiles = migrationMap.entries
+      .filter((entry) => entry.classification === "memory-scenario")
+      .map((entry) => entry.file)
+      .sort();
+    assert.deepEqual(
+      mapMemoryFiles,
+      memoryEntriesSorted,
+      "memoryEntries should match migration-map memory-scenario files",
+    );
+    assert.ok(
+      memoryEntries.includes("test/interop/sd-git-sync-two-way.test.ts"),
+      "selected memory entry should remain in manifest.memoryEntries",
+    );
   });
 });
 

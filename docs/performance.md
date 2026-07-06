@@ -17,6 +17,22 @@ rule keeps the current state visible before classification, deletion, or rewrite
 No interop entry is deleted before it has been classified into one of these
 destinations.
 
+## Interop migration inventory status
+
+The current inventory run reports:
+
+- Selected memory-scenario count: 1
+- Remaining production entries: 25
+- Remaining smoke-ring entries: 25 (remote-sync smoke coverage remains in production)
+
+The inventory workflow is refreshed with:
+
+```
+node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json
+```
+
+This migration status does not claim sub-60s.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads

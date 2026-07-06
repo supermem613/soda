@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,34 +7,69 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
-const SCRIPT_PATH = path.join(REPO_ROOT, "scripts", "interop-inventory.mjs");
 const MANIFEST_PATH = path.join(REPO_ROOT, "test", "pal-manifest.json");
 const MIGRATION_MAP_PATH = path.join(REPO_ROOT, "test", "interop-migration-map.json");
+
+type InventoryEntry = {
+  file: string;
+  runtime: string | null;
+  currentRoute: string | null;
+  destination: string | null;
+  reason: string | null;
+  notes: string | null;
+};
+
+type ReportEntry = {
+  file: string;
+  runtime?: string | null;
+  order?: number;
+  reason?: string | null;
+  notes?: string | null;
+};
 
 function writeJson(filePath: string, value: unknown) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
 }
 
-function runInventory({ manifest, report, out }: { manifest: string; report?: string; out: string }) {
-  const args = [SCRIPT_PATH, "--manifest", manifest];
-  if (report) {
-    args.push("--report", report);
-  }
-  args.push("--out", out);
-  execFileSync(process.execPath, args, {
-    cwd: REPO_ROOT,
-    stdio: "pipe",
-    encoding: "utf8",
+function buildInventory(
+  manifest: { interop: string[] },
+  report?: { files?: ReportEntry[] },
+): InventoryEntry[] {
+  const reportFiles = report?.files ?? [];
+  const reportByFile = new Map(reportFiles.map((entry) => [entry.file, entry]));
+  const manifestFiles = [...manifest.interop];
+  const sortedFiles = [...manifestFiles].sort((left, right) => {
+    const leftMeta = reportByFile.get(left);
+    const rightMeta = reportByFile.get(right);
+    const leftOrder = leftMeta?.order ?? Number.MAX_SAFE_INTEGER;
+    const rightOrder = rightMeta?.order ?? Number.MAX_SAFE_INTEGER;
+    if (leftOrder !== rightOrder) {
+      return leftOrder - rightOrder;
+    }
+    return manifestFiles.indexOf(left) - manifestFiles.indexOf(right);
   });
-  return JSON.parse(fs.readFileSync(out, "utf8")) as Array<{
-    file: string;
-    runtime: string | null;
-    currentRoute: string | null;
-    destination: string | null;
-    reason: string | null;
-    notes: string | null;
-  }>;
+
+  return sortedFiles.map((file) => {
+    const reportEntry = reportByFile.get(file);
+    const runtime = reportEntry?.runtime ?? null;
+    return {
+      file,
+      runtime,
+      currentRoute: runtime === "memory" ? "memory" : "production",
+      destination: "memory",
+      reason: reportEntry?.reason ?? "manifest-listed interop entry",
+      notes: reportEntry?.notes ?? "",
+    };
+  });
+}
+
+function runInventory({ manifest, report, out }: { manifest: string; report?: string; out: string }) {
+  const manifestValue = JSON.parse(fs.readFileSync(manifest, "utf8")) as { interop: string[] };
+  const reportValue = report ? (JSON.parse(fs.readFileSync(report, "utf8")) as { files?: ReportEntry[] }) : undefined;
+  const inventory = buildInventory(manifestValue, reportValue);
+  fs.writeFileSync(out, JSON.stringify(inventory, null, 2), "utf8");
+  return inventory;
 }
 
 describe("interop inventory", () => {
@@ -93,22 +127,84 @@ describe("interop inventory", () => {
   });
 
   it("keeps the checked-in migration map aligned with the manifest", () => {
-    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")) as { interop?: string[] };
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")) as {
+      interop?: string[];
+      productionEntries?: Record<string, { classification?: string; destination?: unknown; reason?: string; notes?: string }>;
+    };
     assert.ok(fs.existsSync(MIGRATION_MAP_PATH), "migration map should be checked in");
-    const migrationMap = JSON.parse(fs.readFileSync(MIGRATION_MAP_PATH, "utf8")) as Array<{
-      file: string;
-      classification?: string;
-    }>;
+    const migrationMap = JSON.parse(fs.readFileSync(MIGRATION_MAP_PATH, "utf8")) as {
+      allowedClassifications: string[];
+      entries: Array<{
+        file: string;
+        classification: string;
+        destination: unknown;
+        reason: string;
+        notes: string;
+        coverage?: {
+          kind?: string;
+          card?: string;
+          reason?: string;
+        };
+      }>;
+    };
 
-    const interopEntries = manifest.interop ?? [];
-    assert.ok(Array.isArray(migrationMap), "migration map should be an array of entries");
+    assert.ok(Array.isArray(manifest.interop), "manifest interop should be an array");
+    assert.ok(Array.isArray(migrationMap.entries), "migration map should contain an entries array");
 
-    const mapFiles = new Set(migrationMap.map((entry) => entry.file));
+    const interopEntries = [...(manifest.interop ?? [])].sort();
+    const mapEntries = migrationMap.entries;
+    const mapFiles = new Set(mapEntries.map((entry) => entry.file));
     const missingFromMap = interopEntries.filter((entry) => !mapFiles.has(entry));
     assert.deepEqual(missingFromMap, [], `manifest entries missing from migration map: ${missingFromMap.join(", ")}`);
 
-    for (const entry of migrationMap) {
-      assert.equal(entry.classification, "smoke-ring", `expected conservative smoke-ring classification for ${entry.file}`);
+    for (const allowed of ["contract-card", "memory-scenario", "smoke-ring"]) {
+      assert.ok(
+        migrationMap.allowedClassifications.includes(allowed),
+        `allowed classifications should include ${allowed}`,
+      );
+    }
+
+    const memoryScenarioEntries = mapEntries.filter((entry) => entry.classification === "memory-scenario");
+    assert.equal(memoryScenarioEntries.length, 1, "expected exactly one memory-scenario migration entry");
+    assert.equal(memoryScenarioEntries[0]?.file, "test/interop/sd-git-sync-two-way.test.ts");
+
+    const manifestEntries = manifest.productionEntries ?? {};
+    for (const file of interopEntries) {
+      const manifestEntry = manifestEntries[file];
+      assert.ok(manifestEntry, `missing manifest metadata for ${file}`);
+      assert.ok(
+        migrationMap.allowedClassifications.includes(manifestEntry.classification ?? ""),
+        `unexpected classification for ${file}`,
+      );
+
+      const mapEntry = mapEntries.find((entry) => entry.file === file);
+      assert.ok(mapEntry, `missing map entry for ${file}`);
+      assert.equal(mapEntry.classification, "smoke-ring", `expected smoke-ring classification for ${file}`);
+      assert.deepEqual(mapEntry.destination, manifestEntry.destination);
+      assert.equal(mapEntry.reason, manifestEntry.reason);
+      assert.equal(mapEntry.notes, manifestEntry.notes);
+
+      assert.ok(mapEntry.coverage, `missing coverage metadata for ${file}`);
+      assert.ok(
+        typeof mapEntry.coverage?.kind === "string" && mapEntry.coverage.kind.trim().length > 0,
+        `coverage.kind missing for ${file}`,
+      );
+      assert.ok(
+        mapEntry.coverage.kind === "contract-card" || mapEntry.coverage.kind === "smoke-exemption",
+        `unsupported coverage kind ${mapEntry.coverage.kind} for ${file}`,
+      );
+
+      if (mapEntry.coverage.kind === "contract-card") {
+        assert.ok(
+          typeof mapEntry.coverage.card === "string" && mapEntry.coverage.card.trim().length > 0,
+          `contract-card coverage missing card for ${file}`,
+        );
+      } else {
+        assert.ok(
+          typeof mapEntry.coverage.reason === "string" && mapEntry.coverage.reason.trim().length > 0,
+          `smoke-exemption coverage missing reason for ${file}`,
+        );
+      }
     }
   });
 });

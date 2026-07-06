@@ -96,6 +96,14 @@ describe("git semantic coverage metadata", () => {
       if (entry.classification === "contract-card") {
         assert.equal(entry.coverage.kind, "contract-card", `contract-card entry should use contract-card coverage for ${entry.file}`);
       }
+
+      if (entry.classification === "memory-scenario") {
+        assert.equal(entry.coverage.kind, "contract-card", `memory-scenario entry should use contract-card coverage for ${entry.file}`);
+        assert.ok(
+          typeof entry.coverage.card === "string" && entry.coverage.card.trim().length > 0,
+          `memory-scenario contract-card coverage missing card for ${entry.file}`,
+        );
+      }
     }
   });
 });
