@@ -1,5 +1,10 @@
 export const CONFIG_VERSION = 1;
 
+export const CHECKOUT_WORKERS_CONFIG_KEY = "checkout.workers";
+export const CHECKOUT_THRESHOLD_FOR_PARALLELISM_CONFIG_KEY = "checkout.thresholdForParallelism";
+export const CHECKOUT_WORKERS_DEFAULT = 4;
+export const CHECKOUT_THRESHOLD_FOR_PARALLELISM_DEFAULT = 1;
+
 export const CONFIG_KEYS = [
   "user.name",
   "user.email",

@@ -24,6 +24,7 @@
     "test/interop/sd-git-concurrency.test.ts",
     "test/interop/sd-git-concurrency.test.js",
     "test/interop/sd-git-sync-edge.test.ts",
+    "test/interop/sparse-worktree-ops.test.ts",
     "test/interop/git-assumptions-guard.test.ts",
     "test/interop/sd-git-sync-contention.test.ts",
     "test/interop/sd-git-sync-two-way.test.ts"
