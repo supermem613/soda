@@ -15,11 +15,52 @@ function Get-SdPromptRepoRoot {
     return $null
 }
 
+function Test-SdPromptSidequestPath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    # A finished or abandoned sidequest leaves an orphaned husk: the checkout is
+    # hollowed and its .git link removed, so the repo-root walk finds nothing.
+    # The husk still lives under ~/.sd/sidequests/<name>, where `sd status`
+    # returns a terminal snapshot. Recognize that location so the prompt keeps
+    # rendering the dead sidequest instead of going blank.
+    $homePath = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
+    if ([string]::IsNullOrWhiteSpace($homePath)) {
+        return $false
+    }
+
+    $homePath = $homePath.TrimEnd(
+        [System.IO.Path]::DirectorySeparatorChar,
+        [System.IO.Path]::AltDirectorySeparatorChar
+    )
+
+    foreach ($separator in @('\', '/')) {
+        $prefix = "$homePath$separator.sd${separator}sidequests$separator"
+        if ($Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
 function Format-SdPromptText {
     param(
         [Parameter(Mandatory)]
         $View
     )
+
+    # A terminal orphaned sidequest husk exposes its identity through the
+    # sidequest stream. Its live stream, branch, and count fields are absent, so
+    # return the dead stream name before the count formatting below runs.
+    if ($View.terminal -eq $true -or $View.sidequestState -eq 'orphaned') {
+        if (-not [string]::IsNullOrWhiteSpace($View.sidequestStream)) {
+            return $View.sidequestStream
+        }
+        if (-not [string]::IsNullOrWhiteSpace($View.sidequestName)) {
+            return $View.sidequestName
+        }
+        return ''
+    }
 
     $aheadGlyph = [char]0x2191
     $behindGlyph = [char]0x2193
@@ -72,6 +113,15 @@ function Set-SdPromptViewEnv {
 
     Clear-SdPromptEnv
     $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View
+
+    # A terminal orphaned sidequest husk is a distinct dormant state that owns the
+    # color ahead of the live conflict, change, and sync signals. Those are all
+    # absent on the husk anyway, so branch before evaluating them.
+    if ($View.terminal -eq $true -or $View.sidequestState -eq 'orphaned') {
+        $env:SD_PROMPT_COLOR_STATUS = 'orphaned'
+        return
+    }
+
     $hasLocalChanges = $View.added -gt 0 -or $View.changed -gt 0 -or $View.deleted -gt 0
     $syncStatus = ''
     if ($View.ahead -gt 0 -and $View.behind -gt 0) {
@@ -100,7 +150,11 @@ function Set-EnvVar {
 
     Clear-SdPromptEnv
     $repoRoot = Get-SdPromptRepoRoot
-    if ([string]::IsNullOrWhiteSpace($repoRoot)) {
+    $location = Get-Location
+    $currentPath = if ($null -ne $location.ProviderPath) { $location.ProviderPath } else { '' }
+    # Gate `sd status` to places where it is meaningful: inside a git repo, or
+    # inside an orphaned sidequest husk that no longer has a .git link.
+    if ([string]::IsNullOrWhiteSpace($repoRoot) -and -not (Test-SdPromptSidequestPath -Path $currentPath)) {
         return
     }
 
