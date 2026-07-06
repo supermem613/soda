@@ -60,13 +60,13 @@ const style = {
 *                    every remaining file runs on memory.
 *
 *   --pal <name>   : force every selected file to that PAL and overrides --mode.
-*   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
+*   no --mode/--pal: use SODA_TEST_PAL when set, otherwise memory.
 */
 export function resolveRouting(opts, env = process.env) {
   const manifest = readPalManifest(opts);
   const interopFiles = new Set(manifest.interop);
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
-  const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+  const envPal = env.SODA_TEST_PAL === "production" ? "production" : "memory";
   const palFor = (file) => {
     if (forced) {
       return forced;

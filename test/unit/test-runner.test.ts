@@ -238,6 +238,12 @@ describe("test runner", () => {
     assert.equal(routing.palFor("test/interop/doctor-production.test.js"), "production");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
   });
+
+  it("routes direct no-mode unit slices to memory by default", () => {
+    const routing = resolveRouting({ mode: null, precompiled: false }, {});
+
+    assert.equal(routing.palFor("test/unit/sidequest-setup.test.ts"), "memory");
+  });
  
   it("excludes platform-incompatible files before CI scheduling", () => {
     const files = filterRunnableFiles(
