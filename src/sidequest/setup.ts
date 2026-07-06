@@ -1,9 +1,14 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { detectSetupPlan, detectCheckPlan, type PackageManager } from "../workspace/ecosystem.js";
-import { runSetup, runCheck } from "../platform/proc.js";
+import { runSetup, runCheck, type SetupTool } from "../platform/proc.js";
 
 export type SetupMode = "auto" | "install" | "off";
+
+export interface SetupOptions {
+  sparse?: boolean;
+  sparsePaths?: string[];
+}
 
 export interface SetupOutcome {
   status: "installed" | "skipped" | "failed";
@@ -38,9 +43,70 @@ function nodeVersionWarning(worktreePath: string): string | undefined {
   return undefined;
 }
 
+function isYarnBerryWorkspace(worktreePath: string): boolean {
+  const packageJsonPath = path.join(worktreePath, "package.json");
+  if (fs.existsSync(packageJsonPath)) {
+    try {
+      const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { packageManager?: unknown };
+      if (typeof packageJson.packageManager === "string") {
+        const version = packageJson.packageManager.replace(/^yarn@/, "");
+        const major = Number.parseInt(version.split(".")[0] ?? "", 10);
+        if (Number.isInteger(major) && major >= 2) {
+          return true;
+        }
+      }
+    } catch {
+      // Fall through to other Yarn Berry markers below.
+    }
+  }
+  return fs.existsSync(path.join(worktreePath, ".yarnrc.yml")) || fs.existsSync(path.join(worktreePath, ".yarn"));
+}
+
+function hasYarnWorkspaceTools(worktreePath: string): boolean {
+  const yarnrcPath = path.join(worktreePath, ".yarnrc.yml");
+  if (fs.existsSync(yarnrcPath)) {
+    try {
+      const yarnrc = fs.readFileSync(yarnrcPath, "utf8");
+      if (yarnrc.includes("plugin-workspace-tools")) {
+        return true;
+      }
+    } catch {
+      // Fall through to plugin file detection below.
+    }
+  }
+  return fs.existsSync(path.join(worktreePath, ".yarn", "plugins", "@yarnpkg", "plugin-workspace-tools.cjs"));
+}
+
+function scopedSetupPlan(worktreePath: string, plan: NonNullable<ReturnType<typeof detectSetupPlan>>, options: SetupOptions): { tool: SetupTool; args: string[]; command: string; manager: PackageManager } | null | undefined {
+  if (!options.sparse || !options.sparsePaths || options.sparsePaths.length === 0) {
+    return null;
+  }
+  if (plan.manager !== "yarn" || !isYarnBerryWorkspace(worktreePath)) {
+    return null;
+  }
+  if (!hasYarnWorkspaceTools(worktreePath)) {
+    return undefined;
+  }
+  const focusedArgs = ["workspaces", "focus", ...options.sparsePaths];
+  if (plan.viaCorepack) {
+    return {
+      tool: "corepack",
+      args: [plan.manager, ...focusedArgs],
+      command: `corepack ${plan.manager} ${focusedArgs.join(" ")}`,
+      manager: plan.manager,
+    };
+  }
+  return {
+    tool: plan.manager,
+    args: focusedArgs,
+    command: `${plan.manager} ${focusedArgs.join(" ")}`,
+    manager: plan.manager,
+  };
+}
+
 // Best-effort dependency bootstrap for a freshly created sidequest worktree.
 // Never throws: a failed or skipped setup must not fail sidequest creation.
-export function runSidequestSetup(worktreePath: string, mode: SetupMode): SetupOutcome {
+export function runSidequestSetup(worktreePath: string, mode: SetupMode, options: SetupOptions = {}): SetupOutcome {
   if (mode === "off") {
     return { status: "skipped", reason: "sidequest.setup is off" };
   }
@@ -51,28 +117,52 @@ export function runSidequestSetup(worktreePath: string, mode: SetupMode): SetupO
     }
     return { status: "skipped", reason: "no supported Node project detected" };
   }
-  // Honor a repo's pinned packageManager by running through Corepack; otherwise
-  // invoke the detected manager directly.
-  const tool = plan.viaCorepack ? "corepack" : plan.manager;
-  const args = plan.viaCorepack ? [plan.manager, ...plan.installArgs] : plan.installArgs;
-  const command = `${tool} ${args.join(" ")}`;
   const nodeWarning = nodeVersionWarning(worktreePath);
   if (plan.hintOnly) {
-    return { status: "skipped", reason: plan.reason, manager: plan.manager, hint: command, nodeWarning };
+    return { status: "skipped", reason: plan.reason, manager: plan.manager, hint: `${plan.manager} ${plan.installArgs.join(" ")}`, nodeWarning };
   }
+  const scoped = scopedSetupPlan(worktreePath, plan, options);
+  if (scoped === undefined) {
+    return {
+      status: "failed",
+      reason: "sparse Yarn Berry workspace requires @yarnpkg/plugin-workspace-tools for yarn workspaces focus",
+      manager: "yarn",
+      command: `yarn workspaces focus ${options.sparsePaths?.join(" ") ?? ""}`.trim(),
+      nodeWarning,
+    };
+  }
+  if (scoped === null) {
+    const defaultTool: SetupTool = plan.viaCorepack ? "corepack" : plan.manager;
+    const defaultArgs = plan.viaCorepack ? [plan.manager, ...plan.installArgs] : plan.installArgs;
+    const defaultCommand = `${defaultTool} ${defaultArgs.join(" ")}`;
+    let result;
+    try {
+      result = runSetup(defaultTool, defaultArgs, worktreePath);
+    } catch (err) {
+      return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager: plan.manager, command: defaultCommand, nodeWarning };
+    }
+    if (result.status === 0) {
+      return { status: "installed", reason: plan.reason, manager: plan.manager, command: defaultCommand, nodeWarning };
+    }
+    if (result.status === 124) {
+      return { status: "failed", reason: "dependency install timed out", manager: plan.manager, command: defaultCommand, nodeWarning };
+    }
+    return { status: "failed", reason: result.stderr.trim() || `install exited ${result.status}`, manager: plan.manager, command: defaultCommand, nodeWarning };
+  }
+  const { tool, args, command, manager } = scoped;
   let result;
   try {
     result = runSetup(tool, args, worktreePath);
   } catch (err) {
-    return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager: plan.manager, command, nodeWarning };
+    return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager, command, nodeWarning };
   }
   if (result.status === 0) {
-    return { status: "installed", reason: plan.reason, manager: plan.manager, command, nodeWarning };
+    return { status: "installed", reason: plan.reason, manager, command, nodeWarning };
   }
   if (result.status === 124) {
-    return { status: "failed", reason: "dependency install timed out", manager: plan.manager, command, nodeWarning };
+    return { status: "failed", reason: "dependency install timed out", manager, command, nodeWarning };
   }
-  return { status: "failed", reason: result.stderr.trim() || `install exited ${result.status}`, manager: plan.manager, command, nodeWarning };
+  return { status: "failed", reason: result.stderr.trim() || `install exited ${result.status}`, manager, command, nodeWarning };
 }
 
 export interface FinishCheckOutcome {

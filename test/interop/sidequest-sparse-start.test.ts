@@ -48,5 +48,42 @@ if (process.env.SODA_TEST_PAL === "production") {
         fs.rmSync(home, { recursive: true, force: true });
       }
     });
+
+    it("rejects invalid sparse paths without creating an active sidequest", async () => {
+      const root = mkTempDir("soda-sq-sparse-invalid-");
+      const home = mkTempDir("soda-sq-sparse-invalid-home-");
+      const env = makeEnv(home);
+      const repoDir = path.join(root, "repo");
+      const sqRoot = path.join(root, "sidequests");
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(sqRoot, { recursive: true });
+
+      try {
+        assert.equal((await runGit(["init", "-b", "main"], repoDir, env)).status, 0, "git init");
+        assert.equal((await runGit(["config", "user.name", "Test User"], repoDir, env)).status, 0, "git config user.name");
+        assert.equal((await runGit(["config", "user.email", "test@example.com"], repoDir, env)).status, 0, "git config user.email");
+        assert.equal((await runGit(["config", "core.autocrlf", "false"], repoDir, env)).status, 0, "git config core.autocrlf");
+
+        fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+        fs.writeFileSync(path.join(repoDir, "src", "keep.txt"), "keep\n", "utf8");
+        assert.equal((await runGit(["add", "."], repoDir, env)).status, 0, "git add");
+        assert.equal((await runGit(["commit", "-m", "seed files"], repoDir, env)).status, 0, "git commit");
+
+        assert.equal((await runSd(["init"], repoDir, env)).status, 0, "sd init");
+
+        const invalid = await runSd(["sidequest", "start", "invalid-sparse-demo", "--root", sqRoot, "--sparse", "missing"], repoDir, env);
+        assert.notEqual(invalid.status, 0, "invalid sparse sidequest start should fail");
+        assert.match(invalid.stderr || invalid.stdout, /sparse path/i, "invalid sparse path should be rejected before sidequest creation");
+
+        const list = await runSd(["sidequest", "list"], repoDir, env);
+        assert.equal(list.status, 0, `sidequest list failed: ${list.stderr || list.stdout}`);
+        const entries = (JSON.parse(list.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
+        assert.equal(entries.some((candidate) => candidate.name === "invalid-sparse-demo"), false, "invalid sparse sidequest is not listed");
+        assert.equal(fs.existsSync(path.join(sqRoot, "invalid-sparse-demo")), false, "invalid sparse sidequest directory is not created");
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    });
   });
 }

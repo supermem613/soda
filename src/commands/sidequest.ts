@@ -155,6 +155,28 @@ function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
   return paths.length > 0 ? paths : undefined;
 }
 
+function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined): void {
+  if (!sparsePaths || sparsePaths.length === 0) {
+    return;
+  }
+  for (const sparsePath of sparsePaths) {
+    const resolvedPath = path.resolve(repoRoot, sparsePath);
+    const relativePath = path.relative(repoRoot, resolvedPath);
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      throw new SodaError({
+        sdMessage: `soda: sparse path must be inside the repository: ${sparsePath}`,
+        hint: "Use a path relative to the repository root.",
+      });
+    }
+    if (!fs.existsSync(resolvedPath)) {
+      throw new SodaError({
+        sdMessage: `soda: sparse path does not exist in the repository: ${sparsePath}`,
+        hint: "Choose an existing path relative to the repository root.",
+      });
+    }
+  }
+}
+
 /** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
  * finish works regardless of which commander registration parsed the flags. */
 function parseAllFromArgv(argv: string[]): boolean {
@@ -231,6 +253,7 @@ async function startSidequest(
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
+  validateSparsePaths(ctx.repoRoot, sparsePaths);
   const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir);
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
@@ -324,7 +347,7 @@ async function startSidequest(
   // is gitignored, so a new worktree has none). Runs AFTER the sidequest is safely
   // registered: a failed or skipped setup must never roll back the sidequest.
   const setupMode = resolveSetupMode(ctx, setupOpt);
-  const setup = runSidequestSetup(sqPath, setupMode);
+  const setup = runSidequestSetup(sqPath, setupMode, { sparse, sparsePaths: sparsePaths ?? [] });
   await mutateGlobalSidequests(ctx.homeDir, (s) => {
     const e = s.sidequests[name];
     if (e) {
