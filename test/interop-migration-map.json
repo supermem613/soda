@@ -6,17 +6,6 @@
   ],
   "entries": [
     {
-      "file": "test/interop/git-assumptions-guard.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/journal-sink.test.ts",
       "classification": "smoke-ring",
       "destination": null,
@@ -84,28 +73,6 @@
     },
     {
       "file": "test/interop/sd-git-real-fixtures.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/sd-git-sync-contention.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/sd-git-sync-edge.test.ts",
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",

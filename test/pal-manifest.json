@@ -9,10 +9,7 @@
     "test/interop/posix-exec-bit.test.ts",
     "test/interop/sd-git-real-fixtures.test.ts",
     "test/interop/sd-git-concurrency.test.ts",
-    "test/interop/sd-git-concurrency.test.js",
-    "test/interop/sd-git-sync-edge.test.ts",
-    "test/interop/git-assumptions-guard.test.ts",
-    "test/interop/sd-git-sync-contention.test.ts"
+    "test/interop/sd-git-concurrency.test.js"
   ],
   "memoryEntries": {
     "test/interop/sd-git-sync-two-way.test.ts": {
@@ -34,12 +31,6 @@
     ]
   },
   "productionEntries": {
-    "test/interop/git-assumptions-guard.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
     "test/interop/journal-sink.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
@@ -77,18 +68,6 @@
       "notes": "review pending runtime validation"
     },
     "test/interop/sd-git-real-fixtures.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/sd-git-sync-contention.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation"
-    },
-    "test/interop/sd-git-sync-edge.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",

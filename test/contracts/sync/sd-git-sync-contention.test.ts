@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 
-import { makeEnv, mkTempDir, runGitTrusted, runSd } from "./support/real-interop.js";
+import { makeEnv, mkTempDir, runGitTrusted, runSd } from "../../interop/support/real-interop.js";
 
 // Interop coverage for the divergence reconciler driven through `sd sync`
 // (the pull + publish super-set). `sd pull` shares the same engine without the
@@ -132,37 +132,35 @@ function cleanup(root: string, homes: string[]): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-if (process.env.SODA_TEST_PAL === "production") {
-  describe("interop sd sync reconcile", () => {
-    it("reconciles concurrent cross-clone appends without loss", async () => {
-      const N = 4;
-      const w = await newWorld("l0\n");
-      const homes: string[] = [];
-      const clones: Clone[] = [];
-      try {
-        for (let i = 0; i < N; i += 1) {
-          const c = await makeClone(w.root, w.remote, `c${i}`, homes);
-          await appendCommit(c, `line-${i}\n`);
-          clones.push(c);
-        }
-
-        const results = await Promise.all(clones.map((c) => sd(["sync"], c.dir, c.env)));
-        for (let i = 0; i < results.length; i += 1) {
-          assert.equal(results[i].status, 0, `clone ${i} sync failed: ${results[i].stderr || results[i].stdout}`);
-          const envelope = assertSingleJsonEnvelope(results[i].stdout);
-          assert.equal(envelope.ok, true);
-          const data = envelope.data?.[0] as Record<string, unknown> | undefined;
-          assert.ok(data, "expected a sync data envelope");
-          assert.ok(["reconciled", "already-ahead"].includes(String(data.status)), `unexpected sync status ${String(data.status)}`);
-        }
-
-        const remoteContents = await remoteLog(w.remote, w.env);
-        for (let i = 0; i < N; i += 1) {
-          assert.match(remoteContents, new RegExp(`line-${i}`));
-        }
-      } finally {
-        cleanup(w.root, [...w.homes, ...homes]);
+describe("interop sd sync reconcile", () => {
+  it("reconciles concurrent cross-clone appends without loss", async () => {
+    const N = 4;
+    const w = await newWorld("l0\n");
+    const homes: string[] = [];
+    const clones: Clone[] = [];
+    try {
+      for (let i = 0; i < N; i += 1) {
+        const c = await makeClone(w.root, w.remote, `c${i}`, homes);
+        await appendCommit(c, `line-${i}\n`);
+        clones.push(c);
       }
-    });
+
+      const results = await Promise.all(clones.map((c) => sd(["sync"], c.dir, c.env)));
+      for (let i = 0; i < results.length; i += 1) {
+        assert.equal(results[i].status, 0, `clone ${i} sync failed: ${results[i].stderr || results[i].stdout}`);
+        const envelope = assertSingleJsonEnvelope(results[i].stdout);
+        assert.equal(envelope.ok, true);
+        const data = envelope.data?.[0] as Record<string, unknown> | undefined;
+        assert.ok(data, "expected a sync data envelope");
+        assert.ok(["reconciled", "already-ahead"].includes(String(data.status)), `unexpected sync status ${String(data.status)}`);
+      }
+
+      const remoteContents = await remoteLog(w.remote, w.env);
+      for (let i = 0; i < N; i += 1) {
+        assert.match(remoteContents, new RegExp(`line-${i}`));
+      }
+    } finally {
+      cleanup(w.root, [...w.homes, ...homes]);
+    }
   });
-}
+});
