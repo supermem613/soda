@@ -66,6 +66,15 @@ describe("submit batches index writes", () => {
         hashObjectSpans.length <= 2,
         `expected batched hash-object (<=2 spawns) for 6 whole-file edits, got ${hashObjectSpans.length}`,
       );
+      const lsTreeSpans = names.filter((n) => n === "git:ls-tree");
+      // The per-path user-index refresh issued one ls-tree spawn per committed
+      // path. With the single HEAD-blob prefetch that scaled as 1 plus K spawns
+      // for K edits. The batched refresh resolves every path in one ls-tree, so
+      // the total stays bounded regardless of changelist size.
+      assert.ok(
+        lsTreeSpans.length <= 3,
+        `expected batched ls-tree (<=3 spawns) for 6 edited files, got ${lsTreeSpans.length}`,
+      );
     } finally {
       repo.destroy();
     }
