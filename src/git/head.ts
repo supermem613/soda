@@ -8,13 +8,14 @@ import { requireGitBackend } from "../platform/proc.js";
  * Returns the current commit SHA, or null if HEAD is detached and unborn
  * (fresh repo with no commits).
  *
- * Soda-managed repos read HEAD/ref state from the active backend. Git-only
- * fixtures with no `.sd` workspace read directly from disk so parser tests can
- * exercise loose, packed, detached, and linked-worktree layouts under MemoryPal.
+ * Soda-managed repos with a durable repo identity marker read HEAD/ref state
+ * from the active backend. Git-only fixtures and synthetic repos without
+ * `.sd/repo-id` read directly from disk so parser tests can exercise loose,
+ * packed, detached, and linked-worktree layouts under MemoryPal.
  */
 export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
   const gitDir = resolveGitDir(repoRoot);
-  if (!fs.existsSync(path.join(repoRoot, ".sd"))) {
+  if (!fs.existsSync(path.join(repoRoot, ".sd", "repo-id"))) {
     const { sha, ref } = readHeadShaRef(repoRoot);
     return { sha, ref, gitDir };
   }
