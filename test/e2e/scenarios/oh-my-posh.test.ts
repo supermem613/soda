@@ -20,6 +20,12 @@ interface PromptView {
  shelves: number;
  ahead: number;
  behind: number;
+ // Present only on a terminal orphaned sidequest husk. That summary omits the
+ // live stream, branch, and count fields, so these identify the dead stream.
+ terminal?: boolean;
+ sidequestState?: string;
+ sidequestStream?: string;
+ sidequestName?: string;
 }
 
 function createPromptExtensionRecord(): PromptExtensionRecord {
@@ -32,6 +38,13 @@ function createPromptExtensionRecord(): PromptExtensionRecord {
 }
 
 function formatPromptText(view: PromptView): string {
+  // A terminal orphaned sidequest husk exposes its identity through the
+  // sidequest stream. Its live stream, branch, and count fields are absent, so
+  // return the dead stream name before the count formatting below runs.
+  if (view.terminal === true || view.sidequestState === "orphaned") {
+    return view.sidequestStream ?? view.sidequestName ?? "";
+  }
+
   const aheadGlyph = String.fromCodePoint(0x2191);
   const behindGlyph = String.fromCodePoint(0x2193);
   const name = view.stream ? view.stream : view.branch;
@@ -76,6 +89,14 @@ function applyPromptView(view: PromptView, previousState: PromptExtensionRecord 
   state.syncStatus = "";
 
   state.text = formatPromptText(view);
+
+  // A terminal orphaned sidequest husk is a distinct dormant state that owns the
+  // color ahead of the live conflict, change, and sync signals. Those are all
+  // absent on the husk anyway, so branch before evaluating them.
+  if (view.terminal === true || view.sidequestState === "orphaned") {
+    state.colorStatus = "orphaned";
+    return state;
+  }
 
   const hasLocalChanges = view.added > 0 || view.changed > 0 || view.deleted > 0;
   let syncStatus = "";
@@ -181,5 +202,29 @@ describe("oh-my-posh status extension", () => {
     assert.equal(clean.hasLocalChanges, "");
     assert.equal(clean.colorStatus, "");
     assert.equal(clean.syncStatus, "");
+  });
+
+  it("renders a terminal orphaned sidequest husk as the stream name in the orphaned color", () => {
+    const rec = applyPromptView({
+      branch: "",
+      added: 0,
+      changed: 0,
+      deleted: 0,
+      changelists: 0,
+      defaultOpened: 0,
+      conflicts: 0,
+      shelves: 0,
+      ahead: 0,
+      behind: 0,
+      terminal: true,
+      sidequestState: "orphaned",
+      sidequestStream: "sd-relay-sd-status-ghosts",
+      sidequestName: "sd-relay-sd-status-ghosts",
+    });
+
+    assert.equal(rec.text, "sd-relay-sd-status-ghosts");
+    assert.equal(rec.colorStatus, "orphaned");
+    assert.equal(rec.hasLocalChanges, "");
+    assert.equal(rec.syncStatus, "");
   });
 });
