@@ -470,6 +470,18 @@ export class MemGitBackend {
 
   private hashObject(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const write = args.includes("-w");
+    if (args.includes("--stdin-paths")) {
+      const paths = (opts.stdin ?? Buffer.alloc(0))
+        .toString("utf8")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const oids = paths.map((p) => {
+        const buf = fs.readFileSync(path.resolve(opts.cwd, p));
+        return write ? repo.writeBlob(buf) : repo.hashBlobNoWrite(buf);
+      });
+      return ok(oids.length > 0 ? oids.join("\n") + "\n" : "");
+    }
     const hasStdin = args.includes("--stdin");
     let content = opts.stdin ?? Buffer.alloc(0);
     if (!hasStdin) {

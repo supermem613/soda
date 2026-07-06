@@ -59,6 +59,13 @@ describe("submit batches index writes", () => {
         showSpans.length <= 1,
         `expected batched HEAD-blob reads (<=1 git:show) for 6 text edits, got ${showSpans.length}`,
       );
+      const hashObjectSpans = names.filter((n) => n === "git:hash-object");
+      // Per-file hash-object was one spawn per changed file (6); whole-file
+      // blobs now hash+write in one batched --stdin-paths spawn.
+      assert.ok(
+        hashObjectSpans.length <= 2,
+        `expected batched hash-object (<=2 spawns) for 6 whole-file edits, got ${hashObjectSpans.length}`,
+      );
     } finally {
       repo.destroy();
     }

@@ -10,7 +10,7 @@ import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, readBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatch, readBlobsAtBatch, revParse } from "../git/plumbing.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -220,6 +220,20 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     const headBlobs = head.sha && headBlobRels.length > 0
       ? readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
       : new Map<string, Buffer | null>();
+
+    interface FileRecord {
+      depotPath: string;
+      rel: string;
+      action: "delete" | "edit" | "add";
+      mode?: string;
+      content?: Buffer;
+      // True when the committed bytes equal the on-disk file, so the blob can be
+      // hashed by the batched --stdin-paths path. Chunk-materialized content
+      // differs from the worktree and must be hashed from its explicit buffer.
+      wholeFile?: boolean;
+      blob?: string;
+    }
+    const records: FileRecord[] = [];
     for (const f of lockedCh.files) {
       const rel = relRepoPath(f.workspacePath, ctx.repoRoot);
       if (f.action === "delete") {
@@ -234,34 +248,66 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         if (fs.existsSync(f.workspacePath)) {
           fs.rmSync(f.workspacePath, { force: true });
         }
-        committedEntries.push({ rel, action: "delete" });
-      } else {
-        if (!fs.existsSync(f.workspacePath)) {
-          throw new SodaError({
-            sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
-          });
-        }
-        assertNotSymlink(f.workspacePath, f.depotPath);
-        let content: Buffer = fs.readFileSync(f.workspacePath);
-        // For a text edit, commit the bytes THIS changelist contributes
-        // (HEAD + only this CL's chunks). With no chunk ownership the file
-        // is wholly owned, so this is byte-identical to the worktree.
-        if (f.action === "edit" && f.type === "text") {
-          const headBytes = headBlobs.get(rel) ?? null;
-          if (headBytes !== null) {
-            const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
-            // Unassigned chunks belong to the file's home: the submitting
-            // CL when the file is whole-file here, default when it is split.
-            const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
-            content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
-          }
-        }
-        const blob = hashObjectForPath(content, ctx.repoRoot, rel);
-        const mode = currentFileMode(f.workspacePath);
-        indexInfoLines.push(`${mode} ${blob}\t${rel}`);
-        committedEntries.push({ rel, action: f.action as "edit" | "add", blob, mode });
+        records.push({ depotPath: f.depotPath, rel, action: "delete" });
+        continue;
       }
-      submittedDepotFiles.push(f.depotPath);
+      if (!fs.existsSync(f.workspacePath)) {
+        throw new SodaError({
+          sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
+        });
+      }
+      assertNotSymlink(f.workspacePath, f.depotPath);
+      const worktreeBytes: Buffer = fs.readFileSync(f.workspacePath);
+      let content: Buffer = worktreeBytes;
+      // For a text edit, commit the bytes THIS changelist contributes
+      // (HEAD + only this CL's chunks). With no chunk ownership the file
+      // is wholly owned, so this is byte-identical to the worktree.
+      if (f.action === "edit" && f.type === "text") {
+        const headBytes = headBlobs.get(rel) ?? null;
+        if (headBytes !== null) {
+          const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
+          // Unassigned chunks belong to the file's home: the submitting
+          // CL when the file is whole-file here, default when it is split.
+          const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
+          content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
+        }
+      }
+      records.push({
+        depotPath: f.depotPath,
+        rel,
+        action: f.action as "edit" | "add",
+        mode: currentFileMode(f.workspacePath),
+        content,
+        wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
+      });
+    }
+
+    // Hash+write every whole-file blob in ONE `hash-object -w --stdin-paths`
+    // spawn instead of one hash-object spawn per file. git re-reads each path
+    // and applies the same per-path gitattributes as the --path form, so the
+    // stored oid is identical.
+    const batchRels = records.filter((r) => r.wholeFile).map((r) => r.rel);
+    const batchOids = batchRels.length > 0 ? hashObjectWriteBatch(batchRels, ctx.repoRoot) : [];
+    let batchIdx = 0;
+    for (const r of records) {
+      if (r.action === "delete") {
+        continue;
+      }
+      // Chunk-materialized content differs from the on-disk file, so hash its
+      // exact bytes directly rather than re-reading the file.
+      r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(r.content as Buffer, ctx.repoRoot, r.rel);
+    }
+
+    for (const r of records) {
+      if (r.action !== "delete") {
+        indexInfoLines.push(`${r.mode} ${r.blob}\t${r.rel}`);
+      }
+      committedEntries.push(
+        r.action === "delete"
+          ? { rel: r.rel, action: "delete" }
+          : { rel: r.rel, action: r.action, blob: r.blob, mode: r.mode },
+      );
+      submittedDepotFiles.push(r.depotPath);
     }
 
     const staged = pal.index.updateIndexInfo(indexInfoLines, { cwd: ctx.repoRoot, env });
