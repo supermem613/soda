@@ -2,13 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { TestRepo, TestRepoSnapshot } from "../e2e/harness.js";
-import { MemGitBackend } from "../support/memorypal/backend.js";
-import { getGitBackend } from "../../src/platform/proc.js";
 
 test("TestRepoSnapshot.capture(source).create() clones committed files, helper bytes, and git HEAD", () => {
   const source = new TestRepo();
-  const backend = getGitBackend();
-  assert.ok(backend instanceof MemGitBackend);
 
   try {
     source.externalCommit("tracked.txt", "tracked", "initial commit");
@@ -36,8 +32,6 @@ test("TestRepoSnapshot.capture(source).create() clones committed files, helper b
 
 test("TestRepoSnapshot children isolate filesystem and git commits", () => {
   const source = new TestRepo();
-  const backend = getGitBackend();
-  assert.ok(backend instanceof MemGitBackend);
 
   try {
     source.externalCommit("base.txt", "base", "base commit");

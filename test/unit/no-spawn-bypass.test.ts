@@ -34,6 +34,21 @@ const FORBIDDEN = [
   /node-pty/,
 ];
 
+const BACKEND_SETUP_ALLOW = new Set([
+  "test/run.mjs",
+  "test/e2e/harness.ts",
+  "test/support/testBackend.ts",
+  "test/unit/no-spawn-bypass.test.ts",
+]);
+
+const BACKEND_SETUP_FORBIDDEN = [
+  /RealGitBackend/,
+  /installRealGitBackend/,
+  /setGitBackend/,
+  /withTemporaryGitBackend/,
+  /withNoGitBackend/,
+];
+
 function walk(dir: string): string[] {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -63,5 +78,18 @@ describe("subprocess bypass guard", () => {
     assert.ok(users.includes("src/platform/proc.ts"), "proc.ts is the production spawn seam");
     const offenders = users.filter((f) => !ALLOW.has(f));
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
+  });
+
+  it("centralizes test git backend setup in the runner and harness", () => {
+    const users = walk(path.join(root, "test"))
+      .filter((f) => {
+        const text = readFileSync(f, "utf8");
+        return BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(text));
+      })
+      .map((f) => path.relative(root, f).split(path.sep).join("/"))
+      .sort();
+
+    const offenders = users.filter((f) => !BACKEND_SETUP_ALLOW.has(f));
+    assert.deepEqual(offenders, [], `test git backend setup is centralized: ${offenders.join(", ")}`);
   });
 });

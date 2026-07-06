@@ -9,16 +9,12 @@ import { registerConfig } from "../../src/commands/config.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
-import { MemGitBackend } from "../support/memorypal/backend.js";
-import { setGitBackend } from "../../src/platform/proc.js";
+import { testGitBackend } from "../support/testBackend.js";
 import { readRecords } from "../../src/journal/log.js";
 import { journalDir } from "../../src/journal/paths.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import type { JournalRecord } from "../../src/journal/types.js";
 import type { SdGlobalOpts } from "../../src/domain/types.js";
-
-const memBackend = new MemGitBackend();
-setGitBackend(memBackend);
 
 class ExitIntercept extends Error {
   constructor(readonly code: string | number | null | undefined) {
@@ -32,10 +28,10 @@ function tmpDir(prefix: string): string {
 
 async function tmpRepo(): Promise<string> {
   const repo = tmpDir("sd-journal-capture-");
-  memBackend.run(["init"], { cwd: repo });
+  testGitBackend.run(["init"], { cwd: repo });
   fs.writeFileSync(path.join(repo, "README.md"), "seed\n");
-  memBackend.run(["add", "README.md"], { cwd: repo });
-  memBackend.run(["commit", "-qm", "seed"], { cwd: repo });
+  testGitBackend.run(["add", "README.md"], { cwd: repo });
+  testGitBackend.run(["commit", "-qm", "seed"], { cwd: repo });
   // The command funnel now gates uninitialized repos, so establish the
   // workspace exactly as the establishing verbs do before driving runCommand.
   await initializeOrAdopt(repo);

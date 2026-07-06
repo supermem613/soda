@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { getGitBackend } from "../platform/proc.js";
+import { requireGitBackend } from "../platform/proc.js";
 
 /**
  * Parse `.git/HEAD` directly without spawning git. This is the hot path for
@@ -14,21 +14,27 @@ import { getGitBackend } from "../platform/proc.js";
  */
 export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
   const gitDir = resolveGitDir(repoRoot);
-  const backend = getGitBackend();
-  if (backend) {
-    const { sha, ref } = backend.readHead(repoRoot);
-    return { sha, ref, gitDir };
-  }
+  const { sha, ref } = requireGitBackend().readHead(repoRoot);
+  return { sha, ref, gitDir };
+}
+
+/**
+ * Read HEAD sha/ref straight off disk without spawning git. This is
+ * RealGitBackend's readHead implementation and the production hot path.
+ * Returns the current commit SHA, or null if HEAD is detached and unborn.
+ */
+export function readHeadShaRef(repoRoot: string): { sha: string | null; ref: string | null } {
+  const gitDir = resolveGitDir(repoRoot);
   const headFile = path.join(gitDir, "HEAD");
   const head = fs.readFileSync(headFile, "utf8").trim();
 
   if (head.startsWith("ref: ")) {
     const ref = head.substring(5).trim();
     const sha = resolveRefDirect(gitDir, ref) ?? resolveCommonRefDirect(gitDir, ref);
-    return { sha, ref, gitDir };
+    return { sha, ref };
   }
   // Detached HEAD: file contains a SHA directly.
-  return { sha: head || null, ref: null, gitDir };
+  return { sha: head || null, ref: null };
 }
 
 /**

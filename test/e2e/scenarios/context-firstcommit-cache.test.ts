@@ -8,7 +8,7 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "../harness.js";
 import { buildContext } from "../../../src/context.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
-import { getGitBackend, setGitBackend, type GitBackend } from "../../../src/platform/proc.js";
+import { testGitBackend } from "../../support/testBackend.js";
 
 describe("context boot: root-commit sha cache", () => {
   it("reuses the cached firstCommitSha and skips the rev-list spawn on later commands", async () => {
@@ -20,29 +20,14 @@ describe("context boot: root-commit sha cache", () => {
     // in meta.json, exactly as the establishing verbs do in production.
     await initializeOrAdopt(r.cwd);
 
-    const real = getGitBackend();
-    assert.ok(real, "harness must have an active git backend");
-
-    let rootRevListCalls = 0;
-    const counting: GitBackend = {
-      run(args, opts) {
-        if (args.includes("rev-list") && args.includes("--max-parents=0")) {
-          rootRevListCalls += 1;
-        }
-        return real!.run(args, opts);
-      },
-      readHead: (root) => real!.readHead(root),
-    };
-
-    setGitBackend(counting);
-    try {
-      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
-      // Good state: the cached, correct root sha is present on the context...
-      assert.equal(ctx.meta.firstCommitSha, rootSha);
-      // ...and it was served from the cache, not a fresh rev-list spawn.
-      assert.equal(rootRevListCalls, 0);
-    } finally {
-      setGitBackend(real);
-    }
+    testGitBackend.drainCalls();
+    const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+    // Good state: the cached, correct root sha is present on the context...
+    assert.equal(ctx.meta.firstCommitSha, rootSha);
+    // ...and it was served from the cache, not a fresh rev-list spawn.
+    const rootRevListCalls = testGitBackend
+      .drainCalls()
+      .filter((args) => args.includes("rev-list") && args.includes("--max-parents=0")).length;
+    assert.equal(rootRevListCalls, 0);
   });
 });
