@@ -50,17 +50,6 @@
       }
     },
     {
-      "file": "test/interop/repo-bootstrap-production.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
       "file": "test/interop/repo-identity-interop.test.ts",
       "classification": "smoke-ring",
       "destination": null,
@@ -184,28 +173,6 @@
     },
     {
       "file": "test/interop/sidequest-refresh-interop.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/status-git-only-production.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "conservative placeholder; destination not yet proven",
-      "notes": "review pending runtime validation",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "conservative placeholder; destination not yet proven"
-      }
-    },
-    {
-      "file": "test/interop/status-startup-production.test.ts",
       "classification": "smoke-ring",
       "destination": null,
       "reason": "conservative placeholder; destination not yet proven",

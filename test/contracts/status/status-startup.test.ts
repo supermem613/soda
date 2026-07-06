@@ -13,7 +13,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "../../interop/support/real-interop.js";
 
 // Modules owned by the other worktree-route commands and the chunk/merge engines
 // they pull in. None are part of the status snapshot, so none may load when the
