@@ -198,7 +198,7 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. |
 | `sd change [<name>] [--block-submit <cl>] [--allow-submit <cl>] [-m <reason>] [-d <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`-d`), or protect/unprotect a CL from submit with `--block-submit` / `--allow-submit`. The optional reason is recorded with the block. |
-| `sd reopen -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
+| `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd chunks [<file>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |

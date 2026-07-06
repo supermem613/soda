@@ -63,7 +63,7 @@ async function initRemoteWorktree(repoDir: string, env: NodeJS.ProcessEnv, remot
 }
 
 describe("POSIX exec-bit real interop", () => {
-  it("keeps a clean merged path opened when the user reopens it with an exec-bit-only change", async () => {
+  it("keeps a clean merged path opened when the user assigns it with an exec-bit-only change", async () => {
     const fx = await setupRepo([
       ["base.txt", "L1\n", "c1"],
       ["conf.txt", "orig\n", "c2"],
@@ -88,7 +88,7 @@ describe("POSIX exec-bit real interop", () => {
       };
       assert.ok(
         opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
-        "an exec-bit-only reopen keeps the path opened after finalize",
+        "an exec-bit-only assign keeps the path opened after finalize",
       );
     } finally {
       cleanup(fx);

@@ -7,6 +7,31 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Ar
 }
 
 describe("sd shelf surface", () => {
+  it("shelf save creates an inspectable shelf and drains the source CL from opened", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
+    try {
+      const src = await r.newCl("src");
+      const opened = await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
+      assert.equal(opened.status, 0, opened.stderr);
+
+      const created = await r.runSd(["shelf", "save", src]);
+      assert.equal(created.status, 0, created.stderr);
+
+      const shown = await r.runSd(["shelf", "show", src]);
+      assert.equal(shown.status, 0, shown.stderr);
+      const showRows = json(shown).data;
+      assert.ok(showRows.some((row) => row.cl === src && row.path === "a.txt"), `expected a.txt in show output: ${shown.stdout}`);
+
+      const openedAfter = await r.runSd(["opened"]);
+      assert.equal(openedAfter.status, 0, openedAfter.stderr);
+      const openedPayload = JSON.parse(openedAfter.stdout) as { data?: { changelists?: Array<{ cl: string; files?: Array<Record<string, unknown>> }> } };
+      const present = (openedPayload.data?.changelists ?? []).some((entry) => entry.cl === src);
+      assert.equal(present, false, `expected ${src} to be drained from opened: ${openedAfter.stdout}`);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("lists, shows, and deletes shelves", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {

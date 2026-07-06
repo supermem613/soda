@@ -2,7 +2,7 @@
 //
 // The contract under test: sd opened / sd submit / sd diff / sd revert all
 // see the git working-tree state automatically. The user does NOT have to
-// mark a file before modifying it. Explicit `sd reopen -c <cl> foo.txt`
+// mark a file before modifying it. Explicit `sd assign -c <cl> foo.txt`
 // still works for placing files into numbered changelists; once promoted,
 // an entry is no longer subject to auto-cleanup (it survives git restore).
 //
@@ -150,10 +150,10 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
   it("sd opened (no flags) lists files in numbered CLs alongside default", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
-      // Promote b.txt to a numbered CL via explicit reopen -c.
+      // Promote b.txt to a numbered CL via explicit assign -c.
       r.writeFile("b.txt", "v2\n");
-      const reopened = await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
-      assert.equal(reopened.status, 0, reopened.stderr);
+      const assigned = await r.runSd(["assign", "-c", "1234.0", "b.txt"]);
+      assert.equal(assigned.status, 0, assigned.stderr);
 
       // Modify a.txt so it ends up as auto-edit in default.
       r.writeFile("a.txt", "v2\n");
@@ -171,7 +171,7 @@ describe("auto-discovery / sd opened shows ALL CLs by default", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("b.txt", "v2\n");
-      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["assign", "-c", "1234.0", "b.txt"]);
       r.writeFile("a.txt", "v2\n");
 
       const out = await r.runSd(["opened", "-c", "1234.0"]);
@@ -243,12 +243,12 @@ describe("auto-discovery / cleanup", () => {
 });
 
 describe("auto-discovery / explicit promotion preserves entries", () => {
-  it("sd reopen -c <cl> on an auto entry clears auto; git restore no longer drops it", async () => {
+  it("sd assign -c <cl> on an auto entry clears auto; git restore no longer drops it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
       // Auto-discover and then promote.
-      const re = await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      const re = await r.runSd(["assign", "-c", "1234.0", "a.txt"]);
       assert.equal(re.status, 0, re.stderr);
 
       // Now restore the file in git. Numbered-CL entry should persist.
@@ -260,12 +260,12 @@ describe("auto-discovery / explicit promotion preserves entries", () => {
     }
   });
 
-  it("sd reopen -c <cl> on an auto-discovered untracked file promotes it to that CL", async () => {
+  it("sd assign -c <cl> on an auto-discovered untracked file promotes it to that CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.writeFile("new.txt", "x\n");
-      const a = await r.runSd(["reopen", "-c", "1234.0", "new.txt"]);
-      assert.equal(a.status, 0, `sd reopen -c on auto entry should succeed, got: ${a.stderr}`);
+      const a = await r.runSd(["assign", "-c", "1234.0", "new.txt"]);
+      assert.equal(a.status, 0, `sd assign -c on auto entry should succeed, got: ${a.stderr}`);
 
       const out = await r.runSd(["opened"]);
       assertOpenedFile(out.stdout, "new.txt", "add", "1234.0");
@@ -280,7 +280,7 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      await r.runSd(["assign", "-c", "1234.0", "a.txt"]);
 
       // Make a further modification — it must NOT cause a second default entry.
       r.writeFile("a.txt", "v3\n");
@@ -289,6 +289,42 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
       const matches = openedRecords(out.stdout).filter((record) => record.kind === "file" && record.path === "a.txt");
       assert.equal(matches.length, 1, `a.txt should appear exactly once, got ${matches.length}: ${out.stdout}`);
       assert.equal(matches[0]?.cl, "1234.0");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("re-bases an explicit CL workspacePath when the repo directory moved", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "v2\n");
+      const assigned = await r.runSd(["assign", "-c", "rename-cl", "a.txt"]);
+      assert.equal(assigned.status, 0, assigned.stderr);
+
+      const oldRoot = path.join(path.dirname(r.cwd), "old-repo");
+      const pending = r.readPending();
+      const entry = pending.changelists["rename-cl"]?.files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(entry, "expected a pending entry for a.txt");
+      entry.workspacePath = path.join(oldRoot, "a.txt");
+      r.writePendingRaw(JSON.stringify(pending, null, 2));
+
+      const out = await r.runSd(["opened"]);
+      assert.equal(out.status, 0, out.stderr);
+
+      const matches = openedRecords(out.stdout).filter((record) => record.kind === "file" && record.path === "a.txt");
+      assert.equal(matches.length, 1, `a.txt should appear exactly once, got ${matches.length}: ${out.stdout}`);
+      assert.equal(matches[0]?.cl, "rename-cl");
+      assert.equal(matches[0]?.action, "edit");
+      assert.equal(
+        matches.filter((record) => record.kind === "file" && record.path === "a.txt" && record.cl === "default").length,
+        0,
+        `a.txt should not also appear in default, got ${out.stdout}`,
+      );
+
+      const rebased = r.readPending();
+      const rebasedEntry = rebased.changelists["rename-cl"]?.files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(rebasedEntry, "expected a pending entry after rebase");
+      assert.equal(rebasedEntry.workspacePath, path.join(r.cwd, "a.txt"), "explicit entry workspacePath should be rebased to the current repo file path");
     } finally {
       r.destroy();
     }
@@ -316,7 +352,7 @@ describe("auto-discovery / submit picks up auto entries", () => {
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["assign", "-c", "1234.0", "b.txt"]);
 
       const sub = await r.runSd(["submit", "-c", "1234.0", "-d", "b-only"]);
       assert.equal(sub.status, 0, sub.stderr);
@@ -382,7 +418,7 @@ describe("auto-discovery / revert plays nicely", () => {
     try {
       r.writeFile("a.txt", "v2\n");
       r.writeFile("b.txt", "v2\n");
-      await r.runSd(["reopen", "-c", "1234.0", "b.txt"]);
+      await r.runSd(["assign", "-c", "1234.0", "b.txt"]);
 
       const rv = await r.runSd(["revert", "-a"]);
       assert.equal(rv.status, 0, rv.stderr);
@@ -471,7 +507,7 @@ describe("auto-discovery / edge cases", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
+      await r.runSd(["assign", "-c", "1234.0", "a.txt"]);
       r.writeFile("b.txt", "v2\n");
 
       const out = await r.runSd(["opened"]);
@@ -502,8 +538,8 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
       r.writeFile("a.txt", "v2\n");
-      const reopened = await r.runSd(["reopen", "-c", "1234.0", "a.txt"]);
-      assert.equal(reopened.status, 0, reopened.stderr);
+      const assigned = await r.runSd(["assign", "-c", "1234.0", "a.txt"]);
+      assert.equal(assigned.status, 0, assigned.stderr);
 
       r.runGit(["restore", "a.txt"]);
 
@@ -523,7 +559,7 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
       const openedDiagnostics = openedJson.data?.diagnostics ?? [];
       assert.equal(openedDiagnostics.length, 1, opened.stdout);
       assert.equal(openedDiagnostics[0]?.kind, "stale-opened");
-      assert.match(String(openedDiagnostics[0]?.repairHint ?? ""), /reopen|repair/i, opened.stdout);
+      assert.match(String(openedDiagnostics[0]?.repairHint ?? ""), /assign|repair/i, opened.stdout);
       assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "opened should not rewrite pending.json");
 
       const status = await r.runSd(["status"]);
@@ -531,13 +567,13 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
       const statusJson = JSON.parse(status.stdout) as { data?: { diagnostics?: JsonRecord[]; summary?: { staleOpened?: number } } };
       const statusDiagnostics = statusJson.data?.diagnostics ?? [];
       assert.equal(statusDiagnostics.length, 1, status.stdout);
-      assert.match(String(statusDiagnostics[0]?.repairHint ?? ""), /reopen|repair/i, status.stdout);
+      assert.match(String(statusDiagnostics[0]?.repairHint ?? ""), /assign|repair/i, status.stdout);
       assert.equal(statusJson.data?.summary?.staleOpened, 1, status.stdout);
       assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "status should not rewrite pending.json");
 
       const diff = await r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
-      assert.match(diff.stdout, /reopen|repair/i, diff.stdout);
+      assert.match(diff.stdout, /assign|repair/i, diff.stdout);
       assert.equal(fs.readFileSync(pendingPath, "utf8"), before, "diff should not rewrite pending.json");
     } finally {
       r.destroy();

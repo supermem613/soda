@@ -4,7 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
-import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
+import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { catBlob, resolveCommit } from "../git/plumbing.js";
@@ -179,7 +179,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
         warnings.push(`${t.file.depotPath}: ${outcome.error}`);
       }
       if (outcome.staleHead) {
-        warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be reopened by auto-discovery`);
+        warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be assigned by auto-discovery`);
       }
     }
 
@@ -193,6 +193,8 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     for (const t of successes) {
       dropAssignments(state.chunkOwnership, t.file.depotPath, t.cl);
     }
+
+    pruneEmptyNamedChangelists(state);
 
     if (!state.changelists[DEFAULT_CL]) {
       const now = new Date().toISOString();

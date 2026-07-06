@@ -348,6 +348,25 @@ describe("revert / flags", () => {
   });
 });
 
+describe("revert / empty CL pruning", () => {
+  it("prunes an emptied named CL after reverting the last file from it", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const sideCl = await r.newCl("side");
+      await r.open("edit", ["a.txt"], { cl: sideCl, content: "A\n" });
+      const rev = await r.runSd(["revert", "-c", sideCl, "a.txt"]);
+      assert.equal(rev.status, 0, rev.stderr);
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === sideCl), false, "emptied named CL should be pruned after revert");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("revert / errors", () => {
   it("revert of a file that isn't opened reports a clear error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });

@@ -1,12 +1,12 @@
 ---
 name: sd
 description: |
-  Use when working in this repo and you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. Use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist.
+  Use in any soda-managed repo (a repo containing a `.sd/` directory) when you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. There, use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist. In a plain-git repo with no `.sd/` directory this skill does not apply; use git directly.
 ---
 
 # sd — drive version control through soda, not git
 
-In this repo the day-to-day version-control loop runs through **`sd`**. It wraps
+In a soda-managed repo the day-to-day version-control loop runs through **`sd`**. It wraps
 git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
 bypass when `sd` has no command for the job.
@@ -49,7 +49,7 @@ smallest relevant test command before finishing or submitting unrelated work.
 When a coherent slice is verified, freeze it before taking on follow-up work,
 replans, cleanup, or adjacent fixes. If the user approved submit or auto-commit,
 submit that slice first. Otherwise move every file in the verified slice into a
-named changelist with `sd reopen -c <cl> ...`, or pack it with `sd pack <cl> -o
+named changelist with `sd assign -c <cl> ...`, or pack it with `sd pack <cl> -o
 <file>.dpk` when it needs to be portable. New investigation or repair work then
 starts in a separate changelist.
 
@@ -63,7 +63,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | --- | --- |
 | `git init` / adopt a repo | `sd init` (one-time; `sd clone` / `sd connect` adopt for you) |
 | `git status` | `sd status` |
-| `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd reopen -c <cl> <f>` to group them |
+| `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd assign -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
@@ -124,13 +124,13 @@ commits.
 
 soda has no mark-for-edit step. Edit, add, or delete files normally and they
 auto-track into the `default` changelist. Keep each agent turn isolated in its
-own named changelist by moving its files there with `sd reopen -c <cl>`, so the
+own named changelist by moving its files there with `sd assign -c <cl>`, so the
 step can be reverted, packed, or submitted on its own:
 
 ```bash
 # Edit files normally; auto-discovery opens them in the default changelist.
-sd reopen -c step-1 src/a.ts   # group step 1's files
-sd reopen -c step-2 src/b.ts   # group step 2's files
+sd assign -c step-1 src/a.ts   # group step 1's files
+sd assign -c step-2 src/b.ts   # group step 2's files
 sd revert -c step-2 -a         # drop just step 2
 sd pack step-1 -o step-1.dpk   # snapshot just step 1
 sd submit -c step-1 -d "…"     # land just step 1
@@ -143,8 +143,8 @@ or feature changelist so phase commits and rollbacks stay clean:
 
 ```bash
 sd status
-sd reopen -c skill-instructions .claude/skills/sd/SKILL.md
-sd reopen -c test-fix src/runtime.ts
+sd assign -c skill-instructions .claude/skills/sd/SKILL.md
+sd assign -c test-fix src/runtime.ts
 sd submit -c test-fix -d "Fix failing tests"
 ```
 
@@ -163,9 +163,11 @@ sd shelf restore local-serial-runner -c local-serial-runner
 sd shelf delete local-serial-runner
 ```
 
-For all pending work, repeat `sd shelf save <cl>` and `sd revert -c <cl> -a`
-for each changelist shown by `sd opened`. Use `sd shelf list` and
-`sd shelf show <cl>` to inspect saved shelves before restoring or deleting them.
+`shelf save` writes the shelf and drains the pending CL from the workspace after
+writing the shelf, so the CL is no longer open in the pending state. For all
+pending work, repeat `sd shelf save <cl>` and `sd revert -c <cl> -a` for each
+changelist shown by `sd opened`. Use `sd shelf list` and `sd shelf show <cl>` to
+inspect saved shelves before restoring or deleting them.
 
 ## Performance breakdown
 

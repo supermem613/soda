@@ -1,4 +1,4 @@
-// E2E scenarios for wildcard path args (reopen / revert) and revspec reads
+// E2E scenarios for wildcard path args (assign / revert) and revspec reads
 // (print <path>@<rev>, files <pattern>@<rev>). These are the in-scope backlog
 // items #1-#3: agent-useful path expansion and historical reads.
 
@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "../harness.js";
 
-describe("reopen / wildcards", () => {
+describe("assign / wildcards", () => {
   it("moves every opened file matching a *.ext glob into a CL", async () => {
     const r = new TestRepo({
       seed: [
@@ -18,7 +18,7 @@ describe("reopen / wildcards", () => {
     try {
       await r.open("edit", ["a.md", "b.md", "c.txt"]); // all in default
       const cl = await r.newCl("docs");
-      const move = await r.runSd(["reopen", "-c", cl, "*.md"]);
+      const move = await r.runSd(["assign", "-c", cl, "*.md"]);
       assert.equal(move.status, 0, move.stderr);
 
       const side = (await r.runSd(["opened", "-c", cl])).stdout;
@@ -44,7 +44,7 @@ describe("reopen / wildcards", () => {
     try {
       await r.open("edit", ["src/x.ts", "src/sub/y.ts", "top.ts"]);
       const cl = await r.newCl("srccl");
-      const move = await r.runSd(["reopen", "-c", cl, "src/..."]);
+      const move = await r.runSd(["assign", "-c", cl, "src/..."]);
       assert.equal(move.status, 0, move.stderr);
 
       const side = (await r.runSd(["opened", "-c", cl])).stdout;
@@ -61,7 +61,7 @@ describe("reopen / wildcards", () => {
     try {
       await r.open("edit", ["a.txt"]);
       const cl = await r.newCl("side");
-      const move = await r.runSd(["reopen", "-c", cl, "*.zzz"]);
+      const move = await r.runSd(["assign", "-c", cl, "*.zzz"]);
       assert.notEqual(move.status, 0, "no-match wildcard must fail");
       assert.match(move.stderr + move.stdout, /no opened files|no such|match/i);
     } finally {

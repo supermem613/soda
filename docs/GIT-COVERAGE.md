@@ -49,7 +49,7 @@ This is the loop `sd` is built for. The one conceptual shift: in git you `add`
 files to a single index, then `commit`. In `sd` there is no mark-for-edit step —
 your working-tree edits are **auto-discovered** into the `default` **changelist**
 at the start of every command, and you **submit** that changelist. Group changes
-into named changelists with `sd reopen` when you want more than one in flight.
+into named changelists with `sd assign` when you want more than one in flight.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ into named changelists with `sd reopen` when you want more than one in flight.
 | `git rm <f>` | (just delete the file) | ✅ Auto-discovered as a delete; `sd submit` lands the removal. |
 | `git mv <a> <b>` | (rename on disk) | 🟡 Auto-discovered as a delete of `<a>` plus an add of `<b>`; no dedicated rename verb. |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ Byte-exact restore from the have-revision (HEAD) or from a past `@<rev>`; supports files, `./...`, directories, and globs. |
-| `git reset <f>` (unstage, keep edits) | `sd reopen -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
+| `git reset <f>` (unstage, keep edits) | `sd assign -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
 | `git diff` | `sd diff` | ✅ Opened-file diff, grouped by changelist. Each JSON record carries `path`, `action`, `cl`, `oldPath`, `newPath`, `format`, `additions`, `deletions`, and chunk-only `diff` text, so an agent reads the structured answer instead of parsing text. No `-du` / `-dn` / `-dc` format switches by design; the structured record replaces them. |
 | `git diff --name-only` | `sd diff` (read the `path` fields) | ✅ The `path` of each record is the changed-file list; no separate flag. |
 | `git diff --numstat` | `sd diff` (read `additions` / `deletions`) | ✅ Per-file added and deleted line counts are fields on each record. |
@@ -78,11 +78,11 @@ on its own.
 
 | Goal | sd |
 | --- | --- |
-| Put this step's files in their own changelist | `sd reopen -c step-1 <f>` |
+| Put this step's files in their own changelist | `sd assign -c step-1 <f>` |
 | Split one file's changes across changelists | `sd chunk -c <cl> <file>:<a>-<b>` |
 | Read which chunk belongs to which changelist | `sd chunks [<file>]` |
 | List what is open, by changelist | `sd opened -a` (or `sd status`) |
-| Move files between changelists | `sd reopen -c <cl> <files…>` |
+| Move files between changelists | `sd assign -c <cl> <files…>` |
 | Drop just one changelist's edits | `sd revert -c <cl> -a` |
 | Land just one changelist | `sd submit -c <cl> -d "…"` |
 | Create / edit / delete a changelist shell | `sd change` |
@@ -160,7 +160,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
-| `git stash` | `sd shelf save <cl>` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact. For git-stash semantics (snapshot then clean the workspace) run `sd shelf save <cl>` then `sd revert -c <cl> -a`. |
+| `git stash` | `sd shelf save <cl>` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact and drains the pending CL after the shelf is written. For git-stash semantics (snapshot then clean the workspace) run `sd shelf save <cl>` then `sd revert -c <cl> -a`. |
 | `git stash pop` | `sd shelf restore <cl> -c <target>` | 🟡 Restores the shelved files but keeps the shelf, so it matches `git stash apply`, not `pop`. To drop the shelf afterward run `sd shelf delete <cl>`. |
 | `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |

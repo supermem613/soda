@@ -25,7 +25,7 @@ type ChangeCommandOpts = {
 *   sd change --allow-submit <cl> — clear submit protection from a CL
 *
 * A pending CL is just a named bucket: the name is its identity. Files enter a
-* CL via `sd reopen -c <name>`; a description is the commit message and is set
+* CL via `sd assign -c <name>`; a description is the commit message and is set
 * at submit time (`sd submit -d`), not on the pending CL. The old SD form
 * surfaces (`-o` output form, `-i` stdin form) were cut, so pending CLs no
 * longer carry an editable description.

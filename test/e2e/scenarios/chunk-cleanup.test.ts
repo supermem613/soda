@@ -59,21 +59,44 @@ describe("chunk-cleanup / revert prunes assignments", () => {
 });
 
 describe("chunk-cleanup / change -d clears assignments", () => {
-  it("deleting a changelist removes its chunk assignments", async () => {
+  it("reverting the last file from a changelist prunes it and clears its chunk assignments", async () => {
     const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
     try {
       r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
       const a = await r.newCl("cl-a");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      // Release cl-a's file, then delete the changelist.
+      // Release cl-a's file; the empty CL is pruned automatically.
       assert.equal((await r.runSd(["revert", "-c", a, "f.txt"])).status, 0);
-      assert.equal((await r.runSd(["change", "-d", a])).status, 0);
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === a), false, "emptied CL should be pruned after its last file is reverted");
 
       // The line-2 change now belongs to default again; submitting default
       // commits it.
       assert.equal((await r.runSd(["submit"])).status, 0);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\n2\n3\nD\n5\n",
         "after reverting cl-a, line 2 is back to HEAD and default owns line 4");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("chunk-cleanup / unassign prunes emptied CLs", () => {
+  it("prunes a named CL once unassign removes its last owned chunk", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "x\n2\n3\n2\n5\n", "init"]] });
+    try {
+      r.writeFile("f.txt", "x\nB\n3\n2\n5\n");
+      const a = await r.newCl("cl-a");
+      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-d", "f.txt:2-2"])).status, 0);
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === a), false, "emptied CL should be pruned after chunk unassign");
     } finally {
       r.destroy();
     }

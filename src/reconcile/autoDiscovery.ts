@@ -1,10 +1,11 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { lookupBlobsAtBatch } from "../git/plumbing.js";
+import { lookupBlobsAtBatch, phantomEditPaths } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { mutatePendingIfChanged, normalizePath } from "../workspace/pending.js";
+import { mutatePendingIfChanged, normalizePath, writeJsonAtomic } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
+import { pendingPath, repoWorkspaceDir } from "../workspace/paths.js";
 import { detectFileType } from "../domain/fileType.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { isOrphanedSidequestWorktree } from "../sidequest/active.js";
@@ -56,7 +57,12 @@ export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: st
     return { pending: structuredClone(pending), warnings: [], addedCount: 0 };
   }
   const preview = structuredClone(pending);
-  const { addedCount } = applyAutoDiscovery(preview, repoRoot, discovery.byKey, discovery.headBlobs);
+  const { rebasedExplicit, addedCount } = applyAutoDiscovery(preview, repoRoot, discovery.byKey, discovery.headBlobs);
+  if (rebasedExplicit) {
+    const workspaceDir = repoWorkspaceDir(repoRoot);
+    const wtName = worktreeName(repoRoot);
+    writeJsonAtomic(pendingPath(workspaceDir, wtName), preview);
+  }
   return { pending: preview, warnings: discovery.warnings, addedCount };
 }
 
@@ -120,12 +126,23 @@ function collectAutoDiscovery(repoRoot: string): {
 
   const discovered = classify(raw, repoRoot, headBlobs, warnings);
 
+  // Content-truth guard: git status reports a file " M" from a stale non-zero
+  // index stat even when it is byte-identical to HEAD. Such a phantom edit has
+  // an empty diff, so auto-opening it creates a no-op record that `sd revert`
+  // clears yet the next command re-discovers. Drop edit candidates absent from
+  // git's own HEAD diff; add and delete candidates are never phantoms here.
+  const editRels = discovered.filter((d) => d.action === "edit").map((d) => d.rel);
+  const phantoms = phantomEditPaths(repoRoot, editRels);
+  const trueChanges = phantoms.size === 0
+    ? discovered
+    : discovered.filter((d) => !(d.action === "edit" && phantoms.has(d.rel)));
+
   // Collapse case-insensitive path collisions on the discovered set. If two
   // raw paths normalize to the same key, neither is auto-managed; the user
   // resolves via explicit commands.
   const byKey = new Map<string, DiscoveredEntry>();
   const collisions = new Set<string>();
-  for (const d of discovered) {
+  for (const d of trueChanges) {
     const key = normalizePath(d.abs);
     if (byKey.has(key)) {
       const prev = byKey.get(key)!;
@@ -149,21 +166,32 @@ function applyAutoDiscovery(
   repoRoot: string,
   byKey: Map<string, DiscoveredEntry>,
   headBlobs: Map<string, string | null>,
-): { changed: boolean; addedCount: number } {
+): { changed: boolean; rebasedExplicit: boolean; addedCount: number } {
   void repoRoot;
   const explicit = new Set<string>();
-  for (const [cl, ch] of Object.entries(state.changelists)) {
-    for (const f of ch.files) {
-      const key = normalizePath(f.workspacePath);
-      if (cl === DEFAULT_CL && f.auto) {
-        continue;
-      }
-      explicit.add(key);
-    }
+  const discoveredByDepot = new Map<string, DiscoveredEntry>();
+  for (const d of byKey.values()) {
+    discoveredByDepot.set(d.depot, d);
   }
 
   let changed = false;
+  let rebasedExplicit = false;
   let addedCount = 0;
+
+  for (const [cl, ch] of Object.entries(state.changelists)) {
+    for (const f of ch.files) {
+      if (cl === DEFAULT_CL && f.auto) {
+        continue;
+      }
+      const discovered = f.auto !== true ? discoveredByDepot.get(f.depotPath) : undefined;
+      if (discovered && normalizePath(f.workspacePath) !== normalizePath(discovered.abs)) {
+        f.workspacePath = discovered.abs;
+        changed = true;
+        rebasedExplicit = true;
+      }
+      explicit.add(normalizePath(f.workspacePath));
+    }
+  }
 
   const defaultCh = state.changelists[DEFAULT_CL];
   if (defaultCh) {
@@ -218,7 +246,7 @@ function applyAutoDiscovery(
     changed = true;
   }
 
-  return { changed, addedCount };
+  return { changed, rebasedExplicit, addedCount };
 }
 
 export function emitAutoDiscoveryWarnings(warnings: string[], addedCount: number): void {

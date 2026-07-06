@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git, gitBuf, type GitResult } from "./plumbing.js";
+import { git, gitBuf, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -52,6 +52,10 @@ export function updateIndexForceRemove(repoRel: string, opts: IndexOpts): GitRes
 
 export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts): GitResult {
   return git(["update-index", "--force-remove", "--", repoRel], opts);
+}
+
+export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+  return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
 }
 
 export function writeTree(opts: IndexOpts): GitResult {
@@ -164,6 +168,10 @@ export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
 
 export function lsTreePath(commit: string, repoRel: string, cwd: string): GitResult {
   return git(["ls-tree", commit, "--", repoRel], { cwd });
+}
+
+export function lsTreeInfoZ(commit: string, paths: string[], cwd: string): GitResult {
+  return lsTreeInfoZBatched(commit, paths, cwd);
 }
 
 export function mkTree(cwd: string): GitResult {

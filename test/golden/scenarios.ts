@@ -186,11 +186,11 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "help-reopen",
-    description: "sd help reopen",
+    name: "help-assign",
+    description: "sd help assign",
     run: async () => {
       const repo = new TestRepo();
-      return { repo, result: await repo.runSd(["help", "reopen"]) };
+      return { repo, result: await repo.runSd(["help", "assign"]) };
     },
   },
   {
@@ -340,13 +340,13 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "reopen-to-cl",
-    description: "sd reopen moves an opened file into a named changelist",
+    name: "assign-to-cl",
+    description: "sd assign moves an opened file into a named changelist",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       repo.writeFile("a.txt", "a edited\n");
       await repo.runSd(["change", "fix-auth"]);
-      return { repo, result: await repo.runSd(["reopen", "-c", "fix-auth", "a.txt"]) };
+      return { repo, result: await repo.runSd(["assign", "-c", "fix-auth", "a.txt"]) };
     },
   },
   {
