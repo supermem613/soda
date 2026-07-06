@@ -185,12 +185,12 @@
       "file": "test/interop/sd-git-sync-two-way.test.ts",
       "classification": "memory-scenario",
       "destination": "memory",
-      "reason": "selected sync scenario now covered by MemoryPal while the remote-sync smoke remains production-only",
-      "notes": "selected memory-scenario for this migration slice; production smoke-ring coverage remains for remote-sync",
+      "reason": "selected divergent append reconciliation and same-path sync conflict/continue scenarios now covered by MemoryPal; pull/lockfile/remote smoke coverage remains production-only",
+      "notes": "selected memory-scenario for this migration slice; divergent append reconciliation and same-path sync conflict/continue are covered by MemoryPal while pull/lockfile/remote smoke coverage remains production-only",
       "coverage": {
         "kind": "contract-card",
         "card": "interop/sd-git-sync-two-way",
-        "reason": "selected sync scenario now covered by MemoryPal while the remote-sync smoke remains production-only"
+        "reason": "selected divergent append reconciliation and same-path sync conflict/continue scenarios now covered by MemoryPal; pull/lockfile/remote smoke coverage remains production-only"
       }
     },
     {

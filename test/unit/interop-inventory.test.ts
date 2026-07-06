@@ -166,7 +166,19 @@ describe("interop inventory", () => {
 
     const memoryScenarioEntries = mapEntries.filter((entry) => entry.classification === "memory-scenario");
     assert.equal(memoryScenarioEntries.length, 1, "expected exactly one memory-scenario migration entry");
-    assert.equal(memoryScenarioEntries[0]?.file, "test/interop/sd-git-sync-two-way.test.ts");
+    const memoryScenarioEntry = memoryScenarioEntries[0];
+    assert.ok(memoryScenarioEntry, "expected a memory-scenario migration entry");
+    assert.equal(memoryScenarioEntry.file, "test/interop/sd-git-sync-two-way.test.ts");
+    assert.match(memoryScenarioEntry.reason, /divergent append reconciliation/i);
+    assert.match(memoryScenarioEntry.reason, /same-path sync conflict\/continue/i);
+    assert.match(memoryScenarioEntry.reason, /pull\/lockfile\/remote smoke coverage remains production-only/i);
+    assert.match(memoryScenarioEntry.notes, /divergent append reconciliation/i);
+    assert.match(memoryScenarioEntry.notes, /same-path sync conflict\/continue/i);
+    assert.match(memoryScenarioEntry.notes, /pull\/lockfile\/remote smoke coverage remains production-only/i);
+    assert.ok(memoryScenarioEntry.coverage, "expected coverage metadata for the memory-scenario entry");
+    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /divergent append reconciliation/i);
+    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /same-path sync conflict\/continue/i);
+    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /pull\/lockfile\/remote smoke coverage remains production-only/i);
 
     const manifestEntries = manifest.productionEntries ?? {};
     for (const file of interopEntries) {

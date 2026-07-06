@@ -210,60 +210,64 @@ describe("interop sd sync reconcile", () => {
     }
   });
 
-  if (isProduction) {
-    it("records a true same-path sync conflict, then continues by publishing the resolved merge", async () => {
-      const w = await newWorld("shared\n");
-      const homes: string[] = [];
-      const a = await makeClone(w.root, w.remote, "a", homes);
-      const b = await makeClone(w.root, w.remote, "b", homes);
-      try {
-        fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
-        assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
-        const ra = await sd(["sync"], a.dir, a.env);
-        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
-        const remoteAfterA = await remoteTip(w.remote, w.env);
+  it("records a true same-path sync conflict, then continues by publishing the resolved merge", async () => {
+    const w = await newWorld("shared\n");
+    const homes: string[] = [];
+    const a = await makeClone(w.root, w.remote, "a", homes);
+    const b = await makeClone(w.root, w.remote, "b", homes);
+    try {
+      fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
+      assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
+      const ra = await sd(["sync"], a.dir, a.env);
+      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+      const remoteAfterA = await remoteTip(w.remote, w.env);
 
-        fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
-        assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
+      fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
+      assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
 
-        const rb = await sd(["sync"], b.dir, b.env);
-        assert.equal(rb.status, 0, `B sync must record a conflict transaction: ${rb.stderr || rb.stdout}`);
-        const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
-        assert.equal(rbEnvelope.ok, true);
-        const rbData = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.equal(rbData?.status, "conflicted");
-        assert.equal(rbData?.conflicts, 1);
-        assert.match(JSON.stringify(rbEnvelope), /log\.jsonl/);
+      const rb = await sd(["sync"], b.dir, b.env);
+      assert.equal(rb.status, 0, `B sync must record a conflict transaction: ${rb.stderr || rb.stdout}`);
+      const rbEnvelope = assertSingleJsonEnvelope(rb.stdout);
+      assert.equal(rbEnvelope.ok, true);
+      const rbData = rbEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.equal(rbData?.status, "conflicted");
+      assert.equal(rbData?.conflicts, 1);
+      assert.match(JSON.stringify(rbEnvelope), /log\.jsonl/);
 
-        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
-        assert.equal(conflicts.ok, true);
-        assert.equal(conflicts.data?.length, 1, "one conflict record is available through sd conflicts");
-        assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
+      const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+      assert.equal(conflicts.ok, true);
+      assert.equal(conflicts.data?.length, 1, "one conflict record is available through sd conflicts");
+      assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
 
-        const markered = fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8");
-        assert.match(markered, /A-edit/, "incoming side is preserved in conflict markers");
-        assert.match(markered, /B-edit/, "current side is preserved in conflict markers");
+      const markered = fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8");
+      assert.match(markered, /A-edit/, "incoming side is preserved in conflict markers");
+      assert.match(markered, /B-edit/, "current side is preserved in conflict markers");
 
-        const resolved = await sd(["resolve", "log.jsonl", "--incoming"], b.dir, b.env);
-        assert.equal(resolved.status, 0, `resolve --incoming failed: ${resolved.stderr || resolved.stdout}`);
-        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "A-edit\n");
+      const resolved = await sd(["resolve", "log.jsonl", "--incoming"], b.dir, b.env);
+      assert.equal(resolved.status, 0, `resolve --incoming failed: ${resolved.stderr || resolved.stdout}`);
+      assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "A-edit\n");
 
-        const continued = await sd(["continue"], b.dir, b.env);
-        assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
-        const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
-        assert.equal(continuedEnvelope.ok, true);
-        const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.equal(continuedData?.status, "synced");
+      const continued = await sd(["continue"], b.dir, b.env);
+      assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
+      const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
+      assert.equal(continuedEnvelope.ok, true);
+      const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.equal(continuedData?.status, "synced");
+      if (isProduction) {
         assert.equal(continuedData?.pushed, true);
+      }
 
+      if (isProduction) {
         const remoteAfterContinue = await remoteTip(w.remote, w.env);
         assert.notEqual(remoteAfterContinue, remoteAfterA, "continue publishes the resolved sync merge");
         assert.equal(await remoteLog(w.remote, w.env), "A-edit\n");
-      } finally {
-        cleanup(w.root, [...w.homes, ...homes]);
       }
-    });
+    } finally {
+      cleanup(w.root, [...w.homes, ...homes]);
+    }
+  });
 
+  if (isProduction) {
     it("auto-merges a clean same-path package-lock pull without opening unrelated local files", async () => {
       const baseLock = `{
   "packages": {

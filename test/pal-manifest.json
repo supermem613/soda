@@ -31,8 +31,8 @@
     "test/interop/sd-git-sync-two-way.test.ts": {
       "classification": "memory-scenario",
       "destination": "memory",
-      "reason": "selected divergent-append sync scenario now covered by MemoryPal",
-      "notes": "memory scenario proves reconcile without loss; production smoke retains the remote-sync path"
+      "reason": "selected divergent append reconciliation and same-path sync conflict/continue scenarios now covered by MemoryPal; pull/lockfile/remote smoke coverage remains production-only",
+      "notes": "memory scenario proves divergent append reconciliation and same-path sync conflict/continue; pull/lockfile/remote smoke coverage remains production-only"
     }
   },
   "platformExcludes": {
