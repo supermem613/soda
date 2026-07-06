@@ -293,6 +293,42 @@ describe("auto-discovery / explicit-in-numbered wins over auto", () => {
       r.destroy();
     }
   });
+
+  it("re-bases an explicit CL workspacePath when the repo directory moved", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
+    try {
+      r.writeFile("a.txt", "v2\n");
+      const reopened = await r.runSd(["reopen", "-c", "rename-cl", "a.txt"]);
+      assert.equal(reopened.status, 0, reopened.stderr);
+
+      const oldRoot = path.join(path.dirname(r.cwd), "old-repo");
+      const pending = r.readPending();
+      const entry = pending.changelists["rename-cl"]?.files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(entry, "expected a pending entry for a.txt");
+      entry.workspacePath = path.join(oldRoot, "a.txt");
+      r.writePendingRaw(JSON.stringify(pending, null, 2));
+
+      const out = await r.runSd(["opened"]);
+      assert.equal(out.status, 0, out.stderr);
+
+      const matches = openedRecords(out.stdout).filter((record) => record.kind === "file" && record.path === "a.txt");
+      assert.equal(matches.length, 1, `a.txt should appear exactly once, got ${matches.length}: ${out.stdout}`);
+      assert.equal(matches[0]?.cl, "rename-cl");
+      assert.equal(matches[0]?.action, "edit");
+      assert.equal(
+        matches.filter((record) => record.kind === "file" && record.path === "a.txt" && record.cl === "default").length,
+        0,
+        `a.txt should not also appear in default, got ${out.stdout}`,
+      );
+
+      const rebased = r.readPending();
+      const rebasedEntry = rebased.changelists["rename-cl"]?.files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(rebasedEntry, "expected a pending entry after rebase");
+      assert.equal(rebasedEntry.workspacePath, path.join(r.cwd, "a.txt"), "explicit entry workspacePath should be rebased to the current repo file path");
+    } finally {
+      r.destroy();
+    }
+  });
 });
 
 describe("auto-discovery / submit picks up auto entries", () => {
