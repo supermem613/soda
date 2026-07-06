@@ -90,6 +90,32 @@ export function hashObjectForPath(content: Buffer, cwd: string, repoRelPath: str
 }
 
 /**
+ * Hash and write many worktree files in ONE `git hash-object -w --stdin-paths`
+ * spawn. git re-reads each path and applies the same per-path gitattributes and
+ * clean filters as hashObjectForPath, so the stored oid is identical. Returns
+ * oids in input order. Use ONLY for paths whose committed bytes equal the
+ * on-disk file; chunk-materialized content must still go through
+ * hashObjectForPath with its explicit buffer.
+ */
+export function hashObjectWriteBatch(repoRelPaths: string[], cwd: string): string[] {
+  if (repoRelPaths.length === 0) {
+    return [];
+  }
+  for (const p of repoRelPaths) {
+    assertRepoRelativePath(p);
+  }
+  const r = gitBuf(["hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
+  }
+  const oids = r.stdout.toString("utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+  if (oids.length !== repoRelPaths.length) {
+    throw new Error(`git hash-object --stdin-paths returned ${oids.length} oids for ${repoRelPaths.length} paths`);
+  }
+  return oids;
+}
+
+/**
  * git hash-object --stdin → blob sha WITHOUT writing the object. Uses the
  * repo's configured object format (sha1 or sha256), so the result is byte
  * identical to `git hash-object` and to blob ids git reports. Pure compute:
