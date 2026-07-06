@@ -8,12 +8,16 @@ import { requireGitBackend } from "../platform/proc.js";
  * Returns the current commit SHA, or null if HEAD is detached and unborn
  * (fresh repo with no commits).
  *
- * When a git backend is bound (MemoryPal), the ref state lives in the backend,
- * not on disk, so HEAD/ref resolution comes from there. The gitDir is still
- * resolved from the filesystem layout, which exists in both PALs.
+ * Soda-managed repos read HEAD/ref state from the active backend. Git-only
+ * fixtures with no `.sd` workspace read directly from disk so parser tests can
+ * exercise loose, packed, detached, and linked-worktree layouts under MemoryPal.
  */
 export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
   const gitDir = resolveGitDir(repoRoot);
+  if (!fs.existsSync(path.join(repoRoot, ".sd"))) {
+    const { sha, ref } = readHeadShaRef(repoRoot);
+    return { sha, ref, gitDir };
+  }
   const { sha, ref } = requireGitBackend().readHead(repoRoot);
   return { sha, ref, gitDir };
 }
