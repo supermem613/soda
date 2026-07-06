@@ -21,9 +21,9 @@ destinations.
 
 The current inventory run reports:
 
-- Selected memory-scenario file: 1
-- Migrated sync scenarios: 2
-- Remaining production/smoke-ring entries: 25
+- One memory-scenario file
+- Four migrated sync scenarios
+- 25 remaining production/smoke-ring entries
 
 The inventory workflow is refreshed with:
 
@@ -31,7 +31,7 @@ The inventory workflow is refreshed with:
 node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json
 ```
 
-This migration status does not claim sub-60s production performance.
+This migration status makes no sub-60s performance claim.
 
 ## Turning it on
 

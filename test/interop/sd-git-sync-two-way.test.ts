@@ -267,149 +267,149 @@ describe("interop sd sync reconcile", () => {
     }
   });
 
-  if (isProduction) {
-    it("auto-merges a clean same-path package-lock pull without opening unrelated local files", async () => {
-      const baseLock = `{
-  "packages": {
-    "node_modules/a": {
-      "version": "1.0.0"
-    },
-    "node_modules/z": {
-      "version": "1.0.0"
-    }
-  }
-}
-`;
-      const localLock = `{
-  "packages": {
-    "node_modules/a": {
-      "version": "1.0.0"
-    },
-    "node_modules/z": {
-      "version": "1.0.0"
-    },
-    "node_modules/local": {
-      "version": "1.0.0"
-    }
-  }
-}
-`;
-      const remoteLock = `{
-  "packages": {
-    "node_modules/a": {
-      "version": "1.0.0",
-      "peer": true
-    },
-    "node_modules/z": {
-      "version": "1.0.0"
-    }
-  }
-}
-`;
-      const expectedMergedLock = `{
-  "packages": {
-    "node_modules/a": {
-      "version": "1.0.0",
-      "peer": true
-    },
-    "node_modules/z": {
-      "version": "1.0.0"
-    },
-    "node_modules/local": {
-      "version": "1.0.0"
-    }
-  }
-}
-`;
-      const w = await newWorldWithFiles([
-        ["docs/auth.md", "base auth\n"],
-        ["package-lock.json", baseLock],
-        ["package.json", "{\n  \"version\": \"1.0.0\"\n}\n"],
-        ["src/auth/gh.ts", "export const auth = 'base'\n"],
-        ["src/commands/login.ts", "export const login = 'base'\n"],
-        ["test/unit/gh.test.ts", "export const testName = 'base'\n"],
-      ]);
-      const homes: string[] = [];
-      const a = await makeClone(w.root, w.remote, "a", homes);
-      const b = await makeClone(w.root, w.remote, "b", homes);
-      try {
-        fs.writeFileSync(path.join(b.dir, "docs/auth.md"), "base auth\nlocal auth docs\n");
-        fs.writeFileSync(path.join(b.dir, "package.json"), "{\n  \"version\": \"1.1.0\"\n}\n");
-        fs.writeFileSync(path.join(b.dir, "src/auth/gh.ts"), "export const auth = 'base'\nexport const workflow = 'local'\n");
-        fs.writeFileSync(path.join(b.dir, "src/commands/login.ts"), "export const login = 'base'\nexport const loginScope = 'local'\n");
-        fs.writeFileSync(path.join(b.dir, "test/unit/gh.test.ts"), "export const testName = 'base'\nexport const workflowTest = 'local'\n");
-        fs.writeFileSync(path.join(b.dir, "package-lock.json"), localLock);
-        assert.equal((await git(["add", "."], b.dir, b.env)).status, 0);
-        assert.equal((await git(["commit", "-qm", "local workflow changes"], b.dir, b.env)).status, 0);
+  it("records a true same-path pull conflict, then continues locally without publishing", async () => {
+    const w = await newWorld("shared\n");
+    const homes: string[] = [];
+    const a = await makeClone(w.root, w.remote, "a", homes);
+    const b = await makeClone(w.root, w.remote, "b", homes);
+    try {
+      fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
+      assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
+      const ra = await sd(["sync"], a.dir, a.env);
+      assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
+      const remoteAfterA = await remoteTip(w.remote, w.env);
 
-        fs.writeFileSync(path.join(a.dir, "package-lock.json"), remoteLock);
-        assert.equal((await git(["commit", "-qam", "remote lock"], a.dir, a.env)).status, 0);
-        assert.equal((await sd(["sync"], a.dir, a.env)).status, 0);
+      fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
+      assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
 
-        const pull = await sd(["pull"], b.dir, b.env);
-        assert.equal(pull.status, 0, `pull should auto-merge the lockfile: ${pull.stderr || pull.stdout}`);
-        const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
-        assert.equal(pullEnvelope.ok, true);
-        const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.equal(pullData?.status, "reconciled");
+      const pull = await sd(["pull"], b.dir, b.env);
+      assert.equal(pull.status, 0, `B pull must record a conflict transaction: ${pull.stderr || pull.stdout}`);
+      const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+      assert.equal(pullEnvelope.ok, true);
+      const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.equal(pullData?.status, "conflicted");
+      assert.equal(pullData?.conflicts, 1);
 
-        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
-        assert.deepEqual(conflicts.data, [], "clean same-path merge must not create conflict records");
+      const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+      assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
 
-        const opened = assertSingleJsonEnvelope((await sd(["opened"], b.dir, b.env)).stdout);
-        const openedFiles = ((opened.data as { changelists?: Array<{ files?: Array<{ path?: string }> }> }).changelists ?? [])
-          .flatMap((cl) => cl.files ?? [])
-          .map((file) => file.path);
-        assert.deepEqual(openedFiles, [], "pull must not leave byte-identical local files opened");
-        assert.equal(fs.readFileSync(path.join(b.dir, "package-lock.json"), "utf8"), expectedMergedLock);
-      } finally {
-        cleanup(w.root, [...w.homes, ...homes]);
-      }
-    });
+      const resolved = await sd(["resolve", "log.jsonl", "--current"], b.dir, b.env);
+      assert.equal(resolved.status, 0, `resolve --current failed: ${resolved.stderr || resolved.stdout}`);
+      assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
 
-    it("records a true same-path pull conflict, then continues locally without publishing", async () => {
-      const w = await newWorld("shared\n");
-      const homes: string[] = [];
-      const a = await makeClone(w.root, w.remote, "a", homes);
-      const b = await makeClone(w.root, w.remote, "b", homes);
-      try {
-        fs.writeFileSync(path.join(a.dir, "log.jsonl"), "A-edit\n");
-        assert.equal((await git(["commit", "-qam", "a edit"], a.dir, a.env)).status, 0);
-        const ra = await sd(["sync"], a.dir, a.env);
-        assert.equal(ra.status, 0, `A sync failed: ${ra.stderr || ra.stdout}`);
-        const remoteAfterA = await remoteTip(w.remote, w.env);
+      const continued = await sd(["continue"], b.dir, b.env);
+      assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
+      const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
+      assert.equal(continuedEnvelope.ok, true);
+      const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.equal(continuedData?.status, "merged");
+      assert.equal(continuedData?.target, "refs/heads/main");
 
-        fs.writeFileSync(path.join(b.dir, "log.jsonl"), "B-edit\n");
-        assert.equal((await git(["commit", "-qam", "b edit"], b.dir, b.env)).status, 0);
-
-        const pull = await sd(["pull"], b.dir, b.env);
-        assert.equal(pull.status, 0, `B pull must record a conflict transaction: ${pull.stderr || pull.stdout}`);
-        const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
-        assert.equal(pullEnvelope.ok, true);
-        const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.equal(pullData?.status, "conflicted");
-        assert.equal(pullData?.conflicts, 1);
-
-        const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
-        assert.equal(conflicts.data?.[0]?.path, "log.jsonl");
-
-        const resolved = await sd(["resolve", "log.jsonl", "--current"], b.dir, b.env);
-        assert.equal(resolved.status, 0, `resolve --current failed: ${resolved.stderr || resolved.stdout}`);
-        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
-
-        const continued = await sd(["continue"], b.dir, b.env);
-        assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
-        const continuedEnvelope = assertSingleJsonEnvelope(continued.stdout);
-        assert.equal(continuedEnvelope.ok, true);
-        const continuedData = continuedEnvelope.data?.[0] as Record<string, unknown> | undefined;
-        assert.equal(continuedData?.status, "merged");
-        assert.equal(continuedData?.target, "refs/heads/main");
-
+      if (isProduction) {
         assert.equal(await remoteTip(w.remote, w.env), remoteAfterA, "pull continue must not publish");
-        assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
-      } finally {
-        cleanup(w.root, [...w.homes, ...homes]);
       }
-    });
+      assert.equal(fs.readFileSync(path.join(b.dir, "log.jsonl"), "utf8"), "B-edit\n");
+    } finally {
+      cleanup(w.root, [...w.homes, ...homes]);
+    }
+  });
+
+  it("auto-merges a clean same-path package-lock pull without opening unrelated local files", async () => {
+    const baseLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    }
   }
+}
+`;
+    const localLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0"
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+    const remoteLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+    const expectedMergedLock = `{
+  "packages": {
+    "node_modules/a": {
+      "version": "1.0.0",
+      "peer": true
+    },
+    "node_modules/z": {
+      "version": "1.0.0"
+    },
+    "node_modules/local": {
+      "version": "1.0.0"
+    }
+  }
+}
+`;
+    const w = await newWorldWithFiles([
+      ["docs/auth.md", "base auth\n"],
+      ["package-lock.json", baseLock],
+      ["package.json", "{\n  \"version\": \"1.0.0\"\n}\n"],
+      ["src/auth/gh.ts", "export const auth = 'base'\n"],
+      ["src/commands/login.ts", "export const login = 'base'\n"],
+      ["test/unit/gh.test.ts", "export const testName = 'base'\n"],
+    ]);
+    const homes: string[] = [];
+    const a = await makeClone(w.root, w.remote, "a", homes);
+    const b = await makeClone(w.root, w.remote, "b", homes);
+    try {
+      fs.writeFileSync(path.join(b.dir, "docs/auth.md"), "base auth\nlocal auth docs\n");
+      fs.writeFileSync(path.join(b.dir, "package.json"), "{\n  \"version\": \"1.1.0\"\n}\n");
+      fs.writeFileSync(path.join(b.dir, "src/auth/gh.ts"), "export const auth = 'base'\nexport const workflow = 'local'\n");
+      fs.writeFileSync(path.join(b.dir, "src/commands/login.ts"), "export const login = 'base'\nexport const loginScope = 'local'\n");
+      fs.writeFileSync(path.join(b.dir, "test/unit/gh.test.ts"), "export const testName = 'base'\nexport const workflowTest = 'local'\n");
+      fs.writeFileSync(path.join(b.dir, "package-lock.json"), localLock);
+      assert.equal((await git(["add", "."], b.dir, b.env)).status, 0);
+      assert.equal((await git(["commit", "-qm", "local workflow changes"], b.dir, b.env)).status, 0);
+
+      fs.writeFileSync(path.join(a.dir, "package-lock.json"), remoteLock);
+      assert.equal((await git(["commit", "-qam", "remote lock"], a.dir, a.env)).status, 0);
+      assert.equal((await sd(["sync"], a.dir, a.env)).status, 0);
+
+      const pull = await sd(["pull"], b.dir, b.env);
+      assert.equal(pull.status, 0, `pull should auto-merge the lockfile: ${pull.stderr || pull.stdout}`);
+      const pullEnvelope = assertSingleJsonEnvelope(pull.stdout);
+      assert.equal(pullEnvelope.ok, true);
+      const pullData = pullEnvelope.data?.[0] as Record<string, unknown> | undefined;
+      assert.equal(pullData?.status, "reconciled");
+
+      const conflicts = assertSingleJsonEnvelope((await sd(["conflicts"], b.dir, b.env)).stdout);
+      assert.deepEqual(conflicts.data, [], "clean same-path merge must not create conflict records");
+
+      const opened = assertSingleJsonEnvelope((await sd(["opened"], b.dir, b.env)).stdout);
+      const openedFiles = ((opened.data as { changelists?: Array<{ files?: Array<{ path?: string }> }> }).changelists ?? [])
+        .flatMap((cl) => cl.files ?? [])
+        .map((file) => file.path);
+      assert.deepEqual(openedFiles, [], "pull must not leave byte-identical local files opened");
+      assert.equal(fs.readFileSync(path.join(b.dir, "package-lock.json"), "utf8"), expectedMergedLock);
+    } finally {
+      cleanup(w.root, [...w.homes, ...homes]);
+    }
+  });
 });
