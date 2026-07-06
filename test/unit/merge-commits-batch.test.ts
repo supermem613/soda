@@ -1,12 +1,11 @@
-import { describe, it, afterEach } from "node:test";
+import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { mergeCommits } from "../../src/merge/mergeCommits.js";
-import { MemGitBackend } from "../support/memorypal/backend.js";
-import { setGitBackend, type GitBackend, type ProcRunOpts } from "../../src/platform/proc.js";
+import { testGitBackend } from "../support/testBackend.js";
 
 // The merge engine reads every changed blob across base/ours/theirs. Reading
 // them one `cat-file blob <sha>` spawn at a time cost one subprocess per side
@@ -14,26 +13,9 @@ import { setGitBackend, type GitBackend, type ProcRunOpts } from "../../src/plat
 // all needed blobs through a single batched `cat-file --batch` while producing
 // the identical merged tree, conflicts, and clean writes.
 
-const memBackend = new MemGitBackend();
-
-function recordingBackend(calls: string[][]): GitBackend {
-  return new Proxy(memBackend, {
-    get(target, prop, receiver) {
-      if (prop === "run") {
-        return (args: string[], opts: ProcRunOpts) => {
-          calls.push(args);
-          return target.run(args, opts);
-        };
-      }
-      const value = Reflect.get(target, prop, receiver);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  }) as unknown as GitBackend;
-}
-
 function tmpRepo(): string {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-merge-batch-")));
-  memBackend.run(["init"], { cwd: repo });
+  testGitBackend.run(["init"], { cwd: repo });
   return repo;
 }
 
@@ -44,22 +26,18 @@ function makeTree(repo: string, files: Record<string, string>): string {
   const idx = path.join(repo, `.scratch-${Math.random().toString(36).slice(2)}`);
   const env = { ...process.env, GIT_INDEX_FILE: idx };
   for (const [p, content] of Object.entries(files)) {
-    const blob = memBackend
+    const blob = testGitBackend
       .run(["hash-object", "-w", "--stdin"], { cwd: repo, stdin: Buffer.from(content, "utf8") })
       .stdout.toString("utf8")
       .trim();
-    memBackend.run(["update-index", "--add", "--cacheinfo", `100644,${blob},${p}`], { cwd: repo, env });
+    testGitBackend.run(["update-index", "--add", "--cacheinfo", `100644,${blob},${p}`], { cwd: repo, env });
   }
-  return memBackend.run(["write-tree"], { cwd: repo, env }).stdout.toString("utf8").trim();
+  return testGitBackend.run(["write-tree"], { cwd: repo, env }).stdout.toString("utf8").trim();
 }
 
 function countArgv(calls: string[][], prefix: string[]): number {
   return calls.filter((c) => prefix.every((tok, i) => c[i] === tok)).length;
 }
-
-afterEach(() => {
-  setGitBackend(null);
-});
 
 describe("mergeCommits blob reads", { concurrency: false }, () => {
   it("reads every changed blob through a single cat-file --batch and merges correctly", () => {
@@ -87,11 +65,10 @@ describe("mergeCommits blob reads", { concurrency: false }, () => {
         "conflict.txt": "THEIRS\nX2\nX3\n",
       });
 
-      const calls: string[][] = [];
-      setGitBackend(recordingBackend(calls));
-
+      testGitBackend.drainCalls();
       const scratchIndex = path.join(repo, ".merge-index");
       const result = mergeCommits(repo, { base, ours, theirs }, scratchIndex);
+      const calls = testGitBackend.drainCalls();
 
       // The reconcile hot path issues exactly one batched object read for all
       // the blobs the merge needs.

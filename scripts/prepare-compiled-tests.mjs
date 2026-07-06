@@ -6,7 +6,7 @@ import ts from "typescript";
 const skip = new Set([".git", ".sd", ".soda", "node_modules", "test-results", "coverage"]);
 const MAX_PREPARED_FILES = 10_000;
 
-export function prepareCompiledTests(root = process.cwd(), { log = console.log } = {}) {
+export function prepareCompiledTests(root = process.cwd(), { log } = {}) {
   const outDir = path.join(root, "test-results", "compiled");
   const skipped = new Set();
   const expected = new Set();
@@ -138,7 +138,7 @@ export function prepareCompiledTests(root = process.cwd(), { log = console.log }
   }
 
   const result = { ok: true, outDir: repoRelative(outDir), preparedFiles, skipped: [...skipped].sort() };
-  log(JSON.stringify(result));
+  log?.(JSON.stringify(result));
   return result;
 }
 

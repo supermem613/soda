@@ -1,8 +1,9 @@
 // Process facet: the single indirection every git invocation and direct .git
-// ref read flows through. In production the active backend is null, so git runs
-// as a real subprocess and HEAD/ref reads use the filesystem exactly as before
-// (zero behavior change, zero added latency). MemoryPal binds an in-memory
-// backend here so the same calls are served without spawning git.
+// ref read flows through. An explicit backend is always required: production
+// installs RealGitBackend at startup, so git runs as a real subprocess and
+// HEAD/ref reads use the filesystem; MemoryPal binds an in-memory backend so
+// the same calls are served without spawning git. A null backend is an
+// initialization bug that fails loud, never a silent real-git fallback.
 
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import os from "node:os";
@@ -41,8 +42,9 @@ export interface WindowLaunch {
  * The platform boundary. Every process/git/system interaction soda performs
  * flows through one of these NAMED operations. There is deliberately no generic
  * spawn: a new capability is a new named method, never an open-ended escape. In
- * production the backend is null and each op runs for real; MemoryPal binds a
- * backend that serves them in-process.
+ * production RealGitBackend serves each op for real; MemoryPal binds a backend
+ * that serves them in-process. requireGitBackend fails loud when none is set,
+ * so there is no implicit real-git fallback.
  */
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
@@ -118,12 +120,32 @@ export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
   };
 }
 
-/** Bind (or clear) the active git backend. Null restores real-subprocess git. */
+/**
+ * Bind (or clear) the active git backend. Clearing leaves no backend, so the
+ * next git op fails loud via requireGitBackend. Production installs
+ * RealGitBackend; tests install a backend before invoking git.
+ */
 export function setGitBackend(backend: GitBackend | null): void {
   activeBackend = backend;
 }
 
 export function getGitBackend(): GitBackend | null {
+  return activeBackend;
+}
+
+/**
+ * Return the active git backend or fail loud. There is no implicit real-git
+ * fallback: production installs RealGitBackend at startup and every test that
+ * invokes git installs a backend (MemGitBackend for in-memory, RealGitBackend
+ * for real-git suites). A null backend is an initialization bug, never a signal
+ * to silently spawn git.
+ */
+export function requireGitBackend(): GitBackend {
+  if (!activeBackend) {
+    throw new Error(
+      "soda: no git backend is set; the git boundary requires an explicit backend. Install RealGitBackend at startup (production) or a backend in the test before invoking git.",
+    );
+  }
   return activeBackend;
 }
 
@@ -162,27 +184,27 @@ function trustedGitPrefix(): string[] {
   return ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true"];
 }
 
-/** Run git, via the active backend when bound, else as a real subprocess. */
-export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
-  const exec = (): ProcResult => {
-    if (activeBackend) {
-      return activeBackend.run(args, opts);
-    }
-    const r = spawnSync("git", [...trustedGitPrefix(), ...args], hiddenSpawnSyncOptions({
-      cwd: opts.cwd,
-      env: opts.env ? { ...process.env, ...opts.env } : process.env,
-      input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
-    }));
-    if (r.error) {
-      throw r.error;
-    }
-    return {
-      status: r.status ?? -1,
-      stdout: r.stdout ?? Buffer.alloc(0),
-      stderr: r.stderr?.toString("utf8") ?? "",
-    };
+/** Run git as a real subprocess. This is RealGitBackend's run implementation. */
+export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
+  const r = spawnSync("git", [...trustedGitPrefix(), ...args], hiddenSpawnSyncOptions({
+    cwd: opts.cwd,
+    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+  if (r.error) {
+    throw r.error;
+  }
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? Buffer.alloc(0),
+    stderr: r.stderr?.toString("utf8") ?? "",
   };
+}
+
+/** Run git through the active backend. Fails loud when no backend is set. */
+export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
+  const exec = (): ProcResult => requireGitBackend().run(args, opts);
 
   const perf = getActivePerf();
   if (!perf) {
@@ -203,8 +225,9 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
 
 /** Named: initialize a git repository at repoRoot. Backend serves it, else real git. */
 export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
-  if (activeBackend?.init) {
-    return activeBackend.init(repoRoot, opts);
+  const backend = requireGitBackend();
+  if (backend.init) {
+    return backend.init(repoRoot, opts);
   }
   const root = path.resolve(repoRoot);
   const gitDir = path.join(path.dirname(root), `.${path.basename(root)}.git`);
@@ -233,8 +256,9 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
 
 /** Named: clone repoUrl into targetPath. Backend serves it, else real git. */
 export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult {
-  if (activeBackend?.clone) {
-    return activeBackend.clone(repoUrl, targetPath, opts);
+  const backend = requireGitBackend();
+  if (backend.clone) {
+    return backend.clone(repoUrl, targetPath, opts);
   }
   return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
@@ -246,8 +270,9 @@ export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcR
 
 /** Named: connect repoRoot to repoUrl as origin. Backend serves it, else real git. */
 export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcRunOpts = { cwd: repoRoot }): CommandResult {
-  if (activeBackend?.connect) {
-    return activeBackend.connect(repoUrl, repoRoot, opts);
+  const backend = requireGitBackend();
+  if (backend.connect) {
+    return backend.connect(repoUrl, repoRoot, opts);
   }
 
   const env = opts.env ?? process.env;
@@ -286,8 +311,9 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
 
 /** Named: pull the install dir fast-forward. Backend serves it, else real git. */
 export function selfUpdate(repoRoot: string): CommandResult {
-  if (activeBackend?.selfUpdate) {
-    return activeBackend.selfUpdate(repoRoot);
+  const backend = requireGitBackend();
+  if (backend.selfUpdate) {
+    return backend.selfUpdate(repoRoot);
   }
   const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER }));
   return commandResult(r);
@@ -295,8 +321,9 @@ export function selfUpdate(repoRoot: string): CommandResult {
 
 /** Named: install deps and build. Backend serves it, else real npm. */
 export function selfBuild(repoRoot: string): CommandResult {
-  if (activeBackend?.selfBuild) {
-    return activeBackend.selfBuild(repoRoot);
+  const backend = requireGitBackend();
+  if (backend.selfBuild) {
+    return backend.selfBuild(repoRoot);
   }
   const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
   if ((install.status ?? -1) !== 0) {
@@ -315,8 +342,9 @@ function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
 
 /** Named: open the vdiff browser window for url. Backend serves it, else real. */
 export function launchBrowserWindow(command: string, args: string[]): WindowLaunch {
-  if (activeBackend?.launchWindow) {
-    return activeBackend.launchWindow(args[args.length - 1] ?? "");
+  const backend = requireGitBackend();
+  if (backend.launchWindow) {
+    return backend.launchWindow(args[args.length - 1] ?? "");
   }
   const child = spawn(command, args, hiddenBrowserWindowSpawnOptions());
   child.unref();
@@ -325,8 +353,9 @@ export function launchBrowserWindow(command: string, args: string[]): WindowLaun
 
 /** Named: run npm with args. Backend serves it, else real npm. */
 export function runNpm(args: string[], cwd: string): CommandResult {
-  if (activeBackend?.selfBuild) {
-    return activeBackend.selfBuild(cwd);
+  const backend = requireGitBackend();
+  if (backend.selfBuild) {
+    return backend.selfBuild(cwd);
   }
   return commandResult(
     spawnSync("npm", args, hiddenSpawnSyncOptions({ cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })),
@@ -335,8 +364,9 @@ export function runNpm(args: string[], cwd: string): CommandResult {
 
 /** Named: run a package manager install/build. Backend serves it, else real subprocess. */
 export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
-  if (activeBackend?.runSetup) {
-    return activeBackend.runSetup(tool, args, cwd);
+  const backend = requireGitBackend();
+  if (backend.runSetup) {
+    return backend.runSetup(tool, args, cwd);
   }
   // Capture output rather than inheriting: soda's stdout carries the JSON
   // envelope, so package-manager logs must never bleed into it. The captured
@@ -362,8 +392,9 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
  * on timeout and -1 when the process could not be spawned.
  */
 export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
-  if (activeBackend?.runCheck) {
-    return activeBackend.runCheck(tool, args, cwd);
+  const backend = requireGitBackend();
+  if (backend.runCheck) {
+    return backend.runCheck(tool, args, cwd);
   }
   const r = spawnSyncWithShellFallback(tool, args, {
     cwd,

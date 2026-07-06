@@ -1,36 +1,28 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import { strict as assert } from "node:assert";
-import { setGitBackend, type GitBackend, type ProcResult, type ProcRunOpts } from "../../src/platform/proc.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   localConfigValue,
   noteLocalConfigWrite,
   noteLocalConfigUnset,
   resetLocalConfigCache,
 } from "../../src/git/configCache.js";
+import { testGitBackend } from "../support/testBackend.js";
 
-// A backend that serves `git config --list --local -z` from a seeded key set
-// and records every git call. The snapshot cache must read local config with a
-// single `--list` spawn and serve every subsequent key lookup from memory, so
-// reading several keys for one repo may spawn git at most once.
-function createListRecordingBackend(seed: Record<string, string>): { backend: GitBackend; calls: string[][] } {
-  const calls: string[][] = [];
-  const ok = (stdout: Buffer): ProcResult => ({ status: 0, stdout, stderr: "" });
-  const backend: GitBackend = {
-    run(args: string[], _opts: ProcRunOpts): ProcResult {
-      calls.push([...args]);
-      if (args[0] === "config" && args.includes("--list") && args.includes("--local")) {
-        // git lowercases the variable name in --list output and separates
-        // `key\nvalue` entries with NUL under -z.
-        const body = Object.entries(seed)
-          .map(([k, v]) => `${k.toLowerCase()}\n${v}\0`)
-          .join("");
-        return ok(Buffer.from(body, "utf8"));
-      }
-      return ok(Buffer.alloc(0));
-    },
-    readHead: () => ({ sha: null, ref: null }),
-  };
-  return { backend, calls };
+function tmpRepo(seed: Record<string, string>): string {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-config-snapshot-")));
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  const lines = ["[core]", "\trepositoryformatversion = 0", "\tbare = false"];
+  for (const [key, value] of Object.entries(seed)) {
+    const dot = key.lastIndexOf(".");
+    const section = key.slice(0, dot);
+    const name = key.slice(dot + 1);
+    lines.push(`[${section}]`, `\t${name} = ${value}`);
+  }
+  fs.writeFileSync(path.join(repo, ".git", "config"), `${lines.join("\n")}\n`, "utf8");
+  return repo;
 }
 
 function listCalls(calls: string[][]): string[][] {
@@ -42,54 +34,66 @@ describe("local config snapshot (per-process spawn economy)", () => {
     resetLocalConfigCache();
   });
   afterEach(() => {
-    setGitBackend(null);
     resetLocalConfigCache();
   });
 
   it("serves remote.origin.url and core.hooksPath from a single --list spawn", () => {
-    const { backend, calls } = createListRecordingBackend({
+    const repo = tmpRepo({
       "remote.origin.url": "https://example.com/repo.git",
       "core.hooksPath": "C:/repo/.sd/git-hooks",
     });
-    setGitBackend(backend);
+    try {
+      testGitBackend.drainCalls();
+      assert.equal(localConfigValue(repo, "remote.origin.url"), "https://example.com/repo.git");
+      // core.hooksPath is read with mixed case here but git stores the key
+      // lowercased; the cache must resolve it case-insensitively.
+      assert.equal(localConfigValue(repo, "core.hooksPath"), "C:/repo/.sd/git-hooks");
+      assert.equal(localConfigValue(repo, "remote.origin.url"), "https://example.com/repo.git");
 
-    assert.equal(localConfigValue("/repo", "remote.origin.url"), "https://example.com/repo.git");
-    // core.hooksPath is read with mixed case here but git stores the key
-    // lowercased; the cache must resolve it case-insensitively.
-    assert.equal(localConfigValue("/repo", "core.hooksPath"), "C:/repo/.sd/git-hooks");
-    assert.equal(localConfigValue("/repo", "remote.origin.url"), "https://example.com/repo.git");
-
-    assert.equal(listCalls(calls).length, 1);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it("returns null for a key absent from the local config", () => {
-    const { backend, calls } = createListRecordingBackend({ "remote.origin.url": "https://example.com/repo.git" });
-    setGitBackend(backend);
-
-    assert.equal(localConfigValue("/repo", "core.hooksPath"), null);
-    assert.equal(listCalls(calls).length, 1);
+    const repo = tmpRepo({ "remote.origin.url": "https://example.com/repo.git" });
+    try {
+      testGitBackend.drainCalls();
+      assert.equal(localConfigValue(repo, "core.hooksPath"), null);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it("reflects a written value without re-spawning git", () => {
-    const { backend, calls } = createListRecordingBackend({ "remote.origin.url": "https://example.com/repo.git" });
-    setGitBackend(backend);
+    const repo = tmpRepo({ "remote.origin.url": "https://example.com/repo.git" });
+    try {
+      testGitBackend.drainCalls();
+      // Prime the snapshot.
+      assert.equal(localConfigValue(repo, "core.hooksPath"), null);
+      noteLocalConfigWrite(repo, "core.hooksPath", "C:/repo/.sd/git-hooks");
 
-    // Prime the snapshot.
-    assert.equal(localConfigValue("/repo", "core.hooksPath"), null);
-    noteLocalConfigWrite("/repo", "core.hooksPath", "C:/repo/.sd/git-hooks");
+      assert.equal(localConfigValue(repo, "core.hooksPath"), "C:/repo/.sd/git-hooks");
+      noteLocalConfigUnset(repo, "core.hooksPath");
+      assert.equal(localConfigValue(repo, "core.hooksPath"), null);
 
-    assert.equal(localConfigValue("/repo", "core.hooksPath"), "C:/repo/.sd/git-hooks");
-    noteLocalConfigUnset("/repo", "core.hooksPath");
-    assert.equal(localConfigValue("/repo", "core.hooksPath"), null);
-
-    assert.equal(listCalls(calls).length, 1);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it("keeps separate snapshots per repo root", () => {
-    const { backend } = createListRecordingBackend({ "remote.origin.url": "https://example.com/a.git" });
-    setGitBackend(backend);
-
-    assert.equal(localConfigValue("/repo-a", "remote.origin.url"), "https://example.com/a.git");
-    assert.equal(localConfigValue("/repo-b", "remote.origin.url"), "https://example.com/a.git");
+    const repoA = tmpRepo({ "remote.origin.url": "https://example.com/a.git" });
+    const repoB = tmpRepo({ "remote.origin.url": "https://example.com/b.git" });
+    try {
+      assert.equal(localConfigValue(repoA, "remote.origin.url"), "https://example.com/a.git");
+      assert.equal(localConfigValue(repoB, "remote.origin.url"), "https://example.com/b.git");
+    } finally {
+      fs.rmSync(repoA, { recursive: true, force: true });
+      fs.rmSync(repoB, { recursive: true, force: true });
+    }
   });
 });

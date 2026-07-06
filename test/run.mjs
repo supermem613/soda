@@ -441,6 +441,9 @@ delete process.env.NODE_TEST_WORKER_ID;
 if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA_TEST_PAL")) {
  process.env.SODA_TEST_PAL = workerData.env.SODA_TEST_PAL;
 }
+
+const backendModule = await import(workerData.backendInstallerUrl);
+backendModule.installRunnerGitBackend(workerData.pal);
  
 let summary = { counts: {} };
 const skippedTests = [];
@@ -550,7 +553,9 @@ reporter.on("end", () => {
           file,
           namePattern: opts.namePattern,
           concurrencyFlag: nodeTestConcurrencyFlag(file),
+          backendInstallerUrl: pathToFileURL(join(process.cwd(), "test", "support", `testBackend.${opts.precompiled ? "js" : "ts"}`)).href,
           env,
+          pal: env.SODA_TEST_PAL,
         },
       },
     );

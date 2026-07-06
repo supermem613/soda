@@ -12,8 +12,7 @@ import { journalDir } from "../../src/journal/paths.js";
 import { findRepoRoot, repoWorkspaceDir, isWorkspaceInitialized } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
-import { MemGitBackend } from "../support/memorypal/backend.js";
-import { setGitBackend } from "../../src/platform/proc.js";
+import { installRunnerGitBackend, testGitBackend } from "../support/testBackend.js";
 import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "../support/memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
@@ -27,8 +26,7 @@ setHostFs(createMemFs());
 // The harness is 100% MemoryPal: every git operation and sd invocation runs
 // in-process against the same backend so tests never need a subprocess.
 const PAL = "memory" as const;
-const memBackend = new MemGitBackend();
-setGitBackend(memBackend);
+installRunnerGitBackend(PAL);
 
 /** The PAL this test process runs under. */
 export function palMode(): "memory" {
@@ -235,7 +233,7 @@ export class TestRepoSnapshot {
     const snapshotHomeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-snapshot-home-")));
     copyDirectoryContents(source.cwd, snapshotCwdDir);
     copyDirectoryContents(source.home, snapshotHomeDir);
-    memBackend.cloneRepoState(source.cwd, snapshotCwdDir);
+    testGitBackend.cloneRepoState(source.cwd, snapshotCwdDir);
     return new TestRepoSnapshot(snapshotCwdDir, snapshotHomeDir);
   }
 
@@ -250,7 +248,7 @@ export class TestRepoSnapshot {
     (repo as unknown as { cwd: string; home: string; clSeq: number }).home = home;
     (repo as unknown as { cwd: string; home: string; clSeq: number }).clSeq = 0;
 
-    memBackend.cloneRepoState(this.snapshotCwdDir, cwd);
+    testGitBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;
   }
 
@@ -310,7 +308,7 @@ export class TestRepo {
   /** Run a git command in an arbitrary worktree owned by this test repo. */
   runGitIn(cwd: string, args: string[], opts: RunOptions = {}): RunResult {
     const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
-    const r = memBackend.run(args, { cwd, stdin });
+    const r = testGitBackend.run(args, { cwd, stdin });
     return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
   }
 

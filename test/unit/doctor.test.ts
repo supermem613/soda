@@ -3,8 +3,8 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setGitBackend, type GitBackend } from "../../src/platform/proc.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
+import { testGitBackend } from "../support/testBackend.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -39,17 +39,8 @@ function createHost(home: string) {
   };
 }
 
-async function withMockGitBackend<T>(fn: () => Promise<T>): Promise<T> {
-  const backend: GitBackend = {
-    run: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: "" }),
-    readHead: () => ({ sha: null, ref: null }),
-  };
-  setGitBackend(backend);
-  try {
-    return await fn();
-  } finally {
-    setGitBackend(null);
-  }
+async function withDoctorRunner<T>(fn: () => Promise<T>): Promise<T> {
+  return fn();
 }
 
 // Smoke test: doctor module loads and runChecks-style shape is intact.
@@ -86,7 +77,7 @@ describe("doctor", () => {
 
   it("emits one actionable JSON record per .sd structure issue", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const legacyPath = path.join(repo, ".sd", "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
@@ -124,7 +115,7 @@ describe("doctor", () => {
 
   it("emits one JSON result per .sd structure issue during fix", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const legacyPath = path.join(repo, ".sd", "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
@@ -164,7 +155,7 @@ describe("doctor", () => {
 
   it("reports only THIS repo's reclaimable sidequest husks, never another repo's", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const root = path.join(home, ".sd", "sidequests");
         const ownHusk = path.join(root, "own-husk");
@@ -222,7 +213,7 @@ describe("doctor", () => {
 
   it("reclaims only THIS repo's husk during fix and leaves another repo's intact", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const root = path.join(home, ".sd", "sidequests");
         const ownHusk = path.join(root, "own-husk");
@@ -278,11 +269,17 @@ describe("doctor", () => {
 
   it("surfaces corrupt sidequest recovery details inline instead of punting to other commands", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const ghostPath = path.join(home, ".sd", "sidequests", "ghost");
         fs.mkdirSync(path.join(home, ".sd", "sidequests"), { recursive: true });
         const identity = ensureRepoIdentity(repo);
+        testGitBackend.run(["init"], { cwd: repo });
+        fs.writeFileSync(path.join(repo, "seed.txt"), "seed\n", "utf8");
+        testGitBackend.run(["add", "seed.txt"], { cwd: repo });
+        testGitBackend.run(["commit", "-qm", "seed"], { cwd: repo });
+        const streamTip = testGitBackend.run(["rev-parse", "HEAD"], { cwd: repo }).stdout.toString("utf8").trim();
+        testGitBackend.run(["update-ref", "refs/sd/streams/ghost", streamTip], { cwd: repo });
         fs.writeFileSync(
           path.join(home, ".sd", "sidequests.json"),
           JSON.stringify({
@@ -328,7 +325,7 @@ describe("doctor", () => {
 
   it("detects a missing repo identity and initializes it with --fix", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         // A soda workspace that predates the identity schema: `.sd` exists but
         // carries no repo-id.
@@ -358,7 +355,7 @@ describe("doctor", () => {
 
   it("repairs structural issues without taking undo snapshots of the broken tree", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const workspaceDir = path.join(repo, ".sd");
         const legacyPath = path.join(workspaceDir, "blackbox");
@@ -379,7 +376,7 @@ describe("doctor", () => {
 
   it("backfills a missing repoIdentity on an active sidequest so it resolves again", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         // The repo has a minted identity, but a sidequest entry written before
         // the repoIdentity field existed carries only the repoRoot backlink. Such
@@ -447,7 +444,7 @@ describe("doctor", () => {
 
   it("keeps the .sd/perf and .sd/dev directories as canonical soda workspace state", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const perfDir = path.join(repo, ".sd", "perf");
         const devDir = path.join(repo, ".sd", "dev");
@@ -475,7 +472,7 @@ describe("doctor", () => {
 
   it("reports perf reports beyond the retention window as prunable", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const perfDir = path.join(repo, ".sd", "perf");
         fs.mkdirSync(perfDir, { recursive: true });
@@ -502,7 +499,7 @@ describe("doctor", () => {
 
   it("prunes perf reports to the newest retention window with --fix", async () => {
     const { dir, repo, home } = createDoctorFixture();
-    await withMockGitBackend(async () => {
+    await withDoctorRunner(async () => {
       try {
         const perfDir = path.join(repo, ".sd", "perf");
         fs.mkdirSync(perfDir, { recursive: true });

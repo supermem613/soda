@@ -66,6 +66,8 @@ export class MemGitBackend {
   private readonly scratchIndexes = new Map<string, Map<string, IndexEntry>>();
   /** Per-repo local config (the few keys soda + the harness read/write). */
   private readonly configs = new Map<string, Map<string, string>>();
+  private readonly calls: string[][] = [];
+  private readonly forcedPushRejections = new Map<string, number>();
   private commitClock = 1700000000;
   /** Set while an in-process rebase or merge is stopped on conflict, keyed by repo root. */
   private readonly conflictStates = new Map<string, { conflictPaths: string[] }>();
@@ -196,8 +198,18 @@ export class MemGitBackend {
     this.repos.clear();
     this.scratchIndexes.clear();
     this.configs.clear();
+    this.calls.length = 0;
+    this.forcedPushRejections.clear();
     this.commitClock = 1700000000;
     this.conflictStates.clear();
+  }
+
+  drainCalls(): string[][] {
+    return this.calls.splice(0).map((args) => [...args]);
+  }
+
+  rejectNextPushes(remoteRoot: string, branch: string, count: number): void {
+    this.forcedPushRejections.set(`${this.repoKey(remoteRoot)}\0${branch}`, count);
   }
 
   private ensureGitLayout(repoRoot: string, bare: boolean): void {
@@ -323,6 +335,7 @@ export class MemGitBackend {
   }
 
   run(args: string[], opts: BackendOpts): BackendResult {
+    this.calls.push([...args]);
     // Identity overrides arrive as leading `-c user.x=..` pairs (soda's
     // gitConfigArgs before commit-tree). Skip them to find the real verb.
     let head = 0;
@@ -1279,7 +1292,14 @@ export class MemGitBackend {
     if (!sha) {
       return fail(`fatal: bad revision '${src}'\n`, 128);
     }
-    return remotePush(repo, this.resolveRemote(repo, remoteName), sha, branch, lease);
+    const remoteRoot = this.resolveRemote(repo, remoteName);
+    const rejectionKey = `${this.repoKey(remoteRoot)}\0${branch}`;
+    const forcedRejections = this.forcedPushRejections.get(rejectionKey) ?? 0;
+    if (forcedRejections > 0) {
+      this.forcedPushRejections.set(rejectionKey, forcedRejections - 1);
+      return fail(`! [rejected] ${branch} -> ${branch} (fetch first)\n`);
+    }
+    return remotePush(repo, remoteRoot, sha, branch, lease);
   }
 
   /** Resolve a remote name to its bare-repo path via in-memory config. */

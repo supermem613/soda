@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
+ 
 import { runGitRaw } from "../../src/platform/proc.js";
 import { makeCaptureHost } from "../../src/platform/host.js";
 import { beginJournalCapture } from "../../src/runtime.js";
