@@ -224,17 +224,17 @@ describe("submit / cross-CL", () => {
     }
   });
 
-  it("reopen never duplicates a file across two CLs", async () => {
+  it("assign never duplicates a file across two CLs", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "a-mod\n" });
       const sideCl = await r.newCl("side");
       // Moving an opened file to another CL must MOVE it, never leave a
       // duplicate entry behind (one per CL) in pending.
-      const second = await r.runSd(["reopen", "-c", sideCl, "a.txt"]);
+      const second = await r.runSd(["assign", "-c", sideCl, "a.txt"]);
       const opened = await r.runSd(["opened", "-a"]);
       const matches = openedFiles(opened).filter((f) => f.path === "a.txt");
-      assert.equal(matches.length, 1, `a.txt appears ${matches.length} times in opened: ${opened.stdout}\nreopen said: status=${second.status} stdout=${second.stdout} stderr=${second.stderr}`);
+      assert.equal(matches.length, 1, `a.txt appears ${matches.length} times in opened: ${opened.stdout}\nassign said: status=${second.status} stdout=${second.stdout} stderr=${second.stderr}`);
     } finally {
       r.destroy();
     }

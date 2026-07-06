@@ -70,7 +70,7 @@ describe("undo/redo operation history", () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
-      const moved = await repo.runSd(["reopen", "-c", "feature", "a.txt"]);
+      const moved = await repo.runSd(["assign", "-c", "feature", "a.txt"]);
       assert.equal(moved.status, 0, moved.stderr || moved.stdout);
 
       const undoEventId = latestUndoEventId(repo);
@@ -173,9 +173,9 @@ describe("undo/redo operation history", () => {
       assert.equal(undoEnvelope.data.eventId, undoEventId);
       assert.equal(undoEnvelope.data.dryRun, false);
       const listAfterUndo = parseEnvelope<Array<{ cl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
-      assert.equal(listAfterUndo.data.some((entry) => entry.cl === "default"), false, "expected shelve list to be empty after undo");
+      assert.ok(listAfterUndo.data.some((entry) => entry.cl === "default"), "expected shelf to remain available after undo");
       const showAfterUndo = await repo.runSd(["shelf", "show", "default"]);
-      assert.equal(showAfterUndo.status, 1, showAfterUndo.stderr || showAfterUndo.stdout);
+      assert.equal(showAfterUndo.status, 0, showAfterUndo.stderr || showAfterUndo.stdout);
 
       const redoEventId = latestRedoEventId(repo);
       const redo = await repo.runSd(["redo", redoEventId]);

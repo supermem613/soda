@@ -276,7 +276,7 @@ These hold by construction; build on them rather than re-deriving them.
    longer matches, that assignment falls back to `default`; `sd opened` surfaces
    a one-line warning. `sd chunks` will simply report the chunk as `default`.
 6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
-   free. Only `sd chunk` / `sd reopen` / `sd revert` / `sd submit` change state.
+   free. Only `sd chunk` / `sd assign` / `sd revert` / `sd submit` change state.
 
 ---
 

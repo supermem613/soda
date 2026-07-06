@@ -420,7 +420,7 @@ export class TestRepo {
    * "opened" only when it actually differs from HEAD, and auto-discovery
    * sinks that drift into the default changelist on the next command. This
    * helper makes a real working-tree change so auto-discovery has something
-   * to find, then moves the file(s) to a named CL with `reopen` when a
+   * to find, then moves the file(s) to a named CL with `assign` when a
    * non-default `cl` is requested.
    *
    * `action` mirrors the removed sd verbs for test readability:
@@ -446,10 +446,10 @@ export class TestRepo {
       }
     }
     if (opts.cl && opts.cl !== "default") {
-      return this.runSd(["reopen", "-c", opts.cl, ...rels]);
+      return this.runSd(["assign", "-c", opts.cl, ...rels]);
     }
     // Use a mutating command so auto-discovery persists the default entry.
-    return this.runSd(["reopen", "-c", "default", ...rels]);
+    return this.runSd(["assign", "-c", "default", ...rels]);
   }
 
   /** Helper: stage + commit a file via git directly (simulates external git). */

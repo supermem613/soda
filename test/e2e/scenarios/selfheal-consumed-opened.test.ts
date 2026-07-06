@@ -27,7 +27,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
     try {
       await r.open("edit", ["a.txt"], { content: "v2\n" });
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "a.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "a.txt"])).status, 0);
       assert.ok(await openedFile(r, "a.txt"), "a.txt is opened before the commit");
 
       // The edit lands in HEAD via a raw git commit (no sd cleanup runs).
@@ -50,7 +50,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       r.writeFile("new.txt", "n\n");
       assert.equal((await r.runSd(["opened"])).status, 0);
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "new.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "new.txt"])).status, 0);
       assert.equal((await openedFile(r, "new.txt"))?.action ?? "add", "add");
 
       r.externalCommit("new.txt", "n\n", "land the add");
@@ -72,7 +72,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       fs.rmSync(path.join(r.cwd, "a.txt"));
       assert.equal((await r.runSd(["opened"])).status, 0);
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "a.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "a.txt"])).status, 0);
       assert.equal((await openedFile(r, "a.txt"))?.action, "delete");
 
       // Commit the deletion via raw git.
@@ -89,6 +89,22 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       r.destroy();
     }
   });
+
+  it("prunes an emptied named CL when self-heal retires its last consumed entry", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
+    try {
+      const cl = await r.newCl("cl1");
+      await r.open("edit", ["a.txt"], { content: "v2\n", cl });
+      r.externalCommit("a.txt", "v2\n", "land the edit");
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === cl), false, "emptied named CL should be pruned after self-heal");
+    } finally {
+      r.destroy();
+    }
+  });
 });
 
 describe("self-heal preserves entries that still represent real work", () => {
@@ -100,7 +116,7 @@ describe("self-heal preserves entries that still represent real work", () => {
       // survival contract) and stay opened even after HEAD moves elsewhere.
       await r.open("edit", ["a.txt"], { content: "v2\n" });
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "a.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "a.txt"])).status, 0);
       r.runGit(["checkout", "--", "a.txt"]);
 
       // Advance HEAD via an unrelated file so reconcile sees drift.
@@ -117,7 +133,7 @@ describe("self-heal preserves entries that still represent real work", () => {
     try {
       await r.open("edit", ["a.txt"], { content: "v2\n" });
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "a.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "a.txt"])).status, 0);
 
       r.externalCommit("b.txt", "b2\n", "unrelated change");
 
@@ -133,7 +149,7 @@ describe("self-heal preserves entries that still represent real work", () => {
       r.writeFile("new.txt", "n\n");
       assert.equal((await r.runSd(["opened"])).status, 0);
       assert.equal((await r.runSd(["change", "cl1"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "cl1", "new.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "cl1", "new.txt"])).status, 0);
 
       r.externalCommit("base.txt", "b2\n", "unrelated change");
 

@@ -37,6 +37,10 @@ function hasChangelist(stdout: string, cl: string): boolean {
   return (data.changelists ?? []).some((record) => record.cl === cl);
 }
 
+function hasPendingChangelist(repo: TestRepo, cl: string): boolean {
+  return Object.hasOwn(repo.readPending().changelists, cl);
+}
+
 describe("submit / description requirements", () => {
   it("refuses the default changelist without a real description", async () => {
     for (const args of [
@@ -63,8 +67,7 @@ describe("change / -d delete", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = await r.newCl("to-delete");
-      const before = await r.runSd(["opened"]);
-      assert.equal(hasChangelist(before.stdout, cl), true, "CL should exist before delete");
+      assert.equal(hasPendingChangelist(r, cl), true, "CL should exist before delete");
 
       const del = await r.runSd(["change", "-d", cl]);
       assert.equal(del.status, 0, del.stderr);
@@ -142,7 +145,7 @@ describe("change / named CL create (sd change <name>)", () => {
       const out = await r.runSd(["change", "fix-auth"]);
       assert.equal(out.status, 0, out.stderr);
       assert.ok(successData(out.stdout, "change").some((record) => record.cl === "fix-auth" && record.action === "created"));
-      assert.equal(hasChangelist((await r.runSd(["opened"])).stdout, "fix-auth"), true);
+      assert.equal(hasPendingChangelist(r, "fix-auth"), true);
     } finally {
       r.destroy();
     }
@@ -155,8 +158,7 @@ describe("change / named CL create (sd change <name>)", () => {
       const again = await r.runSd(["change", "step-1"]);
       assert.equal(again.status, 0, again.stderr);
       assert.ok(successData(again.stdout, "change").some((record) => record.cl === "step-1" && record.action === "exists"));
-      const data = parseJson((await r.runSd(["opened"])).stdout).data as unknown as { changelists?: Array<{ cl: string }> };
-      const count = (data.changelists ?? []).filter((record) => record.cl === "step-1").length;
+      const count = Object.keys(r.readPending().changelists).filter((name) => name === "step-1").length;
       assert.equal(count, 1, `expected step-1 listed once, saw ${count}`);
     } finally {
       r.destroy();
@@ -192,7 +194,7 @@ describe("change / named CL create (sd change <name>)", () => {
       // Positive control: a legitimate name still creates after the rejections.
       const ok = await r.runSd(["change", "fix-auth"]);
       assert.equal(ok.status, 0, ok.stderr);
-      assert.equal(hasChangelist((await r.runSd(["opened"])).stdout, "fix-auth"), true);
+      assert.equal(hasPendingChangelist(r, "fix-auth"), true);
     } finally {
       r.destroy();
     }

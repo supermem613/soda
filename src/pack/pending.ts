@@ -33,6 +33,7 @@ export interface BuiltArchive {
   manifestText: string;
   entries: DpkEntry[];
   records: PackRecord[];
+  pending: PendingState;
 }
 
 /**
@@ -56,7 +57,7 @@ export async function buildPendingArchive(
   assertNoCarryJournal(workspaceDir, wtName, opLabel.startsWith("shelf") ? "saving shelf" : "packing");
   // Read pending ONCE and use the same snapshot for the conflict gate, the
   // record collection, and the description. buildPendingArchive runs under the
-  // WORKSPACE lock, but a concurrent `sd reopen`/`sd chunk` takes the WORKTREE
+  // WORKSPACE lock, but a concurrent `sd assign`/`sd chunk` takes the WORKTREE
   // lock, not WORKSPACE, so it can mutate pending.json mid-pack. Re-reading pending
   // between the gate and collection would let such a command move a conflicted
   // path into the target CL after the gate passed, and we would stream its
@@ -89,7 +90,7 @@ export async function buildPendingArchive(
   }
   collectPendingRecords(pending, repoRoot, cl, records, entries);
   if (records.length === 0) {
-    return { manifestText: "", entries: [], records: [] };
+    return { manifestText: "", entries: [], records: [], pending };
   }
   const changelist = pending.changelists[cl];
   const description = changelist?.description ?? `Pack of changelist ${cl}`;
@@ -102,7 +103,7 @@ export async function buildPendingArchive(
       ...(submitBlock.reason ? { BlockSubmitReason: submitBlock.reason } : {}),
     };
   }
-  return { manifestText: encodeManifest(meta, records), entries, records };
+  return { manifestText: encodeManifest(meta, records), entries, records, pending };
 }
 
 function collectPendingRecords(

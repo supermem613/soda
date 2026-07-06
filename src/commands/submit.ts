@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
+import { mutatePending, mutateState, readPending, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readMergeTransaction, deleteMergeTransaction } from "../workspace/mergeTransaction.js";
 import { unionChangedPaths } from "../merge/mergeCommits.js";
@@ -16,7 +16,7 @@ import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { materializeWithOwnership, dropAssignments, dropAllAssignmentsForCl } from "../chunks/ownership.js";
+import { materializeWithOwnership, dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
@@ -370,7 +370,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   // new commit sha directly, matching git semantics.
   const submittedAs = result.newSha;
   // Deterministic test seam: a test can freeze submit here, between the durable
-  // commit and the pending cleanup, to drive a concurrent `sd reopen` and prove
+  // commit and the pending cleanup, to drive a concurrent `sd assign` and prove
   // the cleanup prunes the submitted file from wherever it now lives. Inert in
   // normal use (no sentinel).
   await awaitBarrier(ctx.workspaceDir, "submit-barrier");
@@ -380,7 +380,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   // (whole file, or a split file all of whose chunks were owned by the source
   // CL). A path that still differs from HEAD is left alone: it is either a split
   // file's sibling chunks or new pending work edited after the commit. This is
-  // what keeps a concurrent `sd reopen` from leaving the file ghost-opened while
+  // what keeps a concurrent `sd assign` from leaving the file ghost-opened while
   // never deleting genuinely-new work. Never `c.files = []`.
   const submittedSet = new Set(result.files);
   let cleanupError: string | null = null;
@@ -417,11 +417,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       for (const depotPath of submittedSet) {
         dropAssignments(state.chunkOwnership, depotPath, cl);
       }
-      const source = state.changelists[cl];
-      if (cl !== DEFAULT_CL && source && source.files.length === 0) {
-        delete state.changelists[cl];
-        dropAllAssignmentsForCl(state.chunkOwnership, cl);
-      }
+      pruneEmptyNamedChangelists(state);
     });
     // Update lastKnownHEAD so the next sd invocation doesn't flag our own
     // submit as drift.

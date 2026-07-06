@@ -9,7 +9,7 @@ const REQUIRED_PATHS: string[] = [
   // Opened-files surface.
   "opened",
   "revert",
-  "reopen",
+  "assign",
   "diff",
   "submit",
   "pull",
@@ -75,6 +75,12 @@ describe("schema", () => {
     assert.match(opened!.output?.schema ?? "", /changelists/);
     assert.match(opened!.output?.schema ?? "", /files/);
     assert.match(opened!.output?.schema ?? "", /conflicts/);
+  });
+
+  it("does not advertise removed reopen command", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
+    assert.equal(seen.has("reopen"), false);
   });
 
   it("does not advertise the removed goto command", () => {

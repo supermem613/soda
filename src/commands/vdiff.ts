@@ -13,9 +13,9 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { changeSegments, chunkSignature } from "../chunks/ownership.js";
+import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
 import { buildMergeRecords } from "../vdiff/mergeRecords.js";
@@ -336,7 +336,7 @@ export async function handleVdiffAction(
   if (!isRecord(raw)) {
     throw new SodaError({ sdMessage: "soda: invalid vdiff action payload." });
   }
-  if (raw.action === "reopen") {
+  if (raw.action === "assign") {
     await moveFilesToChangelist(ctx, stringField(raw, "cl"), stringArrayField(raw, "files"));
     return getBundle();
   }
@@ -406,7 +406,7 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
     throw invalidPendingClName(target);
   }
   if (files.length === 0) {
-    throw new SodaError({ sdMessage: "soda: vdiff reopen action needs at least one file." });
+    throw new SodaError({ sdMessage: "soda: vdiff assign action needs at least one file." });
   }
 
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
@@ -431,11 +431,13 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
       const src = state.changelists[opened.cl];
       src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
       src.updatedAt = new Date().toISOString();
+      dropAssignments(state.chunkOwnership, opened.file.depotPath, opened.cl);
 
       opened.file.auto = false;
       state.changelists[target].files.push(opened.file);
       state.changelists[target].updatedAt = new Date().toISOString();
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 
@@ -506,6 +508,7 @@ async function moveChunkToChangelist(ctx: SdContext, target: string, file: strin
       });
       state.changelists[target].updatedAt = new Date().toISOString();
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 
@@ -539,6 +542,7 @@ async function moveChunkToDefaultChangelist(
         state.changelists[cl].updatedAt = new Date().toISOString();
       }
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 

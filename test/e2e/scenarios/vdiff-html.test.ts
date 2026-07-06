@@ -16,6 +16,8 @@ import { resolveContentReferences } from "../../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../../src/vdiff/html.js";
 import { startVdiffServer } from "../../../src/vdiff/server.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { buildContext } from "../../../src/context.js";
+import { handleVdiffAction } from "../../../src/commands/vdiff.js";
 import type { VdiffRecord } from "../../../src/vdiff/html.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -179,6 +181,63 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 }
 
 describe("vdiff / standalone HTML", () => {
+  it("prunes an emptied named CL when a vdiff assign action moves the last file out", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const source = await r.newCl("source");
+      await r.open("edit", ["a.txt"], { cl: source, content: "A\n" });
+      const target = await r.newCl("target");
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+      await handleVdiffAction(ctx, { action: "assign", cl: target, files: ["a.txt"] }, async () => []);
+
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.equal(opened.data.changelists.some((c) => c.cl === source), false, "emptied source CL should be pruned");
+      const targetCl = opened.data.changelists.find((c) => c.cl === target);
+      assert.ok(targetCl?.files.some((f) => f.path === "a.txt"), "file should survive in target CL");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("releases chunk ownership when a vdiff assign action moves a file out of a non-empty CL", async () => {
+    const r = new TestRepo({
+      seed: [
+        ["a.txt", "x\n2\n3\n2\n5\n", "init"],
+        ["b.txt", "b\n", "init"],
+      ],
+    });
+    try {
+      const source = await r.newCl("source");
+      await r.open("edit", ["a.txt"], { cl: source, content: "x\nB\n3\n2\n5\n" });
+      await r.open("edit", ["b.txt"], { cl: source, content: "B\n" });
+      assert.equal((await r.runSd(["chunk", "-c", source, "a.txt:2-2"])).status, 0);
+      const target = await r.newCl("target");
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+
+      await handleVdiffAction(ctx, { action: "assign", cl: target, files: ["a.txt"] }, async () => []);
+
+      const pending = r.readPending();
+      const moved = pending.changelists[target]?.files.find((f) => f.workspacePath.endsWith(`${path.sep}a.txt`));
+      assert.ok(moved, "moved file should be recorded in the target CL");
+      assert.deepEqual(
+        pending.chunkOwnership?.[moved.depotPath] ?? [],
+        [],
+        "moving a file out of a CL must release that CL's chunk ownership for the file",
+      );
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.ok(
+        opened.data.changelists.find((c) => c.cl === source)?.files.some((f) => f.path === "b.txt"),
+        "source CL should remain alive with its other file",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("writes a self-contained visual diff surface with embedded bundle data", async () => {
     const r = new TestRepo({
       seed: [
@@ -240,7 +299,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /submenu/);
       assert.match(html, /New\u2026/);
       assert.match(html, /liveActionUrl/);
-      assert.match(html, /sd reopen -c/);
+      assert.match(html, /sd assign -c/);
       assert.match(html, /sd chunk -c/);
       assert.match(html, /sd chunk -d/);
       assert.match(html, /data-work-line/);
@@ -533,7 +592,7 @@ describe("vdiff / standalone HTML", () => {
           if (cl !== "default") {
             records.push({ kind: "file", path: "f.txt", action: "edit", cl, oldPath: "f.txt", newPath: "f.txt", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" });
           }
-        } else if (action.action === "reopen") {
+        } else if (action.action === "assign") {
           const cl = String(action.cl);
           const files = Array.isArray(action.files) ? action.files.map(String) : [];
           for (const file of files) {
@@ -589,7 +648,7 @@ describe("vdiff / standalone HTML", () => {
       const actionResponse = await fetch(actionUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reopen", cl, files: ["f.txt"] }),
+        body: JSON.stringify({ action: "assign", cl, files: ["f.txt"] }),
       });
       assert.equal(actionResponse.status, 200);
       const actionPayload = await actionResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
@@ -599,7 +658,7 @@ describe("vdiff / standalone HTML", () => {
       const defaultFileResponse = await fetch(actionUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reopen", cl: "default", files: ["f.txt"] }),
+        body: JSON.stringify({ action: "assign", cl: "default", files: ["f.txt"] }),
       });
       assert.equal(defaultFileResponse.status, 200);
       const defaultFilePayload = await defaultFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
@@ -610,7 +669,7 @@ describe("vdiff / standalone HTML", () => {
       const moveRevertFileResponse = await fetch(actionUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reopen", cl: revertCl, files: ["g.txt"] }),
+        body: JSON.stringify({ action: "assign", cl: revertCl, files: ["g.txt"] }),
       });
       assert.equal(moveRevertFileResponse.status, 200);
       const moveRevertFilePayload = await moveRevertFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };

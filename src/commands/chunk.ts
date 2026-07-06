@@ -2,7 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { ensureChangelist, findOpenedFile, mutatePending } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
@@ -178,6 +178,7 @@ async function unassignChunks(
         state.changelists[cl].updatedAt = new Date().toISOString();
       }
     }
+    pruneEmptyNamedChangelists(state);
   });
 
   const rs = new ResultSet("chunk");
