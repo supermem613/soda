@@ -17,6 +17,7 @@
     "test/interop/repo-bootstrap-production.test.ts",
     "test/interop/status-startup-production.test.ts",
     "test/interop/status-git-only-production.test.ts",
+    "test/interop/status-phantom-opened-production.test.ts",
     "test/interop/update-production.test.ts",
     "test/interop/vdiff-blame.test.ts",
     "test/interop/posix-exec-bit.test.ts",
