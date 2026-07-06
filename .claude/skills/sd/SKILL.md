@@ -1,12 +1,12 @@
 ---
 name: sd
 description: |
-  Use when working in this repo and you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. Use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist.
+  Use in any soda-managed repo (a repo containing a `.sd/` directory) when you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. There, use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist. In a plain-git repo with no `.sd/` directory this skill does not apply; use git directly.
 ---
 
 # sd — drive version control through soda, not git
 
-In this repo the day-to-day version-control loop runs through **`sd`**. It wraps
+In a soda-managed repo the day-to-day version-control loop runs through **`sd`**. It wraps
 git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
 bypass when `sd` has no command for the job.
