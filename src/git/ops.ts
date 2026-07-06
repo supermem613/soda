@@ -54,6 +54,10 @@ export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts)
   return git(["update-index", "--force-remove", "--", repoRel], opts);
 }
 
+export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+  return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
+}
+
 export function writeTree(opts: IndexOpts): GitResult {
   return git(["write-tree"], opts);
 }
