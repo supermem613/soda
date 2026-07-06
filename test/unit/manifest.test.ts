@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import {
@@ -219,6 +220,92 @@ describe("manifest encode / decode", () => {
       "",
     ].join("\n");
     assert.throws(() => decodeManifest(text), SodaError);
+  });
+});
+
+describe("production manifest taxonomy", () => {
+  it("keeps pal manifest and interop migration metadata in sync", () => {
+    const manifestText = readFileSync(new URL("../pal-manifest.json", import.meta.url), "utf8");
+    const manifest = JSON.parse(manifestText) as {
+      interop: string[];
+      productionEntries?: Record<string, {
+        classification: string;
+        destination: unknown;
+        reason: string;
+        notes: string;
+      }>;
+    };
+
+    const migrationText = readFileSync(new URL("../interop-migration-map.json", import.meta.url), "utf8");
+    const migrationMap = JSON.parse(migrationText) as {
+      allowedClassifications: string[];
+      entries: Array<{
+        file: string;
+        classification: string;
+        destination: unknown;
+        reason: string;
+        notes: string;
+        coverage?: {
+          kind?: string;
+          card?: string;
+          reason?: string;
+        };
+      }>;
+    };
+ 
+    assert.ok(Array.isArray(manifest.interop));
+    assert.deepEqual(
+      manifest.interop.slice().sort(),
+      migrationMap.entries.map((entry) => entry.file).slice().sort(),
+    );
+
+    for (const allowed of ["contract-card", "memory-scenario", "smoke-ring"]) {
+      assert.ok(
+        migrationMap.allowedClassifications.includes(allowed),
+        `allowed classifications should include ${allowed}`,
+      );
+    }
+
+    const manifestEntries = manifest.productionEntries ?? {};
+    assert.equal(Object.keys(manifestEntries).length, manifest.interop.length);
+
+    for (const file of manifest.interop) {
+      const manifestEntry = manifestEntries[file];
+      assert.ok(manifestEntry, `missing manifest metadata for ${file}`);
+      assert.ok(
+        migrationMap.allowedClassifications.includes(manifestEntry.classification),
+        `unexpected classification for ${file}`,
+      );
+ 
+      const mapEntry = migrationMap.entries.find((entry) => entry.file === file);
+      assert.ok(mapEntry, `missing map entry for ${file}`);
+      assert.equal(mapEntry.classification, manifestEntry.classification);
+      assert.deepEqual(mapEntry.destination, manifestEntry.destination);
+      assert.equal(mapEntry.reason, manifestEntry.reason);
+      assert.equal(mapEntry.notes, manifestEntry.notes);
+
+      assert.ok(mapEntry.coverage, `missing coverage metadata for ${file}`);
+      assert.ok(
+        typeof mapEntry.coverage?.kind === "string" && mapEntry.coverage.kind.trim().length > 0,
+        `coverage.kind missing for ${file}`,
+      );
+      assert.ok(
+        mapEntry.coverage.kind === "contract-card" || mapEntry.coverage.kind === "smoke-exemption",
+        `unsupported coverage kind ${mapEntry.coverage.kind} for ${file}`,
+      );
+
+      if (mapEntry.coverage.kind === "contract-card") {
+        assert.ok(
+          typeof mapEntry.coverage.card === "string" && mapEntry.coverage.card.trim().length > 0,
+          `contract-card coverage missing card for ${file}`,
+        );
+      } else {
+        assert.ok(
+          typeof mapEntry.coverage.reason === "string" && mapEntry.coverage.reason.trim().length > 0,
+          `smoke-exemption coverage missing reason for ${file}`,
+        );
+      }
+    }
   });
 });
 

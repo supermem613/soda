@@ -388,4 +388,14 @@ describe("test runner", () => {
     assert.match(failPlain, new RegExp(`::error file=${escapeRegex(failRel)},line=7,col=3,title=fails::`));
     assert.match(failPlain, /boom/);
   });
+
+  it("reports over-budget production budget violations loudly", async () => {
+    const rel = "test/contract/smoke/production.test.ts";
+    const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "contract+smoke production", 60001)]));
+    const plain = stripAnsi(run.stdout);
+
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    assert.match(plain, /budget/i);
+    assert.match(plain, new RegExp(escapeRegex(rel)));
+  });
 });

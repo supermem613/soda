@@ -38,5 +38,163 @@
     "darwin": [
       "test/interop/repo-identity-win32-interop.test.ts"
     ]
+  },
+  "productionEntries": {
+    "test/interop/doctor-production.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/git-assumptions-guard.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/head-packed.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/head.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/history-target.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/initialize.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/journal-sink.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/posix-exec-bit.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/repo-bootstrap-production.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/repo-identity-interop.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/repo-identity-win32-interop.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-concurrency.test.js": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-concurrency.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-real-fixtures.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-sync-contention.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-sync-edge.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sd-git-sync-two-way.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sidequest-finish-batch-interop.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sidequest-finish-inside-interop.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sidequest-orphan.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/sidequest-refresh-interop.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/status-git-only-production.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/status-startup-production.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/streamIdentity.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/update-production.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    },
+    "test/interop/vdiff-blame.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "conservative placeholder; destination not yet proven",
+      "notes": "review pending runtime validation"
+    }
   }
 }
