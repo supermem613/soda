@@ -72,8 +72,8 @@ describe("submit batches index writes", () => {
       // for K edits. The batched refresh resolves every path in one ls-tree, so
       // the total stays bounded regardless of changelist size.
       assert.ok(
-        lsTreeSpans.length <= 3,
-        `expected batched ls-tree (<=3 spawns) for 6 edited files, got ${lsTreeSpans.length}`,
+        lsTreeSpans.length <= 2,
+        `expected batched ls-tree (<=2 spawns: one HEAD prefetch plus one refresh) for 6 edited files, got ${lsTreeSpans.length}`,
       );
     } finally {
       repo.destroy();
