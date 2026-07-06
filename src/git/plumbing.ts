@@ -90,6 +90,32 @@ export function hashObjectForPath(content: Buffer, cwd: string, repoRelPath: str
 }
 
 /**
+ * Hash and write many worktree files in ONE `git hash-object -w --stdin-paths`
+ * spawn. git re-reads each path and applies the same per-path gitattributes and
+ * clean filters as hashObjectForPath, so the stored oid is identical. Returns
+ * oids in input order. Use ONLY for paths whose committed bytes equal the
+ * on-disk file; chunk-materialized content must still go through
+ * hashObjectForPath with its explicit buffer.
+ */
+export function hashObjectWriteBatch(repoRelPaths: string[], cwd: string): string[] {
+  if (repoRelPaths.length === 0) {
+    return [];
+  }
+  for (const p of repoRelPaths) {
+    assertRepoRelativePath(p);
+  }
+  const r = gitBuf(["hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
+  }
+  const oids = r.stdout.toString("utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+  if (oids.length !== repoRelPaths.length) {
+    throw new Error(`git hash-object --stdin-paths returned ${oids.length} oids for ${repoRelPaths.length} paths`);
+  }
+  return oids;
+}
+
+/**
  * git hash-object --stdin → blob sha WITHOUT writing the object. Uses the
  * repo's configured object format (sha1 or sha256), so the result is byte
  * identical to `git hash-object` and to blob ids git reports. Pure compute:
@@ -110,6 +136,54 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
     throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
+}
+
+/**
+ * Repo-relative paths whose tracked content differs from HEAD, via ONE
+ * `git diff --name-only -z HEAD` spawn. This is git's own content comparison
+ * with clean filters and gitattributes applied, so unlike `git status` it is
+ * immune to a stale index stat that reports a byte-identical file as modified.
+ * Returns null when the diff spawn fails so callers never suppress a
+ * possibly-real edit on error.
+ */
+export function modifiedAgainstHead(cwd: string): Set<string> | null {
+  const r = git(["diff", "--name-only", "-z", "HEAD"], { cwd });
+  if (r.status !== 0) {
+    return null;
+  }
+  const out = new Set<string>();
+  for (const rel of r.stdout.split("\0")) {
+    if (rel) {
+      out.add(rel);
+    }
+  }
+  return out;
+}
+
+/**
+ * From candidate paths that git status flagged as edits, return the subset that
+ * is NOT a real edit: byte-identical to HEAD after filters, i.e. a phantom from
+ * a stale index stat. Such a phantom has an empty `sd diff`, so auto-opening it
+ * yields a no-op record that `sd revert` clears yet the next command
+ * re-discovers. editRels must be repo-relative forward-slash paths (git status
+ * form). Costs ONE `git diff` spawn only when editRels is non-empty; on any
+ * diff failure nothing is suppressed, so a possibly-real edit is never dropped.
+ */
+export function phantomEditPaths(cwd: string, editRels: string[]): Set<string> {
+  const phantoms = new Set<string>();
+  if (editRels.length === 0) {
+    return phantoms;
+  }
+  const realEdits = modifiedAgainstHead(cwd);
+  if (realEdits === null) {
+    return phantoms;
+  }
+  for (const rel of editRels) {
+    if (!realEdits.has(rel)) {
+      phantoms.add(rel);
+    }
+  }
+  return phantoms;
 }
 
 /**
@@ -222,6 +296,60 @@ export function lookupBlobsAtBatch(
   return out;
 }
 
+// Windows caps a spawned command line near 32767 bytes. Batched
+// `git ls-tree -r -z <ref> -- <paths>` puts every pathspec on argv, so a very
+// large submit would overflow that limit in a single call. Budget the pathspec
+// bytes well under the cap and leave headroom for the git program path, the
+// trusted -c config prefix, and the fixed ls-tree flags.
+export const LS_TREE_ARGV_BUDGET_BYTES = 30000;
+
+// Split a pathspec list into batches whose joined argv stays within a byte
+// budget. A path that alone exceeds the budget still goes out in its own batch:
+// git accepts one long pathspec, and dropping a path would silently corrupt the
+// read. Input order is preserved so callers that map results by path are
+// unaffected by where the batch boundaries fall.
+export function chunkPathspecsByArgvBudget(paths: string[], budgetBytes: number): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentBytes = 0;
+  for (const p of paths) {
+    // The +1 approximates the single-byte argv separator between pathspecs.
+    const cost = Buffer.byteLength(p, "utf8") + 1;
+    if (current.length > 0 && currentBytes + cost > budgetBytes) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(p);
+    currentBytes += cost;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+// Read `git ls-tree -r -z <ref> -- <paths>` in argv-bounded batches and merge
+// the NUL-delimited stdout. One batch is the common case; a submit large enough
+// to overflow the command line fans out into several bounded spawns. Any batch
+// failure is returned as-is so callers keep their own fail-loud handling.
+export function lsTreeInfoZBatched(
+  ref: string,
+  paths: string[],
+  cwd: string,
+  budgetBytes: number = LS_TREE_ARGV_BUDGET_BYTES,
+): GitResult {
+  let combined = "";
+  for (const chunk of chunkPathspecsByArgvBudget(paths, budgetBytes)) {
+    const r = git(["ls-tree", "-r", "-z", ref, "--", ...chunk], { cwd });
+    if (r.status !== 0) {
+      return r;
+    }
+    combined += r.stdout;
+  }
+  return { status: 0, stdout: combined, stderr: "" };
+}
+
 export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map<string, Buffer | null> {
   const out = new Map<string, Buffer | null>();
   if (paths.length === 0) {
@@ -249,7 +377,7 @@ export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map
     return out;
   }
 
-  const lsTree = git(["ls-tree", "-r", "-z", ref, "--", ...unique], { cwd });
+  const lsTree = lsTreeInfoZBatched(ref, unique, cwd);
   if (lsTree.status !== 0) {
     return out;
   }
