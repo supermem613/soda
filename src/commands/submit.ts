@@ -14,6 +14,7 @@ import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatch, read
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
+import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership, dropAssignments, dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
@@ -298,6 +299,8 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(r.content as Buffer, ctx.repoRoot, r.rel);
     }
 
+    // Stage every upsert into the scratch index in ONE `update-index
+    // --index-info` write instead of one --cacheinfo spawn per file.
     for (const r of records) {
       if (r.action !== "delete") {
         indexInfoLines.push(`${r.mode} ${r.blob}\t${r.rel}`);
@@ -309,11 +312,13 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       );
       submittedDepotFiles.push(r.depotPath);
     }
-
-    const staged = pal.index.updateIndexInfo(indexInfoLines, { cwd: ctx.repoRoot, env });
-    if (staged.status !== 0) {
-      throw new Error(`update-index --index-info: ${staged.stderr}`);
+    if (indexInfoLines.length > 0) {
+      const staged = pal.index.updateIndexInfo(`${indexInfoLines.join("\n")}\n`, { cwd: ctx.repoRoot, env });
+      if (staged.status !== 0) {
+        throw new Error(`update-index --index-info: ${staged.stderr}`);
+      }
     }
+
     const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
     if (wt.status !== 0) {
       throw new Error(`write-tree: ${wt.stderr}`);
@@ -352,7 +357,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // (the old approach) overwrites the whole index and would clobber anything
     // the user staged via `git add` outside soda's view. The same helper backs
     // merge finalize, so the two paths cannot drift.
-    refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
+    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
 
     return { newSha, files: submittedDepotFiles };
   });
@@ -560,53 +565,6 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
 }
 
 /**
- * Refresh the user's real .git/index to match a commit for a specific set of
- * paths, without resetting the whole index (which would clobber work the user
- * staged outside soda). Mirrors normal submit's path-by-path index refresh.
- */
-function refreshUserIndexFromCommit(repoRoot: string, commit: string, paths: string[]): void {
-  if (paths.length === 0) {
-    return;
-  }
-  // One batched ls-tree resolves mode+oid for every path; one batched
-  // update-index --index-info writes them. Replaces the per-path ls-tree +
-  // update-index pair that made large submits scale by file count.
-  const ls = pal.commit.lsTreeInfoZ(commit, paths, { cwd: repoRoot });
-  const present = new Map<string, { mode: string; blob: string }>();
-  if (ls.status === 0) {
-    for (const entry of ls.stdout.split("\0")) {
-      if (!entry) {
-        continue;
-      }
-      const tab = entry.indexOf("\t");
-      if (tab < 0) {
-        continue;
-      }
-      const m = entry.slice(0, tab).match(/^(\d+) \w+ ([0-9a-f]+)$/);
-      if (m) {
-        present.set(entry.slice(tab + 1), { mode: m[1], blob: m[2] });
-      }
-    }
-  }
-  const lines: string[] = [];
-  for (const rel of paths) {
-    const hit = present.get(rel);
-    if (hit) {
-      lines.push(`${hit.mode} ${hit.blob}\t${rel}`);
-    } else {
-      const r = pal.index.updateIndexForceRemove(rel, { cwd: repoRoot });
-      if (r.status !== 0) {
-        process.stderr.write(`soda: warning: failed to update user index for ${rel}: ${r.stderr.trim()}\n`);
-      }
-    }
-  }
-  const updated = pal.index.updateIndexInfo(lines, { cwd: repoRoot });
-  if (updated.status !== 0) {
-    process.stderr.write(`soda: warning: failed to update user index (batch): ${updated.stderr.trim()}\n`);
-  }
-}
-
-/**
  * Finalize a pending merge transaction as a correct 2-parent commit. Refuses
  * while any conflict record remains, compare-and-swaps the local target ref so a
  * concurrent submit can never silently clobber, then builds the merge tree from
@@ -734,7 +692,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // Refresh the user's real .git/index for the merged paths so `git status` is
     // clean after the merge, mirroring normal submit. Only the merged paths are
     // touched, so independently staged work outside the merge survives.
-    refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
+    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
     return { newSha, union, txn: t };
   });
 

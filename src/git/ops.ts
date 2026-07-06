@@ -54,29 +54,8 @@ export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts)
   return git(["update-index", "--force-remove", "--", repoRel], opts);
 }
 
-/**
- * Batched index write. Applies many index entries in ONE `git update-index
- * --index-info` spawn instead of one spawn per path, so submit cost does not
- * scale with per-file index rewrites. Each line is an upsert `${mode} ${oid}\t${repoRel}`
- * or a removal `0 ${zeroOid}\t${repoRel}`. Callers build the lines. Empty input runs no spawn.
- */
-export function updateIndexInfo(lines: string[], opts: IndexOpts): GitResult {
-  if (lines.length === 0) {
-    return { status: 0, stdout: "", stderr: "" };
-  }
-  return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: lines.join("\n") + "\n" });
-}
-
-/**
- * Resolve mode+oid for many paths at a commit in ONE `git ls-tree` spawn.
- * Returns the raw NUL-delimited `<mode> blob <oid>\t<path>` lines; callers parse.
- * Replaces per-path ls-tree in the submit index refresh. Empty input runs no spawn.
- */
-export function lsTreeInfoZ(commit: string, paths: string[], opts: IndexOpts): GitResult {
-  if (paths.length === 0) {
-    return { status: 0, stdout: "", stderr: "" };
-  }
-  return git(["ls-tree", "-r", "-z", commit, "--", ...paths], opts);
+export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+  return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
 }
 
 export function writeTree(opts: IndexOpts): GitResult {
