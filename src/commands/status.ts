@@ -15,7 +15,7 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { sidequestEntryForWorktree, type SidequestRegistryEntry } from "../sidequest/active.js";
+import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type SidequestRegistryEntry } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
@@ -94,9 +94,26 @@ interface StatusBlockMetadata {
 }
 
 async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
-  const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
-  const wtName = worktreeName(repoRoot);
+  const cwd = globals.workingDir ?? process.cwd();
   const homeDir = globals.host?.homeDir();
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(cwd);
+  } catch (notInRepoErr) {
+    // An empty orphaned husk (a from-inside finish that removed both the worktree
+    // checkout and its `.git` link, awaiting the reclaim sweep) no longer resolves
+    // as a git repo, so findRepoRoot fails here. status is the one command that
+    // must still describe such a husk for what it is, so consult the registry by
+    // path before surfacing a bare not-in-git error.
+    const dangling = orphanedSidequestEntryByPath(cwd, homeDir);
+    if (dangling) {
+      const huskRoot = dangling.path ? path.resolve(dangling.path) : path.resolve(cwd);
+      const huskWtName = dangling.wtName ?? dangling.name ?? path.basename(huskRoot);
+      return buildOrphanedSidequestStatus(huskRoot, huskWtName, dangling);
+    }
+    throw notInRepoErr;
+  }
+  const wtName = worktreeName(repoRoot);
   if (!isWorkspaceInitialized(repoRoot)) {
     return buildGitOnlyStatus(repoRoot, wtName, homeDir);
   }
@@ -279,8 +296,22 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string):
   });
 }
 
+/**
+ * HEAD sha for an orphaned husk. A hollowed husk keeps its `.git` link and has a
+ * readable HEAD; an empty husk (finish removed the checkout AND the link) has
+ * none. Report the head when the link is present, otherwise report no head so the
+ * terminal-husk snapshot still succeeds instead of failing to resolve a git dir
+ * that no longer exists.
+ */
+function orphanHuskHeadSha(repoRoot: string): string {
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    return "";
+  }
+  return readHeadDirect(repoRoot).sha ?? "";
+}
+
 function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry): StructuredResult {
-  const head = readHeadDirect(repoRoot);
+  const headSha = orphanHuskHeadSha(repoRoot);
   const mergeCommit = entry.mergedCommit ?? entry.mergeCommit;
   const finished = Boolean(mergeCommit);
   const reclaimHint = finished
@@ -296,7 +327,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     initialized: true,
     terminal: true,
     clean: true,
-    head: head.sha ?? "",
+    head: headSha,
     sidequestState: "orphaned",
     sidequestOutcome: finished ? "finished" : "abandoned",
     sidequestName: entry.name ?? "",
