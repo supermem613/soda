@@ -4,7 +4,7 @@ import type { CarryConflict, PendingState } from "../domain/types.js";
 /**
  * Changelists whose pending entries currently own `path`. The stored
  * `CarryConflict.cls` is a snapshot from the moment the conflict was carried;
- * a later `sd reopen` or chunk re-assignment moves the file without rewriting
+ * a later `sd assign` or chunk re-assignment moves the file without rewriting
  * the conflict record, so the everyday views must derive owners from live
  * pending state. Empty means the path is not opened (e.g. the user edited the
  * content back to HEAD but has not run `sd resolve` yet).

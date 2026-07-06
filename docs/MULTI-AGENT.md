@@ -92,7 +92,7 @@ The default shape is **workers in sidequests, one integrator on the origin**:
 
 | Role | Owns | May do | Must not do |
 | --- | --- | --- | --- |
-| **Worker** | one sidequest (its own stream + worktree) | inspect; edit; `chunk`/`reopen`/`revert`; `pack`; `shelf`; `submit` onto its own stream; `sidequest refresh` + resolve **inside its own** sidequest | touch the remote (`pull`/`push`/`sync`); finish/abandon **any** sidequest; mutate the base stream or another worker's stream |
+| **Worker** | one sidequest (its own stream + worktree) | inspect; edit; `chunk`/`assign`/`revert`; `pack`; `shelf`; `submit` onto its own stream; `sidequest refresh` + resolve **inside its own** sidequest | touch the remote (`pull`/`push`/`sync`); finish/abandon **any** sidequest; mutate the base stream or another worker's stream |
 | **Integrator** | the origin worktree + the base stream | everything a worker may do, plus `sidequest finish`/`abandon`; `merge`; the remote (`pull`/`push`/`sync`) | run destructive history rewrites without an explicit grant (see below) |
 | **Observer / reviewer** | nothing (read-only) | inspect only: `status`, `diff`/`vdiff`, `opened`, `chunks`, `conflicts`, `history`, `describe`, `journal`, `sidequest list` | any mutation |
 | **Operator** (human/bootstrap) | the repo itself | `init`/`connect`/`clone`, `config`, `doctor --fix`, `update`, destructive `rewind`/recovery | — |
@@ -142,7 +142,7 @@ classes use soda's own command `effect` tags (`read` / `write` / `network` /
 | Capability class | Example `sd` operations | effect | Worker | Integrator | Observer |
 | --- | --- | --- | :--: | :--: | :--: |
 | Inspect | `status`, `diff`, `opened`, `chunks`, `conflicts`, `history`, `describe`, `journal`, `sidequest list` | read | ✅ | ✅ | ✅ |
-| Author in own workspace | edit + `chunk`, `reopen`, `revert`, `pack`, `shelf` | local | ✅ | ✅ | — |
+| Author in own workspace | edit + `chunk`, `assign`, `revert`, `pack`, `shelf` | local | ✅ | ✅ | — |
 | Land onto own stream | `submit` | write | ✅ | ✅ | — |
 | Resolve in own workspace | `conflicts`, `resolve`, `continue`, `abort` | local | ✅ | ✅ | — |
 | Own a line of work | `sidequest start`/`refresh` (own), `stream` | local | ✅ (own) | ✅ | — |

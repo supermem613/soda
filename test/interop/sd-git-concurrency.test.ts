@@ -113,7 +113,7 @@ async function pollUntil(pred: () => boolean, timeoutMs: number): Promise<boolea
 
 if (process.env.SODA_TEST_PAL === "production") {
   describe("concurrency / parallel workspace writers, different files", () => {
-    it("two parallel reopen on different files both succeed and persist", async () => {
+    it("two parallel assign on different files both succeed and persist", async () => {
       const r = await createRepo([
         ["a.txt", "a\n", "c1"],
         ["b.txt", "b\n", "c2"],
@@ -122,11 +122,11 @@ if (process.env.SODA_TEST_PAL === "production") {
         r.writeFile("a.txt", "a-edited\n");
         r.writeFile("b.txt", "b-edited\n");
         const [resA, resB] = await Promise.all([
-          r.sd(["reopen", "-c", "cl-a", "a.txt"]),
-          r.sd(["reopen", "-c", "cl-b", "b.txt"]),
+          r.sd(["assign", "-c", "cl-a", "a.txt"]),
+          r.sd(["assign", "-c", "cl-b", "b.txt"]),
         ]);
-        assert.equal(resA.status, 0, `reopen a failed: ${resA.stderr}`);
-        assert.equal(resB.status, 0, `reopen b failed: ${resB.stderr}`);
+        assert.equal(resA.status, 0, `assign a failed: ${resA.stderr}`);
+        assert.equal(resB.status, 0, `assign b failed: ${resB.stderr}`);
         const files = openedFiles(await r.sd(["opened", "-a"]));
         assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
         assert.ok(files.some((f) => f.path === "b.txt"), `b.txt missing from opened data: ${JSON.stringify(files)}`);
@@ -165,7 +165,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         const change = await r.sd(["change", cl]);
         assert.equal(change.status, 0, change.stderr || change.stdout);
         r.writeFile("a.txt", "edited\n");
-        const opened = await r.sd(["reopen", "-c", cl, "a.txt"]);
+        const opened = await r.sd(["assign", "-c", cl, "a.txt"]);
         assert.equal(opened.status, 0, opened.stderr || opened.stdout);
         const [r1, r2] = await Promise.all([
           r.sd(["submit", "-c", cl]),
@@ -206,7 +206,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         const old = new Date(Date.now() - 5 * 60 * 1000);
         utimesSync(lockDir, old, old);
         r.writeFile("a.txt", "a-edited\n");
-        const next = await r.sd(["reopen", "-c", "default", "a.txt"]);
+        const next = await r.sd(["assign", "-c", "default", "a.txt"]);
         assert.notEqual(next.status, 2, `internal error with stale lock: ${next.stderr}`);
       } finally {
         r.destroy();
@@ -245,7 +245,7 @@ if (process.env.SODA_TEST_PAL === "production") {
         })();
         const edits: Promise<unknown>[] = [];
         for (let i = 1; i < 5; i++) {
-          edits.push(r.sd(["reopen", "-c", `c${i}`, `f${i}.txt`]));
+          edits.push(r.sd(["assign", "-c", `c${i}`, `f${i}.txt`]));
         }
         await Promise.all(edits);
         readerStop.stop = true;
@@ -268,11 +268,11 @@ if (process.env.SODA_TEST_PAL === "production") {
       try {
         await r.sd(["stream", "feature-x"]);
         r.writeFile("base.txt", "L1\nSTREAM\n");
-        assert.equal((await r.sd(["reopen", "-c", "default", "base.txt"])).status, 0);
+        assert.equal((await r.sd(["assign", "-c", "default", "base.txt"])).status, 0);
         assert.equal((await r.sd(["submit", "-d", "stream edit"])).status, 0);
         await r.sd(["stream", "default"]);
         r.writeFile("conf.txt", "BASE-CHANGED\n");
-        assert.equal((await r.sd(["reopen", "-c", "default", "conf.txt"])).status, 0);
+        assert.equal((await r.sd(["assign", "-c", "default", "conf.txt"])).status, 0);
         assert.equal((await r.sd(["submit", "-d", "main edit"])).status, 0);
         await r.sd(["stream", "feature-x"]);
         writeFileSync(r.abs("conf.txt"), "PENDING\n");
@@ -325,11 +325,11 @@ if (process.env.SODA_TEST_PAL === "production") {
       try {
         await r.sd(["stream", "feature-x"]);
         r.writeFile("base.txt", "L1\nSTREAM\n");
-        assert.equal((await r.sd(["reopen", "-c", "default", "base.txt"])).status, 0);
+        assert.equal((await r.sd(["assign", "-c", "default", "base.txt"])).status, 0);
         assert.equal((await r.sd(["submit", "-d", "stream edit"])).status, 0);
         await r.sd(["stream", "default"]);
         r.writeFile("conf.txt", "BASE-CHANGED\n");
-        assert.equal((await r.sd(["reopen", "-c", "default", "conf.txt"])).status, 0);
+        assert.equal((await r.sd(["assign", "-c", "default", "conf.txt"])).status, 0);
         assert.equal((await r.sd(["submit", "-d", "main edit"])).status, 0);
         await r.sd(["stream", "feature-x"]);
         writeFileSync(r.abs("conf.txt"), "PENDING\n");

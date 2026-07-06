@@ -27,7 +27,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["abort", "change"],
   ["chunk", "change"],
   ["continue", "change"],
-  ["reopen", "change"],
+  ["assign", "change"],
   ["resolve", "change"],
   ["revert", "change"],
   ["shelf", "change"],

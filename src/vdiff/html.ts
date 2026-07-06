@@ -1509,9 +1509,9 @@ function moveFilesToCl(selection,cl){
   if(!cl||selection.length===0)return;
   var filesToMove=selection.map(function(f){return String(f.path);});
   if(liveActionUrl){
-    executeAction({action:'reopen',cl:cl,files:filesToMove});
+    executeAction({action:'assign',cl:cl,files:filesToMove});
   }else{
-    copyGenerated('sd reopen -c '+q(cl)+' '+filesToMove.map(q).join(' '));
+    copyGenerated('sd assign -c '+q(cl)+' '+filesToMove.map(q).join(' '));
   }
 }
 

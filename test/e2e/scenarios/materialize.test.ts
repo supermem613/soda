@@ -152,7 +152,7 @@ describe("sd materialize", () => {
     const r = new TestRepo({ seed: [["keep.txt", "x\n", "c1"]] });
     try {
       r.writeBytes("new.bin", Buffer.from([0x00, 0x01, 0x00]));
-      assert.equal((await r.runSd(["reopen", "-c", "default", "new.bin"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "default", "new.bin"])).status, 0);
       const add = await materialize(r, ["new.bin", "-c", "default"]);
       assert.equal(add.status, 0, add.stderr);
       assert.equal(add.rec!.action, "add");
@@ -214,7 +214,7 @@ describe("sd materialize", () => {
       // Promote to a named CL so the explicit edit intent survives auto-discovery,
       // then remove the file: the post-image is now unreadable for an edit action.
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "feat", "m.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "feat", "m.txt"])).status, 0);
       fs.rmSync(path.join(r.cwd, "m.txt"), { force: true });
       const out = await r.runSdRaw(["materialize", "m.txt", "-c", "feat"]);
       assert.notEqual(out.status, 0, "a missing post-image must not look like a successful empty diff");

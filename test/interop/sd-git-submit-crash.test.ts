@@ -15,11 +15,17 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   );
 }
 
+function pendingHasFile(r: TestRepo, rel: string): boolean {
+  return Object.values(r.readPending().changelists).some((changelist) =>
+    changelist.files.some((file) => file.workspacePath.endsWith(path.join("", rel))),
+  );
+}
+
 async function openInCl(r: TestRepo, cl: string, rel: string, content: string): Promise<void> {
   r.writeFile(rel, content);
   assert.equal((await r.runSd(["change", cl])).status, 0);
-  const reopened = await r.runSd(["reopen", "-c", cl, rel]);
-  assert.equal(reopened.status, 0, reopened.stderr || reopened.stdout);
+  const assigned = await r.runSd(["assign", "-c", cl, rel]);
+  assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 }
 
 function commitWorktreeFile(r: TestRepo, rel: string, message: string): void {
@@ -71,7 +77,7 @@ describe("submit cleanup recovery from durable-commit stale pending state", () =
       await openInCl(r, "cl1", "m.txt", "v2\n");
       commitWorktreeFile(r, "m.txt", "commit m");
 
-      assert.ok(openedFiles(await r.runSdRaw(["opened"])).some((file) => file.path === "m.txt"), "precondition: stale opened entry exists");
+      assert.ok(pendingHasFile(r, "m.txt"), "precondition: stale pending entry exists");
 
       await triggerMutation(r);
 

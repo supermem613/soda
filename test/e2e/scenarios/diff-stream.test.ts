@@ -182,7 +182,7 @@ describe("diff / stream preview", () => {
       fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
       fs.writeFileSync(path.join(sqPath, "f.txt"), "pending\n");
-      assert.equal((await r.runSdIn(sqPath, ["reopen", "-c", "default", "f.txt"])).status, 0);
+      assert.equal((await r.runSdIn(sqPath, ["assign", "-c", "default", "f.txt"])).status, 0);
 
       const out = await r.runSdIn(sqPath, ["diff", "--stream", "."]);
       assert.equal(out.status, 0, out.stderr);
@@ -260,7 +260,7 @@ describe("diff / stream preview", () => {
       fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
       fs.writeFileSync(path.join(sqPath, "f.txt"), "pending\n");
-      assert.equal((await r.runSdIn(sqPath, ["reopen", "-c", "default", "f.txt"])).status, 0);
+      assert.equal((await r.runSdIn(sqPath, ["assign", "-c", "default", "f.txt"])).status, 0);
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
       const out = await r.runSdIn(sqPath, ["vdiff", "--stream", ".", "--html", outFile]);

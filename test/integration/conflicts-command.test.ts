@@ -109,7 +109,7 @@ describe("sd conflicts command result from sidecar state", () => {
     }
   });
 
-  it("prefers the live reopened owner over the stale recorded owner", () => {
+  it("prefers the live assigned owner over the stale recorded owner", () => {
     const workspaceDir = tmpWorkspace();
     try {
       writeState(workspaceDir, [conflict("conf.txt", ["default"])], pending({ feat: ["conf.txt"] }));

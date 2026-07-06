@@ -68,7 +68,7 @@ describe("shelve / binary", () => {
       const src = await r.newCl("bin-src");
       const payload = Buffer.from([0x00, 0xff, 0x7f, 0x80, 0xfe, 0x01, 0x00, 0xc3, 0x28]);
       r.writeBytes("bin.dat", payload);
-      await r.runSd(["reopen", "-c", src, "bin.dat"]);
+      await r.runSd(["assign", "-c", src, "bin.dat"]);
       const sh = await r.runSd(["shelf", "save", src]);
       assert.equal(sh.status, 0, sh.stderr);
       // Wipe local copy.
@@ -267,7 +267,7 @@ describe("shelve / symlink", () => {
       // Re-point the symlink so its blob differs from HEAD; auto-discovery opens it.
       fs.rmSync(path.join(r.cwd, "link"));
       r.mkSymlink("link", "./target.txt");
-      const ed = await r.runSd(["reopen", "-c", src, "link"]);
+      const ed = await r.runSd(["assign", "-c", src, "link"]);
       if (ed.status !== 0) {
         // Decision: refuse symlinks entirely. That's acceptable.
         assert.match(json(ed).error ?? "", /symlink|not a regular file|not supported/i);

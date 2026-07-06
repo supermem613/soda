@@ -17,12 +17,13 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("reopen <files...>")
+    .command("assign <files...>")
     .description("Move opened files between pending changelists")
     .option("-c <cl>", "target changelist")
+    .option("-d <description>", "set/update the target changelist description when files are assigned")
     .action(lazyAction(async () => {
-      const { registerReopen } = await import("../commands/reopen.js");
-      return registerReopen(globals) as CommandAction;
+      const { registerAssign } = await import("../commands/assign.js");
+      return registerAssign(globals) as CommandAction;
     }));
 
   program

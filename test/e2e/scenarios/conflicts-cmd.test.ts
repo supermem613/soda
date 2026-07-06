@@ -171,13 +171,13 @@ describe("sd status / sd opened surface carried conflicts", () => {
     }
   });
 
-  it("sd opened -c <cl> surfaces a conflict under the CL it was reopened into, not its stale owner", async () => {
+  it("sd opened -c <cl> surfaces a conflict under the CL it was assigned into, not its stale owner", async () => {
     const r = await makeStandardCarriedConflictRepo();
     try {
       // Move the conflicted file into a new changelist after the conflict was
       // recorded. The stored owner (default) is now stale; the live owner is feat.
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
-      assert.equal((await r.runSd(["reopen", "-c", "feat", "conf.txt"])).status, 0);
+      assert.equal((await r.runSd(["assign", "-c", "feat", "conf.txt"])).status, 0);
 
       const scoped = JSON.parse((await r.runSdRaw(["opened", "-c", "feat"])).stdout) as {
         data: { conflicts: Array<{ path: string; cls: string[] }> };

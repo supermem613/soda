@@ -23,7 +23,7 @@ export interface OpenedRef {
  * wildcard arg becomes the absolute paths of every opened file it matches;
  * literal args pass through verbatim. A wildcard that matches nothing is
  * reported in `unmatched` so the caller can fail loudly rather than silently
- * reverting or reopening nothing.
+ * reverting or assigning nothing.
  *
  * Downstream callers dedupe by normalized path, so this does not dedupe across
  * a literal and a wildcard that name the same file.
