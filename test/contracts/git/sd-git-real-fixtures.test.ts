@@ -119,7 +119,7 @@ describe("shelf / exec mode", () => {
 
       await repo.sd(["change", "shelf-src"]);
       repo.writeFile("script.sh", "#!/bin/sh\necho changed\n");
-      await repo.sd(["reopen", "script.sh", "-c", "shelf-src"]);
+      await repo.sd(["assign", "script.sh", "-c", "shelf-src"]);
       const sh = await repo.sd(["shelf", "save", "shelf-src"]);
       assert.equal(sh.status, 0, sh.stderr);
 

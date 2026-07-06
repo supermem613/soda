@@ -28,6 +28,17 @@
       }
     },
     {
+      "file": "test/interop/status-phantom-opened-production.test.ts",
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "stale-index phantom edits require real git index stat semantics outside MemoryPal",
+      "notes": "real git index stat coverage for phantom change discovery",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "stale-index phantom edits require real git index stat semantics outside MemoryPal"
+      }
+    },
+    {
       "file": "test/interop/sd-git-concurrency.test.js",
       "classification": "smoke-ring",
       "destination": null,
