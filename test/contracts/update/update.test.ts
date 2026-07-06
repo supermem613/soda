@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "./support/real-interop.js";
+import { cliPath, makeEnv, mkTempDir, runGit, runSd } from "../../interop/support/real-interop.js";
 
 describe("update production smoke", () => {
   it("reports the self-update no-op result when this install is already current", async () => {

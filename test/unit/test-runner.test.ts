@@ -235,18 +235,18 @@ describe("test runner", () => {
     const routing = resolveRouting({ mode: "ci", precompiled: true });
  
     assert.equal(routing.palFor("test/interop/sidequest-orphan.test.js"), "production");
-    assert.equal(routing.palFor("test/interop/doctor-production.test.js"), "production");
+    assert.equal(routing.palFor("test/interop/journal-sink.test.js"), "production");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
   });
  
   it("excludes platform-incompatible files before CI scheduling", () => {
     const files = filterRunnableFiles(
-      ["test/interop/posix-exec-bit.test.js", "test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"],
+      ["test/interop/posix-exec-bit.test.js", "test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"],
       { mode: "ci", precompiled: true },
       "win32",
     );
  
-    assert.deepEqual(files, ["test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"]);
+    assert.deepEqual(files, ["test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"]);
   });
 
   it("keeps scheduling requirements out of node:test skip options", () => {
