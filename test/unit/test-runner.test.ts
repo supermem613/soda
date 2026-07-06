@@ -390,7 +390,7 @@ describe("test runner", () => {
   });
 
   it("reports over-budget production budget violations loudly", async () => {
-    const rel = "test/contract/smoke/production.test.ts";
+    const rel = "test/contracts/smoke/production.test.ts";
     const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "contract+smoke production", 60001)]));
     const plain = stripAnsi(run.stdout);
 

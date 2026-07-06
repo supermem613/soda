@@ -13,6 +13,7 @@
     "pretest": "npm run build:src && npm run prepare-tests",
     "test": "node test-results/compiled/test/run.mjs --mode default --concurrency 4 --precompiled",
     "test:ci": "node test-results/compiled/test/run.mjs --mode ci --precompiled",
+    "test:contracts": "node test/run.mjs --mode ci test/contracts/**/*.test.ts",
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
     "test:interop:inventory": "node dist/cli.js inventory test/pal-manifest.json",

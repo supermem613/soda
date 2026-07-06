@@ -32,4 +32,17 @@ describe("package scripts", () => {
     assert.match(inventoryScript, /\binventory\b/);
     assert.match(inventoryScript, /test\/pal-manifest\.json/);
   });
+
+  it("includes a contracts script that targets the contracts suite", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+
+    const contractsScript = pkg.scripts?.["test:contracts"] ?? "";
+
+    assert.ok(contractsScript, "expected test:contracts script to exist");
+    assert.match(contractsScript, /\btest\/run\.mjs\b/);
+    assert.match(contractsScript, /--mode\s+ci\b/);
+    assert.match(contractsScript, /test\/contracts/);
+  });
 });

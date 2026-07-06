@@ -8,7 +8,7 @@
       "maxMs": 180000
     },
     {
-      "file": "test/contract/smoke/production.test.ts",
+      "file": "test/contracts/smoke/production.test.ts",
       "nameIncludes": "contract+smoke",
       "maxMs": 60000
     }
