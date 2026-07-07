@@ -102,6 +102,33 @@ sd sidequest start feature-x
 only when `--sparse` is omitted; explicit `--sparse <paths...>` overrides the
 configured value for that start.
 
+### Large monorepo sparse presets
+
+For very large monorepos, avoid putting the whole checkout under every
+sidequest. Pick a short root, disable automatic setup when the repo has its own
+heavyweight bootstrap, and configure a coarse sparse preset that covers the
+target workstream plus shared build/config folders:
+
+```bash
+sd config repo-defaults set --profile <repo-url> sidequest.root C:\s
+sd config repo-defaults set --profile <repo-url> sidequest.setup off
+sd config repo-defaults set --profile <repo-url> sidequest.sparse <shared-config>,<target-source>,<shared-libraries>,<repo-tools>
+```
+
+Then apply the defaults from that repo:
+
+```bash
+sd config repo-defaults apply --dry-run
+sd config repo-defaults apply
+sd sidequest start sparse-trial
+```
+
+Prefer a coarse source preset over a tiny direct-target preset when the repo's
+build graph has many transitive workspace dependencies. A sparse tree containing
+only the immediate app folders is often not build-complete. After the sidequest
+starts cleanly, run the repo-specific build or dev-server command inside the
+sidequest before claiming that workstream is fully ready.
+
 ### Recovery for stale checkout markers
 
 If a from-inside finish advanced the origin ref but the origin checkout still
