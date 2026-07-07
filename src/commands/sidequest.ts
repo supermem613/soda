@@ -204,7 +204,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
-  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir);
+  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir, ctx.globals.workingDir ?? ctx.repoRoot);
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
     throw new SodaError({

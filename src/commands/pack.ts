@@ -17,6 +17,7 @@ import { enumerateCommittedHistoryItems } from "../diff/historyTarget.js";
 import { transformDiffBundleToDpk } from "../diff/dpkTransform.js";
 import { readHeadDirect } from "../git/head.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
+import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
@@ -36,8 +37,9 @@ export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: { o?: string; fromDiff?: string; [key: string]: unknown }) => {
     return runCommand("pack", globals, async (ctx) => {
       const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+      const workingDir = invocationWorkingDir(globals);
       if (fromDiff) {
-        const bundlePath = path.resolve(process.cwd(), fromDiff);
+        const bundlePath = resolveFilesystemArtifactPath(workingDir, fromDiff);
         if (!fs.existsSync(bundlePath)) {
           throw new SodaError({ sdMessage: `soda: cannot open ${fromDiff}: file not found` });
         }
@@ -45,7 +47,7 @@ export function registerPack(globals: SdGlobalOpts) {
         if (transform.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: diff bundle ${fromDiff} has no files; nothing to pack.` });
         }
-        const outFile = path.resolve(process.cwd(), cmdOpts.o ?? `${path.basename(bundlePath, path.extname(bundlePath))}.dpk`);
+        const outFile = resolveFilesystemArtifactPath(workingDir, cmdOpts.o ?? `${path.basename(bundlePath, path.extname(bundlePath))}.dpk`);
         const meta = await buildMeta(ctx.repoRoot, transform.description ?? `Pack of canonical diff bundle ${path.basename(bundlePath)}`, ctx.workspaceDir);
         const manifestText = encodeManifest(meta, transform.records);
         const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
@@ -75,7 +77,7 @@ export function registerPack(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
       }
       const changeId = submittedSha ?? cl;
-      const outFile = path.resolve(ctx.globals.workingDir ?? process.cwd(), cmdOpts.o ?? `${changeId}.dpk`);
+      const outFile = resolveFilesystemArtifactPath(workingDir, cmdOpts.o ?? `${changeId}.dpk`);
 
       const records: PackRecord[] = [];
       const entries: DpkEntry[] = [];

@@ -7,6 +7,7 @@ import { invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
+import { assertConcreteRepoFileArg } from "./pathPolicy.js";
 import type { ChunkAssignment, SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -47,6 +48,7 @@ export function registerChunk(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `soda: expected <file>:<startLine>-<endLine>, got "${spec}".` });
       }
       const fileArg = m[1];
+      assertConcreteRepoFileArg("chunk", fileArg);
       const startLine = parseInt(m[2], 10);
       const endLine = parseInt(m[3], 10);
       if (startLine < 1 || endLine < startLine) {

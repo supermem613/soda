@@ -6,6 +6,8 @@ import { readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";
 import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
+import { expandPathArgs, type OpenedRef } from "./pathargs.js";
+import { invocationWorkingDir } from "./pathPolicy.js";
 
 /**
  * sd chunks [<file>] — list the per-chunk ownership model of opened text files.
@@ -23,8 +25,6 @@ export function registerChunks(globals: SdGlobalOpts) {
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
       const rs = new ResultSet("chunks");
 
-      const filterDepot = file ? toDepotPath(resolveFileArg(file, ctx), ctx) : undefined;
-
       // One entry per opened text file. A chunk-split file is opened in several
       // CLs at once, so dedupe by depot path and resolve ownership from the
       // file's full assignment list rather than per-CL membership.
@@ -36,9 +36,23 @@ export function registerChunks(globals: SdGlobalOpts) {
           }
         }
       }
+      const filterDepots = new Set<string>();
+      if (file) {
+        const openedRefs: OpenedRef[] = [...byDepot.values()].map((opened) => ({
+          rel: depotToRepoRel(opened.depotPath),
+          abs: opened.workspacePath,
+        }));
+        const { expanded, unmatched } = expandPathArgs([file], openedRefs, invocationWorkingDir(ctx.globals));
+        if (unmatched.length > 0) {
+          throw new Error(`soda: no opened files match ${unmatched.join(", ")}`);
+        }
+        for (const expandedPath of expanded) {
+          filterDepots.add(toDepotPath(resolveFileArg(expandedPath, ctx), ctx));
+        }
+      }
 
       for (const [depot, f] of byDepot) {
-        if (filterDepot && depot !== filterDepot) {
+        if (filterDepots.size > 0 && !filterDepots.has(depot)) {
           continue;
         }
         const rel = path.relative(ctx.repoRoot, f.workspacePath).split(path.sep).join("/");

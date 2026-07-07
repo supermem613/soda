@@ -124,7 +124,7 @@ Commands:
   - materialize [options] <path>
     Return base (HEAD) and changelist-owned post-image content for one file
 
-  - pack [options] <change>
+  - pack [options] [change]
     Pack a changelist into a portable .dpk archive
 
   - vdiff [options]

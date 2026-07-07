@@ -6,6 +6,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import { profileSidequestsRoot } from "../config/paths.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "./globalSidequests.js";
 import type { SidequestEntry } from "../domain/types.js";
+import { resolveRepoWorktreePath } from "../commands/pathPolicy.js";
 
 /**
  * Resolve the directory under which a repo's sidequest worktrees live: an
@@ -13,9 +14,9 @@ import type { SidequestEntry } from "../domain/types.js";
  * well-known root `~/.sd/sidequests`. The global default keeps every sidequest in
  * one place, addressable from any repo, with a name unique by construction.
  */
-export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, rootOpt?: string, homeDir?: string): string {
+export function resolveSidequestRoot(repoRoot: string, workspaceDir: string, rootOpt?: string, homeDir?: string, workingDir = process.cwd()): string {
   if (rootOpt) {
-    return path.resolve(rootOpt);
+    return resolveRepoWorktreePath(workingDir, rootOpt);
   }
   const configured = new ConfigResolver({ repoRoot, workspaceDir }).resolve("sidequest.root");
   return configured ? path.resolve(configured.value) : profileSidequestsRoot(homeDir);
