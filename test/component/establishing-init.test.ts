@@ -72,6 +72,64 @@ describe("establishing verbs / initializeOrAdopt", () => {
     }
   });
 
+  it("sd init materializes matching profile repoDefaults without overwriting workspace values", async () => {
+    const repo = new TestRepo({ autoInit: false });
+    repo.runGit(["remote", "add", "origin", "https://github.com/supermem613/soda.git"]);
+    fs.mkdirSync(path.join(repo.home, ".sd"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo.home, ".sd", "config.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          repoDefaults: [
+            {
+              match: "https://github.com/supermem613/soda.git",
+              values: {
+                "sidequest.root": "C:\\s",
+                "sidequest.setup": "off",
+                "sidequest.sparse": "src,docs",
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    try {
+      const firstOut = await repo.runSd(["init"]);
+      assertOkEnvelope(firstOut, "init");
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo.cwd, ".sd", "config.json"), "utf8")), {
+        version: 1,
+        sidequest: {
+          root: "C:\\s",
+          setup: "off",
+          sparse: "src,docs",
+        },
+      });
+
+      fs.writeFileSync(
+        path.join(repo.cwd, ".sd", "config.json"),
+        JSON.stringify({ version: 1, sidequest: { root: "D:\\manual" } }, null, 2) + "\n",
+        "utf8",
+      );
+      const secondOut = await repo.runSd(["init"]);
+      assertOkEnvelope(secondOut, "init");
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo.cwd, ".sd", "config.json"), "utf8")), {
+        version: 1,
+        sidequest: {
+          root: "D:\\manual",
+          setup: "off",
+          sparse: "src,docs",
+        },
+      });
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("sd clone creates a complete workspace in the clone target", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-"));
     const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
@@ -88,6 +146,57 @@ describe("establishing verbs / initializeOrAdopt", () => {
       const cloneOut = await repo.runSd(["clone", remoteDir, cloneDir]);
       assertOkEnvelope(cloneOut, "clone");
       assertCompleteWorkspaceArtifacts(cloneDir);
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("sd clone materializes matching profile repoDefaults in the clone target", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-"));
+    const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
+    const remoteDir = path.join(tempRoot, "remote.git");
+    const cloneDir = path.join(tempRoot, "clone");
+    fs.mkdirSync(path.join(repo.home, ".sd"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo.home, ".sd", "config.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          repoDefaults: [
+            {
+              match: remoteDir,
+              values: {
+                "sidequest.root": "C:\\s",
+                "sidequest.setup": "off",
+                "sidequest.sparse": "src,docs",
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    try {
+      const initOut = await repo.runSd(["init"]);
+      assertOkEnvelope(initOut, "init");
+
+      const bareInit = repo.runGit(["init", "--bare", remoteDir]);
+      assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
+
+      const cloneOut = await repo.runSd(["clone", remoteDir, cloneDir]);
+      assertOkEnvelope(cloneOut, "clone");
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cloneDir, ".sd", "config.json"), "utf8")), {
+        version: 1,
+        sidequest: {
+          root: "C:\\s",
+          setup: "off",
+          sparse: "src,docs",
+        },
+      });
     } finally {
       repo.destroy();
       fs.rmSync(tempRoot, { recursive: true, force: true });

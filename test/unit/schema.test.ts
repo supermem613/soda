@@ -101,4 +101,12 @@ describe("schema", () => {
     assert.equal(seen.has("branch"), false);
     assert.equal(seen.has("switch"), false);
   });
+
+  it("documents the sidequest start sparse-worktree flag", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[]; input?: { flags?: Array<{ name: string }> } }> };
+    const sidequest = schema.commands.find((c) => c.path.join(" ") === "sidequest");
+    assert.ok(sidequest, "sidequest command missing from schema");
+    const flagNames = new Set(sidequest!.input?.flags?.map((flag) => flag.name));
+    assert.ok(flagNames?.has("--sparse"), "sidequest schema omits --sparse");
+  });
 });

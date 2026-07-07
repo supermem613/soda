@@ -468,7 +468,7 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
   // identity-first and idempotent, so the run converges healthy in one pass and
   // the later interlock check sees a workspace it never has to half-create.
   if (fix) {
-    await initializeOrAdopt(repoRoot);
+    await initializeOrAdopt(repoRoot, { homeDir: globals.host?.homeDir?.() });
     const identity = repoIdentity(repoRoot);
     return {
       name: "repo-identity",
@@ -663,7 +663,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
   // Repair also routes through initializeOrAdopt so a repo that kept its id but
   // lost hooks (or meta) comes back to the same complete workspace, with exactly
   // one adoption codepath. It is idempotent, so present id and meta are untouched.
-  await initializeOrAdopt(repoRoot);
+  await initializeOrAdopt(repoRoot, { homeDir: globals.host?.homeDir?.() });
   const repaired = inspectGitInterlock(repoRoot);
   if (repaired.healthy) {
     return {

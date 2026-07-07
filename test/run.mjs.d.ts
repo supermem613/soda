@@ -31,9 +31,16 @@ declare module "*.mjs" {
     durationMs: number;
   }
 
-  export function resolveRouting(): {
+  export interface RoutingOptions {
+    mode?: "default" | "ci" | "prod" | null;
+    pal?: "memory" | "production" | null;
+    precompiled?: boolean;
+  }
+
+  export function resolveRouting(opts?: RoutingOptions, env?: NodeJS.ProcessEnv): {
     palFor(file: string): "memory" | "production";
   };
+  export function filterRunnableFiles(files: readonly string[], opts?: RoutingOptions, platform?: NodeJS.Platform): string[];
   export function runRunnerInProcess(args?: readonly string[], options?: RunnerOptions): Promise<RunnerResult>;
   export function main(argv?: string[]): number;
 }

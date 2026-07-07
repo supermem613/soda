@@ -27,6 +27,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
     .option("--all", "finish: fold every sidequest in this repo")
+    .option("--sparse <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("--force", "finish: skip the configured finish check and record the bypass on the merge commit")
     .option("-f", "force abandon even if the sidequest has uncommitted work")
@@ -34,7 +35,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;
       const owner = parseOwnerFromRemaining(remaining);
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string } = {}) => {
+      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[] } = {}) => {
         return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner });
       }) as CommandAction;
     }));

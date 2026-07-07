@@ -36,7 +36,7 @@ export function registerConnect(globals: SdGlobalOpts) {
       }
       // Adopt the connected repo through the one workspace-creation mechanism so
       // it lands with a complete .sd (id + meta + interlock).
-      await initializeOrAdopt(targetDir);
+      await initializeOrAdopt(targetDir, { homeDir: globals.host?.homeDir?.() });
       return structured("connect", { repoRoot: targetDir, remoteUrl: resolvedRemote, remote: "origin", branch: "main" });
     });
   };

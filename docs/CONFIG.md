@@ -29,9 +29,15 @@ sd config get user.name
 sd config set user.email me@example.com --profile
 sd config set pack.client MY-CLIENT
 sd config set sidequest.setup off
+sd config set sidequest.sparse src,docs
 sd config unset pack.client
 sd config path
 sd config migrate --profile
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults list --profile
+sd config repo-defaults apply --dry-run
 ```
 
 Known keys:
@@ -41,8 +47,9 @@ Known keys:
 | `user.name` | User name for pack metadata and Git commit identity. |
 | `user.email` | User email passed to Git commit creation. |
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
-| `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `--setup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `--sparse` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `--sparse <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.finishCheck` | Gate `sd sidequest finish` on a check that must pass before the fold touches the origin: unset/`off` (default; no gate), `auto` (run the detected package-manager test script; skip loudly if none), or an explicit command split on whitespace (for example `npm run ci`). Runs in the sidequest worktree; `--force` bypasses it and records the bypass on the merge commit. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
@@ -51,3 +58,67 @@ config, or Git bootstrap.
 
 `sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
 `soda.client` values into soda config for the selected scope.
+
+## Profile repo defaults
+
+Profile config can define `repoDefaults` templates keyed by repository URI. During
+`sd init`, `sd clone`, and `sd connect`, matching defaults are copied into the
+new workspace config only when that workspace key is missing.
+
+Use `sd config repo-defaults` to manage these templates without editing
+`~/.sd/config.json` directly:
+
+```bash
+sd config repo-defaults set --profile <match> <key> <value>
+sd config repo-defaults list --profile
+sd config repo-defaults unset --profile <match> <key>
+sd config repo-defaults remove --profile <match>
+sd config repo-defaults apply --dry-run
+sd config repo-defaults apply
+```
+
+`apply` uses the current repo's remote URI, merges every matching profile
+template, and writes only missing workspace values. Existing workspace values are
+reported as `skip-existing` and are never overwritten. `--dry-run` reports
+`would-apply` and `skip-existing` records without writing workspace config.
+
+```json
+{
+  "version": 1,
+  "repoDefaults": [
+    {
+      "match": "github.com/supermem613/*",
+      "values": {
+        "sidequest.root": "C:\\s",
+        "sidequest.setup": "off"
+      }
+    },
+    {
+      "match": "https://github.com/supermem613/soda.git",
+      "values": {
+        "sidequest.sparse": "src,docs"
+      }
+    }
+  ]
+}
+```
+
+Matching normalizes HTTPS, SSH, and Azure DevOps Git URLs by stripping protocol
+and trailing `.git`. A `*` matches exactly one path segment, so
+`github.com/supermem613/*` matches `github.com/supermem613/soda` but not deeper
+paths. All matching entries are merged in order, with later entries overriding
+earlier entries before missing values are written to the workspace.
+
+Slice 1 allows only `sidequest.root`, `sidequest.setup`, and `sidequest.sparse`.
+Command-like settings such as `sidequest.finishCheck` are intentionally not
+inherited.
+
+For Augloop, seed profile defaults with the canonical Azure DevOps HTTPS URL:
+
+```bash
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults apply --dry-run
+sd config repo-defaults apply
+```

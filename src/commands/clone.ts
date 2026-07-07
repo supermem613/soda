@@ -48,7 +48,7 @@ export function registerClone(globals: SdGlobalOpts) {
       }
       // Adopt the freshly cloned repo through the one workspace-creation
       // mechanism so the clone lands with a complete .sd (id + meta + interlock).
-      await initializeOrAdopt(targetDir);
+      await initializeOrAdopt(targetDir, { homeDir: globals.host?.homeDir?.() });
       return structured("clone", { repoRoot: targetDir, remoteUrl: resolvedRemote, remote: "origin", branch: "main" });
     });
   };
