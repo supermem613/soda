@@ -415,6 +415,16 @@ test/
 | Contracts | `test/contracts/` | Production git backend | Minimal real-git primitives MemoryPal must match |
 | Golden | `test/golden/` | MemoryPal runner backend | Stable CLI output snapshots |
 
+Harness responsibility map:
+
+- `test/support/` contains shared primitives. These are support files, not a third test layer.
+- `test/component/harness.ts` and `test/contracts/git/harness.ts` are fixed layer entry points.
+- `test/support/testRepo.ts` is a shared primitive for repo fixture setup used by component tests.
+- `test/support/testBackend.ts` is a shared primitive for the backend adapter used by the test harness.
+- `test/support/goldenHelpers.ts` is a shared primitive for golden fixtures and snapshot comparisons.
+
+The backend is selected only by `test/run.mjs` from the file path.
+
 If a test needs real git, add the minimal contract card under `test/contracts/`.
 Do not create a new test folder or runner mode.
 

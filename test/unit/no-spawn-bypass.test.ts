@@ -64,13 +64,6 @@ function walkTestFiles(dir: string): string[] {
   return walk(dir).filter((file) => file.endsWith(".test.ts") && relativeFile(file) !== GUARD_FILE);
 }
 
-function walkBackendSetupGuardFiles(dir: string): string[] {
-  return walk(dir).filter((file) => {
-    const relativePath = relativeFile(file);
-    return relativePath !== GUARD_FILE && !BACKEND_SETUP_INFRA.has(relativePath);
-  });
-}
-
 describe("subprocess bypass guard", () => {
   it("only the production seam and test guards touch process-creation APIs", () => {
     const users = [...walk(path.join(root, "src")), ...walkTestFiles(path.join(root, "test"))]
@@ -86,15 +79,16 @@ describe("subprocess bypass guard", () => {
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
   });
 
-  it("keeps backend setup out of ordinary test files", () => {
-    const users = walkBackendSetupGuardFiles(path.join(root, "test"))
+  it("keeps backend setup ownership centralized in true infrastructure only", () => {
+    const owners = walk(path.join(root, "test"))
       .filter((f) => {
-        const text = readFileSync(f, "utf8");
-        return BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(text));
+        const relativePath = relativeFile(f);
+        return relativePath !== GUARD_FILE && BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(readFileSync(f, "utf8")));
       })
       .map((f) => relativeFile(f))
       .sort();
 
-    assert.deepEqual(users, [], `test git backend setup is centralized: ${users.join(", ")}`);
+    const offenders = owners.filter((file) => !BACKEND_SETUP_INFRA.has(file));
+    assert.deepEqual(offenders, [], `backend setup ownership must stay in true infrastructure: ${offenders.join(", ")}`);
   });
 });

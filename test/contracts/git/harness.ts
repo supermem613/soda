@@ -6,6 +6,10 @@ import type { ProcResult } from "../../../src/platform/proc.js";
 import { requireGitBackend } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
 
+// This harness is for production-only git card-runner contracts. It exercises
+// the production git backend directly and intentionally avoids the MemoryPal
+// test repository harness.
+
 export interface GitCardCommandSpec {
   args: string[];
   stdin?: string;
