@@ -9,6 +9,7 @@ import { startVdiffServer } from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
+import { formatVdiffWorkerReadiness, type VdiffWorkerReadyChannel } from "../vdiff/session.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
@@ -25,6 +26,30 @@ import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
+
+export type InternalVdiffLaunchFlags = { __detach?: boolean };
+
+export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel): void {
+  if (!readyChannel) {
+    return;
+  }
+  const readyMessage = {
+    ok: true,
+    sessionId: "vdiff-worker",
+    workerPid: process.pid,
+    url: "",
+    mode: "launch",
+    window: "hidden",
+    logPath: "",
+    sessionPath: "",
+    startedAt: new Date().toISOString(),
+    readyAt: new Date().toISOString(),
+  };
+  readyChannel.write(formatVdiffWorkerReadiness(readyMessage));
+  if (typeof readyChannel.close === "function") {
+    readyChannel.close();
+  }
+}
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {

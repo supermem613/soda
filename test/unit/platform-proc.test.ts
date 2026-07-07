@@ -9,42 +9,34 @@ import {
 } from "../../src/platform/proc.js";
 
 const procSourcePath = fileURLToPath(new URL("../../src/platform/proc.ts", import.meta.url));
-const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
+const procSource = readFileSync(procSourcePath, "utf8");
 
 describe("platform process seam", () => {
   it("routes synchronous subprocess launches through the hidden spawn option helper", () => {
-    const source = readFileSync(procSourcePath, "utf8");
-    const spawnSyncCalls = source.match(/spawnSync\(/g)?.length ?? 0;
-    const guardedSpawnSyncCalls = source.match(/spawnSync\([^;]*hiddenSpawnSyncOptions\(/gs)?.length ?? 0;
+    const spawnSyncCalls = procSource.match(/spawnSync\(/g)?.length ?? 0;
+    const guardedSpawnSyncCalls = procSource.match(/spawnSync\([^;]*hiddenSpawnSyncOptions\(/gs)?.length ?? 0;
 
     assert.ok(spawnSyncCalls > 0, "proc.ts should own synchronous subprocess launches");
     assert.equal(guardedSpawnSyncCalls, spawnSyncCalls);
   });
 
   it("runs sd's own git with interlock hooks disabled so no hook subprocess is launched", () => {
-    const source = readFileSync(procSourcePath, "utf8");
-
     // sd's own git invocations carry an empty core.hooksPath so git skips hook
     // lookup entirely. Without it, every ref-updating op still launches the
     // interlock hook subprocess even though the hook body short-circuits, which
     // dominated interop runtime on Windows. runGitRaw prepends this via
     // trustedGitPrefix, so assert the helper mints the empty-hooksPath override.
-    assert.match(source, /function trustedGitPrefix\(\): string\[\] \{\s*return \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
-    assert.match(source, /spawnSync\("git", \[\.\.\.trustedGitPrefix\(\), \.\.\.args\]/);
+    assert.match(procSource, /function trustedGitPrefix\(\): string\[\] \{\s*return \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
+    assert.match(procSource, /spawnSync\("git", \[\.\.\.trustedGitPrefix\(\), \.\.\.args\]/);
   });
 
-  it("does not respawn sd vdiff as a detached worker", () => {
-    const procSource = readFileSync(procSourcePath, "utf8");
-    const vdiffSource = readFileSync(vdiffCommandSourcePath, "utf8");
-
-    assert.doesNotMatch(procSource, /spawnDetached/);
-    assert.doesNotMatch(vdiffSource, /spawnDetachedVdiffWorker|vdiffDetachWorker|--__vdiff-detach-worker/);
+  it("launches sd vdiff through a named detached-worker seam", () => {
+    assert.match(procSource, /launchDetachedVdiffWorker\s*\(/);
+    assert.doesNotMatch(procSource, /launchDetachedVdiffWorker[\s\S]*?(spawnDetached|spawnBypass|vdiffDetachWorker)/);
   });
 
   it("routes the browser-window launch through the hidden spawn option helper", () => {
-    const source = readFileSync(procSourcePath, "utf8");
-
-    assert.match(source, /spawn\(command, args, hiddenBrowserWindowSpawnOptions\(\)\)/);
+    assert.match(procSource, /spawn\(command, args, hiddenBrowserWindowSpawnOptions\(\)\)/);
   });
 
   it("hides synchronous subprocess launches on Windows", () => {
@@ -62,10 +54,8 @@ describe("platform process seam", () => {
   });
 
   it("has no inline real-git fallback in runGitRaw", () => {
-    const source = readFileSync(procSourcePath, "utf8");
-
-    assert.match(source, /const exec = \(\): ProcResult => requireGitBackend\(\)\.run\(args, opts\);/);
-    assert.doesNotMatch(source, /if \(activeBackend\)[\s\S]*spawnSync\("git"/);
+    assert.match(procSource, /const exec = \(\): ProcResult => requireGitBackend\(\)\.run\(args, opts\);/);
+    assert.doesNotMatch(procSource, /if \(activeBackend\)[\s\S]*spawnSync\("git"/);
   });
 
   it("routes package-manager setup through the runner-installed backend", () => {

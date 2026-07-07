@@ -38,6 +38,17 @@ export interface WindowLaunch {
   error?: string;
 }
 
+export interface DetachedVdiffWorkerLaunch {
+  ok: boolean;
+  pid?: number;
+  error?: string;
+}
+
+interface DetachedVdiffReadyChannel {
+  write(chunk: string): boolean;
+  close?: () => void;
+}
+
 /**
  * The platform boundary. Every process/git/system interaction soda performs
  * flows through one of these NAMED operations. There is deliberately no generic
@@ -358,6 +369,22 @@ function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
     stdout: (r.stdout ?? Buffer.alloc(0)).toString("utf8"),
     stderr: (r.stderr ?? Buffer.alloc(0)).toString("utf8"),
   };
+}
+
+export function launchDetachedVdiffWorker(
+  command: string,
+  args: string[],
+  readyChannel?: DetachedVdiffReadyChannel,
+): DetachedVdiffWorkerLaunch {
+  const stdio = readyChannel ? ["ignore", "ignore", "ignore", "pipe"] : ["ignore", "ignore", "ignore", "ignore"];
+  const child = spawn(command, args, {
+    ...hiddenBrowserWindowSpawnOptions(),
+    stdio,
+    detached: true,
+    windowsHide: true,
+  } as SpawnOptions);
+  child.unref();
+  return { ok: true, pid: child.pid ?? undefined };
 }
 
 /** Named: open the vdiff browser window for url. Backend serves it, else real. */
