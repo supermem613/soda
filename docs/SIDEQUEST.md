@@ -243,6 +243,12 @@ The default is the global sidequests root, a sibling of the global registry, so 
 sidequest is never a checkout nested inside the main worktree and every repo's
 sidequests gather in one well-known place.
 
+On Windows, if the resolved root would make the longest tracked repo path exceed
+legacy `MAX_PATH`, `sd sidequest start` automatically uses the short root
+`<drive>:\s` when that path fits. An explicit `--root` is treated as an exact
+placement request; if it is too long, start fails with the measured path length
+and a shorter-root hint.
+
 ---
 
 ## Running from anywhere ✅

@@ -31,6 +31,9 @@ import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
+const WINDOWS_MAX_PATH = 260;
+const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
+
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
  * stream. A sidequest is an isolated unit of work an agent STARTS, then FINISHES
@@ -177,6 +180,54 @@ function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined
   }
 }
 
+function resolveRootWithinWindowsPathBudget(repoRoot: string, root: string, name: string, baseSha: string, explicitRoot: boolean): string {
+  if (process.platform !== "win32") {
+    return root;
+  }
+  const longestPath = longestTrackedPath(repoRoot, baseSha);
+  if (longestPath.length === 0 || fitsWindowsPathBudget(root, name, longestPath)) {
+    return root;
+  }
+  const fallback = path.join(path.parse(repoRoot).root, WINDOWS_SHORT_SIDEQUEST_ROOT);
+  if (!explicitRoot && fitsWindowsPathBudget(fallback, name, longestPath)) {
+    return fallback;
+  }
+  const attempted = path.join(root, name, longestPath).length;
+  const fallbackLength = path.join(fallback, name, longestPath).length;
+  throw new SodaError({
+    sdMessage: `soda: sidequest path would exceed Windows MAX_PATH (${attempted}/${WINDOWS_MAX_PATH}): ${path.join(root, name)}`,
+    hint: explicitRoot
+      ? `Use a shorter --root. The shortest automatic fallback would be ${fallback} (${fallbackLength}/${WINDOWS_MAX_PATH}).`
+      : `Use a shorter sidequest name or configure sidequest.root. The automatic fallback ${fallback} would still be ${fallbackLength}/${WINDOWS_MAX_PATH}.`,
+  });
+}
+
+function fitsWindowsPathBudget(root: string, name: string, longestPath: string): boolean {
+  return path.join(root, name, longestPath).length < WINDOWS_MAX_PATH;
+}
+
+function longestTrackedPath(repoRoot: string, ref: string): string {
+  const tree = pal.commit.lsTreeRecursiveZ(ref, repoRoot);
+  if (tree.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: failed to inspect tracked paths for sidequest path budget: ${tree.stderr.trim()}` });
+  }
+  let longest = "";
+  for (const record of tree.stdout.split("\0")) {
+    if (!record) {
+      continue;
+    }
+    const tab = record.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    const trackedPath = record.slice(tab + 1);
+    if (trackedPath.length > longest.length) {
+      longest = trackedPath;
+    }
+  }
+  return longest;
+}
+
 /** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
  * finish works regardless of which commander registration parsed the flags. */
 function parseAllFromArgv(argv: string[]): boolean {
@@ -254,7 +305,13 @@ async function startSidequest(
       : `refs/sd/streams/${originStream}`;
 
   validateSparsePaths(ctx.repoRoot, sparsePaths);
-  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir);
+  const root = resolveRootWithinWindowsPathBudget(
+    ctx.repoRoot,
+    resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir),
+    name,
+    baseSha,
+    rootOpt !== undefined,
+  );
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
     throw new SodaError({

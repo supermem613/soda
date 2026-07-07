@@ -35,7 +35,67 @@ function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<
   fs.writeFileSync(p, JSON.stringify(registry, null, 2) + "\n");
 }
 
+function longRepoPath(minLength: number): string {
+  const parts: string[] = [];
+  while (path.join(...parts, "file.txt").length < minLength) {
+    parts.push(`segment-${"x".repeat(30)}`);
+  }
+  return path.join(...parts, "file.txt");
+}
+
 describe("sd sidequest — native worktree lifecycle", () => {
+  it("uses the short-root fallback when the default sidequest path would exceed Windows MAX_PATH", async () => {
+    if (process.platform !== "win32") {
+      return;
+    }
+
+    const r = new TestRepo();
+    const name = "sq";
+    const fallbackPath = path.join(path.parse(r.cwd).root, "s", name);
+    try {
+      const defaultSqPath = path.join(r.home, ".sd", "sidequests", name);
+      const rel = longRepoPath(Math.max(180, 260 - defaultSqPath.length + 5));
+      r.writeFile(rel, "deep\n");
+      assert.equal(r.runGit(["add", rel]).status, 0, "git add long path");
+      assert.equal(r.runGit(["commit", "-qm", "deep path"]).status, 0, "git commit long path");
+
+      const start = await r.runSd(["sidequest", "start", name]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      assert.equal(sqPath, fallbackPath, "sidequest is auto-placed under the short-root fallback");
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in fallback sidequest failed: ${status.stderr || status.stdout}`);
+      assert.equal(JSON.parse(status.stdout).data.summary.clean, true, "fallback-root sidequest reports clean status");
+    } finally {
+      await r.runSd(["sidequest", "abandon", name, "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(fallbackPath, { recursive: true, force: true });
+    }
+  });
+
+  it("fails instead of overriding an explicit sidequest root that exceeds Windows MAX_PATH", async () => {
+    if (process.platform !== "win32") {
+      return;
+    }
+
+    const r = new TestRepo();
+    const name = "sq";
+    const root = path.join(r.home, "sidequests");
+    try {
+      const rel = longRepoPath(Math.max(180, 260 - path.join(root, name).length + 5));
+      r.writeFile(rel, "deep\n");
+      assert.equal(r.runGit(["add", rel]).status, 0, "git add long path");
+      assert.equal(r.runGit(["commit", "-qm", "deep path"]).status, 0, "git commit long path");
+
+      const start = await r.runSd(["sidequest", "start", name, "--root", root]);
+      assert.notEqual(start.status, 0, "explicit too-long root should fail");
+      assert.match(start.stderr || start.stdout, /MAX_PATH/i, "failure explains the Windows path budget");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("repairs a missing current stream binding before starting a sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();

@@ -1,0 +1,658 @@
+
+{
+  "header": {
+    "reportVersion": 5,
+    "event": "Allocation failed - JavaScript heap out of memory",
+    "trigger": "OOMError",
+    "filename": "report.20260706.175416.49540.0.001.json",
+    "dumpEventTime": "2026-07-06T17:54:16Z",
+    "dumpEventTimeStamp": "1783374856329",
+    "processId": 49540,
+    "threadId": null,
+    "cwd": "C:\\Users\\marcusm\\.sd\\sidequests\\sidequest-large-repo-investigation",
+    "commandLine": [
+      "C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.Copilot_Microsoft.Winget.Source_8wekyb3d8bbwe\\copilot.exe",
+      "--no-warnings",
+      "--report-on-fatalerror",
+      "--optimize-for-size",
+      "--expose-gc",
+      "--no-maglev",
+      "--no-sparkplug",
+      "C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.Copilot_Microsoft.Winget.Source_8wekyb3d8bbwe\\copilot.exe",
+      "C:\\Users\\marcusm\\.copilot\\pkg\\win32-x64\\1.0.69-2\\preloads\\extension_bootstrap.mjs"
+    ],
+    "nodejsVersion": "v24.16.0",
+    "wordSize": 64,
+    "arch": "x64",
+    "platform": "win32",
+    "componentVersions": {
+      "acorn": "8.16.0",
+      "ada": "3.4.4",
+      "amaro": "1.1.9",
+      "ares": "1.34.6",
+      "brotli": "1.2.0",
+      "cldr": "48.0",
+      "icu": "78.3",
+      "llhttp": "9.4.1",
+      "merve": "1.2.2",
+      "modules": "137",
+      "napi": "10",
+      "nbytes": "0.1.4",
+      "ncrypto": "0.0.1",
+      "nghttp2": "1.68.0",
+      "nghttp3": "",
+      "ngtcp2": "",
+      "node": "24.16.0",
+      "openssl": "3.5.6",
+      "simdjson": "4.6.1",
+      "simdutf": "6.4.0",
+      "sqlite": "3.53.0",
+      "tz": "2026b",
+      "undici": "7.25.0",
+      "unicode": "17.0",
+      "uv": "1.52.1",
+      "uvwasi": "0.0.23",
+      "v8": "13.6.233.17-node.49",
+      "zlib": "1.3.1-e00f703",
+      "zstd": "1.5.7"
+    },
+    "release": {
+      "name": "node",
+      "lts": "Krypton",
+      "headersUrl": "https://nodejs.org/download/release/v24.16.0/node-v24.16.0-headers.tar.gz",
+      "sourceUrl": "https://nodejs.org/download/release/v24.16.0/node-v24.16.0.tar.gz",
+      "libUrl": "https://nodejs.org/download/release/v24.16.0/win-x64/node.lib"
+    },
+    "osName": "Windows_NT",
+    "osRelease": "10.0.26220",
+    "osVersion": "Windows 11 Enterprise",
+    "osMachine": "x86_64",
+    "cpus": [
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 119870140,
+        "nice": 0,
+        "sys": 114760984,
+        "idle": 504634765,
+        "irq": 8317609
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 98382296,
+        "nice": 0,
+        "sys": 77988109,
+        "idle": 562895343,
+        "irq": 5873578
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 120920796,
+        "nice": 0,
+        "sys": 104314703,
+        "idle": 514030234,
+        "irq": 6097109
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 114914343,
+        "nice": 0,
+        "sys": 97539171,
+        "idle": 526812203,
+        "irq": 5724937
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 114995375,
+        "nice": 0,
+        "sys": 95631984,
+        "idle": 528638375,
+        "irq": 5481000
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 116362500,
+        "nice": 0,
+        "sys": 96101515,
+        "idle": 526801718,
+        "irq": 5359953
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 123821546,
+        "nice": 0,
+        "sys": 102418750,
+        "idle": 513025437,
+        "irq": 5563265
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 105421234,
+        "nice": 0,
+        "sys": 99900796,
+        "idle": 533943703,
+        "irq": 6090796
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 108769593,
+        "nice": 0,
+        "sys": 98066718,
+        "idle": 532429421,
+        "irq": 5815468
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 111477125,
+        "nice": 0,
+        "sys": 96344609,
+        "idle": 531444000,
+        "irq": 5525875
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 163221781,
+        "nice": 0,
+        "sys": 160581765,
+        "idle": 415462156,
+        "irq": 7269781
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 175473250,
+        "nice": 0,
+        "sys": 167181750,
+        "idle": 396610750,
+        "irq": 6928671
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 156197640,
+        "nice": 0,
+        "sys": 137867031,
+        "idle": 445201078,
+        "irq": 6634671
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 120070484,
+        "nice": 0,
+        "sys": 94300312,
+        "idle": 524894921,
+        "irq": 4914296
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 143712765,
+        "nice": 0,
+        "sys": 125308140,
+        "idle": 470244843,
+        "irq": 6731843
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 113246390,
+        "nice": 0,
+        "sys": 89260593,
+        "idle": 536758765,
+        "irq": 5114890
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 149385390,
+        "nice": 0,
+        "sys": 127055562,
+        "idle": 462824796,
+        "irq": 6488218
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 118066125,
+        "nice": 0,
+        "sys": 91297937,
+        "idle": 529901687,
+        "irq": 5089546
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 149171187,
+        "nice": 0,
+        "sys": 123661750,
+        "idle": 466432812,
+        "irq": 6857250
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 114269578,
+        "nice": 0,
+        "sys": 84787656,
+        "idle": 540208515,
+        "irq": 5158468
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 20609,
+        "nice": 0,
+        "sys": 275093,
+        "idle": 738970015,
+        "irq": 83703
+      },
+      {
+        "model": "Intel(R) Core(TM) Ultra 7 155H",
+        "speed": 2995,
+        "user": 66375,
+        "nice": 0,
+        "sys": 349234,
+        "idle": 738850140,
+        "irq": 76484
+      }
+    ],
+    "networkInterfaces": [
+      {
+        "name": "Ethernet 3",
+        "internal": false,
+        "mac": "88:ae:dd:71:4b:9a",
+        "address": "fd37:3385:394f:47f3:5bf2:56e5:fa37:c81b",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 0
+      },
+      {
+        "name": "Ethernet 3",
+        "internal": false,
+        "mac": "88:ae:dd:71:4b:9a",
+        "address": "fe80::72b7:7396:a483:4e49",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 20
+      },
+      {
+        "name": "Ethernet 3",
+        "internal": false,
+        "mac": "88:ae:dd:71:4b:9a",
+        "address": "192.168.1.69",
+        "netmask": "255.255.255.0",
+        "family": "IPv4"
+      },
+      {
+        "name": "Loopback Pseudo-Interface 1",
+        "internal": true,
+        "mac": "00:00:00:00:00:00",
+        "address": "::1",
+        "netmask": "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "family": "IPv6",
+        "scopeid": 0
+      },
+      {
+        "name": "Loopback Pseudo-Interface 1",
+        "internal": true,
+        "mac": "00:00:00:00:00:00",
+        "address": "127.0.0.1",
+        "netmask": "255.0.0.0",
+        "family": "IPv4"
+      }
+    ],
+    "host": "captain"
+  },
+  "javascriptStack": {
+    "message": "No stack.",
+    "stack": [
+      "Unavailable."
+    ],
+    "errorProperties": {
+    }
+  },
+  "javascriptHeap": {
+    "totalMemory": 59162624,
+    "executableMemory": 262144,
+    "totalCommittedMemory": 59162624,
+    "availableMemory": 4241047488,
+    "totalGlobalHandlesMemory": 36936,
+    "usedGlobalHandlesMemory": 5248,
+    "usedMemory": 56884608,
+    "memoryLimit": 4298113024,
+    "mallocedMemory": 278576,
+    "externalMemory": 2574089,
+    "peakMallocedMemory": 3896256,
+    "nativeContextCount": 2,
+    "detachedContextCount": 0,
+    "doesZapGarbage": 0,
+    "heapSpaces": {
+      "read_only_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "new_space": {
+        "memorySize": 1048576,
+        "committedMemory": 1048576,
+        "capacity": 1048512,
+        "used": 0,
+        "available": 1048512
+      },
+      "old_space": {
+        "memorySize": 4829184,
+        "committedMemory": 4829184,
+        "capacity": 4476176,
+        "used": 4476176,
+        "available": 0
+      },
+      "code_space": {
+        "memorySize": 262144,
+        "committedMemory": 262144,
+        "capacity": 106240,
+        "used": 106240,
+        "available": 0
+      },
+      "shared_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "trusted_space": {
+        "memorySize": 1138688,
+        "committedMemory": 1138688,
+        "capacity": 502752,
+        "used": 502752,
+        "available": 0
+      },
+      "shared_trusted_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "new_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 1048576,
+        "used": 0,
+        "available": 1048576
+      },
+      "large_object_space": {
+        "memorySize": 51884032,
+        "committedMemory": 51884032,
+        "capacity": 51799440,
+        "used": 51799440,
+        "available": 0
+      },
+      "code_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "shared_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "shared_trusted_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "trusted_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      }
+    }
+  },
+  "nativeStack": [
+    {
+      "pc": "0x00007ff7c4c88407",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c4c8564c",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c4c8a3a8",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c4d50c07",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c599f697",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c57b8712",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c57c4238",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c57df595",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c57df4fc",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c4f02a03",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00007ff7c5375b24",
+      "symbol": ""
+    },
+    {
+      "pc": "0x00000212e49375fa",
+      "symbol": ""
+    }
+  ],
+  "resourceUsage": {
+    "free_memory": 793534464,
+    "total_memory": 102345932800,
+    "rss": 80326656,
+    "available_memory": 793534464,
+    "userCpuSeconds": 39.171,
+    "kernelCpuSeconds": 17.843,
+    "cpuConsumptionPercent": 0.254254,
+    "userCpuConsumptionPercent": 0.174683,
+    "kernelCpuConsumptionPercent": 0.079571,
+    "maxRss": 294510592,
+    "pageFaults": {
+      "IORequired": 3071654,
+      "IONotRequired": 0
+    },
+    "fsActivity": {
+      "reads": 109078,
+      "writes": 5014
+    }
+  },
+  "uvthreadResourceUsage": {
+    "userCpuSeconds": 31.062,
+    "kernelCpuSeconds": 10.187,
+    "cpuConsumptionPercent": 0.18395,
+    "userCpuConsumptionPercent": 0.138521,
+    "kernelCpuConsumptionPercent": 0.045429,
+    "fsActivity": {
+      "reads": 0,
+      "writes": 0
+    }
+  },
+  "libuv": [
+  ],
+  "workers": [
+  ],
+  "environmentVariables": {
+    "ALLUSERSPROFILE": "C:\\ProgramData",
+    "APPDATA": "C:\\Users\\marcusm\\AppData\\Roaming",
+    "CLINK_DIR": "C:\\Program Files (x86)\\clink",
+    "CommonProgramFiles": "C:\\Program Files\\Common Files",
+    "CommonProgramFiles(x86)": "C:\\Program Files (x86)\\Common Files",
+    "CommonProgramW6432": "C:\\Program Files\\Common Files",
+    "COMPUTERNAME": "CAPTAIN",
+    "ComSpec": "C:\\WINDOWS\\system32\\cmd.exe",
+    "CONDA_PROMPT_MODIFIER": "False",
+    "COPILOT_CLI_BINARY_VERSION": "1.0.69-2",
+    "COPILOT_CLI_DIST_DIR": "C:\\Users\\marcusm\\.copilot\\pkg\\win32-x64\\1.0.69-2",
+    "COPILOT_LOADER_PID": "63404",
+    "COPILOT_SDK_PATH": "C:\\Users\\marcusm\\.copilot\\pkg\\win32-x64\\1.0.69-2\\copilot-sdk",
+    "COPYCMD": "/Y",
+    "DEV_REPO": "c:\\dev",
+    "DOTNET_CLI_TELEMETRY_OPTOUT": "true",
+    "DriverData": "C:\\Windows\\System32\\Drivers\\DriverData",
+    "ELECTRON_ENABLE_ACCESSIBILITY": "1",
+    "EXTENSION_PATH": "C:\\Users\\marcusm\\.copilot\\extensions\\grease\\extension.mjs",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "safe.bareRepository",
+    "GIT_CONFIG_VALUE_0": "explicit",
+    "HOMEDRIVE": "C:",
+    "HOMEPATH": "\\Users\\marcusm",
+    "LEVEL_ZERO_V1_SDK_PATH": "C:\\Program Files\\LevelZeroSDK\\1.28.2\\",
+    "LOCALAPPDATA": "C:\\Users\\marcusm\\AppData\\Local",
+    "LOGONSERVER": "\\\\CAPTAIN",
+    "MORE": "/E",
+    "MULTI_TURN_AGENTS": "true",
+    "NoDefaultCurrentDirectoryInExePath": "1",
+    "NugetMachineInstallRoot": "C:\\NugetCache",
+    "NUMBER_OF_PROCESSORS": "22",
+    "OneDrive": "C:\\Users\\marcusm\\OneDrive - Microsoft",
+    "OneDriveCommercial": "C:\\Users\\marcusm\\OneDrive - Microsoft",
+    "OneDriveConsumer": "C:\\Users\\marcusm\\OneDrive",
+    "OS": "Windows_NT",
+    "Path": "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.3.0_x64__8wekyb3d8bbwe;C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin;C:\\Program Files\\Python312\\Scripts\\;C:\\Program Files\\Python312\\;C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\;C:\\WINDOWS\\System32\\OpenSSH\\;C:\\Program Files\\dotnet\\;C:\\Program Files\\Microsoft SQL Server\\Client SDK\\ODBC\\170\\Tools\\Binn\\;C:\\Program Files\\Microsoft SQL Server\\150\\Tools\\Binn\\;C:\\Program Files\\SafeNet\\Authentication\\SAC\\x64;C:\\Program Files\\SafeNet\\Authentication\\SAC\\x32;C:\\Program Files (x86)\\Windows Kits\\10\\Windows Performance Toolkit\\;C:\\Users\\marcusm\\OneDrive - Microsoft\\bin;C:\\Program Files\\PowerShell\\7\\;C:\\Program Files\\nodejs\\;C:\\Program Files\\Docker\\Docker\\resources\\bin;C:\\Program Files\\Git\\cmd;C:\\Program Files\\GitHub CLI\\;C:\\Users\\marcusm\\.agency\\nodejs\\node-v22.21.0-win-x64;C:\\Users\\marcusm\\repos\\winch\\dist;C:\\Users\\marcusm\\.claude-cli\\currentVersion;C:\\Users\\marcusm\\AppData\\Roaming\\agency\\CurrentVersion;C:\\Users\\marcusm\\AppData\\Roaming\\ReviewStarClient\\CurrentVersion;C:\\Users\\marcusm\\AppData\\Local\\pnpm;C:\\Users\\marcusm\\AppData\\Local\\Programs\\oh-my-posh\\bin\\;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Python\\Launcher\\;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Python\\Python310\\Scripts\\;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Python\\Python310\\;C:\\Users\\marcusm\\AppData\\Roaming\\AutoFocus\\CurrentVersion;C:\\Users\\marcusm\\AppData\\Roaming\\DevTool\\CurrentVersion;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Users\\marcusm\\.dotnet\\tools;C:\\Users\\marcusm\\OneDrive - Microsoft\\bin;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Fiddler;C:\\Users\\marcusm\\AppData\\Local\\nvs\\;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\twpayne.chezmoi_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitTools.GitVersion_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\GitHubDesktop\\bin;C:\\Users\\marcusm\\AppData\\Local\\nvs\\default;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Microsoft VS Code\\bin;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.Copilot_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Microsoft.Sysinternals.ZoomIt_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Users\\marcusm\\AppData\\Local\\Programs\\AzureAuth\\0.9.5;C:\\Users\\marcusm\\.dotnet\\tools;C:\\Users\\marcusm\\AppData\\Local\\Programs\\Obsidian;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\JernejSimoncic.Wget_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Roaming\\Python\\Python312\\Scripts;C:\\Users\\marcusm\\.dotnet\\tools;C:\\Users\\marcusm\\.dotnet\\tools;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\marlocarlo.psmux_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\jftuga.less_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\.dotnet\\tools;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Microsoft.NuGet_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe;C:\\Users\\marcusm\\AppData\\Roaming\\npm;C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Rufus.Rufus_Microsoft.Winget.Source_8wekyb3d8bbwe;",
+    "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PY;.PYW;.CPL",
+    "PNPM_HOME": "C:\\Users\\marcusm\\AppData\\Local\\pnpm",
+    "POSH_CURSOR_COLUMN": "1",
+    "POSH_CURSOR_LINE": "5",
+    "POSH_INSTALLER": "manual",
+    "POSH_SESSION_ID": "7d5dfe13-ab9b-4597-b467-551fcbfc79f5",
+    "POSH_SHELL": "pwsh",
+    "POSH_SHELL_VERSION": "7.6.3",
+    "POSH_THEMES_PATH": "C:\\Users\\marcusm\\AppData\\Local\\Programs\\oh-my-posh\\themes\\",
+    "POWERLINE_COMMAND": "oh-my-posh",
+    "POWERSHELL_DISTRIBUTION_CHANNEL": "MSI:Windows 10 Enterprise",
+    "PROCESSOR_ARCHITECTURE": "AMD64",
+    "PROCESSOR_IDENTIFIER": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+    "PROCESSOR_LEVEL": "6",
+    "PROCESSOR_REVISION": "aa04",
+    "ProgramData": "C:\\ProgramData",
+    "ProgramFiles": "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    "ProgramW6432": "C:\\Program Files",
+    "PSModulePath": "C:\\Users\\marcusm\\OneDrive - Microsoft\\Documents\\PowerShell\\Modules;C:\\Program Files\\PowerShell\\Modules;c:\\program files\\windowsapps\\microsoft.powershell_7.6.3.0_x64__8wekyb3d8bbwe\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
+    "PUBLIC": "C:\\Users\\Public",
+    "PYENV_VIRTUALENV_DISABLE_PROMPT": "1",
+    "SD_PROMPT_COLOR_STATUS": "ahead",
+    "SD_PROMPT_HAS_CONFLICTS": "",
+    "SD_PROMPT_HAS_LOCAL_CHANGES": "",
+    "SD_PROMPT_SYNC_STATUS": "ahead",
+    "SD_PROMPT_TEXT": "default ↑8",
+    "SESSIONNAME": "Console",
+    "SESSION_ID": "ed810074-4f7d-4700-8e99-cbc8635a3afd",
+    "SparseCheckout": "True",
+    "SystemDrive": "C:",
+    "SystemRoot": "C:\\WINDOWS",
+    "SYSTEM_PULLREQUEST_TARGETBRANCH": "ref/heads/master",
+    "TEMP": "C:\\Users\\marcusm\\AppData\\Local\\Temp",
+    "TMP": "C:\\Users\\marcusm\\AppData\\Local\\Temp",
+    "UATDATA": "C:\\WINDOWS\\CCM\\UATData\\D9F8C395-CAB8-491d-B8AC-179A1FE1BE77",
+    "USERDNSDOMAIN": "redmond.corp.microsoft.com",
+    "USERDOMAIN": "REDMOND",
+    "USERDOMAIN_ROAMINGPROFILE": "REDMOND",
+    "USERNAME": "marcusm",
+    "USERPROFILE": "C:\\Users\\marcusm",
+    "USERROOT": "c:\\UserRepos",
+    "VC2022INSTALLDIR": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise",
+    "VCINSTALLDIR": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise",
+    "VIRTUAL_ENV_DISABLE_PROMPT": "1",
+    "VS2022OCHECKCONFIG": "2",
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--force-renderer-accessibility",
+    "windir": "C:\\WINDOWS",
+    "WSLENV": "WT_SESSION:WT_PROFILE_ID:",
+    "WT_PROFILE_ID": "{574e775e-4f2a-5b96-ac1e-a2962a402336}",
+    "WT_SESSION": "1aaacf8b-9262-4d8a-ac10-825bf4b0e12e",
+    "ZES_ENABLE_SYSMAN": "1",
+    "_NT_SYMCACHE_PATH": "C:\\symcache*\\\\twcperfstore\\symcache*\\\\isperfdata2\\isperfdata\\symcache"
+  },
+  "sharedObjects": [
+    "C:\\Users\\marcusm\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.Copilot_Microsoft.Winget.Source_8wekyb3d8bbwe\\copilot.exe",
+    "C:\\WINDOWS\\SYSTEM32\\ntdll.dll",
+    "C:\\WINDOWS\\System32\\KERNEL32.DLL",
+    "C:\\WINDOWS\\System32\\KERNELBASE.dll",
+    "C:\\WINDOWS\\System32\\CRYPT32.dll",
+    "C:\\WINDOWS\\System32\\ucrtbase.dll",
+    "C:\\WINDOWS\\System32\\WS2_32.dll",
+    "C:\\WINDOWS\\System32\\RPCRT4.dll",
+    "C:\\WINDOWS\\System32\\USER32.dll",
+    "C:\\WINDOWS\\System32\\win32u.dll",
+    "C:\\WINDOWS\\System32\\GDI32.dll",
+    "C:\\WINDOWS\\System32\\gdi32full.dll",
+    "C:\\WINDOWS\\System32\\msvcp_win.dll",
+    "C:\\WINDOWS\\System32\\ADVAPI32.dll",
+    "C:\\WINDOWS\\System32\\msvcrt.dll",
+    "C:\\WINDOWS\\System32\\sechost.dll",
+    "C:\\WINDOWS\\System32\\SHELL32.dll",
+    "C:\\WINDOWS\\SYSTEM32\\dbghelp.dll",
+    "C:\\WINDOWS\\System32\\ole32.dll",
+    "C:\\WINDOWS\\System32\\combase.dll",
+    "C:\\WINDOWS\\SYSTEM32\\IPHLPAPI.DLL",
+    "C:\\WINDOWS\\SYSTEM32\\USERENV.dll",
+    "C:\\WINDOWS\\SYSTEM32\\WINMM.dll",
+    "C:\\WINDOWS\\System32\\OLEAUT32.dll",
+    "C:\\WINDOWS\\SYSTEM32\\dbgcore.DLL",
+    "C:\\WINDOWS\\SYSTEM32\\CRYPTBASE.DLL",
+    "C:\\WINDOWS\\System32\\IMM32.DLL",
+    "C:\\WINDOWS\\SYSTEM32\\powrprof.dll",
+    "C:\\WINDOWS\\SYSTEM32\\UMPDC.dll",
+    "C:\\WINDOWS\\System32\\bcryptprimitives.dll",
+    "C:\\WINDOWS\\system32\\uxtheme.dll",
+    "C:\\WINDOWS\\system32\\mswsock.dll",
+    "C:\\WINDOWS\\SYSTEM32\\CRYPTSP.dll",
+    "C:\\WINDOWS\\system32\\rsaenh.dll",
+    "C:\\WINDOWS\\SYSTEM32\\kernel.appcore.dll",
+    "\\\\?\\C:\\Users\\marcusm\\.copilot\\pkg\\win32-x64\\1.0.69-2\\prebuilds\\win32-x64\\cli-native.node",
+    "C:\\WINDOWS\\system32\\napinsp.dll",
+    "C:\\WINDOWS\\SYSTEM32\\DNSAPI.dll",
+    "C:\\WINDOWS\\SYSTEM32\\DSPARSE.dll",
+    "C:\\WINDOWS\\System32\\NSI.dll",
+    "C:\\WINDOWS\\System32\\winrnr.dll",
+    "C:\\WINDOWS\\system32\\nlansp_c.dll",
+    "C:\\WINDOWS\\system32\\wshbth.dll",
+    "C:\\WINDOWS\\SYSTEM32\\dhcpcsvc6.DLL",
+    "C:\\WINDOWS\\SYSTEM32\\dhcpcsvc.DLL"
+  ]
+}
