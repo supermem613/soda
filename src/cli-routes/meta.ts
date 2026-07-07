@@ -60,7 +60,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
 
   program
     .command("config [op] [args...]")
-    .description("Get, set, list, and import soda configuration")
+    .description("Get, set, list, import, and manage repo-default soda configuration")
     .option("--profile", "use the user profile config (~/.sd/config.json)")
     .option("--user", "alias for --profile")
     .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")

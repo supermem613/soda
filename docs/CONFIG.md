@@ -33,6 +33,11 @@ sd config set sidequest.sparse src,docs
 sd config unset pack.client
 sd config path
 sd config migrate --profile
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults list --profile
+sd config repo-defaults apply --dry-run
 ```
 
 Known keys:
@@ -59,6 +64,23 @@ config, or Git bootstrap.
 Profile config can define `repoDefaults` templates keyed by repository URI. During
 `sd init`, `sd clone`, and `sd connect`, matching defaults are copied into the
 new workspace config only when that workspace key is missing.
+
+Use `sd config repo-defaults` to manage these templates without editing
+`~/.sd/config.json` directly:
+
+```bash
+sd config repo-defaults set --profile <match> <key> <value>
+sd config repo-defaults list --profile
+sd config repo-defaults unset --profile <match> <key>
+sd config repo-defaults remove --profile <match>
+sd config repo-defaults apply --dry-run
+sd config repo-defaults apply
+```
+
+`apply` uses the current repo's remote URI, merges every matching profile
+template, and writes only missing workspace values. Existing workspace values are
+reported as `skip-existing` and are never overwritten. `--dry-run` reports
+`would-apply` and `skip-existing` records without writing workspace config.
 
 ```json
 {
@@ -90,3 +112,13 @@ earlier entries before missing values are written to the workspace.
 Slice 1 allows only `sidequest.root`, `sidequest.setup`, and `sidequest.sparse`.
 Command-like settings such as `sidequest.finishCheck` are intentionally not
 inherited.
+
+For Augloop, seed profile defaults with the canonical Azure DevOps HTTPS URL:
+
+```bash
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults apply --dry-run
+sd config repo-defaults apply
+```

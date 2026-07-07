@@ -137,7 +137,7 @@ Commands:
 
   == Setup and help ==
   - config [options] [op] [args...]
-    Get, set, list, and import soda configuration
+    Get, set, list, import, and manage repo-default soda configuration
 
   - doctor [options]
     Health check: verify environment and configuration
