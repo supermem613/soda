@@ -6,6 +6,7 @@ describe("vdiff subprocess smoke", () => {
   it("returns quickly with worker diagnostics while the detached server stays healthy", async () => {
     const repo = new VdiffContractRepo();
     const workerUrls: string[] = [];
+    const workerPids: number[] = [];
     try {
       repo.commit("alpha.txt", "base\n", "seed");
       const init = repo.runSd(["init"]);
@@ -29,7 +30,9 @@ describe("vdiff subprocess smoke", () => {
       assert.match(firstRecord.sessionId, /^vdiff-worker-\d+$/);
       assert.match(firstRecord.logPath, /\.sd-vdiff-vdiff-worker-\d+\.log$/);
       assert.match(firstRecord.sessionPath, /\.sd-vdiff-vdiff-worker-\d+\.json$/);
-      assert.ok(Number(firstRecord.workerPid) > 0);
+      const firstPid = Number(firstRecord.workerPid);
+      assert.ok(firstPid > 0);
+      workerPids.push(firstPid);
 
       assert.equal(await healthz(firstRecord.url), true);
 
@@ -37,12 +40,21 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(second.status, 0, second.stderr || second.stdout);
       const secondRecord = parseFirstRecord(second.stdout);
       workerUrls.push(secondRecord.url);
+      const secondPid = Number(secondRecord.workerPid);
+      assert.ok(secondPid > 0);
+      workerPids.push(secondPid);
       assert.notEqual(secondRecord.url, firstRecord.url);
       assert.notEqual(secondRecord.sessionId, firstRecord.sessionId);
       assert.notEqual(secondRecord.workerPid, firstRecord.workerPid);
     } finally {
-      await Promise.all(workerUrls.map((url) => shutdown(url)));
-      repo.destroy();
+      try {
+        await Promise.all(workerUrls.map((url) => shutdown(url)));
+        await Promise.all(workerUrls.map((url) => waitForServerClose(url)));
+        await Promise.all(workerPids.map((pid) => waitForWorkerExit(pid)));
+      } finally {
+        await Promise.all(workerPids.map((pid) => terminateWorkerIfRunning(pid)));
+        repo.destroy();
+      }
     }
   });
 });
@@ -71,4 +83,47 @@ async function shutdown(url: string): Promise<void> {
   shutdownUrl.search = serverUrl.search;
   const response = await fetch(shutdownUrl, { method: "POST" });
   assert.equal(response.status, 204);
+}
+
+async function waitForServerClose(url: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!(await healthz(url).catch(() => false))) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(await healthz(url).catch(() => false), false, `worker server ${url} should close after shutdown`);
+}
+
+async function waitForWorkerExit(pid: number): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(isProcessAlive(pid), false, `worker process ${pid} should exit after shutdown`);
+}
+
+async function terminateWorkerIfRunning(pid: number): Promise<void> {
+  if (!isProcessAlive(pid)) {
+    return;
+  }
+  try {
+    process.kill(pid);
+  } catch {
+    return;
+  }
+  await waitForWorkerExit(pid).catch(() => undefined);
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }

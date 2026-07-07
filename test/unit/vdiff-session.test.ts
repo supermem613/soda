@@ -87,7 +87,7 @@ describe("vdiff session lifecycle diagnostics", () => {
       const stalePaths = sessionDiagnosticsPath(staleId, dir);
       fs.writeFileSync(stalePaths.sessionPath, JSON.stringify({ status: "idle-closed", pid: 1111 }), "utf8");
       fs.writeFileSync(stalePaths.logPath, "old log", "utf8");
-      const oldTime = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+      const oldTime = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000);
       fs.utimesSync(stalePaths.sessionPath, oldTime, oldTime);
       fs.utimesSync(stalePaths.logPath, oldTime, oldTime);
 

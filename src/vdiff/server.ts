@@ -89,7 +89,8 @@ export async function startVdiffServer(
           return;
         }
         writeNoContent(res);
-        setImmediate(() => {
+        res.once("finish", () => {
+          stopWatchdog();
           void close(server).then(() => options?.onIdleClose?.());
         });
         return;
@@ -315,6 +316,7 @@ function close(server: http.Server): Promise<void> {
       }
       resolve();
     });
+    server.closeIdleConnections?.();
   });
 }
 
