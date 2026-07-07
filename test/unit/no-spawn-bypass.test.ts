@@ -12,7 +12,6 @@ const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
 const GUARD_FILE = "test/unit/no-spawn-bypass.test.ts";
 
 const ALLOW = new Set([
-  "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
 ]);
 
