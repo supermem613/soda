@@ -93,4 +93,61 @@ describe("sidequest setup config schema", () => {
 
     assert.deepEqual(parsed.sidequest, { sparse: "src,docs" });
   });
+
+  it("parses profile repoDefaults for allowed sidequest defaults", () => {
+    const parsed = parseConfigFile(
+      {
+        version: 1,
+        repoDefaults: [
+          {
+            match: "github.com/supermem613/soda",
+            values: {
+              "sidequest.root": "C:\\s",
+              "sidequest.setup": "off",
+              "sidequest.sparse": "src,docs",
+            },
+          },
+        ],
+      },
+      "config.json",
+    );
+
+    assert.deepEqual(parsed.repoDefaults, [
+      {
+        match: "github.com/supermem613/soda",
+        values: {
+          "sidequest.root": "C:\\s",
+          "sidequest.setup": "off",
+          "sidequest.sparse": "src,docs",
+        },
+      },
+    ]);
+  });
+
+  it("rejects invalid repoDefaults entries", () => {
+    assert.throws(
+      () => parseConfigFile({ version: 1, repoDefaults: [{ match: "", values: { "sidequest.root": "C:\\s" } }] }, "config.json"),
+      /field "repoDefaults\[0\]\.match" must not be empty/,
+    );
+    assert.throws(
+      () => parseConfigFile({ version: 1, repoDefaults: [{ match: "github.com/*", values: {} }] }, "config.json"),
+      /field "repoDefaults\[0\]\.values" must not be empty/,
+    );
+    assert.throws(
+      () =>
+        parseConfigFile(
+          { version: 1, repoDefaults: [{ match: "github.com/*", values: { "sidequest.finishCheck": "npm test" } }] },
+          "config.json",
+        ),
+      /repoDefaults\[0\]\.values cannot set "sidequest.finishCheck"/,
+    );
+    assert.throws(
+      () =>
+        parseConfigFile(
+          { version: 1, repoDefaults: [{ match: "github.com/*", values: { "user.name": "Marcus" } }] },
+          "config.json",
+        ),
+      /repoDefaults\[0\]\.values cannot set "user.name"/,
+    );
+  });
 });

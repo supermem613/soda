@@ -53,3 +53,40 @@ config, or Git bootstrap.
 
 `sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
 `soda.client` values into soda config for the selected scope.
+
+## Profile repo defaults
+
+Profile config can define `repoDefaults` templates keyed by repository URI. During
+`sd init`, `sd clone`, and `sd connect`, matching defaults are copied into the
+new workspace config only when that workspace key is missing.
+
+```json
+{
+  "version": 1,
+  "repoDefaults": [
+    {
+      "match": "github.com/supermem613/*",
+      "values": {
+        "sidequest.root": "C:\\s",
+        "sidequest.setup": "off"
+      }
+    },
+    {
+      "match": "https://github.com/supermem613/soda.git",
+      "values": {
+        "sidequest.sparse": "src,docs"
+      }
+    }
+  ]
+}
+```
+
+Matching normalizes HTTPS, SSH, and Azure DevOps Git URLs by stripping protocol
+and trailing `.git`. A `*` matches exactly one path segment, so
+`github.com/supermem613/*` matches `github.com/supermem613/soda` but not deeper
+paths. All matching entries are merged in order, with later entries overriding
+earlier entries before missing values are written to the workspace.
+
+Slice 1 allows only `sidequest.root`, `sidequest.setup`, and `sidequest.sparse`.
+Command-like settings such as `sidequest.finishCheck` are intentionally not
+inherited.

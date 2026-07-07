@@ -19,11 +19,19 @@ export const CONFIG_KEYS = [
 ] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
+export const REPO_DEFAULT_CONFIG_KEYS = ["sidequest.root", "sidequest.setup", "sidequest.sparse"] as const;
+export type RepoDefaultConfigKey = typeof REPO_DEFAULT_CONFIG_KEYS[number];
 export type ConfigScope = "profile" | "workspace";
 export type ConfigSourceType = ConfigScope | "git" | "default" | "cli";
 
+export interface RepoDefaultConfigEntry {
+  match: string;
+  values: Partial<Record<RepoDefaultConfigKey, string>>;
+}
+
 export interface SodaConfigFile {
   version: 1;
+  repoDefaults?: RepoDefaultConfigEntry[];
   user?: {
     name?: string;
     email?: string;
@@ -193,11 +201,17 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "user", "pack", "sidequest", "journal"]);
+  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "sidequest", "journal"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
     }
+  }
+  if (raw.repoDefaults !== undefined) {
+    if (!Array.isArray(raw.repoDefaults)) {
+      throw new Error(`config file ${sourcePath} field "repoDefaults" must be an array.`);
+    }
+    out.repoDefaults = raw.repoDefaults.map((entry, index) => parseRepoDefaultConfigEntry(entry, sourcePath, index));
   }
   if (raw.user !== undefined) {
     if (!isRecord(raw.user)) {
@@ -298,8 +312,41 @@ function parseString(value: unknown, sourcePath: string, key: string): string {
   return value;
 }
 
+function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: number): RepoDefaultConfigEntry {
+  const prefix = `repoDefaults[${index}]`;
+  if (!isRecord(value)) {
+    throw new Error(`config file ${sourcePath} field "${prefix}" must be an object.`);
+  }
+  const allowedEntry = new Set(["match", "values"]);
+  for (const key of Object.keys(value)) {
+    if (!allowedEntry.has(key)) {
+      throw new Error(`config file ${sourcePath} has unknown ${prefix} key "${key}".`);
+    }
+  }
+  const match = parseString(value.match, sourcePath, `${prefix}.match`);
+  if (!isRecord(value.values)) {
+    throw new Error(`config file ${sourcePath} field "${prefix}.values" must be an object.`);
+  }
+  const valueKeys = Object.keys(value.values);
+  if (valueKeys.length === 0) {
+    throw new Error(`config file ${sourcePath} field "${prefix}.values" must not be empty.`);
+  }
+  const allowedValues = new Set<string>(REPO_DEFAULT_CONFIG_KEYS);
+  const values: Partial<Record<RepoDefaultConfigKey, string>> = {};
+  for (const key of valueKeys) {
+    if (!allowedValues.has(key)) {
+      throw new Error(`config file ${sourcePath} ${prefix}.values cannot set "${key}".`);
+    }
+    values[key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
+  }
+  return { match, values };
+}
+
 function cloneConfig(config: SodaConfigFile): SodaConfigFile {
   const next: SodaConfigFile = { version: CONFIG_VERSION };
+  if (config.repoDefaults !== undefined) {
+    next.repoDefaults = config.repoDefaults.map((entry) => ({ match: entry.match, values: { ...entry.values } }));
+  }
   if (config.user !== undefined) {
     next.user = config.user ? { ...config.user } : undefined;
   }

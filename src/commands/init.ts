@@ -22,7 +22,7 @@ export function registerInit(globals: SdGlobalOpts) {
       }
       // The single mechanism that creates the .sd workspace: init defers all
       // workspace creation to initializeOrAdopt after git init succeeds.
-      await initializeOrAdopt(targetDir);
+      await initializeOrAdopt(targetDir, { homeDir: globals.host?.homeDir?.() });
       return structured("init", { repoRoot: targetDir, branch: "main" });
     });
   };

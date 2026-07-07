@@ -5,6 +5,7 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { ensureDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
+import { matchRepoDefaults } from "./repoDefaults.js";
 import {
   CONFIG_DEFAULTS,
   CONFIG_KEYS,
@@ -17,6 +18,7 @@ import {
   type ConfigEntry,
   type ConfigKey,
   type ConfigScope,
+  type RepoDefaultConfigKey,
   type SodaConfigFile,
 } from "./schema.js";
 import { profileDir, workspaceConfigPath } from "./paths.js";
@@ -133,6 +135,33 @@ export class ConfigResolver {
     });
     const sourcePath = this.pathFor(scope);
     return imports.map(([key, value]) => ({ key, value, sourceType: scope, sourcePath, scope }));
+  }
+
+  async materializeRepoDefaults(repoUri: string | null): Promise<ConfigEntry[]> {
+    if (!repoUri || !this.workspaceDir) {
+      return [];
+    }
+    const profileConfig = readConfigFile(this.pathFor("profile"));
+    const defaults = matchRepoDefaults(profileConfig.repoDefaults, repoUri);
+    const imports = Object.entries(defaults) as Array<[RepoDefaultConfigKey, string]>;
+    if (imports.length === 0) {
+      return [];
+    }
+
+    const applied: ConfigEntry[] = [];
+    const workspacePath = this.pathFor("workspace");
+    let next = readConfigFile(workspacePath);
+    for (const [key, value] of imports) {
+      if (configValue(next, key) !== undefined) {
+        continue;
+      }
+      next = setConfigValue(next, key, value);
+      applied.push({ key, value, sourceType: "workspace", sourcePath: workspacePath, scope: "workspace" });
+    }
+    if (applied.length > 0) {
+      writeConfigFile(workspacePath, next);
+    }
+    return applied;
   }
 
   gitConfigArgs(): string[] {
