@@ -6,13 +6,11 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
-// Tests must not touch subprocess primitives directly. The runner installs a
-// runtime guard that blocks child_process calls inside each test process. This
-// static guard makes imports fail review before they become slow tests.
+// Tests must not touch subprocess primitives directly. This static guard makes
+// imports fail review before they become slow tests.
 const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
 
 const ALLOW = new Set([
-  "test/no-subprocess-guard.mjs",
   "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
   "test/unit/no-bypass.test.ts",
