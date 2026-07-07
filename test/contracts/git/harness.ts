@@ -2,18 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { strict as assert } from "node:assert";
-import type { CommandResult, GitBackend, ProcResult, ProcRunOpts } from "../../../src/platform/proc.js";
-import { installRunnerGitBackend } from "../../support/testBackend.js";
+import type { ProcResult } from "../../../src/platform/proc.js";
+import { requireGitBackend } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
-
-export type GitCardBackendKind = "real-git" | "memory";
-
-export interface GitCardBackendAdapter {
-  kind: GitCardBackendKind;
-  run(args: string[], opts: ProcRunOpts): ProcResult;
-  init(repoRoot: string, opts: ProcRunOpts): CommandResult;
-  readHead(repoRoot: string): { sha: string | null; ref: string | null };
-}
 
 export interface GitCardCommandSpec {
   args: string[];
@@ -39,11 +30,9 @@ export interface GitCommandResult {
   stdout: string;
   stderr: string;
 }
-
 export interface GitCardMetadata {
-  backend: GitCardBackendKind;
   platform: NodeJS.Platform;
-  gitVersion?: string;
+  gitVersion: string;
 }
 
 export interface GitCardRunContext {
@@ -56,7 +45,6 @@ export interface GitCardRunContext {
 
 export interface GitCardRunResult {
   cardName: string;
-  backend: GitCardBackendKind;
   metadata: GitCardMetadata;
   commands: GitCommandResult[];
 }
@@ -74,38 +62,9 @@ function toCommandResult(result: ProcResult, args: string[]): GitCommandResult {
   };
 }
 
-function createAdapter(kind: GitCardBackendKind): GitCardBackendAdapter {
-  const backend = installRunnerGitBackend(kind === "real-git" ? "production" : "memory") as GitBackend;
-  return {
-    kind,
-    run(args: string[], opts: ProcRunOpts): ProcResult {
-      return backend.run(args, opts);
-    },
-    init(repoRoot: string, opts: ProcRunOpts): CommandResult {
-      const initImpl = backend.init;
-      if (!initImpl) {
-        throw new Error(`backend ${kind} does not support init`);
-      }
-      return initImpl.call(backend, repoRoot, opts);
-    },
-    readHead(repoRoot: string): { sha: string | null; ref: string | null } {
-      return backend.readHead(repoRoot);
-    },
-  };
-}
-
-function captureRealGitVersion(adapter: GitCardBackendAdapter, repoRoot: string): string | undefined {
-  const result = adapter.run(["--version"], { cwd: repoRoot });
-  if (result.status !== 0) {
-    return undefined;
-  }
-  const output = result.stdout.toString("utf8").trim();
-  return output || undefined;
-}
-
-function createRunContext(repoRoot: string, adapter: GitCardBackendAdapter, metadata: GitCardMetadata): GitCardRunContext {
+function createRunContext(repoRoot: string, metadata: GitCardMetadata): GitCardRunContext {
   const runCommand = (args: string[], opts?: { stdin?: string }): GitCommandResult => {
-    const procResult = adapter.run(args, {
+    const procResult = requireGitBackend().run(args, {
       cwd: repoRoot,
       stdin: opts?.stdin ? Buffer.from(opts.stdin, "utf8") : undefined,
     });
@@ -127,19 +86,25 @@ function createRunContext(repoRoot: string, adapter: GitCardBackendAdapter, meta
   };
 }
 
-export async function runGitCard(card: GitCardDefinition, adapter: GitCardBackendAdapter): Promise<GitCardRunResult> {
-  const repoRoot = createTempDir(`git-card-${adapter.kind}-`);
+function captureGitVersion(repoRoot: string): string {
+  const result = requireGitBackend().run(["--version"], { cwd: repoRoot });
+  assert.equal(result.status, 0, "git --version should run for contract cards");
+  return result.stdout.toString("utf8").trim();
+}
+
+export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunResult> {
+  const repoRoot = createTempDir("git-card-");
   try {
-    const initResult = adapter.init(repoRoot, { cwd: repoRoot });
-    assert.equal(initResult.status, 0, `git init should succeed for ${adapter.kind}`);
+    const initResult = requireGitBackend().init?.(repoRoot, { cwd: repoRoot })
+      ?? { status: requireGitBackend().run(["init"], { cwd: repoRoot }).status, stdout: "", stderr: "" };
+    assert.equal(initResult.status, 0, "git init should succeed for contract cards");
 
     const metadata: GitCardMetadata = {
-      backend: adapter.kind,
       platform: process.platform,
-      gitVersion: adapter.kind === "real-git" ? captureRealGitVersion(adapter, repoRoot) : undefined,
+      gitVersion: captureGitVersion(repoRoot),
     };
 
-    const ctx = createRunContext(repoRoot, adapter, metadata);
+    const ctx = createRunContext(repoRoot, metadata);
     if (card.setup) {
       await card.setup(ctx);
     }
@@ -158,19 +123,10 @@ export async function runGitCard(card: GitCardDefinition, adapter: GitCardBacken
 
     return {
       cardName: card.name,
-      backend: adapter.kind,
       metadata,
       commands,
     };
   } finally {
     removeTempDir(repoRoot);
   }
-}
-
-export async function runGitCardAgainstBackends(card: GitCardDefinition): Promise<GitCardRunResult[]> {
-  const results = [
-    await runGitCard(card, createAdapter("real-git")),
-    await runGitCard(card, createAdapter("memory")),
-  ];
-  return results;
 }

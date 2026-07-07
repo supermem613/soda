@@ -68,13 +68,16 @@ export function resolveRouting(opts, env = process.env) {
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
+    const normalized = file.split("\\").join("/");
     if (forced) {
       return forced;
+    }
+    if (normalized.startsWith("test/contracts/")) {
+      return "production";
     }
     if (!opts.mode) {
       return envPal;
     }
-    const normalized = file.split("\\").join("/");
     if (opts.mode === "prod") {
       return "production";
     }

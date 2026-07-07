@@ -4,7 +4,61 @@
     "memory-scenario",
     "smoke-ring"
   ],
+  "interop": [
+    "test/interop/git-interlock-dev.test.ts",
+    "test/interop/git-interlock-doctor.test.ts",
+    "test/interop/git-interlock.test.ts",
+    "test/interop/journal-sink.test.ts",
+    "test/interop/sd-git-submit-crash.test.ts",
+    "test/interop/uninit.test.ts",
+    "test/interop/vdiff-blame.test.ts"
+  ],
   "entries": [
+    {
+      "file": "test/contracts/git/basic-contract.test.ts",
+      "classification": "contract-card",
+      "destination": "contract-card",
+      "reason": "pure git contract-card coverage now carries the migrated git semantics that used to be production-routed through the interop suite",
+      "notes": "pure git contract-card coverage for the migrated git semantics",
+      "coverage": {
+        "kind": "contract-card",
+        "card": "git/basic-contract",
+        "reason": "git contract cards now cover the migrated git semantics"
+      }
+    },
+    {
+      "file": "test/interop/git-interlock-dev.test.ts",
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls",
+      "notes": "real interlock developer-bypass coverage for hook enablement, disablement, and doctor reporting",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git hook execution and process-level sd dev interlock behavior"
+      }
+    },
+    {
+      "file": "test/interop/git-interlock-doctor.test.ts",
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config",
+      "notes": "real doctor interlock coverage for managed hooks and user-owned hook paths",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git config, hook files, and raw git commit hook execution"
+      }
+    },
+    {
+      "file": "test/interop/git-interlock.test.ts",
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates raw git commit and push blocking through actual managed git hooks after sd bootstraps a repo",
+      "notes": "real interlock coverage for commit and push hook enforcement",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git commit and push hook execution"
+      }
+    },
     {
       "file": "test/interop/journal-sink.test.ts",
       "classification": "smoke-ring",
@@ -17,59 +71,37 @@
       }
     },
     {
-      "file": "test/interop/posix-exec-bit.test.ts",
+      "file": "test/interop/sd-git-submit-crash.test.ts",
       "classification": "smoke-ring",
       "destination": null,
-      "reason": "validates POSIX executable-bit preservation and chmod semantics on the real filesystem, which depend on platform-specific permissions",
-      "notes": "real POSIX exec-bit coverage for permission and mode semantics",
+      "reason": "validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites",
+      "notes": "real recovery coverage for stale pending state after durable commit cleanup gaps",
       "coverage": {
         "kind": "smoke-exemption",
-        "reason": "validates POSIX executable-bit preservation and chmod semantics on the real filesystem, which depend on platform-specific permissions"
-      }
-    },
-    {
-      "file": "test/interop/status-phantom-opened-production.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "stale-index phantom edits require real git index stat semantics outside MemoryPal",
-      "notes": "real git index stat coverage for phantom change discovery",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "stale-index phantom edits require real git index stat semantics outside MemoryPal"
-      }
-    },
-    {
-      "file": "test/interop/sd-git-concurrency.test.js",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking",
-      "notes": "real concurrent git coverage for the JavaScript entrypoint",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking"
-      }
-    },
-    {
-      "file": "test/interop/sd-git-concurrency.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking",
-      "notes": "real concurrent git coverage for the TypeScript entrypoint",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates concurrent sd-git behavior against the real git CLI and repository state transitions, which require live process scheduling and locking"
+        "reason": "requires end-to-end sd submit recovery behavior over real repository state transitions"
       }
     },
     {
       "file": "test/interop/sd-git-sync-two-way.test.ts",
       "classification": "memory-scenario",
       "destination": "memory",
-      "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts",
+      "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios are now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts",
       "notes": "selected memory-scenario for this migration slice; divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge are covered by MemoryPal via test/e2e/scenarios/sync-reconcile-memory.test.ts",
       "coverage": {
         "kind": "contract-card",
         "card": "e2e/sync-reconcile-memory",
-        "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts"
+        "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios are now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts"
+      }
+    },
+    {
+      "file": "test/interop/uninit.test.ts",
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates sd uninit removes real managed hook config and workspace state so raw git commits work again",
+      "notes": "real uninit coverage for removing soda-managed git interlock state",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git config and hook execution before and after sd uninit"
       }
     },
     {
@@ -83,5 +115,90 @@
         "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path"
       }
     }
-  ]
+  ],
+  "productionEntries": {
+    "test/interop/git-interlock-dev.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls",
+      "notes": "real interlock developer-bypass coverage for hook enablement, disablement, and doctor reporting",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git hook execution and process-level sd dev interlock behavior"
+      }
+    },
+    "test/interop/git-interlock-doctor.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config",
+      "notes": "real doctor interlock coverage for managed hooks and user-owned hook paths",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git config, hook files, and raw git commit hook execution"
+      }
+    },
+    "test/interop/git-interlock.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates raw git commit and push blocking through actual managed git hooks after sd bootstraps a repo",
+      "notes": "real interlock coverage for commit and push hook enforcement",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git commit and push hook execution"
+      }
+    },
+    "test/interop/journal-sink.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate",
+      "notes": "real journal-sink coverage for emitted journal content and persistence semantics",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate"
+      }
+    },
+    "test/interop/sd-git-submit-crash.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites",
+      "notes": "real recovery coverage for stale pending state after durable commit cleanup gaps",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires end-to-end sd submit recovery behavior over real repository state transitions"
+      }
+    },
+    "test/interop/uninit.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates sd uninit removes real managed hook config and workspace state so raw git commits work again",
+      "notes": "real uninit coverage for removing soda-managed git interlock state",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "requires real git config and hook execution before and after sd uninit"
+      }
+    },
+    "test/interop/vdiff-blame.test.ts": {
+      "classification": "smoke-ring",
+      "destination": null,
+      "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path",
+      "notes": "real blame coverage for vdiff annotation and metadata rendering",
+      "coverage": {
+        "kind": "smoke-exemption",
+        "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path"
+      }
+    }
+  },
+  "memoryEntries": {
+    "test/interop/sd-git-sync-two-way.test.ts": {
+      "classification": "memory-scenario",
+      "destination": "memory",
+      "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios are now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts",
+      "notes": "selected memory-scenario for this migration slice; divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge are covered by MemoryPal via test/e2e/scenarios/sync-reconcile-memory.test.ts",
+      "coverage": {
+        "kind": "contract-card",
+        "card": "e2e/sync-reconcile-memory",
+        "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios are now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts"
+      }
+    }
+  }
 }

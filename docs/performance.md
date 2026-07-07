@@ -21,12 +21,11 @@ destinations.
 
 The current inventory run reports:
 
-- Two memory-scenario files
-- Four migrated sync scenarios
-- 6 remaining production/smoke-ring entries
+- one contract-card file
+- one memory-scenario file
+- seven remaining production-routed smoke-ring entries
+- `test/contracts/git/basic-contract.test.ts` is routed to the contract-card inventory entry
 - `test/e2e/scenarios/sync-reconcile-memory.test.ts` is routed to the memory scenario and is no longer production routed
-- `test/e2e/scenarios/sidequest-lifecycle.test.ts` is routed to the memory scenario and is no longer production routed
-- `test/e2e/scenarios/repo-bootstrap.test.ts`, `test/e2e/scenarios/repo-identity-invariant.test.ts`, and `test/e2e/scenarios/doctor-fix.test.ts` now carry the in-memory bootstrap, identity, and doctor coverage that used to live under `test/contracts/{bootstrap,identity,doctor}`; the old non-git contract directories are removed from the routing inventory
 
 The inventory workflow is refreshed with:
 
@@ -44,13 +43,14 @@ This migration status makes no sub-60s performance claim.
 
 ## Remaining smoke-ring rationale
 
-The remaining production-routed smoke-ring entries stay there because each one exercises real git, filesystem, platform, or rendering semantics that are outside MemoryPal coverage:
+The migrated coverage now lives in contract cards and memory scenarios, but the interop manifest still carries a small production-routed smoke ring for behavior MemoryPal cannot model:
 
+- `test/interop/git-interlock-dev.test.ts`: validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls.
+- `test/interop/git-interlock-doctor.test.ts`: validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config.
+- `test/interop/git-interlock.test.ts`: validates raw git commit and push blocking through actual managed git hooks after sd bootstraps a repo.
 - `test/interop/journal-sink.test.ts`: validates journal-sink semantics against the real filesystem and process runtime.
-- `test/interop/posix-exec-bit.test.ts`: validates POSIX executable-bit preservation and chmod semantics on the real filesystem.
-- `test/interop/status-phantom-opened-production.test.ts`: validates stale-index phantom change discovery with real git index stat semantics.
-- `test/interop/sd-git-concurrency.test.ts`: validates concurrent sd-git behavior against the real git CLI and repository state transitions.
-- `test/interop/sd-git-concurrency.test.js`: validates the JavaScript entrypoint for concurrent sd-git behavior against the real git CLI and repository state transitions.
+- `test/interop/sd-git-submit-crash.test.ts`: validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites.
+- `test/interop/uninit.test.ts`: validates `sd uninit` cleanup of real managed hook config and workspace state.
 - `test/interop/vdiff-blame.test.ts`: validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path.
 
 ## Turning it on

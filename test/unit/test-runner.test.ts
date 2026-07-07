@@ -233,15 +233,16 @@ describe("test runner", () => {
  
   it("routes precompiled CI interop files to the production PAL", () => {
     const routing = resolveRouting({ mode: "ci", precompiled: true });
- 
+  
     assert.equal(routing.palFor("test/interop/vdiff-blame.test.js"), "production");
     assert.equal(routing.palFor("test/interop/journal-sink.test.js"), "production");
+    assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
   });
  
-  it("excludes platform-incompatible files before CI scheduling", () => {
+  it("keeps runnable files when no platform exclusions are configured", () => {
     const files = filterRunnableFiles(
-      ["test/interop/posix-exec-bit.test.js", "test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"],
+      ["test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"],
       { mode: "ci", precompiled: true },
       "win32",
     );

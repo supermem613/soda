@@ -238,7 +238,8 @@ describe("sync reconcile memory", () => {
       assert.equal(pullData?.conflicts, 1);
 
       const conflicts = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["conflicts"]), "conflicts");
-      assert.equal(conflicts.data?.[0]?.path, "package-lock.json");
+      const conflictData = conflicts.data as Array<Record<string, unknown>> | undefined;
+      assert.equal(conflictData?.[0]?.path, "package-lock.json");
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /local/);
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /remote/);
 

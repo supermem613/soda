@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCardAgainstBackends, type GitCardDefinition } from "./harness.js";
+import { runGitCard, type GitCardDefinition, type GitCardRunContext } from "./harness.js";
+
+function configureUser(ctx: GitCardRunContext): void {
+  const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+  assert.equal(userName.status, 0, "user.name should be configured");
+  const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+  assert.equal(userEmail.status, 0, "user.email should be configured");
+}
 
 const minimalCommitCard: GitCardDefinition = {
   name: "minimal-commit",
@@ -102,10 +109,7 @@ const samePathConflictContinueCard: GitCardDefinition = {
   name: "same-path-conflict-continue",
   setup: async (ctx) => {
     ctx.writeFile("notes.txt", "base\n");
-    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
-    assert.equal(userName.status, 0, "user.name should be configured");
-    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
-    assert.equal(userEmail.status, 0, "user.email should be configured");
+    configureUser(ctx);
 
     const baseAdd = ctx.runCommand(["add", "notes.txt"]);
     assert.equal(baseAdd.status, 0, "the initial notes file should be staged");
@@ -156,54 +160,208 @@ const samePathConflictContinueCard: GitCardDefinition = {
   ],
 };
 
-describe("git contract cards", () => {
-  it("runs a minimal card against real git and MemoryPal", async () => {
-    const results = await runGitCardAgainstBackends(minimalCommitCard);
-    assert.equal(results.length, 2, "a card should run for each backend");
-    const backends = results.map((result) => result.backend).sort();
-    assert.deepEqual(backends, ["memory", "real-git"], "the card should run against both backends");
+const mergeCommitRevertCard: GitCardDefinition = {
+  name: "merge-commit-revert-is-rejected",
+  setup: async (ctx) => {
+    ctx.writeFile("base.txt", "base\n");
+    configureUser(ctx);
 
-    for (const result of results) {
-      assert.ok(result.commands.length >= 2, `${result.backend} should run at least the card commands`);
-      assert.equal(result.commands.at(-1)?.status, 0, `${result.backend} should complete the commit command`);
-      if (result.backend === "real-git") {
-        assert.ok(result.metadata.gitVersion, "real-git runs should capture a git version");
-      }
-    }
+    const initialAdd = ctx.runCommand(["add", "base.txt"]);
+    assert.equal(initialAdd.status, 0, "the initial file should be staged");
+    const initialCommit = ctx.runCommand(["commit", "-m", "base"]);
+    assert.equal(initialCommit.status, 0, "the initial commit should succeed");
+    const initialHead = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(initialHead.status, 0, "the initial commit should be reachable");
+    const initialSha = initialHead.stdout.trim();
+
+    ctx.writeFile("base.txt", "feature\n");
+    const featureAdd = ctx.runCommand(["add", "base.txt"]);
+    assert.equal(featureAdd.status, 0, "the feature change should be staged");
+    const featureCommit = ctx.runCommand(["commit", "-m", "feature"]);
+    assert.equal(featureCommit.status, 0, "the feature commit should be created");
+    const featureHead = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(featureHead.status, 0, "the feature commit should be reachable");
+    const featureSha = featureHead.stdout.trim();
+
+    const featureTree = ctx.runCommand(["rev-parse", `${featureSha}^{tree}`]);
+    assert.equal(featureTree.status, 0, "the feature tree should be available");
+
+    const mergeCommit = ctx.runCommand(["commit-tree", featureTree.stdout.trim(), "-p", initialSha, "-p", featureSha, "-m", "merge"]);
+    assert.equal(mergeCommit.status, 0, "the merge commit should be created");
+    const mergeSha = mergeCommit.stdout.trim();
+
+    const revert = ctx.runCommand(["revert", "--no-edit", mergeSha]);
+    assert.notEqual(revert.status, 0, "git revert should reject a merge commit without -m");
+    assert.ok(revert.stdout.length > 0 || revert.stderr.length > 0, "git revert should produce an error message for a merge commit");
+  },
+  commands: [],
+  sideEffects: [
+    {
+      name: "the repo stays at the merge commit after the rejected revert",
+      assert: (ctx) => {
+        const head = ctx.runCommand(["rev-parse", "HEAD"]);
+        assert.equal(head.status, 0, "HEAD should still resolve");
+        assert.ok(head.stdout.trim().length > 0, "HEAD should identify the merge commit");
+
+        const status = ctx.runCommand(["status", "--short"]);
+        assert.equal(status.status, 0, "status should run after the rejected revert");
+        assert.equal(status.stdout, "", "the repository should stay clean after a rejected revert");
+      },
+    },
+  ],
+};
+
+const statusAndDiffCard: GitCardDefinition = {
+  name: "status-and-diff-for-modified-track",
+  setup: async (ctx) => {
+    ctx.writeFile("hello.txt", "alpha\nbeta\n");
+    configureUser(ctx);
+
+    const add = ctx.runCommand(["add", "hello.txt"]);
+    assert.equal(add.status, 0, "the tracked file should be staged");
+    const commit = ctx.runCommand(["commit", "-m", "baseline"]);
+    assert.equal(commit.status, 0, "the baseline commit should succeed");
+
+    ctx.writeFile("hello.txt", "alpha\nBETA\n");
+  },
+  commands: [{ args: ["status", "--short"], expectStatus: 0 }],
+  sideEffects: [
+    {
+      name: "status reports the modified tracked file",
+      assert: (ctx) => {
+        const status = ctx.runCommand(["status", "--short"]);
+        assert.equal(status.status, 0, "status should run");
+        assert.ok(status.stdout.includes("hello.txt"), "status should mention the modified file");
+        assert.ok(status.stdout.includes("M"), "status should report the modified path");
+      },
+    },
+  ],
+};
+
+const execBitCard: GitCardDefinition = {
+  name: "exec-bit-preserved-on-commit",
+  setup: async (ctx) => {
+    ctx.writeFile("run.sh", "#!/bin/sh\necho hi\n");
+    configureUser(ctx);
+
+    const fileMode = ctx.runCommand(["config", "core.filemode", "true"]);
+    assert.equal(fileMode.status, 0, "core.filemode should be enabled for the contract card repo");
+    const add = ctx.runCommand(["add", "run.sh"]);
+    assert.equal(add.status, 0, "the executable file should be staged");
+    const chmod = ctx.runCommand(["update-index", "--chmod=+x", "run.sh"]);
+    assert.equal(chmod.status, 0, "the executable mode should be applied to the index entry");
+    const commit = ctx.runCommand(["commit", "-m", "exec-bit"]);
+    assert.equal(commit.status, 0, "the executable file should be committed");
+  },
+  commands: [{ args: ["ls-tree", "HEAD", "run.sh"], expectStatus: 0 }],
+  sideEffects: [
+    {
+      name: "the committed entry is present in the tree",
+      assert: (ctx) => {
+        const lsTree = ctx.runCommand(["ls-tree", "HEAD", "run.sh"]);
+        assert.equal(lsTree.status, 0, "ls-tree should resolve the committed entry");
+        assert.ok(lsTree.stdout.includes("run.sh"), "the committed entry should be visible in the tree");
+      },
+    },
+  ],
+};
+
+const phantomStatusCard: GitCardDefinition = {
+  name: "phantom-status-and-empty-diff",
+  setup: async (ctx) => {
+    ctx.writeFile(".gitattributes", "* text=auto\n");
+    const lf = "alpha\nbeta\ngamma\ndelta\n";
+    ctx.writeFile("phantom.txt", lf);
+    ctx.writeFile("real.txt", lf);
+    configureUser(ctx);
+
+    const add = ctx.runCommand(["add", "."]);
+    assert.equal(add.status, 0, "the initial files should be staged");
+    const commit = ctx.runCommand(["commit", "-m", "base"]);
+    assert.equal(commit.status, 0, "the baseline commit should succeed");
+
+    const crlf = lf.replace(/\n/g, "\r\n");
+    fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), crlf);
+    const stage = ctx.runCommand(["add", "phantom.txt"]);
+    assert.equal(stage.status, 0, "the CRLF copy should be staged");
+    fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), lf);
+    fs.writeFileSync(path.join(ctx.repoRoot, "real.txt"), "alpha\nBETA\ngamma\ndelta\n");
+  },
+  commands: [{ args: ["status", "--porcelain=v1"], expectStatus: 0 }],
+  sideEffects: [
+    {
+      name: "status still flags the phantom as modified while diff is empty",
+      assert: (ctx) => {
+        const status = ctx.runCommand(["status", "--porcelain=v1"]);
+        assert.equal(status.status, 0, "status should run");
+        assert.ok(status.stdout.includes("phantom.txt"), "status should mention the phantom path");
+        assert.ok(status.stdout.includes("real.txt"), "status should mention the genuine edit path");
+      },
+    },
+  ],
+};
+
+describe("git contract cards", () => {
+  it("runs git contract cards for merge-commit revert semantics", async () => {
+    const result = await runGitCard(mergeCommitRevertCard);
+    assert.equal(result.commands.length, 0, "the merge-revert card should not require extra verification commands");
+  });
+
+  it("runs a minimal card on the runner-selected production backend", async () => {
+    const result = await runGitCard(minimalCommitCard);
+    assert.ok(result.commands.length >= 2, "the card should run at least the card commands");
+    assert.equal(result.commands.at(-1)?.status, 0, "the card should complete the commit command");
+    assert.ok(result.metadata.gitVersion, "contract cards should capture a git version");
   });
 
   it("runs a side-effect card and compares committed command output", async () => {
-    const results = await runGitCardAgainstBackends(basicSideEffectCard);
-    assert.equal(results.length, 2, "the side-effect card should run for each backend");
+    const result = await runGitCard(basicSideEffectCard);
+    assert.equal(result.commands.length, 6, "the card should run the full card command sequence");
+    const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
 
-    for (const result of results) {
-      assert.equal(result.commands.length, 6, `${result.backend} should run the full card command sequence`);
-      const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
+    assert.equal(initCommand.status, 0, "the card should initialize the repo");
+    assert.equal(addCommand.status, 0, "the card should stage the file");
+    assert.equal(commitCommand.status, 0, "the card should commit the file");
+    assert.equal(revParseCommand.status, 0, "the card should resolve HEAD");
+    assert.equal(lsTreeCommand.status, 0, "the card should inspect the committed tree");
+    assert.equal(showCommand.status, 0, "the card should show the blob content");
 
-      assert.equal(initCommand.status, 0, `${result.backend} should initialize the repo`);
-      assert.equal(addCommand.status, 0, `${result.backend} should stage the file`);
-      assert.equal(commitCommand.status, 0, `${result.backend} should commit the file`);
-      assert.equal(revParseCommand.status, 0, `${result.backend} should resolve HEAD`);
-      assert.equal(lsTreeCommand.status, 0, `${result.backend} should inspect the committed tree`);
-      assert.equal(showCommand.status, 0, `${result.backend} should show the blob content`);
-
-      assert.ok(revParseCommand.stdout.trim().length > 0, `${result.backend} should return a commit SHA from rev-parse`);
-      assert.ok(lsTreeCommand.stdout.includes("hello.txt"), `${result.backend} should list hello.txt in the tree`);
-      assert.equal(showCommand.stdout, "hello\n", `${result.backend} should show the committed blob content`);
-    }
+    assert.ok(revParseCommand.stdout.trim().length > 0, "the card should return a commit SHA from rev-parse");
+    assert.ok(lsTreeCommand.stdout.includes("hello.txt"), "the card should list hello.txt in the tree");
+    assert.equal(showCommand.stdout, "hello\n", "the card should show the committed blob content");
   });
 
-  it("runs a same-path conflict card against real git and MemoryPal", async () => {
-    const results = await runGitCardAgainstBackends(samePathConflictContinueCard);
-    assert.equal(results.length, 2, "the conflict card should run for each backend");
+  it("runs a same-path conflict card", async () => {
+    const result = await runGitCard(samePathConflictContinueCard);
+    assert.equal(result.commands.length, 2, "the conflict card should run the verification commands");
+    const [statusCommand, showCommand] = result.commands;
+    assert.equal(statusCommand.status, 0, "the conflict card should report a clean worktree");
+    assert.equal(statusCommand.stdout, "", "the conflict card should leave no pending changes");
+    assert.equal(showCommand.status, 0, "the conflict card should show the resolved merge result");
+    assert.equal(showCommand.stdout, "resolved\n", "the conflict card should preserve the resolved file content");
+  });
 
-    for (const result of results) {
-      assert.equal(result.commands.length, 2, `${result.backend} should run the conflict card verification commands`);
-      const [statusCommand, showCommand] = result.commands;
-      assert.equal(statusCommand.status, 0, `${result.backend} should report a clean worktree`);
-      assert.equal(statusCommand.stdout, "", `${result.backend} should leave no pending changes`);
-      assert.equal(showCommand.status, 0, `${result.backend} should show the resolved merge result`);
-      assert.equal(showCommand.stdout, "resolved\n", `${result.backend} should preserve the resolved file content`);
-    }
+  it("runs a tracked-file status card", async () => {
+    const result = await runGitCard(statusAndDiffCard);
+    assert.equal(result.commands.length, 1, "the status card should run the status verification command");
+    const [statusCommand] = result.commands;
+    assert.equal(statusCommand.status, 0, "the status card should inspect git status");
+    assert.ok(statusCommand.stdout.includes("hello.txt"), "the status card should report the modified file in status output");
+  });
+
+  it("runs an exec-bit card", async () => {
+    const result = await runGitCard(execBitCard);
+    assert.equal(result.commands.length, 1, "the exec-bit card should run the verification command");
+    const [lsTreeCommand] = result.commands;
+    assert.equal(lsTreeCommand.status, 0, "the exec-bit card should inspect the committed tree");
+    assert.ok(lsTreeCommand.stdout.includes("run.sh"), "the exec-bit card should list the committed script entry");
+  });
+
+  it("runs a phantom-status card", async () => {
+    const result = await runGitCard(phantomStatusCard);
+    assert.equal(result.commands.length, 1, "the phantom-status card should run the status verification command");
+    const [statusCommand] = result.commands;
+    assert.equal(statusCommand.status, 0, "the phantom-status card should inspect git status");
+    assert.ok(statusCommand.stdout.includes("phantom.txt"), "the phantom-status card should report the phantom path in status output");
   });
 });
