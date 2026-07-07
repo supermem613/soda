@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { runGitCard, type GitCardDefinition, type GitCardRunContext } from "./harness.js";
 
 function configureUser(ctx: GitCardRunContext): void {
@@ -9,6 +10,10 @@ function configureUser(ctx: GitCardRunContext): void {
   assert.equal(userName.status, 0, "user.name should be configured");
   const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
   assert.equal(userEmail.status, 0, "user.email should be configured");
+}
+
+function combineOutput(result: { stdout: string; stderr: string }): string {
+  return `${result.stdout}\n${result.stderr}`.trim();
 }
 
 const minimalCommitCard: GitCardDefinition = {
@@ -83,6 +88,38 @@ const preCommitHookCard: GitCardDefinition = {
       },
     },
   ],
+};
+
+const rawUserGitCommitBlockedCard: GitCardDefinition = {
+  name: "raw-user-git-commit-is-blocked-after-sd-init",
+  setup: async (ctx) => {
+    ctx.writeFile("README.md", "base\n");
+    configureUser(ctx);
+    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+    await initializeOrAdopt(ctx.repoRoot);
+    ctx.writeFile("tracked.txt", "changed\n");
+    assert.equal(ctx.runCommand(["add", "tracked.txt"]).status, 0, "the blocked change should be staged");
+  },
+  commands: [{ args: ["commit", "-m", "raw commit"], expectStatus: 1, user: true }],
+  sideEffects: [],
+};
+
+const rawUserGitPushBlockedCard: GitCardDefinition = {
+  name: "raw-user-git-push-is-blocked-after-sd-init",
+  setup: async (ctx) => {
+    ctx.writeFile("README.md", "base\n");
+    configureUser(ctx);
+    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+    assert.equal(ctx.runCommand(["branch", "-M", "main"]).status, 0, "the initial branch should be renamed to main");
+    const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
+    assert.equal(ctx.runCommand(["init", "--bare", remoteDir]).status, 0, "the remote should be initialized");
+    assert.equal(ctx.runCommand(["remote", "add", "origin", remoteDir]).status, 0, "the remote should be configured");
+    await initializeOrAdopt(ctx.repoRoot);
+  },
+  commands: [{ args: ["push", "origin", "main"], expectStatus: 1, user: true }],
+  sideEffects: [],
 };
 
 const basicSideEffectCard: GitCardDefinition = {
@@ -404,8 +441,28 @@ describe("git contract cards", () => {
     assert.equal(result.commands[1].status, 1, "the hook card should observe the blocked commit");
   });
 
+  it("runs a raw user git commit card against the runner-selected production backend", async () => {
+    const result = await runGitCard(rawUserGitCommitBlockedCard);
+    assert.equal(result.commands.length, 1, "the raw-user-git-commit card should run the blocked commit command");
+    const [commitCommand] = result.commands;
+    assert.equal(commitCommand.status, 1, "the blocked commit should fail");
+    const output = combineOutput(commitCommand);
+    assert.match(output, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");
+    assert.match(output, /sd submit/i, "the blocked commit should point users to sd submit");
+  });
+
+  it("runs a raw user git push card against the runner-selected production backend", async () => {
+    const result = await runGitCard(rawUserGitPushBlockedCard);
+    assert.equal(result.commands.length, 1, "the raw-user-git-push card should run the blocked push command");
+    const [pushCommand] = result.commands;
+    assert.equal(pushCommand.status, 1, "the blocked push should fail");
+    const output = combineOutput(pushCommand);
+    assert.match(output, /raw git push blocked/i, "the blocked push should mention the raw push interlock");
+    assert.match(output, /sd push/i, "the blocked push should point users to sd push");
+  });
+
   it("runs a side-effect card and compares committed command output", async () => {
-    const result = await runGitCard(basicSideEffectCard);
+   const result = await runGitCard(basicSideEffectCard);
     assert.equal(result.commands.length, 6, "the card should run the full card command sequence");
     const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
 
