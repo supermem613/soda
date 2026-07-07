@@ -44,6 +44,83 @@ function longRepoPath(minLength: number): string {
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {
+  it("uses configured sidequest.sparse when --sparse is omitted", async () => {
+    const r = new TestRepo({
+      seed: [
+        ["src/app.ts", "export const app = 1;\n", "src"],
+        ["docs/readme.md", "# docs\n", "docs"],
+        ["other/keep.txt", "other\n", "other"],
+      ],
+    });
+    const root = mkRoot();
+    try {
+      const setSparse = await r.runSd(["config", "set", "sidequest.sparse", "src,docs"]);
+      assert.equal(setSparse.status, 0, `config set failed: ${setSparse.stderr || setSparse.stdout}`);
+
+      const start = await r.runSd(["sidequest", "start", "configured", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      assert.equal(fs.readFileSync(path.join(sqPath, "src", "app.ts"), "utf8"), "export const app = 1;\n");
+      assert.equal(fs.readFileSync(path.join(sqPath, "docs", "readme.md"), "utf8"), "# docs\n");
+
+      const sparseList = r.runGitIn(sqPath, ["sparse-checkout", "list"]);
+      assert.equal(sparseList.status, 0, `sparse-checkout list failed: ${sparseList.stderr || sparseList.stdout}`);
+      assert.deepEqual(sparseList.stdout.trim().split(/\r?\n/).sort(), ["docs", "src"]);
+    } finally {
+      await r.runSd(["sidequest", "abandon", "configured", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects empty configured sidequest.sparse segments before registering the sidequest", async () => {
+    const r = new TestRepo({ seed: [["src/app.ts", "export const app = 1;\n", "src"]] });
+    const root = mkRoot();
+    try {
+      const setSparse = await r.runSd(["config", "set", "sidequest.sparse", "src,,docs"]);
+      assert.equal(setSparse.status, 0, `config set failed: ${setSparse.stderr || setSparse.stdout}`);
+
+      const start = await r.runSd(["sidequest", "start", "bad-sparse", "--root", root, "--setup", "off"]);
+      assert.notEqual(start.status, 0, "configured sparse paths with an empty segment should fail");
+      assert.match(JSON.parse(start.stdout).error, /sidequest\.sparse|empty|segment/i, "the failure explains the configured sparse path");
+
+      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
+      assert.equal(list.data.filter((d) => d.name === "bad-sparse").length, 0, "bad configured sparse start is not registered");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "bad-sparse", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lets explicit --sparse override configured sidequest.sparse", async () => {
+    const r = new TestRepo({
+      seed: [
+        ["src/app.ts", "export const app = 1;\n", "src"],
+        ["docs/readme.md", "# docs\n", "docs"],
+      ],
+    });
+    const root = mkRoot();
+    try {
+      const setSparse = await r.runSd(["config", "set", "sidequest.sparse", "src"]);
+      assert.equal(setSparse.status, 0, `config set failed: ${setSparse.stderr || setSparse.stdout}`);
+
+      const start = await r.runSd(["sidequest", "start", "cli-sparse", "--root", root, "--setup", "off", "--sparse", "docs"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      assert.equal(fs.readFileSync(path.join(sqPath, "docs", "readme.md"), "utf8"), "# docs\n");
+      const sparseList = r.runGitIn(sqPath, ["sparse-checkout", "list"]);
+      assert.equal(sparseList.status, 0, `sparse-checkout list failed: ${sparseList.stderr || sparseList.stdout}`);
+      assert.deepEqual(sparseList.stdout.trim().split(/\r?\n/), ["docs"]);
+    } finally {
+      await r.runSd(["sidequest", "abandon", "cli-sparse", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses the short-root fallback when the default sidequest path would exceed Windows MAX_PATH", async () => {
     if (process.platform !== "win32") {
       return;

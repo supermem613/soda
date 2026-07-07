@@ -65,7 +65,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
-    const sparsePaths = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
+    const sparsePathsOpt = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -80,7 +80,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePaths);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
@@ -180,6 +180,27 @@ function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined
   }
 }
 
+function parseConfiguredSparsePaths(raw: string): string[] {
+  const parts = raw.split(",");
+  const paths = parts.map((part) => part.trim());
+  if (paths.some((part) => part.length === 0)) {
+    throw new SodaError({
+      sdMessage: "soda: sidequest.sparse contains an empty path segment.",
+      hint: "Use a comma-separated list of repository-relative paths, for example: src,docs",
+    });
+  }
+  return paths;
+}
+
+function resolveSparsePaths(ctx: SdContext, sparseOpt: string[] | undefined): string[] | undefined {
+  if (sparseOpt !== undefined) {
+    return sparseOpt;
+  }
+  const configured = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+    .resolve("sidequest.sparse")?.value;
+  return configured === undefined ? undefined : parseConfiguredSparsePaths(configured);
+}
+
 function resolveRootWithinWindowsPathBudget(repoRoot: string, root: string, name: string, baseSha: string, explicitRoot: boolean): string {
   if (process.platform !== "win32") {
     return root;
@@ -256,7 +277,7 @@ async function startSidequest(
   rootOpt: string | undefined,
   setupOpt?: string,
   owner?: string,
-  sparsePaths?: string[],
+  sparseOpt?: string[],
 ): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
@@ -304,6 +325,7 @@ async function startSidequest(
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
+  const sparsePaths = resolveSparsePaths(ctx, sparseOpt);
   validateSparsePaths(ctx.repoRoot, sparsePaths);
   const root = resolveRootWithinWindowsPathBudget(
     ctx.repoRoot,

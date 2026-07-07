@@ -71,6 +71,7 @@ export class MemGitBackend {
   private commitClock = 1700000000;
   /** Set while an in-process rebase or merge is stopped on conflict, keyed by repo root. */
   private readonly conflictStates = new Map<string, { conflictPaths: string[] }>();
+  private readonly sparseCheckoutPaths = new Map<string, string[]>();
 
   private repoKey(repoRoot: string): string {
     const resolved = path.resolve(repoRoot);
@@ -401,6 +402,9 @@ export class MemGitBackend {
     }
     if (sub === "worktree") {
       return this.worktree(argv, opts);
+    }
+    if (sub === "sparse-checkout") {
+      return this.sparseCheckout(this.repoFor(opts.cwd), argv, opts);
     }
     // Remote verbs operate in-process on the bare remote's loose object DB --
     // no git subprocess. The remote is a real on-disk bare repo the test made.
@@ -853,7 +857,8 @@ export class MemGitBackend {
   private worktree(args: string[], opts: BackendOpts): BackendResult {
     const verb = args[1];
     if (verb === "add") {
-      const rest = args.slice(2).filter((a) => a !== "--detach");
+      const noCheckout = args.includes("--no-checkout");
+      const rest = args.slice(2).filter((a) => a !== "--detach" && a !== "--no-checkout");
       const dir = rest[0];
       const ref = rest[1] ?? "HEAD";
       const main = this.repoFor(opts.cwd);
@@ -867,7 +872,9 @@ export class MemGitBackend {
       const dirKey = this.repoKey(dir);
       this.repos.set(dirKey, linked);
       this.configs.set(dirKey, this.configFor(opts.cwd));
-      this.materializeWorktree(linked, oid, dir);
+      if (!noCheckout) {
+        this.materializeWorktree(linked, oid, dir);
+      }
       fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(opts.cwd, ".git", "worktrees", path.basename(dir))}\n`);
       return ok();
     }
@@ -880,6 +887,7 @@ export class MemGitBackend {
       }
       this.repos.delete(this.repoKey(dir));
       this.configs.delete(this.repoKey(dir));
+      this.sparseCheckoutPaths.delete(this.repoKey(dir));
       return ok();
     }
     if (verb === "move") {
@@ -897,6 +905,11 @@ export class MemGitBackend {
         this.configs.delete(fromKey);
         this.configs.set(toKey, cfg);
       }
+      const sparsePaths = this.sparseCheckoutPaths.get(fromKey);
+      if (sparsePaths) {
+        this.sparseCheckoutPaths.delete(fromKey);
+        this.sparseCheckoutPaths.set(toKey, sparsePaths);
+      }
       return ok();
     }
     if (verb === "prune") {
@@ -905,8 +918,31 @@ export class MemGitBackend {
     return fail(`memgit: unsupported worktree subcommand '${verb ?? ""}'`, 128);
   }
 
-  private materializeWorktree(repo: MemGitRepo, ref: string, cwd: string): void {
-    const entries = repo.lsTreeRecursive(ref);
+  private sparseCheckout(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const verb = args[1];
+    if (verb === "init") {
+      this.sparseCheckoutPaths.set(this.repoKey(opts.cwd), []);
+      return ok();
+    }
+    if (verb === "set") {
+      const paths = args.slice(2).filter((arg) => !arg.startsWith("-")).map((arg) => this.normalizePathSpec(arg));
+      this.sparseCheckoutPaths.set(this.repoKey(opts.cwd), paths);
+      const head = repo.resolveHead();
+      if (head) {
+        repo.readTree(repo.parseCommit(head).tree);
+        this.materializeWorktree(repo, head, opts.cwd, paths);
+      }
+      return ok();
+    }
+    if (verb === "list") {
+      const paths = this.sparseCheckoutPaths.get(this.repoKey(opts.cwd)) ?? [];
+      return ok(paths.length > 0 ? `${paths.join("\n")}\n` : "");
+    }
+    return fail(`memgit: unsupported sparse-checkout subcommand '${verb ?? ""}'`, 128);
+  }
+
+  private materializeWorktree(repo: MemGitRepo, ref: string, cwd: string, sparsePaths?: string[]): void {
+    const entries = repo.lsTreeRecursive(ref).filter((entry) => sparsePaths === undefined || this.isInSparseCheckout(entry.path, sparsePaths));
     const targetPaths = new Set(entries.map((e) => e.path));
     for (const entry of entries) {
       const abs = path.join(cwd, entry.path);
@@ -918,6 +954,13 @@ export class MemGitBackend {
         fs.rmSync(path.join(cwd, rel));
       }
     }
+  }
+
+  private isInSparseCheckout(rel: string, sparsePaths: string[]): boolean {
+    if (sparsePaths.length === 0) {
+      return true;
+    }
+    return sparsePaths.some((sparsePath) => rel === sparsePath || rel.startsWith(`${sparsePath}/`));
   }
 
   /**
@@ -1124,7 +1167,7 @@ export class MemGitBackend {
       repo.setHead(c);
     }
     repo.readTree(repo.parseCommit(c).tree);
-    this.materializeWorktree(repo, c, opts.cwd);
+    this.materializeWorktree(repo, c, opts.cwd, this.sparseCheckoutPaths.get(this.repoKey(opts.cwd)));
     return ok();
   }
 
@@ -1499,6 +1542,7 @@ export class MemGitBackend {
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
     const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
+    const sparsePaths = this.sparseCheckoutPaths.get(this.repoKey(opts.cwd));
     for (const rel of conflictPaths) {
       records.push({ xy: "UU", rel });
       seen.add(rel);
@@ -1551,6 +1595,9 @@ export class MemGitBackend {
       }
     }
     for (const rel of headMap.keys()) {
+      if (sparsePaths !== undefined && !this.isInSparseCheckout(rel, sparsePaths)) {
+        continue;
+      }
       if (conflictPaths.has(rel)) {
         if (!seen.has(rel)) {
           records.push({ xy: "UU", rel });
@@ -1564,6 +1611,9 @@ export class MemGitBackend {
       }
     }
     for (const rel of indexMap.keys()) {
+      if (sparsePaths !== undefined && !this.isInSparseCheckout(rel, sparsePaths)) {
+        continue;
+      }
       if (seen.has(rel) || headMap.has(rel) || conflictPaths.has(rel)) {
         continue;
       }

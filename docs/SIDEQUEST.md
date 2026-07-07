@@ -91,6 +91,17 @@ that excludes unrelated tracked files. Invalid sparse paths are rejected before
 the sidequest is registered, so a failed sparse start does not leave an active
 sidequest entry.
 
+Set `sidequest.sparse` to make sparse sidequests the default for a repo:
+
+```bash
+sd config set sidequest.sparse src,docs
+sd sidequest start feature-x
+```
+
+`sidequest.sparse` is a comma-separated list of repo-relative paths. It applies
+only when `--sparse` is omitted; explicit `--sparse <paths...>` overrides the
+configured value for that start.
+
 ### Recovery for stale checkout markers
 
 If a from-inside finish advanced the origin ref but the origin checkout still
@@ -188,6 +199,10 @@ sd sidequest start feature-x --owner worker-a
 sd sidequest start feature-x --sparse src/cli docs
 # -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
 #    and rejects invalid sparse paths before the sidequest is registered.
+
+# Or configure sparse defaults for this repo and omit --sparse.
+sd config set sidequest.sparse src/cli,docs
+sd sidequest start feature-y
 
 # Work in the sidequest dir (a separate checkout). soda's CLI cannot move your
 # shell, so cd there yourself; an agent just uses the returned path as its cwd.

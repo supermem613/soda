@@ -1,36 +1,39 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { pal } from "../../src/git/pal.js";
+import { makeEnv, runGitTrusted } from "./support/real-interop.js";
 
-function runGit(args: string[], cwd: string): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+async function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const result = await runGitTrusted(args, cwd, env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
 }
 
-test("sparse worktree operations materialize in-cone files and hide out-of-cone files", () => {
+test("sparse worktree operations materialize in-cone files and hide out-of-cone files", async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "sd-sparse-worktree-"));
   const repoDir = join(tempRoot, "repo");
   const worktreeDir = join(tempRoot, "wt");
+  const env = makeEnv(tempRoot);
 
   mkdirSync(repoDir, { recursive: true });
 
   try {
-    runGit(["init"], repoDir);
-    runGit(["config", "user.name", "Test User"], repoDir);
-    runGit(["config", "user.email", "test@example.com"], repoDir);
+    await runGit(["init"], repoDir, env);
+    await runGit(["config", "user.name", "Test User"], repoDir, env);
+    await runGit(["config", "user.email", "test@example.com"], repoDir, env);
 
     mkdirSync(join(repoDir, "src"), { recursive: true });
     mkdirSync(join(repoDir, "docs"), { recursive: true });
     writeFileSync(join(repoDir, "src", "keep.txt"), "keep\n", "utf8");
     writeFileSync(join(repoDir, "docs", "skip.txt"), "skip\n", "utf8");
-    runGit(["add", "."], repoDir);
-    runGit(["commit", "-m", "add files"], repoDir);
+    await runGit(["add", "."], repoDir, env);
+    await runGit(["commit", "-m", "add files"], repoDir, env);
 
-    const head = runGit(["rev-parse", "HEAD"], repoDir);
+    const head = await runGit(["rev-parse", "HEAD"], repoDir, env);
     const addResult = pal.worktree.addNoCheckout(worktreeDir, head, repoDir);
     assert.equal(addResult.status, 0, addResult.stderr);
 

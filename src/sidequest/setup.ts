@@ -1,13 +1,14 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { detectSetupPlan, detectCheckPlan, type PackageManager } from "../workspace/ecosystem.js";
-import { runSetup, runCheck, type SetupTool } from "../platform/proc.js";
+import { runSetup, runCheck, type CommandResult, type SetupTool } from "../platform/proc.js";
 
 export type SetupMode = "auto" | "install" | "off";
 
 export interface SetupOptions {
   sparse?: boolean;
   sparsePaths?: string[];
+  runSetup?: (tool: SetupTool, args: string[], cwd: string) => CommandResult;
 }
 
 export interface SetupOutcome {
@@ -107,6 +108,7 @@ function scopedSetupPlan(worktreePath: string, plan: NonNullable<ReturnType<type
 // Best-effort dependency bootstrap for a freshly created sidequest worktree.
 // Never throws: a failed or skipped setup must not fail sidequest creation.
 export function runSidequestSetup(worktreePath: string, mode: SetupMode, options: SetupOptions = {}): SetupOutcome {
+  const runSetupCommand = options.runSetup ?? runSetup;
   if (mode === "off") {
     return { status: "skipped", reason: "sidequest.setup is off" };
   }
@@ -137,7 +139,7 @@ export function runSidequestSetup(worktreePath: string, mode: SetupMode, options
     const defaultCommand = `${defaultTool} ${defaultArgs.join(" ")}`;
     let result;
     try {
-      result = runSetup(defaultTool, defaultArgs, worktreePath);
+      result = runSetupCommand(defaultTool, defaultArgs, worktreePath);
     } catch (err) {
       return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager: plan.manager, command: defaultCommand, nodeWarning };
     }
@@ -152,7 +154,7 @@ export function runSidequestSetup(worktreePath: string, mode: SetupMode, options
   const { tool, args, command, manager } = scoped;
   let result;
   try {
-    result = runSetup(tool, args, worktreePath);
+    result = runSetupCommand(tool, args, worktreePath);
   } catch (err) {
     return { status: "failed", reason: err instanceof Error ? err.message : String(err), manager, command, nodeWarning };
   }

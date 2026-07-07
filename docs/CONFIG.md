@@ -29,6 +29,7 @@ sd config get user.name
 sd config set user.email me@example.com --profile
 sd config set pack.client MY-CLIENT
 sd config set sidequest.setup off
+sd config set sidequest.sparse src,docs
 sd config unset pack.client
 sd config path
 sd config migrate --profile
@@ -43,6 +44,7 @@ Known keys:
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `--setup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `--sparse` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `--sparse <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.finishCheck` | Gate `sd sidequest finish` on a check that must pass before the fold touches the origin: unset/`off` (default; no gate), `auto` (run the detected package-manager test script; skip loudly if none), or an explicit command split on whitespace (for example `npm run ci`). Runs in the sidequest worktree; `--force` bypasses it and records the bypass on the merge commit. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
