@@ -342,6 +342,48 @@ const phantomStatusCard: GitCardDefinition = {
   ],
 };
 
+const userGitHookPathCard: GitCardDefinition = {
+  name: "user-git-hook-path-is-honored",
+  setup: async (ctx) => {
+    ctx.writeFile("hello.txt", "hello\n");
+    assert.equal(ctx.runUserCommand(["config", "--local", "user.name", "Contract Card"]).status, 0, "user.name should be configured");
+    assert.equal(ctx.runUserCommand(["config", "--local", "user.email", "contract@example.com"]).status, 0, "user.email should be configured");
+    assert.equal(ctx.runUserCommand(["add", "hello.txt"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runUserCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+
+    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
+    fs.mkdirSync(hooksDir, { recursive: true });
+    const hookPath = path.join(hooksDir, "pre-commit");
+    fs.writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", "utf8");
+    fs.chmodSync(hookPath, 0o755);
+
+    assert.equal(
+      ctx.runUserCommand(["config", "core.hooksPath", hooksDir]).status,
+      0,
+      "core.hooksPath should be configured for the user git commit",
+    );
+    ctx.writeFile("hello.txt", "hello again\n");
+  },
+  commands: [
+    { args: ["commit", "-m", "blocked"], expectStatus: 1, user: true },
+    { args: ["commit", "--allow-empty", "-m", "trusted"], expectStatus: 0 },
+  ],
+  sideEffects: [
+    {
+      name: "user git honors a configured core.hooksPath",
+      assert: (ctx) => {
+        const configured = ctx.runUserCommand(["config", "--get", "core.hooksPath"]);
+        assert.equal(configured.status, 0, "core.hooksPath should still be configured");
+        assert.equal(
+          path.normalize(configured.stdout.trim()),
+          path.normalize(path.join(ctx.repoRoot, "custom-hooks")),
+          "the configured hooks path should be preserved",
+        );
+      },
+    },
+  ],
+};
+
 describe("git contract cards", () => {
   it("runs git contract cards for merge-commit revert semantics", async () => {
     const result = await runGitCard(mergeCommitRevertCard);
@@ -411,5 +453,12 @@ describe("git contract cards", () => {
     const [statusCommand] = result.commands;
     assert.equal(statusCommand.status, 0, "the phantom-status card should inspect git status");
     assert.ok(statusCommand.stdout.includes("phantom.txt"), "the phantom-status card should report the phantom path in status output");
+  });
+
+  it("runs a user-git hook-path card against the runner-selected production backend", async () => {
+    const result = await runGitCard(userGitHookPathCard);
+    assert.equal(result.commands.length, 2, "the hook-path card should run the blocked and trusted commit commands");
+    assert.equal(result.commands[0].status, 1, "the hook-path card should observe the blocked user git commit");
+    assert.equal(result.commands[1].status, 0, "the hook-path card should allow the trusted commit to proceed");
   });
 });

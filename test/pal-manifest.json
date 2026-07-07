@@ -5,7 +5,6 @@
     "smoke-ring"
   ],
   "interop": [
-    "test/interop/git-interlock-doctor.test.ts",
     "test/interop/git-interlock.test.ts",
     "test/interop/journal-sink.test.ts",
     "test/interop/sd-git-submit-crash.test.ts",
@@ -23,17 +22,6 @@
         "kind": "contract-card",
         "card": "git/basic-contract",
         "reason": "git contract cards now cover the migrated git semantics"
-      }
-    },
-    {
-      "file": "test/interop/git-interlock-doctor.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config",
-      "notes": "real doctor interlock coverage for managed hooks and user-owned hook paths",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git config, hook files, and raw git commit hook execution"
       }
     },
     {
@@ -105,16 +93,6 @@
     }
   ],
   "productionEntries": {
-    "test/interop/git-interlock-doctor.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config",
-      "notes": "real doctor interlock coverage for managed hooks and user-owned hook paths",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git config, hook files, and raw git commit hook execution"
-      }
-    },
     "test/interop/git-interlock.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
