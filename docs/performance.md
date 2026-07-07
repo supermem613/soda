@@ -19,25 +19,13 @@ destinations.
 
 ## Interop migration inventory status
 
-The current inventory run reports:
+The current exception inventory report shows:
 
 - one contract-card file
 - one memory-scenario file
 - seven remaining production-routed smoke-ring entries
 - `test/contracts/git/basic-contract.test.ts` is routed to the contract-card inventory entry
 - `test/e2e/scenarios/sync-reconcile-memory.test.ts` is routed to the memory scenario and is no longer production routed
-
-The inventory workflow is refreshed with:
-
-```
-npm run test:interop:inventory
-```
-
-which runs:
-
-```
-node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json
-```
 
 Run the broader exception inventory before planning the next migration slice:
 

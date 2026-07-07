@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import {
@@ -222,70 +221,6 @@ describe("manifest encode / decode", () => {
     assert.throws(() => decodeManifest(text), SodaError);
   });
 });
-
-describe("production manifest taxonomy", () => {
-  it("keeps pal manifest interop and migration metadata in sync", () => {
-    const manifestText = readFileSync(new URL("../pal-manifest.json", import.meta.url), "utf8");
-    const manifest = JSON.parse(manifestText) as {
-      interop?: string[];
-      productionEntries?: Record<string, {
-        classification?: string;
-        destination?: unknown;
-        reason?: string;
-        notes?: string;
-      }>;
-      memoryEntries?: string[];
-    };
-
-    const migrationText = readFileSync(new URL("../interop-migration-map.json", import.meta.url), "utf8");
-    const migrationMap = JSON.parse(migrationText) as {
-      entries: Array<{
-        file: string;
-        classification: string;
-      }>;
-    };
-
-    assert.ok(Array.isArray(manifest.interop));
-    const manifestInterop = [...(manifest.interop ?? [])].sort();
-    const memoryEntries = Array.isArray(manifest.memoryEntries)
-      ? [...manifest.memoryEntries]
-      : typeof manifest.memoryEntries === "object" && manifest.memoryEntries !== null
-        ? Object.keys(manifest.memoryEntries as Record<string, unknown>)
-        : [];
-    const smokeRingProductionFiles = Object.entries(manifest.productionEntries ?? {})
-      .filter(([, entry]) => (entry as { classification?: string }).classification === "smoke-ring")
-      .map(([file]) => file)
-      .filter((file) => !memoryEntries.includes(file))
-      .sort();
-    assert.deepEqual(
-      smokeRingProductionFiles,
-      manifestInterop,
-      "manifest.interop should match productionEntries files classified as smoke-ring",
-    );
-
-    const mapSmokeRingFiles = migrationMap.entries
-      .filter((entry) => entry.classification === "smoke-ring")
-      .map((entry) => entry.file)
-      .sort();
-    assert.deepEqual(
-      mapSmokeRingFiles,
-      manifestInterop,
-      "migration-map smoke-ring files should match manifest.interop",
-    );
-
-    const memoryEntriesSorted = [...memoryEntries].sort();
-    const mapMemoryFiles = migrationMap.entries
-      .filter((entry) => entry.classification === "memory-scenario")
-      .map((entry) => entry.file)
-      .sort();
-    assert.deepEqual(
-      mapMemoryFiles,
-      memoryEntriesSorted,
-      "memoryEntries should match migration-map memory-scenario files",
-    );
-  });
-});
-
 describe("facet naming", () => {
   it("builds stem from seqno, leaf, and rev", () => {
     assert.equal(facetStem(0, "//depot/foo/bar.txt", 3), "00_bar.txt_v3");

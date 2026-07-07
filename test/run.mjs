@@ -22,7 +22,6 @@ import { Worker } from "node:worker_threads";
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
-const PAL_MANIFEST = "test/pal-manifest.json";
 
 class RunnerExit extends Error {
   constructor(code) {
@@ -54,17 +53,13 @@ const style = {
 * PAL routing is mode-driven:
 *
 *   --mode prod    : every discovered file on production.
-*   --mode ci      : files listed in test/pal-manifest.json interop run on
-*                    production; every other file runs on memory.
-*   --mode default : files listed in test/pal-manifest.json interop are excluded;
-*                    every remaining file runs on memory.
+*   --mode ci      : contracts on production, every other file on memory.
+*   --mode default : contracts on production, every other file on memory.
 *
 *   --pal <name>   : force every selected file to that PAL and overrides --mode.
 *   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
 */
 export function resolveRouting(opts, env = process.env) {
-  const manifest = readPalManifest(opts);
-  const interopFiles = new Set(manifest.interop);
   const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
   const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
   const palFor = (file) => {
@@ -81,39 +76,14 @@ export function resolveRouting(opts, env = process.env) {
     if (opts.mode === "prod") {
       return "production";
     }
-    if (opts.mode === "ci") {
-      return interopFiles.has(normalized) ? "production" : "memory";
-    }
     return "memory";
   };
   const label = forced ? `${forced} (forced)` : opts.mode ?? envPal;
   return { label, palFor };
 }
 
-function readPalManifest(opts, platform = process.platform) {
-  try {
-    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    const normalizeEntries = (entries) => opts.precompiled ? precompiledPatterns(entries ?? []) : entries ?? [];
-    return {
-      interop: normalizeEntries(manifest.interop),
-      platformExcludes: normalizeEntries(manifest.platformExcludes?.[platform]),
-    };
-  } catch (err) {
-    if (!(err && err.code === "ENOENT")) {
-      throw err;
-    }
-  }
-  return { interop: [], platformExcludes: [] };
-}
-
-export function filterRunnableFiles(files, opts, platform = process.platform) {
-  const manifest = readPalManifest(opts, platform);
-  const platformExcludes = new Set(manifest.platformExcludes);
-  if (opts.mode === "default") {
-    const interop = new Set(manifest.interop);
-    return files.filter((file) => !interop.has(file.split("\\").join("/")) && !platformExcludes.has(file.split("\\").join("/")));
-  }
-  return files.filter((file) => !platformExcludes.has(file.split("\\").join("/")));
+export function filterRunnableFiles(files) {
+  return [...files];
 }
 
 function usage(log = console.log) {
@@ -121,9 +91,8 @@ function usage(log = console.log) {
  
 Options:
 --fail-fast                 Stop scheduling new files after the first failing file
---mode <name>               PAL routing: prod (all files on production), ci
-                            (interop files on production, all others on memory),
-                            or default (skip interop files and run the rest on memory)
+--mode <name>               PAL routing: prod (all files on production), ci/default
+                            (contracts on production, all others on memory)
 --pal <name>                Force the PAL (production | memory). Overrides the
                             SODA_TEST_PAL env var for this run and its children
 --name <pattern>            Run tests whose names match the node:test pattern

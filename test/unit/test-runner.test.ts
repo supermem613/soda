@@ -231,22 +231,25 @@ describe("test runner", () => {
     assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
  
-  it("routes precompiled CI contract files to the production PAL", () => {
+  it("keeps ci/default routing independent from deleted manifest metadata", () => {
+    const routing = resolveRouting({ mode: "ci" });
+    assert.equal(routing.palFor("test/interop/legacy.test.ts"), "memory");
+    assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
+
+    const files = filterRunnableFiles(["test/interop/legacy.test.ts", "test/unit/test-runner.test.js"], { mode: "default" }, "win32");
+    assert.deepEqual(files, ["test/interop/legacy.test.ts", "test/unit/test-runner.test.js"]);
+  });
+
+  it("routes precompiled contract files to production and ordinary files to memory for ci/default", () => {
     const routing = resolveRouting({ mode: "ci", precompiled: true });
-  
+
     assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
     assert.equal(routing.palFor("test/e2e/scenarios/sync-reconcile-memory.test.js"), "memory");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
-  });
- 
-  it("keeps runnable files when no platform exclusions are configured", () => {
-    const files = filterRunnableFiles(
-      ["test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"],
-      { mode: "ci", precompiled: true },
-      "win32",
-    );
- 
-    assert.deepEqual(files, ["test/interop/journal-sink.test.js", "test/unit/test-runner.test.js"]);
+
+    const defaultRouting = resolveRouting({ mode: "default", precompiled: true });
+    assert.equal(defaultRouting.palFor("test/contracts/git/basic-contract.test.js"), "production");
+    assert.equal(defaultRouting.palFor("test/unit/test-runner.test.js"), "memory");
   });
 
   it("keeps scheduling requirements out of node:test skip options", () => {

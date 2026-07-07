@@ -376,7 +376,6 @@ npm run build
 npm run lint
 npm test
 npm run test:prod
-npm run test:interop
 npm run ci
 npm run clean
 ```

@@ -22,17 +22,21 @@ describe("package scripts", () => {
     assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
   });
 
-  it("includes an inventory interop script that targets the inventory tool", () => {
+  it("keeps the remaining relevant scripts", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
-    const inventoryScript = pkg.scripts?.["test:interop:inventory"] ?? "";
+    const prodScript = pkg.scripts?.["test:prod"] ?? "";
 
-    assert.ok(inventoryScript, "expected test:interop:inventory script to exist");
-    assert.match(inventoryScript, /node\s+scripts\/interop-inventory\.mjs\b/);
-    assert.match(inventoryScript, /--manifest\s+test\/pal-manifest\.json\b/);
-    assert.match(inventoryScript, /--out\s+test-results\/interop-inventory\.json\b/);
+    assert.ok(prodScript, "expected test:prod script to exist");
+    assert.match(prodScript, /\btest\/run\.mjs\b/);
+    assert.match(prodScript, /--mode\s+prod\b/);
+
+    const removedInteropScript = ["test", "interop"].join(":");
+    const removedInventoryScript = [removedInteropScript, "inventory"].join(":");
+    assert.equal(pkg.scripts?.[removedInteropScript], undefined);
+    assert.equal(pkg.scripts?.[removedInventoryScript], undefined);
   });
 
   it("includes a contracts script that targets the contracts suite", () => {

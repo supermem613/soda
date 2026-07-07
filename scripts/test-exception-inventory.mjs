@@ -2,8 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_MANIFEST = "test/pal-manifest.json";
-const DEFAULT_MIGRATION_MAP = "test/interop-migration-map.json";
 const DEFAULT_GUARD = "test/unit/no-spawn-bypass.test.ts";
 const PATTERN_SCAN_EXCLUDE = new Set([
   "test/unit/no-spawn-bypass.test.ts",
@@ -40,17 +38,6 @@ const exceptionPatterns = [
 
 function normalizePath(value) {
   return String(value ?? "").split("\\").join("/").replace(/^\.\//, "");
-}
-
-function readJson(filePath, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch (error) {
-    if (error && error.code === "ENOENT") {
-      return fallback;
-    }
-    throw error;
-  }
 }
 
 function fileExists(root, rel) {
@@ -108,32 +95,6 @@ function addCategory(map, file, category, source, detail = null) {
   map.set(normalized, current);
 }
 
-function addManifestEntries(map, manifest) {
-  for (const file of manifest.interop ?? []) {
-    addCategory(map, file, "manifest-interop-production", "test/pal-manifest.json interop");
-  }
-  for (const file of Object.keys(manifest.productionEntries ?? {})) {
-    addCategory(map, file, "manifest-production-entry", "test/pal-manifest.json productionEntries");
-  }
-  for (const file of Object.keys(manifest.memoryEntries ?? {})) {
-    addCategory(map, file, "manifest-memory-entry", "test/pal-manifest.json memoryEntries");
-  }
-}
-
-function addMigrationEntries(map, migrationMap) {
-  for (const entry of migrationMap.entries ?? []) {
-    if (!entry || typeof entry !== "object" || !entry.file) {
-      continue;
-    }
-    if (entry.classification === "smoke-ring") {
-      addCategory(map, entry.file, "migration-smoke-ring", "test/interop-migration-map.json entries");
-    }
-    if (entry.coverage?.kind === "smoke-exemption") {
-      addCategory(map, entry.file, "smoke-exemption", "test/interop-migration-map.json coverage");
-    }
-  }
-}
-
 function addGuardAllowEntries(map, root, guardPath) {
   const guardSource = fs.readFileSync(path.join(root, guardPath), "utf8");
   for (const file of parseStringSet(guardSource, "ALLOW")) {
@@ -160,19 +121,13 @@ function addPatternMatches(map, root, files) {
 
 export function buildExceptionInventory(options) {
   const root = path.resolve(options.root ?? ".");
-  const manifestPath = normalizePath(options.manifest ?? DEFAULT_MANIFEST);
-  const migrationMapPath = normalizePath(options.migrationMap ?? DEFAULT_MIGRATION_MAP);
   const guardPath = normalizePath(options.guard ?? DEFAULT_GUARD);
-  const manifest = readJson(path.join(root, manifestPath), {});
-  const migrationMap = readJson(path.join(root, migrationMapPath), {});
   const map = new Map();
 
   for (const file of walk(root, "test/interop").filter((entry) => entry.endsWith(".test.ts"))) {
     addCategory(map, file, "interop-test-file", "test/interop filesystem");
   }
 
-  addManifestEntries(map, manifest);
-  addMigrationEntries(map, migrationMap);
   addGuardAllowEntries(map, root, guardPath);
   addPatternMatches(map, root, walk(root, "test").filter((file) => file.endsWith(".test.ts")));
 
@@ -190,14 +145,12 @@ export function buildExceptionInventory(options) {
   return {
     schemaVersion: 1,
     root,
-    policy: "Inventory every remaining interop file and every explicit subprocess, backend setup, production routing, or smoke exemption surface. Memory-only scenarios and ordinary contract tests stay out unless they carry one of those exceptions.",
+    policy: "Inventory every remaining interop file and every explicit subprocess, backend setup, or guard allowlist surface. Memory-only scenarios and ordinary contract tests stay out unless they carry one of those exceptions.",
     summary: {
       items: items.length,
       existingItems: items.length - staleEntries.length,
       staleItems: staleEntries.length,
       interopTestFiles: items.filter((item) => item.categories.includes("interop-test-file")).length,
-      manifestProductionEntries: items.filter((item) => item.categories.includes("manifest-production-entry")).length,
-      smokeExemptions: items.filter((item) => item.categories.includes("smoke-exemption")).length,
       subprocessAllowEntries: items.filter((item) => item.categories.includes("subprocess-allow-entry")).length,
       backendSetupAllowEntries: items.filter((item) => item.categories.includes("backend-setup-allow-entry")).length,
     },
@@ -210,16 +163,12 @@ export function formatInventory(inventory) {
 }
 
 function parseArgs(argv) {
-  const options = { root: ".", manifest: DEFAULT_MANIFEST, migrationMap: DEFAULT_MIGRATION_MAP, guard: DEFAULT_GUARD, out: null };
+  const options = { root: ".", guard: DEFAULT_GUARD, out: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = () => argv[++index] ?? null;
     if (arg === "--root") {
       options.root = next();
-    } else if (arg === "--manifest") {
-      options.manifest = next();
-    } else if (arg === "--migration-map") {
-      options.migrationMap = next();
     } else if (arg === "--guard") {
       options.guard = next();
     } else if (arg === "--out") {

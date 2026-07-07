@@ -20,7 +20,7 @@ function itemByFile(inventory: ReturnType<typeof buildExceptionInventory>, file:
 }
 
 describe("test exception inventory", () => {
-  it("inventories interop files, guard allowlists, manifest routes, and stale allowlist entries", () => {
+  it("inventories interop files, guard allowlists, and stale allowlist entries", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-exception-inventory-"));
     try {
       const realInterop = `real-${"interop"}`;
@@ -39,27 +39,9 @@ describe("test exception inventory", () => {
         "]);",
       ].join("\n"));
       writeFile(root, "test/support/testBackend.ts", `import { ${realGitBackend} } from '../../src/platform/realGitBackend.js';\n`);
-      writeFile(root, "test/pal-manifest.json", JSON.stringify({
-        interop: ["test/interop/real.test.ts"],
-        productionEntries: {
-          "test/interop/real.test.ts": { classification: "smoke-ring" },
-        },
-      }));
-      writeFile(root, "test/interop-migration-map.json", JSON.stringify({
-        entries: [
-          {
-            file: "test/interop/real.test.ts",
-            classification: "smoke-ring",
-            coverage: { kind: "smoke-exemption" },
-          },
-        ],
-      }));
-
       const inventory = buildExceptionInventory({ root });
 
       assert.ok(itemByFile(inventory, "test/interop/real.test.ts")?.categories.includes("interop-test-file"));
-      assert.ok(itemByFile(inventory, "test/interop/real.test.ts")?.categories.includes("manifest-production-entry"));
-      assert.ok(itemByFile(inventory, "test/interop/real.test.ts")?.categories.includes("smoke-exemption"));
       assert.ok(itemByFile(inventory, "test/interop/support/real-interop.ts")?.categories.includes("subprocess-allow-entry"));
       assert.ok(itemByFile(inventory, "test/support/testBackend.ts")?.categories.includes("backend-setup-allow-entry"));
       assert.equal(itemByFile(inventory, "test/interop/stale.test.ts")?.exists, false);
