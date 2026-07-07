@@ -71,7 +71,7 @@ describe("test exception inventory", () => {
   it("keeps the checked-in exception inventory focused on leftover exception surfaces", () => {
     const inventory = buildExceptionInventory({ root: REPO_ROOT });
 
-    assert.ok(inventory.summary.interopTestFiles > 0, "remaining interop test files should be inventoried");
+    assert.equal(inventory.summary.interopTestFiles, 0, "interop test files should stay eliminated");
     assert.ok(inventory.summary.subprocessAllowEntries > 0, "subprocess guard allowlist entries should be inventoried");
     assert.ok(inventory.summary.backendSetupAllowEntries > 0, "backend setup guard allowlist entries should be inventoried");
     assert.ok(
