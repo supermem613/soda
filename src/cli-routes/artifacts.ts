@@ -6,7 +6,7 @@ import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction }
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
     const { registerVdiff } = await import("../commands/vdiff.js");
-    await registerVdiff(globals)({ internalWorker: true });
+    await registerVdiff(globals)({ internalWorker: true, noWindow: remaining.includes("--no-window") });
     return;
   }
 
@@ -29,6 +29,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")
     .option("--html <file>", "write a self-contained HTML artifact and exit")
+    .option("--no-window", "serve the live visual diff without opening an app window")
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("../commands/vdiff.js");
       return registerVdiff(globals) as CommandAction;

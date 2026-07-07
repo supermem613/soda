@@ -10,7 +10,7 @@ import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
-import { launchDetachedVdiffWorker } from "../platform/proc.js";
+import { launchDetachedVdiffWorker, terminateDetachedVdiffWorker } from "../platform/proc.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
@@ -34,7 +34,7 @@ export interface InternalVdiffLaunchFlags {
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
 const INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD = 3;
-const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 500;
+const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 1800;
 
 interface LiveWorkerBootstrapState {
   readiness: VdiffWorkerReadiness | null;
@@ -50,7 +50,7 @@ function createWorkerReadyChannel(state: LiveWorkerBootstrapState): VdiffWorkerR
         if (parsed) {
           state.readiness = parsed;
           state.ready = true;
-          return true;
+          return false;
         }
       }
       return true;
@@ -96,10 +96,10 @@ export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payl
   }
 }
 
-async function launchLiveForegroundWorker(): Promise<ResultSet> {
+async function launchLiveForegroundWorker(noWindow: boolean): Promise<ResultSet> {
   const state: LiveWorkerBootstrapState = { readiness: null, ready: false };
   const readyChannel = createWorkerReadyChannel(state);
-  const workerArgs = [INTERNAL_VDIFF_WORKER_ARG];
+  const workerArgs = noWindow ? [INTERNAL_VDIFF_WORKER_ARG, "--no-window"] : [INTERNAL_VDIFF_WORKER_ARG];
   const launch = launchDetachedVdiffWorker(
     process.execPath,
     [process.argv[1] ?? "", "vdiff", ...workerArgs],
@@ -124,8 +124,11 @@ async function launchLiveForegroundWorker(): Promise<ResultSet> {
   const sessionId = readiness?.sessionId ?? `vdiff-worker-${launch.pid ?? process.pid}`;
   const diagnostics = createWorkerDiagnosticPaths(sessionId);
   if (!state.ready) {
+    launch.closeReadyChannel?.();
+    terminateDetachedVdiffWorker(launch.pid);
     return workerReadinessTimeoutResult(launch.pid ?? process.pid, sessionId, diagnostics.logPath, diagnostics.sessionPath);
   }
+  launch.closeReadyChannel?.();
   return workerBootstrapFailureResult(readiness, launch.pid ?? process.pid, readiness?.error ?? "worker bootstrap failed", sessionId, diagnostics.logPath, diagnostics.sessionPath);
 }
 
@@ -175,7 +178,7 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
 }
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string } & InternalVdiffLaunchFlags) => {
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
     // Perf capture is universal and opt-in: runCli installs the recorder onto
     // globals.perf when --perf / --perf-report / the repo toggle is active, and
@@ -201,8 +204,9 @@ export function registerVdiff(globals: SdGlobalOpts) {
       }
 
       return await runCommand("vdiff", globals, async (ctx) => {
+        const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
         if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.stream && !cmdOpts.internalWorker) {
-          return launchLiveForegroundWorker();
+          return launchLiveForegroundWorker(noWindow);
         }
 
         // The full bundle inlines every file's content. Static --html and the
@@ -289,7 +293,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
             return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
           };
         const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel);
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow);
       });
     } finally {
       finishBoot?.();
@@ -360,9 +364,10 @@ async function serveResult(
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
+  noWindow = false,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel)
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow)
     : serveLegacy(getBundle, handleAction, getFile, getBlame, perf);
 }
 
@@ -373,6 +378,7 @@ async function serveProgressive(
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
+  noWindow = false,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -394,7 +400,6 @@ async function serveProgressive(
   };
 
   const finishServer = startPerfMilestone(perf, "server", { mode: "progressive" });
-  const finishWindow = startPerfMilestone(perf, "window", { mode: "progressive" });
   const server = await startVdiffServer(seededGetBundle, handleAction, {
     onIdleClose: () => process.exit(0),
     shellFirst: true,
@@ -404,12 +409,9 @@ async function serveProgressive(
   });
   installShutdown(server);
 
-  // Open the window first: it paints the empty shell immediately while the diff
-  // computes in parallel for the client's /data fetch.
+  const sessionId = `vdiff-worker-${process.pid}`;
+  const diagnostics = createWorkerDiagnosticPaths(sessionId);
   try {
-    const windowLaunch = await launchVdiffWindow(server.url);
-    const sessionId = `vdiff-worker-${process.pid}`;
-    const diagnostics = createWorkerDiagnosticPaths(sessionId);
     const readiness: VdiffWorkerReadiness | undefined = readyChannel
       ? {
         ok: true,
@@ -418,25 +420,40 @@ async function serveProgressive(
         workerPid: process.pid,
         url: server.url,
         mode: "worker",
-        window: windowLaunch.ok ? "launched" : "unavailable",
+        window: noWindow ? "skipped" : "launching",
         logPath: diagnostics.logPath,
         sessionPath: diagnostics.sessionPath,
         startedAt: new Date().toISOString(),
         readyAt: new Date().toISOString(),
-        launcher: windowLaunch.launcher,
-        browserPid: windowLaunch.pid,
-        error: windowLaunch.ok ? undefined : windowLaunch.error,
       }
       : undefined;
     if (readiness) {
       emitWorkerReadiness(readyChannel, readiness);
+      if (!noWindow) {
+        void launchVdiffWindow(server.url).then((windowLaunch) => {
+          emitWorkerReadiness(undefined, {
+            ...readiness,
+            window: windowLaunch.ok ? "launched" : "unavailable",
+            launcher: windowLaunch.launcher,
+            browserPid: windowLaunch.pid,
+            error: windowLaunch.ok ? undefined : windowLaunch.error,
+          });
+        });
+      }
     } else {
-      await computeFirst();
+      const finishWindow = startPerfMilestone(perf, "window", { mode: "progressive" });
+      try {
+        const windowLaunch = await launchVdiffWindow(server.url);
+        await computeFirst();
+        const rs = windowResult(server.url, windowLaunch);
+        return rs;
+      } finally {
+        finishWindow?.();
+      }
     }
-    const rs = windowResult(server.url, windowLaunch, undefined, readiness);
+    const rs = windowResult(server.url, { ok: false }, undefined, readiness);
     return rs;
   } finally {
-    finishWindow?.();
     finishServer?.();
   }
 }

@@ -72,6 +72,7 @@ export async function startVdiffServer(
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/blame" ||
+        requestUrl.pathname === "/shutdown" ||
         requestUrl.pathname === "/keepalive" ||
         (perfEnabled && requestUrl.pathname === "/perf");
       if (!isKnownPath) {
@@ -80,6 +81,17 @@ export async function startVdiffServer(
       }
       if (requestUrl.searchParams.get("token") !== token) {
         writeText(res, 403, "forbidden");
+        return;
+      }
+      if (requestUrl.pathname === "/shutdown") {
+        if (req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        writeNoContent(res);
+        setImmediate(() => {
+          void close(server).then(() => options?.onIdleClose?.());
+        });
         return;
       }
       markActivity();

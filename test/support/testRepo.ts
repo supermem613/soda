@@ -6,40 +6,44 @@
 // loudly instead of silently switching execution paths.
 import path from "node:path";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
 import { readRecords } from "../../src/journal/log.js";
 import { journalDir } from "../../src/journal/paths.js";
 import { findRepoRoot, repoWorkspaceDir, isWorkspaceInitialized } from "../../src/workspace/paths.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
-import { installRunnerGitBackend, testGitBackend } from "./testBackend.js";
+import { currentTestPal, testGitBackend, type TestPal } from "./testBackend.js";
 import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import { runCheck } from "../../src/platform/proc.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
-// Route every filesystem call the product and this harness make through an
-// in-memory overlay so per-test sandbox IO never touches real disk. Installed
-// before any TestRepo is built. Real artifacts (dist/, node_modules/) still read
-// through real node:fs because only mkdtemp sandbox roots are memory-backed.
-setHostFs(createMemFs());
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..", "..");
+const DIST_CLI = path.join(REPO_ROOT, "dist", "cli.js");
 
-// The harness is 100% MemoryPal: every git operation and sd invocation runs
-// in-process against the same backend so tests never need a subprocess.
-const PAL = "memory" as const;
-installRunnerGitBackend(PAL);
+const PAL = currentTestPal();
+if (PAL === "memory") {
+  // Route MemoryPal sandbox IO through an in-memory overlay. Production-routed
+  // contract tests need real disk because child processes cannot see MemFs.
+  setHostFs(createMemFs());
+} else {
+  setHostFs(null);
+}
 
 /** The PAL this test process runs under. */
-export function palMode(): "memory" {
+export function palMode(): TestPal {
   return PAL;
 }
 
 export function supportsSubprocessInterop(): boolean {
-  return false;
+  return PAL === "production";
 }
 
 export function supportsRealGitFixtures(): boolean {
-  return false;
+  return PAL === "production";
 }
 
 export function supportsSidequestRefreshInterop(): boolean {
@@ -166,6 +170,7 @@ export interface DisabledChildProcess {
   readonly signalCode: NodeJS.Signals | null;
   readonly stdout?: { on(event: "data", listener: (chunk: Buffer) => void): void };
   readonly stderr?: { on(event: "data", listener: (chunk: Buffer) => void): void };
+  readonly closed: Promise<RunResult>;
   on(event: "close", listener: (code: number | null) => void): void;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
@@ -561,10 +566,28 @@ export class TestRepo {
     return this.runSd(args, opts);
   }
 
-  spawnSdRaw(_args: string[]): DisabledChildProcess {
-    throw new Error(
-      "spawnSdRaw is disabled in the no-subprocess test harness; subprocess-only interop tests must run through production routing",
-    );
+  spawnSdRaw(args: string[]): DisabledChildProcess {
+    if (!supportsSubprocessInterop()) {
+      throw new Error(
+        "spawnSdRaw is disabled in the no-subprocess test harness; subprocess-only interop tests must run through production routing",
+      );
+    }
+    const childEnv = { ...this.env() };
+    delete childEnv.NODE_OPTIONS;
+    const closed = Promise.resolve().then(() => runCheck(process.execPath, [DIST_CLI, ...args], this.cwd, 10_000, childEnv));
+    return {
+      exitCode: null,
+      signalCode: null,
+      closed,
+      on(event, listener) {
+        if (event === "close") {
+          void closed.then((result) => listener(result.status));
+        }
+      },
+      kill() {
+        return false;
+      },
+    };
   }
 
   private assertJournalContract(args: readonly string[], result: RunResult, cwd: string): void {

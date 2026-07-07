@@ -16,6 +16,8 @@ interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
   on(event: "close", listener: () => void): this;
   on(event: "end", listener: () => void): this;
   on(event: "error", listener: (err: Error) => void): this;
+  destroy(): this;
+  unref?(): void;
 }
 
 export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
@@ -49,6 +51,7 @@ export interface DetachedVdiffWorkerLaunch {
   ok: boolean;
   pid?: number;
   error?: string;
+  closeReadyChannel?: () => void;
 }
 
 interface DetachedVdiffReadyChannel {
@@ -82,7 +85,7 @@ export interface GitBackend {
   /** Run a package-manager install/build. Optional; defaults real. */
   runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
   /** Run an arbitrary user-configured check command in a worktree. Optional; defaults real. */
-  runCheck?(tool: string, args: string[], cwd: string): CommandResult;
+  runCheck?(tool: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -394,7 +397,10 @@ export function launchDetachedVdiffWorker(
     const readyPipe = child.stdio[3] as DetachedVdiffReadyPipe;
     readyPipe.on("data", (chunk: unknown) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      readyChannel.write(text);
+      if (!readyChannel.write(text)) {
+        readyPipe.destroy();
+        readyChannel.close?.();
+      }
     });
     readyPipe.on("close", () => {
       readyChannel.close?.();
@@ -405,9 +411,23 @@ export function launchDetachedVdiffWorker(
     readyPipe.on("error", () => {
       readyChannel.close?.();
     });
+    readyPipe.unref?.();
+    child.unref();
+    return { ok: true, pid: child.pid ?? undefined, closeReadyChannel: () => readyPipe.destroy() };
   }
   child.unref();
   return { ok: true, pid: child.pid ?? undefined };
+}
+
+export function terminateDetachedVdiffWorker(pid: number | undefined): boolean {
+  if (typeof pid !== "number") {
+    return false;
+  }
+  try {
+    return process.kill(pid);
+  } catch {
+    return false;
+  }
 }
 
 /** Named: open the vdiff browser window for url. Backend serves it, else real. */
@@ -461,13 +481,18 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
  * serves it in-process when bound, else it spawns for real. Returns status 124
  * on timeout and -1 when the process could not be spawned.
  */
-export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000): CommandResult {
+export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000, env?: NodeJS.ProcessEnv): CommandResult {
   const backend = requireGitBackend();
   if (backend.runCheck) {
-    return backend.runCheck(tool, args, cwd);
+    return backend.runCheck(tool, args, cwd, env);
   }
+  return realRunCheck(tool, args, cwd, timeoutMs, env);
+}
+
+export function realRunCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000, env?: NodeJS.ProcessEnv): CommandResult {
   const r = spawnSyncWithShellFallback(tool, args, {
     cwd,
+    env,
     timeout: timeoutMs,
     maxBuffer: MAX_GIT_BUFFER,
   });
