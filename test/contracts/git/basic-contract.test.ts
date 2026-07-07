@@ -44,6 +44,47 @@ const minimalCommitCard: GitCardDefinition = {
   ],
 };
 
+let preCommitBlockedInitialHead = "";
+
+const preCommitHookCard: GitCardDefinition = {
+  name: "pre-commit-hook",
+  setup: async (ctx) => {
+    configureUser(ctx);
+    ctx.writeFile("hello.txt", "hello\n");
+    assert.equal(ctx.runCommand(["add", "hello.txt"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+    const initialHead = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(initialHead.status, 0, "HEAD should resolve after the initial commit");
+    preCommitBlockedInitialHead = initialHead.stdout.trim();
+
+    ctx.writeFile(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+    fs.chmodSync(path.join(ctx.repoRoot, ".git", "hooks", "pre-commit"), 0o755);
+    ctx.writeFile("hello.txt", "hello again\n");
+  },
+  commands: [
+    { args: ["add", "hello.txt"], expectStatus: 0 },
+    { args: ["commit", "-m", "blocked"], expectStatus: 1, user: true },
+  ],
+  sideEffects: [
+    {
+      name: "failed hook does not advance HEAD",
+      assert: (ctx) => {
+        const head = ctx.runCommand(["rev-parse", "HEAD"]);
+        assert.equal(head.status, 0, "HEAD should still resolve after the blocked commit");
+        assert.equal(head.stdout.trim(), preCommitBlockedInitialHead, "the failed commit should not advance HEAD");
+      },
+    },
+    {
+      name: "failed hook leaves staged work pending",
+      assert: (ctx) => {
+        const status = ctx.runCommand(["status", "--short"]);
+        assert.equal(status.status, 0, "status should run after the blocked commit");
+        assert.ok(status.stdout.includes("hello.txt"), "the blocked commit should leave the modified file pending");
+      },
+    },
+  ],
+};
+
 const basicSideEffectCard: GitCardDefinition = {
   name: "basic-side-effects",
   setup: async (ctx) => {
@@ -312,6 +353,13 @@ describe("git contract cards", () => {
     assert.ok(result.commands.length >= 2, "the card should run at least the card commands");
     assert.equal(result.commands.at(-1)?.status, 0, "the card should complete the commit command");
     assert.ok(result.metadata.gitVersion, "contract cards should capture a git version");
+  });
+
+  it("runs a pre-commit hook card", async () => {
+    const result = await runGitCard(preCommitHookCard);
+    assert.equal(result.commands.length, 2, "the hook card should stage and attempt the blocked commit");
+    assert.equal(result.commands[0].status, 0, "the hook card should stage the modified file");
+    assert.equal(result.commands[1].status, 1, "the hook card should observe the blocked commit");
   });
 
   it("runs a side-effect card and compares committed command output", async () => {

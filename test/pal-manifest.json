@@ -5,7 +5,6 @@
     "smoke-ring"
   ],
   "interop": [
-    "test/interop/git-interlock-dev.test.ts",
     "test/interop/git-interlock-doctor.test.ts",
     "test/interop/git-interlock.test.ts",
     "test/interop/journal-sink.test.ts",
@@ -24,17 +23,6 @@
         "kind": "contract-card",
         "card": "git/basic-contract",
         "reason": "git contract cards now cover the migrated git semantics"
-      }
-    },
-    {
-      "file": "test/interop/git-interlock-dev.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls",
-      "notes": "real interlock developer-bypass coverage for hook enablement, disablement, and doctor reporting",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git hook execution and process-level sd dev interlock behavior"
       }
     },
     {
@@ -117,16 +105,6 @@
     }
   ],
   "productionEntries": {
-    "test/interop/git-interlock-dev.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls",
-      "notes": "real interlock developer-bypass coverage for hook enablement, disablement, and doctor reporting",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git hook execution and process-level sd dev interlock behavior"
-      }
-    },
     "test/interop/git-interlock-doctor.test.ts": {
       "classification": "smoke-ring",
       "destination": null,

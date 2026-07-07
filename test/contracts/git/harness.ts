@@ -10,6 +10,7 @@ export interface GitCardCommandSpec {
   args: string[];
   stdin?: string;
   expectStatus?: number;
+  user?: boolean;
 }
 
 export interface GitCardSideEffectAssertion {
@@ -41,6 +42,7 @@ export interface GitCardRunContext {
   writeFile(relativePath: string, content: string): void;
   readFile(relativePath: string): string;
   runCommand(args: string[], opts?: { stdin?: string }): GitCommandResult;
+  runUserCommand(args: string[], opts?: { stdin?: string }): GitCommandResult;
 }
 
 export interface GitCardRunResult {
@@ -70,6 +72,17 @@ function createRunContext(repoRoot: string, metadata: GitCardMetadata): GitCardR
     });
     return toCommandResult(procResult, args);
   };
+  const runUserCommand = (args: string[], opts?: { stdin?: string }): GitCommandResult => {
+    const backend = requireGitBackend();
+    if (!backend.runUserGit) {
+      throw new Error("git contract cards require a production backend for user git");
+    }
+    const procResult = backend.runUserGit(args, {
+      cwd: repoRoot,
+      stdin: opts?.stdin ? Buffer.from(opts.stdin, "utf8") : undefined,
+    });
+    return toCommandResult(procResult, args);
+  };
 
   return {
     repoRoot,
@@ -83,6 +96,7 @@ function createRunContext(repoRoot: string, metadata: GitCardMetadata): GitCardR
       return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
     },
     runCommand,
+    runUserCommand,
   };
 }
 
@@ -111,7 +125,8 @@ export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunRes
 
     const commands: GitCommandResult[] = [];
     for (const command of card.commands) {
-      const result = ctx.runCommand(command.args, { stdin: command.stdin });
+      const run = command.user ? ctx.runUserCommand : ctx.runCommand;
+      const result = run(command.args, { stdin: command.stdin });
       commands.push(result);
       const expectedStatus = command.expectStatus ?? 0;
       assert.equal(result.status, expectedStatus, `${card.name} command ${command.args.join(" ")} should exit ${expectedStatus}`);
