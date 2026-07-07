@@ -5,7 +5,6 @@
     "smoke-ring"
   ],
   "interop": [
-    "test/interop/uninit.test.ts",
     "test/interop/vdiff-blame.test.ts"
   ],
   "entries": [
@@ -34,17 +33,6 @@
       }
     },
     {
-      "file": "test/interop/uninit.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates sd uninit removes real managed hook config and workspace state so raw git commits work again",
-      "notes": "real uninit coverage for removing soda-managed git interlock state",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git config and hook execution before and after sd uninit"
-      }
-    },
-    {
       "file": "test/interop/vdiff-blame.test.ts",
       "classification": "smoke-ring",
       "destination": null,
@@ -57,16 +45,6 @@
     }
   ],
   "productionEntries": {
-    "test/interop/uninit.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates sd uninit removes real managed hook config and workspace state so raw git commits work again",
-      "notes": "real uninit coverage for removing soda-managed git interlock state",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires real git config and hook execution before and after sd uninit"
-      }
-    },
     "test/interop/vdiff-blame.test.ts": {
       "classification": "smoke-ring",
       "destination": null,

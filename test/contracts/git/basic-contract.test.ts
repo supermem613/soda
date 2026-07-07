@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { runGitCard, type GitCardDefinition, type GitCardRunContext } from "./harness.js";
 
@@ -102,6 +103,24 @@ const rawUserGitCommitBlockedCard: GitCardDefinition = {
     assert.equal(ctx.runCommand(["add", "tracked.txt"]).status, 0, "the blocked change should be staged");
   },
   commands: [{ args: ["commit", "-m", "raw commit"], expectStatus: 1, user: true }],
+  sideEffects: [],
+};
+
+const rawUserGitCommitUnblockedAfterUninitCard: GitCardDefinition = {
+  name: "raw-user-git-commit-is-unblocked-after-uninit",
+  setup: async (ctx) => {
+    ctx.writeFile("README.md", "base\n");
+    configureUser(ctx);
+    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+    await initializeOrAdopt(ctx.repoRoot);
+    ctx.writeFile("tracked.txt", "changed\n");
+    assert.equal(ctx.runCommand(["add", "tracked.txt"]).status, 0, "the blocked change should be staged");
+    const blocked = ctx.runUserCommand(["commit", "-m", "raw commit"]);
+    assert.equal(blocked.status, 1, "the initial raw git commit should be blocked before uninit");
+    uninstallGitInterlock(ctx.repoRoot);
+  },
+  commands: [{ args: ["commit", "-m", "raw commit after uninit"], expectStatus: 0, user: true }],
   sideEffects: [],
 };
 
