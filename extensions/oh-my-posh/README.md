@@ -38,6 +38,24 @@ Rules:
   the repo is otherwise clean. Dirty or conflicted repos keep the local state
   color authoritative while the text still shows pending push and pull counts.
 
+Orphaned sidequest husk:
+
+A finished or abandoned sidequest leaves a hollow checkout under
+`~/.sd/sidequests/<name>` with no `.git` link. The extension still runs there so
+the prompt does not go blank:
+
+```text
+<sidequest-stream>
+```
+
+Rules:
+
+- When the repo-root walk finds no `.git`, the extension detects the husk by its
+  `~/.sd/sidequests/` path and reads the terminal `sd status` snapshot.
+- Show only the sidequest stream name, falling back to the sidequest name.
+- `SD_PROMPT_COLOR_STATUS` reports `orphaned`. This owns the color ahead of the
+  live conflict, change, and sync signals, which are all absent on a husk.
+
 ## PowerShell usage
 
 Source the extension before initializing oh-my-posh:
