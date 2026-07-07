@@ -5,7 +5,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { productionHost } from "../platform/host.js";
 import { SodaError } from "../errors.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
-import { ConfigResolver, parseConfigKey } from "../config/resolver.js";
+import { ConfigResolver, parseConfigKey, type RepoDefaultConfigRecord } from "../config/resolver.js";
 import type { ConfigEntry, ConfigScope } from "../config/schema.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
@@ -55,6 +55,8 @@ async function runConfig(
   const resolver = makeResolver(ctx, homeDir);
 
   switch (command) {
+    case "repo-defaults":
+      return configRepoDefaults(resolver, scope, args);
     case "get":
       return configGet(resolver, scope, args, opts.showOrigin === true);
     case "set":
@@ -70,7 +72,7 @@ async function runConfig(
     default:
       throw new SodaError({
         sdMessage: `soda: unknown config operation "${command}".`,
-        hint: "Use one of: get, set, unset, list, path, migrate.",
+        hint: "Use one of: get, set, unset, list, path, migrate, repo-defaults.",
       });
   }
 }
@@ -117,6 +119,37 @@ async function configSet(resolver: ConfigResolver, scope: ConfigScope, args: str
   }
   const entry = await resolver.set(scope, parseConfigKey(args[0]), args[1]);
   return entriesResult([entry], true);
+}
+
+async function configRepoDefaults(
+  resolver: ConfigResolver,
+  scope: ConfigScope | null,
+  args: string[],
+): Promise<ResultSet> {
+  if (scope !== "profile") {
+    throw new SodaError({
+      sdMessage: "soda: repo defaults are stored in profile config.",
+      hint: "Use --profile with `sd config repo-defaults`.",
+    });
+  }
+  const subcommand = args[0] ?? "list";
+  switch (subcommand) {
+    case "list":
+      if (args.length !== 1) {
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults list --profile" });
+      }
+      return repoDefaultsResult(resolver.listRepoDefaults());
+    case "set":
+      if (args.length !== 4) {
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults set --profile <match> <key> <value>" });
+      }
+      return repoDefaultsResult([await resolver.setRepoDefault(args[1], args[2], args[3])]);
+    default:
+      throw new SodaError({
+        sdMessage: `soda: unknown repo-defaults operation "${subcommand}".`,
+        hint: "Use one of: list, set.",
+      });
+  }
 }
 
 async function configUnset(resolver: ConfigResolver, scope: ConfigScope, args: string[]): Promise<ResultSet> {
@@ -185,6 +218,20 @@ function entriesResult(entries: ConfigEntry[], showOrigin: boolean): ResultSet {
       );
     }
     rs.addRecord(fields);
+  }
+  return rs;
+}
+
+function repoDefaultsResult(entries: RepoDefaultConfigRecord[]): ResultSet {
+  const rs = new ResultSet("config");
+  for (const entry of entries) {
+    rs.addRecord([
+      { tag: "match", value: entry.match },
+      { tag: "key", value: entry.key },
+      { tag: "value", value: entry.value },
+      { tag: "scope", value: entry.scope },
+      { tag: "sourcePath", value: entry.sourcePath },
+    ]);
   }
   return rs;
 }

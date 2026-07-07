@@ -18,6 +18,9 @@ import {
   type ConfigEntry,
   type ConfigKey,
   type ConfigScope,
+  isRepoDefaultConfigKey,
+  REPO_DEFAULT_CONFIG_KEYS,
+  type RepoDefaultConfigEntry,
   type RepoDefaultConfigKey,
   type SodaConfigFile,
 } from "./schema.js";
@@ -29,6 +32,14 @@ export interface ConfigResolverOptions {
   profileRoot?: string;
   homeDir?: string;
   cliOverrides?: Partial<Record<ConfigKey, string>>;
+}
+
+export interface RepoDefaultConfigRecord {
+  match: string;
+  key: RepoDefaultConfigKey;
+  value: string;
+  scope: "profile";
+  sourcePath: string;
 }
 
 export class ConfigResolver {
@@ -116,6 +127,43 @@ export class ConfigResolver {
 
   async unset(scope: ConfigScope, key: ConfigKey): Promise<void> {
     await this.mutate(scope, (config) => unsetConfigValue(config, key));
+  }
+
+  listRepoDefaults(): RepoDefaultConfigRecord[] {
+    const sourcePath = this.pathFor("profile");
+    const config = readConfigFile(sourcePath);
+    return (config.repoDefaults ?? []).flatMap((entry) =>
+      Object.entries(entry.values).map(([key, value]) => ({
+        match: entry.match,
+        key: key as RepoDefaultConfigKey,
+        value,
+        scope: "profile" as const,
+        sourcePath,
+      })),
+    );
+  }
+
+  async setRepoDefault(match: string, key: string, value: string): Promise<RepoDefaultConfigRecord> {
+    const repoDefaultKey = parseRepoDefaultConfigKey(key);
+    if (match.trim().length === 0) {
+      throw new SodaError({ sdMessage: "soda: repo default match cannot be empty." });
+    }
+    if (value.trim().length === 0) {
+      throw new SodaError({ sdMessage: `soda: repo default ${repoDefaultKey} cannot be empty.` });
+    }
+
+    await this.mutate("profile", (config) => {
+      const repoDefaults = cloneRepoDefaults(config.repoDefaults);
+      let entry = repoDefaults.find((candidate) => candidate.match === match);
+      if (!entry) {
+        entry = { match, values: {} };
+        repoDefaults.push(entry);
+      }
+      entry.values[repoDefaultKey] = value;
+      return { ...config, repoDefaults };
+    });
+
+    return { match, key: repoDefaultKey, value, scope: "profile", sourcePath: this.pathFor("profile") };
   }
 
   async migrateGit(scope: ConfigScope): Promise<ConfigEntry[]> {
@@ -246,6 +294,16 @@ export function parseConfigKey(raw: string): ConfigKey {
   });
 }
 
+export function parseRepoDefaultConfigKey(raw: string): RepoDefaultConfigKey {
+  if (isRepoDefaultConfigKey(raw)) {
+    return raw;
+  }
+  throw new SodaError({
+    sdMessage: `soda: repo defaults cannot set "${raw}".`,
+    hint: `Allowed repo default keys: ${REPO_DEFAULT_CONFIG_KEYS.join(", ")}.`,
+  });
+}
+
 export function readConfigFile(p: string): SodaConfigFile {
   if (!fs.existsSync(p)) {
     return emptyConfig();
@@ -274,4 +332,8 @@ function writeConfigFile(p: string, config: SodaConfigFile): void {
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);
+}
+
+function cloneRepoDefaults(entries: RepoDefaultConfigEntry[] | undefined): RepoDefaultConfigEntry[] {
+  return (entries ?? []).map((entry) => ({ match: entry.match, values: { ...entry.values } }));
 }

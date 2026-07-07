@@ -21,6 +21,63 @@ function first(res: { stdout: string }): JsonRecord {
 }
 
 describe("sd config", () => {
+  it("sets and lists profile repo defaults", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    const match = "https://dev.azure.com/office/ISS/_git/augloop-workflows";
+    const sparse =
+      ".scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime";
+    try {
+      const rootSet = await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.root", "C:\\s"]);
+      assert.equal(rootSet.status, 0, rootSet.stdout);
+      const setupSet = await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.setup", "off"]);
+      assert.equal(setupSet.status, 0, setupSet.stdout);
+      const sparseSet = await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.sparse", sparse]);
+      assert.equal(sparseSet.status, 0, sparseSet.stdout);
+
+      const profile = JSON.parse(fs.readFileSync(path.join(r.home, ".sd", "config.json"), "utf8"));
+      assert.deepEqual(profile, {
+        version: 1,
+        repoDefaults: [
+          {
+            match,
+            values: {
+              "sidequest.root": "C:\\s",
+              "sidequest.setup": "off",
+              "sidequest.sparse": sparse,
+            },
+          },
+        ],
+      });
+
+      const listed = json(await r.runSd(["config", "repo-defaults", "list", "--profile"])).data;
+      assert.deepEqual(listed, [
+        {
+          match,
+          key: "sidequest.root",
+          value: "C:\\s",
+          scope: "profile",
+          sourcePath: path.join(r.home, ".sd", "config.json"),
+        },
+        {
+          match,
+          key: "sidequest.setup",
+          value: "off",
+          scope: "profile",
+          sourcePath: path.join(r.home, ".sd", "config.json"),
+        },
+        {
+          match,
+          key: "sidequest.sparse",
+          value: sparse,
+          scope: "profile",
+          sourcePath: path.join(r.home, ".sd", "config.json"),
+        },
+      ]);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("writes workspace config and reports origins", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {

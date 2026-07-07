@@ -70,6 +70,10 @@ export function isConfigKey(key: string): key is ConfigKey {
   return (CONFIG_KEYS as readonly string[]).includes(key);
 }
 
+export function isRepoDefaultConfigKey(key: string): key is RepoDefaultConfigKey {
+  return (REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
+}
+
 export function emptyConfig(): SodaConfigFile {
   return { version: CONFIG_VERSION };
 }
