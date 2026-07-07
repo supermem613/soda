@@ -17,26 +17,24 @@ describe("package scripts", () => {
 
     assert.match(pkg.scripts?.ci ?? "", /\bnpm run build\b/);
     assert.match(pkg.scripts?.ci ?? "", /\bnpm run test\b/);
-    const removedCiTestScript = ["test", "ci"].join(":");
-    assert.equal(pkg.scripts?.[removedCiTestScript], undefined);
+  });
+
+  it("uses the compiled runner for the main test script", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+    assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
     assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
   });
 
-  it("keeps the remaining relevant scripts", () => {
+  it("keeps the normal public scripts", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
-    const prodScript = pkg.scripts?.["test:prod"] ?? "";
-
-    assert.ok(prodScript, "expected test:prod script to exist");
-    assert.match(prodScript, /\btest\/run\.mjs\b/);
-    assert.match(prodScript, /--mode\s+prod\b/);
-
-    const removedInteropScript = ["test", "interop"].join(":");
-    const removedInventoryScript = [removedInteropScript, "inventory"].join(":");
-    assert.equal(pkg.scripts?.[removedInteropScript], undefined);
-    assert.equal(pkg.scripts?.[removedInventoryScript], undefined);
+    for (const scriptName of ["build", "lint", "clean", "prepack", "update-goldens"] as const) {
+      assert.ok(pkg.scripts?.[scriptName], `expected ${scriptName} script to exist`);
+    }
   });
 
   it("includes a contracts script that targets the contracts suite", () => {
@@ -48,20 +46,7 @@ describe("package scripts", () => {
 
     assert.ok(contractsScript, "expected test:contracts script to exist");
     assert.match(contractsScript, /\btest\/run\.mjs\b/);
-    assert.match(contractsScript, /--mode\s+ci\b/);
-    assert.match(contractsScript, /test\/contracts/);
+    assert.match(contractsScript, /\btest\/contracts\b/);
   });
 
-  it("includes an exception inventory script for leftover test exceptions", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
-      scripts?: Record<string, string>;
-    };
-
-    const inventoryScript = pkg.scripts?.["test:exception:inventory"] ?? "";
-
-    assert.ok(inventoryScript, "expected test:exception:inventory script to exist");
-    assert.match(inventoryScript, /node\s+scripts\/test-exception-inventory\.mjs\b/);
-    assert.match(inventoryScript, /--root\s+\./);
-    assert.match(inventoryScript, /--out\s+test-results\/test-exception-inventory\.json\b/);
-  });
 });

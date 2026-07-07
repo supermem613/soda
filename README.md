@@ -375,7 +375,6 @@ day-to-day specifics that flow from them.
 npm run build
 npm run lint
 npm test
-npm run test:prod
 npm run ci
 npm run clean
 ```

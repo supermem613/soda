@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { filterRunnableFiles, nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -170,7 +170,7 @@ function listTestSources(dir: string): string[] {
 describe("test runner", () => {
   it("can exercise reporting without spawning worker fixtures", async () => {
     const syntheticFile = "test/unit/synthetic-runner.test.ts";
-    const run = await runRunner(["--mode", "default", syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
+    const run = await runRunner([syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
 
     assert.equal(run.status, 0, run.stderr || run.stdout);
     assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
@@ -195,7 +195,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", rel]);
+      const run = await runRunner([rel]);
 
       assert.equal(run.status, 0, run.stderr || run.stdout);
     } finally {
@@ -217,7 +217,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", rel]);
+      const run = await runRunner([rel]);
 
       assert.equal(run.status, 1, run.stderr || run.stdout);
       assert.match(run.stdout, /"leaked":"diagnostic"/);
@@ -231,25 +231,21 @@ describe("test runner", () => {
     assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
   });
  
-  it("keeps ci/default routing independent from deleted manifest metadata", () => {
-    const routing = resolveRouting({ mode: "ci" });
-    assert.equal(routing.palFor("test/interop/legacy.test.ts"), "memory");
-    assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
+  it("routes contract files to production and ordinary files to memory", () => {
+    const routing = resolveRouting();
 
-    const files = filterRunnableFiles(["test/interop/legacy.test.ts", "test/unit/test-runner.test.js"], { mode: "default" }, "win32");
-    assert.deepEqual(files, ["test/interop/legacy.test.ts", "test/unit/test-runner.test.js"]);
+    assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
+    assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
   });
 
-  it("routes precompiled contract files to production and ordinary files to memory for ci/default", () => {
-    const routing = resolveRouting({ mode: "ci", precompiled: true });
+  it("fails unknown options through the parser", async () => {
+    const rel = "test/unit/synthetic-pass.test.ts";
+    const run = await runRunner(["--bogus", rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
+    const output = `${run.stdout}\n${run.stderr}`;
 
-    assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
-    assert.equal(routing.palFor("test/e2e/scenarios/sync-reconcile-memory.test.js"), "memory");
-    assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
-
-    const defaultRouting = resolveRouting({ mode: "default", precompiled: true });
-    assert.equal(defaultRouting.palFor("test/contracts/git/basic-contract.test.js"), "production");
-    assert.equal(defaultRouting.palFor("test/unit/test-runner.test.js"), "memory");
+    assert.equal(run.status, 2, run.stderr || run.stdout);
+    assert.match(output, /Unknown option: --bogus/);
+    assert.match(output, /Usage: node test\/run\.mjs/);
   });
 
   it("keeps scheduling requirements out of node:test skip options", () => {
@@ -279,7 +275,7 @@ describe("test runner", () => {
 
     try {
       const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner(["--mode", "default", rel]);
+      const run = await runRunner([rel]);
       const plain = stripAnsi(run.stdout);
 
       assert.equal(run.status, 1, run.stderr || run.stdout);
@@ -293,7 +289,7 @@ describe("test runner", () => {
 
   it("emits a quiet colored pass summary without raw TAP on success", async () => {
     const rel = "test/unit/synthetic-pass.test.ts";
-    const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
+    const run = await runRunner([rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
     const plain = stripAnsi(run.stdout);
 
     assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -311,7 +307,7 @@ describe("test runner", () => {
     try {
       const rel = "test/unit/synthetic-report.test.ts";
       const run = await runRunner(
-        ["--mode", "default", "--report", reportFile, rel],
+        ["--report", reportFile, rel],
         {},
         syntheticRunnerOptions([passResult(rel, "records report data")]),
       );
@@ -341,7 +337,7 @@ describe("test runner", () => {
     const firstRel = "test/unit/synthetic-first.test.ts";
     const secondRel = "test/unit/synthetic-second.test.ts";
     const run = await runRunner(
-      ["--mode", "default", "--concurrency", "1", firstRel, secondRel],
+      ["--concurrency", "1", firstRel, secondRel],
       {},
       syntheticRunnerOptions([passResult(firstRel, "first"), passResult(secondRel, "second")]),
     );
@@ -357,12 +353,12 @@ describe("test runner", () => {
     const passRel = "test/unit/synthetic-verbose-pass.test.ts";
     const timedRel = "test/unit/synthetic-timed-pass.test.ts";
     const failRel = "test/unit/synthetic-verbose-fail.test.ts";
-    const quietRun = await runRunner(["--mode", "default", passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
+    const quietRun = await runRunner([passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
     const quietPlain = stripAnsi(quietRun.stdout);
     assert.equal(quietRun.status, 0, quietRun.stderr || quietRun.stdout);
     assert.doesNotMatch(quietPlain, /^# Slowest files$/m);
 
-    const timedRun = await runRunner(["--mode", "default", timedRel], {}, syntheticRunnerOptions([timedPassResult(timedRel)]));
+    const timedRun = await runRunner([timedRel], {}, syntheticRunnerOptions([timedPassResult(timedRel)]));
     const timedPlain = stripAnsi(timedRun.stdout);
     assert.equal(timedRun.status, 0, timedRun.stderr || timedRun.stdout);
     assert.match(timedPlain, /^# Slowest tests$/m);
@@ -374,14 +370,14 @@ describe("test runner", () => {
     const durations = slowRows.map((line) => Number(line.match(/^#\s+(\d+\.\d+)s\s+/)?.[1]));
     assert.deepEqual(durations, [...durations].sort((a, b) => b - a));
 
-    const verboseRun = await runRunner(["--mode", "default", "--verbose", passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
+    const verboseRun = await runRunner(["--verbose", passRel], {}, syntheticRunnerOptions([passResult(passRel, "passes")]));
     const verbosePlain = stripAnsi(verboseRun.stdout);
     assert.equal(verboseRun.status, 0, verboseRun.stderr || verboseRun.stdout);
     assert.match(verbosePlain, /^# Slowest files$/m);
     assert.match(verbosePlain, /^# Slowest tests$/m);
     assert.match(verboseRun.stdout, new RegExp(`${ansi}#\\s+\\d+\\.\\d+s\\s+${escapeRegex(passRel)}`));
 
-    const failRun = await runRunner(["--mode", "default", failRel], {}, syntheticRunnerOptions([failResult(failRel)]));
+    const failRun = await runRunner([failRel], {}, syntheticRunnerOptions([failResult(failRel)]));
     const failPlain = stripAnsi(failRun.stdout);
     assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
     assert.match(failRun.stdout, coloredFailRegex);
@@ -394,7 +390,7 @@ describe("test runner", () => {
 
   it("reports over-budget production budget violations loudly", async () => {
     const rel = "test/contracts/smoke/production.test.ts";
-    const run = await runRunner(["--mode", "default", rel], {}, syntheticRunnerOptions([passResult(rel, "contract+smoke production", 60001)]));
+    const run = await runRunner([rel], {}, syntheticRunnerOptions([passResult(rel, "contract+smoke production", 60001)]));
     const plain = stripAnsi(run.stdout);
 
     assert.equal(run.status, 1, run.stderr || run.stdout);

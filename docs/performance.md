@@ -5,52 +5,34 @@ command, not just `sd vdiff`. It is off by default and adds zero overhead when
 disabled: the off path costs one repo-root filesystem walk plus one `existsSync`
 of the toggle marker, and never spawns a git subprocess.
 
-## Inventory-first classification
+## Coverage classification
 
-Run the inventory command before changing any interop entry. That inventory-first
-rule keeps the current state visible before classification, deletion, or rewrite.
+Run the ordinary contract and e2e suites before changing any coverage entry. That
+classification rule keeps the current coverage location visible before moving a
+case to a contract card, a MemoryPal scenario, or an explicit subprocess
+contract.
 
-- `contract-card`: an entry that should be preserved as a contract-card item.
-- `memory scenario`: an entry that should be preserved as a memory scenario.
-- `smoke-ring`: an entry that should be preserved as a smoke-ring item.
+- `contract-card`: coverage that should live as a contract card.
+- `memory scenario`: coverage that should stay as a MemoryPal scenario.
+- `subprocess contract`: coverage that should remain in an explicit subprocess
+  contract.
 
-No interop entry is deleted before it has been classified into one of these
-destinations.
+No case is moved before it has been classified into one of these destinations.
 
-## Interop migration inventory status
+## Coverage status
 
-The current exception inventory report shows:
+The current coverage model lives in contract cards and MemoryPal scenarios, with
+explicit subprocess contracts for the cases that still need a real subprocess.
+Ordinary MemoryPal tests stay in-process; platform-specific cases remain
+explicit.
 
-- one contract-card file
-- one memory-scenario file
-- seven remaining production-routed smoke-ring entries
-- `test/contracts/git/basic-contract.test.ts` is routed to the contract-card inventory entry
-- `test/e2e/scenarios/sync-reconcile-memory.test.ts` is routed to the memory scenario and is no longer production routed
+This coverage split makes no sub-60s performance claim.
 
-Run the broader exception inventory before planning the next migration slice:
+## Explicit subprocess rationale
 
-```
-npm run test:exception:inventory
-```
-
-That report inventories every remaining `test/interop` file plus every explicit
-subprocess, backend setup, production routing, or smoke-exemption surface.
-Ordinary memory-only scenarios and ordinary contract tests are intentionally not
-listed unless they carry one of those exceptions.
-
-This migration status makes no sub-60s performance claim.
-
-## Remaining smoke-ring rationale
-
-The migrated coverage now lives in contract cards and memory scenarios, but the interop manifest still carries a small production-routed smoke ring for behavior MemoryPal cannot model:
-
-- `test/interop/git-interlock-dev.test.ts`: validates developer bypass and restoration of managed git hooks through real git commit hooks and sd process calls.
-- `test/interop/git-interlock-doctor.test.ts`: validates doctor repair of managed git hooks and user-owned hooksPath preservation against a real git config.
-- `test/interop/git-interlock.test.ts`: validates raw git commit and push blocking through actual managed git hooks after sd bootstraps a repo.
-- `test/interop/journal-sink.test.ts`: validates journal-sink semantics against the real filesystem and process runtime.
-- `test/interop/sd-git-submit-crash.test.ts`: validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites.
-- `test/interop/uninit.test.ts`: validates `sd uninit` cleanup of real managed hook config and workspace state.
-- `test/interop/vdiff-blame.test.ts`: validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path.
+The active coverage model keeps the default path in contract cards and MemoryPal
+scenarios, while only the platform-specific subprocess cases get dedicated
+subprocess contracts.
 
 ## Turning it on
 

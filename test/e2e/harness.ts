@@ -1,8 +1,9 @@
 // E2E test harness for soda.
 //
-// Each `TestRepo` instance owns a fresh tmp repo root and temp HOME. `runSd(args)`
-// and `runGit(args)` both execute through the in-memory git backend so the
-// harness never forks a subprocess.
+// Each `TestRepo` instance owns a fresh tmp repo root and temp HOME. Ordinary
+// coverage runs in-process over MemoryPal so contract and scenario tests stay
+// hermetic; explicit subprocess cases are treated as separate contracts and fail
+// loudly instead of silently switching execution paths.
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -45,9 +46,9 @@ export function supportsSidequestRefreshInterop(): boolean {
   return process.platform !== "win32";
 }
 
-// Commands whose in-process path is unsafe today: live vdiff and update need
-// real process/window behavior. Sidequest, doctor, and vdiff --html stay
-// in-process so they share the sandboxed home and parent MemGitBackend.
+// Commands that still need a real subprocess for platform behavior (for example
+// live vdiff and update). The harness keeps those explicit so subprocess
+// contracts remain deliberate.
 const SUBPROCESS_ONLY_COMMANDS = new Set(["vdiff", "update"]);
 
 function requiresSubprocess(command: string | undefined, args: readonly string[]): boolean {
