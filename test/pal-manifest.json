@@ -5,7 +5,6 @@
     "smoke-ring"
   ],
   "interop": [
-    "test/interop/journal-sink.test.ts",
     "test/interop/sd-git-submit-crash.test.ts",
     "test/interop/uninit.test.ts",
     "test/interop/vdiff-blame.test.ts"
@@ -21,17 +20,6 @@
         "kind": "contract-card",
         "card": "git/basic-contract",
         "reason": "git contract cards now cover the migrated git semantics"
-      }
-    },
-    {
-      "file": "test/interop/journal-sink.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate",
-      "notes": "real journal-sink coverage for emitted journal content and persistence semantics",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate"
       }
     },
     {
@@ -81,16 +69,6 @@
     }
   ],
   "productionEntries": {
-    "test/interop/journal-sink.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate",
-      "notes": "real journal-sink coverage for emitted journal content and persistence semantics",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates journal-sink semantics against the real filesystem and process runtime, which MemoryPal cannot emulate"
-      }
-    },
     "test/interop/sd-git-submit-crash.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
