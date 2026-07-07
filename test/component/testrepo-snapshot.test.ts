@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { TestRepo, TestRepoSnapshot } from "../component/harness.js";
+import { TestRepo, TestRepoSnapshot } from "./harness.js";
 
 test("TestRepoSnapshot.capture(source).create() clones committed files, helper bytes, and git HEAD", () => {
   const source = new TestRepo();

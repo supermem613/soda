@@ -408,6 +408,16 @@ test/
   support/              # shared test harnesses and helpers
 ```
 
+| Test kind | Folder | Backend | Use when |
+| --- | --- | --- | --- |
+| Unit | `test/unit/` | MemoryPal runner backend | Pure functions, command builders, static guards |
+| Component | `test/component/` | MemoryPal runner backend | `sd` command and workspace behavior through `TestRepo` |
+| Contracts | `test/contracts/` | Production git backend | Minimal real-git primitives MemoryPal must match |
+| Golden | `test/golden/` | MemoryPal runner backend | Stable CLI output snapshots |
+
+If a test needs real git, add the minimal contract card under `test/contracts/`.
+Do not create a new test folder or runner mode.
+
 ## Roadmap
 
 See [`ROADMAP.md`](./ROADMAP.md) for the full feature matrix (what is

@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, type RunResult } from "../component/harness.js";
+import { TestRepo, type RunResult } from "../support/testRepo.js";
 
 export interface ScenarioResult {
   repo: TestRepo;

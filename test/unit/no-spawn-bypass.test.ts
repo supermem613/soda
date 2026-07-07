@@ -28,6 +28,7 @@ const FORBIDDEN = [
 
 const BACKEND_SETUP_INFRA = new Set([
   "test/component/harness.ts",
+  "test/support/testRepo.ts",
   "test/support/testBackend.ts",
 ]);
 

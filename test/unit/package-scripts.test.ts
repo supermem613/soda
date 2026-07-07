@@ -24,7 +24,6 @@ describe("package scripts", () => {
       scripts?: Record<string, string>;
     };
     assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
-    assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
   });
 
   it("keeps the normal public scripts", () => {
@@ -49,4 +48,15 @@ describe("package scripts", () => {
     assert.match(contractsScript, /\btest\/contracts\b/);
   });
 
+  it("keeps public scripts off backend-routing knobs", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+    const offenders = Object.entries(pkg.scripts ?? {})
+      .filter(([, command]) => /(?:^|\s)--(?:mode|pal)(?:[=\s]|$)|\btest:prod\b|\btest\/\*\*\/\*\.test\.ts\b/.test(command))
+      .map(([name]) => name)
+      .sort();
+
+    assert.deepEqual(offenders, [], `test backend routing stays inside test/run.mjs: ${offenders.join(", ")}`);
+  });
 });

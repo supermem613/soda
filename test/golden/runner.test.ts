@@ -18,7 +18,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { distAvailable, normalize } from "../component/harness.js";
+import { distAvailable, normalize } from "../support/goldenHelpers.js";
 import { scenarios } from "./scenarios.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

@@ -226,11 +226,13 @@ describe("test runner", () => {
     }
   });
 
-  it("routes contract files to production and ordinary files to memory", () => {
+  it("routes contracts to production and every other supported test layer to memory", () => {
     const routing = resolveRouting();
 
     assert.equal(routing.palFor("test/contracts/git/basic-contract.test.js"), "production");
+    assert.equal(routing.palFor("test/component/status.test.js"), "memory");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
+    assert.equal(routing.palFor("test/golden/runner.test.js"), "memory");
   });
 
   it("fails unknown options through the parser", async () => {
