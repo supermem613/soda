@@ -11,6 +11,13 @@ import path from "node:path";
 import { fs } from "./hostFs.js";
 import { getActivePerf } from "./perf.js";
 
+interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
+  on(event: "data", listener: (chunk: unknown) => void): this;
+  on(event: "close", listener: () => void): this;
+  on(event: "end", listener: () => void): this;
+  on(event: "error", listener: (err: Error) => void): this;
+}
+
 export type SetupTool = "npm" | "yarn" | "pnpm" | "rush" | "corepack";
 
 export interface ProcResult {
@@ -383,6 +390,22 @@ export function launchDetachedVdiffWorker(
     detached: true,
     windowsHide: true,
   } as SpawnOptions);
+  if (readyChannel && child.stdio[3]) {
+    const readyPipe = child.stdio[3] as DetachedVdiffReadyPipe;
+    readyPipe.on("data", (chunk: unknown) => {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      readyChannel.write(text);
+    });
+    readyPipe.on("close", () => {
+      readyChannel.close?.();
+    });
+    readyPipe.on("end", () => {
+      readyChannel.close?.();
+    });
+    readyPipe.on("error", () => {
+      readyChannel.close?.();
+    });
+  }
   child.unref();
   return { ok: true, pid: child.pid ?? undefined };
 }

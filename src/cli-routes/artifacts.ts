@@ -4,6 +4,12 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
+    const { registerVdiff } = await import("../commands/vdiff.js");
+    await registerVdiff(globals)({ internalWorker: true });
+    return;
+  }
+
   const program = createRouteProgram();
 
   program

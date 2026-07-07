@@ -9,7 +9,8 @@ import { startVdiffServer } from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
-import { formatVdiffWorkerReadiness, type VdiffWorkerReadyChannel } from "../vdiff/session.js";
+import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
+import { launchDetachedVdiffWorker } from "../platform/proc.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
@@ -27,32 +28,151 @@ import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 
-export type InternalVdiffLaunchFlags = { __detach?: boolean };
+export interface InternalVdiffLaunchFlags {
+  internalWorker?: boolean;
+}
 
-export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel): void {
+export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
+const INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD = 3;
+const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 500;
+
+interface LiveWorkerBootstrapState {
+  readiness: VdiffWorkerReadiness | null;
+  ready: boolean;
+}
+
+function createWorkerReadyChannel(state: LiveWorkerBootstrapState): VdiffWorkerReadyChannel {
+  return {
+    write(chunk: string): boolean {
+      const lines = chunk.split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        const parsed = parseVdiffWorkerReadiness(line);
+        if (parsed) {
+          state.readiness = parsed;
+          state.ready = true;
+          return true;
+        }
+      }
+      return true;
+    },
+    close() {
+      state.ready = state.ready || Boolean(state.readiness);
+    },
+  };
+}
+
+function createWorkerDiagnosticPaths(sessionId: string): { logPath: string; sessionPath: string } {
+  const suffix = sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
+  return {
+    logPath: path.join(process.cwd(), `.sd-vdiff-${suffix}.log`),
+    sessionPath: path.join(process.cwd(), `.sd-vdiff-${suffix}.json`),
+  };
+}
+
+export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payload?: Partial<VdiffWorkerReadiness>): void {
   if (!readyChannel) {
     return;
   }
-  const readyMessage = {
-    ok: true,
-    sessionId: "vdiff-worker",
-    workerPid: process.pid,
+  const readyMessage: VdiffWorkerReadiness = {
+    ok: payload?.ok ?? true,
+    sessionId: payload?.sessionId ?? "vdiff-worker",
+    workerPid: payload?.workerPid ?? process.pid,
+    url: payload?.url ?? "",
+    mode: payload?.mode ?? "launch",
+    window: payload?.window ?? "hidden",
+    logPath: payload?.logPath ?? "",
+    sessionPath: payload?.sessionPath ?? "",
+    startedAt: payload?.startedAt ?? new Date().toISOString(),
+    readyAt: payload?.readyAt ?? new Date().toISOString(),
+    launcher: payload?.launcher,
+    browserPid: payload?.browserPid,
+    error: payload?.error,
+    hint: payload?.hint,
+    status: payload?.status,
+  };
+  sendVdiffWorkerReadiness(readyChannel, readyMessage);
+}
+
+async function launchLiveForegroundWorker(): Promise<ResultSet> {
+  const state: LiveWorkerBootstrapState = { readiness: null, ready: false };
+  const readyChannel = createWorkerReadyChannel(state);
+  const workerArgs = [INTERNAL_VDIFF_WORKER_ARG];
+  const launch = launchDetachedVdiffWorker(
+    process.execPath,
+    [process.argv[1] ?? "", "vdiff", ...workerArgs],
+    readyChannel,
+  );
+
+  const deadline = Date.now() + INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS;
+  while (Date.now() < deadline && !state.ready) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  const readiness = state.readiness;
+  if (readiness?.ok) {
+    return windowResult(
+      readiness.url,
+      { ok: readiness.window === "launched", launcher: readiness.launcher, pid: readiness.browserPid, error: readiness.error },
+      undefined,
+      readiness,
+    );
+  }
+
+  const sessionId = readiness?.sessionId ?? `vdiff-worker-${launch.pid ?? process.pid}`;
+  const diagnostics = createWorkerDiagnosticPaths(sessionId);
+  if (!state.ready) {
+    return workerReadinessTimeoutResult(launch.pid ?? process.pid, sessionId, diagnostics.logPath, diagnostics.sessionPath);
+  }
+  return workerBootstrapFailureResult(readiness, launch.pid ?? process.pid, readiness?.error ?? "worker bootstrap failed", sessionId, diagnostics.logPath, diagnostics.sessionPath);
+}
+
+function workerBootstrapFailureResult(
+  readiness: VdiffWorkerReadiness | null,
+  workerPid: number,
+  reason: string,
+  sessionId: string,
+  logPath: string,
+  sessionPath: string,
+): ResultSet {
+  const failureReadiness: VdiffWorkerReadiness = {
+    ok: false,
+    status: "failed",
+    sessionId,
+    workerPid,
     url: "",
-    mode: "launch",
-    window: "hidden",
-    logPath: "",
-    sessionPath: "",
+    mode: "worker",
+    window: "unavailable",
+    logPath,
+    sessionPath,
+    startedAt: readiness?.startedAt ?? new Date().toISOString(),
+    readyAt: readiness?.readyAt ?? new Date().toISOString(),
+    error: reason,
+    hint: "worker bootstrap failed",
+  };
+  return windowResult("", { ok: false, error: reason }, undefined, failureReadiness);
+}
+
+function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logPath: string, sessionPath: string): ResultSet {
+  const timeoutReadiness: VdiffWorkerReadiness = {
+    ok: false,
+    status: "timeout",
+    sessionId,
+    workerPid,
+    url: "",
+    mode: "worker",
+    window: "unavailable",
+    logPath,
+    sessionPath,
     startedAt: new Date().toISOString(),
     readyAt: new Date().toISOString(),
+    error: "worker readiness timeout",
+    hint: "worker bootstrap timed out",
   };
-  readyChannel.write(formatVdiffWorkerReadiness(readyMessage));
-  if (typeof readyChannel.close === "function") {
-    readyChannel.close();
-  }
+  return windowResult("", { ok: false, error: timeoutReadiness.error }, undefined, timeoutReadiness);
 }
 
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
+  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string } & InternalVdiffLaunchFlags) => {
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
     // Perf capture is universal and opt-in: runCli installs the recorder onto
     // globals.perf when --perf / --perf-report / the repo toggle is active, and
@@ -78,6 +198,10 @@ export function registerVdiff(globals: SdGlobalOpts) {
       }
 
       return await runCommand("vdiff", globals, async (ctx) => {
+        if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.stream && !cmdOpts.internalWorker) {
+          return launchLiveForegroundWorker();
+        }
+
         // The full bundle inlines every file's content. Static --html and the
         // read-only committed/stream previews use it; the live pending window pages
         // file bodies in from /file instead so it boots on the cheap manifest.
@@ -161,12 +285,26 @@ export function registerVdiff(globals: SdGlobalOpts) {
               : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
             return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
           };
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf);
+        const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel);
       });
     } finally {
       finishBoot?.();
       finishStream?.();
     }
+  };
+}
+
+export function workerReadyChannelFromFd(): VdiffWorkerReadyChannel {
+  return {
+    write(chunk: string): boolean {
+      try {
+        fs.writeSync(INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD, chunk);
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
 }
 
@@ -218,9 +356,10 @@ async function serveResult(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
+  readyChannel?: VdiffWorkerReadyChannel,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf)
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel)
     : serveLegacy(getBundle, handleAction, getFile, getBlame, perf);
 }
 
@@ -230,6 +369,7 @@ async function serveProgressive(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
+  readyChannel?: VdiffWorkerReadyChannel,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -265,8 +405,32 @@ async function serveProgressive(
   // computes in parallel for the client's /data fetch.
   try {
     const windowLaunch = await launchVdiffWindow(server.url);
-    const seed = await computeFirst();
-    const rs = windowResult(server.url, windowLaunch, seed.length);
+    const sessionId = `vdiff-worker-${process.pid}`;
+    const diagnostics = createWorkerDiagnosticPaths(sessionId);
+    const readiness: VdiffWorkerReadiness | undefined = readyChannel
+      ? {
+        ok: true,
+        status: "ready",
+        sessionId,
+        workerPid: process.pid,
+        url: server.url,
+        mode: "worker",
+        window: windowLaunch.ok ? "launched" : "unavailable",
+        logPath: diagnostics.logPath,
+        sessionPath: diagnostics.sessionPath,
+        startedAt: new Date().toISOString(),
+        readyAt: new Date().toISOString(),
+        launcher: windowLaunch.launcher,
+        browserPid: windowLaunch.pid,
+        error: windowLaunch.ok ? undefined : windowLaunch.error,
+      }
+      : undefined;
+    if (readiness) {
+      emitWorkerReadiness(readyChannel, readiness);
+    } else {
+      await computeFirst();
+    }
+    const rs = windowResult(server.url, windowLaunch, undefined, readiness);
     return rs;
   } finally {
     finishWindow?.();
@@ -303,7 +467,7 @@ async function serveLegacy(
   installShutdown(server);
   try {
     const windowLaunch = await launchVdiffWindow(server.url);
-    const rs = windowResult(server.url, windowLaunch, seed.length);
+    const rs = windowResult(server.url, windowLaunch);
     return rs;
   } finally {
     finishWindow?.();
@@ -320,25 +484,36 @@ function installShutdown(server: { close: () => Promise<void> }): void {
   });
 }
 
-function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount: number): ResultSet {
+function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?: number | null, readiness?: VdiffWorkerReadiness | null): ResultSet {
   const rs = new ResultSet("vdiff");
+  const resolvedMode = readiness?.mode ?? (windowLaunch.ok ? "window" : "server");
+  const resolvedWindow = readiness?.window ?? (windowLaunch.ok ? "launched" : "unavailable");
+  const resolvedLauncher = readiness?.launcher ?? windowLaunch.launcher;
+  const resolvedPid = readiness?.browserPid ?? windowLaunch.pid;
   rs.addRecord(
     [
       { tag: "url", value: url },
-      { tag: "mode", value: windowLaunch.ok ? "window" : "server" },
-      { tag: "window", value: windowLaunch.ok ? "launched" : "unavailable" },
-      ...(windowLaunch.launcher ? [{ tag: "launcher", value: windowLaunch.launcher }] : []),
-      ...(windowLaunch.pid ? [{ tag: "pid", value: windowLaunch.pid }] : []),
-      { tag: "recordCount", value: recordCount },
+      { tag: "mode", value: resolvedMode },
+      { tag: "window", value: resolvedWindow },
+      ...(resolvedLauncher ? [{ tag: "launcher", value: resolvedLauncher }] : []),
+      ...(resolvedPid ? [{ tag: "pid", value: resolvedPid }] : []),
+      ...(typeof recordCount === "number" ? [{ tag: "recordCount", value: recordCount }] : []),
+      ...(readiness?.sessionId ? [{ tag: "sessionId", value: readiness.sessionId }] : []),
+      ...(typeof readiness?.workerPid === "number" ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
+      ...(readiness?.logPath ? [{ tag: "logPath", value: readiness.logPath }] : []),
+      ...(readiness?.sessionPath ? [{ tag: "sessionPath", value: readiness.sessionPath }] : []),
     ],
-    windowMessage(url, windowLaunch),
+    windowMessage(url, windowLaunch, readiness),
   );
   return rs;
 }
 
-function windowMessage(url: string, windowLaunch: VdiffWindowLaunch): string {
-  if (windowLaunch.ok) {
-    return `sd vdiff opened an app window with ${windowLaunch.launcher}.`;
+function windowMessage(url: string, windowLaunch: VdiffWindowLaunch, readiness?: VdiffWorkerReadiness | null): string {
+  if (readiness?.ok && readiness.window === "launched") {
+    return `sd vdiff opened an app window with ${readiness.launcher ?? windowLaunch.launcher ?? "the detached worker"}.`;
+  }
+  if (readiness?.ok === false || readiness?.status === "timeout" || readiness?.status === "failed") {
+    return `sd vdiff worker bootstrap ${readiness.status ?? "failed"}.\n${readiness.error ?? "unknown error"}\nSession: ${readiness.sessionId}\nLog: ${readiness.logPath || "unavailable"}`;
   }
   const reason = `Could not open an app window: ${windowLaunch.error ?? "unknown error"}`;
   return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;

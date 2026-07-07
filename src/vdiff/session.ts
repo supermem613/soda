@@ -13,6 +13,7 @@ export interface VdiffWorkerReadiness {
   browserPid?: number;
   error?: string;
   hint?: string;
+  status?: string;
 }
 
 export interface VdiffWorkerReadyChannel {
@@ -46,6 +47,7 @@ export function parseVdiffWorkerReadiness(line: string): VdiffWorkerReadiness | 
       browserPid: parsed.browserPid,
       error: parsed.error,
       hint: parsed.hint,
+      status: parsed.status,
     };
   } catch {
     return null;

@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness } from "../../src/vdiff/session.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const procSourcePath = fileURLToPath(new URL("../../src/platform/proc.ts", import.meta.url));
@@ -17,19 +18,72 @@ describe("vdiff worker seam", () => {
   });
 
   it("closes the readiness handshake channel after sending a readiness message", () => {
-    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+    const chunks: string[] = [];
+    let closed = false;
 
-    assert.match(source, /readyChannel\.close\(\)/);
-    assert.match(source, /const\s+readyMessage\s*=\s*\{/);
+    sendVdiffWorkerReadiness({
+      write(chunk) {
+        chunks.push(chunk);
+        return true;
+      },
+      close() {
+        closed = true;
+      },
+    }, {
+      ok: true,
+      sessionId: "session-1",
+      workerPid: 123,
+      url: "http://127.0.0.1:1/?token=t",
+      mode: "worker",
+      window: "launched",
+      logPath: "log",
+      sessionPath: "session",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      readyAt: "2026-01-01T00:00:00.001Z",
+    });
+
+    assert.equal(closed, true);
+    assert.equal(chunks.length, 1);
   });
 
   it("carries the readiness message fields ok, sessionId, workerPid, url, mode, window, logPath, sessionPath, startedAt, and readyAt", () => {
-    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+    const chunks: string[] = [];
 
-    assert.match(
-      source,
-      /readyMessage\s*=\s*\{[\s\S]*?\bok\b[\s\S]*?\bsessionId\b[\s\S]*?\bworkerPid\b[\s\S]*?\burl\b[\s\S]*?\bmode\b[\s\S]*?\bwindow\b[\s\S]*?\blogPath\b[\s\S]*?\bsessionPath\b[\s\S]*?\bstartedAt\b[\s\S]*?\breadyAt\b/
-    );
+    sendVdiffWorkerReadiness({
+      write(chunk) {
+        chunks.push(chunk);
+        return true;
+      },
+    }, {
+      ok: true,
+      sessionId: "session-1",
+      workerPid: 123,
+      url: "http://127.0.0.1:1/?token=t",
+      mode: "worker",
+      window: "launched",
+      logPath: "log",
+      sessionPath: "session",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      readyAt: "2026-01-01T00:00:00.001Z",
+    });
+
+    assert.deepEqual(parseVdiffWorkerReadiness(chunks[0] ?? ""), {
+      ok: true,
+      sessionId: "session-1",
+      workerPid: 123,
+      url: "http://127.0.0.1:1/?token=t",
+      mode: "worker",
+      window: "launched",
+      logPath: "log",
+      sessionPath: "session",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      readyAt: "2026-01-01T00:00:00.001Z",
+      launcher: undefined,
+      browserPid: undefined,
+      error: undefined,
+      hint: undefined,
+      status: undefined,
+    });
   });
 
   it("does not expose the hidden detached worker flag in public help/schema source", () => {
@@ -37,4 +91,20 @@ describe("vdiff worker seam", () => {
 
     assert.doesNotMatch(source, /--__vdiff-detach-worker|vdiffDetachWorker|hidden.*worker/i);
   });
+
+  it("keeps live foreground launch on a worker-backed record instead of waiting for the first diff bundle", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(source, /windowResult[\s\S]*sessionId[\s\S]*workerPid[\s\S]*logPath[\s\S]*sessionPath/);
+    assert.doesNotMatch(source, /const seed = await computeFirst\(\)/);
+    assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
+  });
+
+  it("surfaces worker bootstrap failures as failure results with session and log diagnostics", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(source, /bootstrap.*fail|fail.*bootstrap|worker.*error|error.*worker/i);
+    assert.match(source, /sessionId[\s\S]*logPath[\s\S]*sessionPath/);
+  });
 });
+ 
