@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo } from "../e2e/harness.js";
+import { TestRepo } from "./harness.js";
 
 type JsonRecord = Record<string, unknown>;
 

@@ -5,7 +5,6 @@
     "smoke-ring"
   ],
   "interop": [
-    "test/interop/sd-git-submit-crash.test.ts",
     "test/interop/uninit.test.ts",
     "test/interop/vdiff-blame.test.ts"
   ],
@@ -20,17 +19,6 @@
         "kind": "contract-card",
         "card": "git/basic-contract",
         "reason": "git contract cards now cover the migrated git semantics"
-      }
-    },
-    {
-      "file": "test/interop/sd-git-submit-crash.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites",
-      "notes": "real recovery coverage for stale pending state after durable commit cleanup gaps",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires end-to-end sd submit recovery behavior over real repository state transitions"
       }
     },
     {
@@ -69,16 +57,6 @@
     }
   ],
   "productionEntries": {
-    "test/interop/sd-git-submit-crash.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates submit crash cleanup recovery across durable commits, stale pending state, and direct pending-file rewrites",
-      "notes": "real recovery coverage for stale pending state after durable commit cleanup gaps",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "requires end-to-end sd submit recovery behavior over real repository state transitions"
-      }
-    },
     "test/interop/uninit.test.ts": {
       "classification": "smoke-ring",
       "destination": null,
