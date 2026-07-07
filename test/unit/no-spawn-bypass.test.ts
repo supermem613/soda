@@ -9,8 +9,9 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 // Tests must not touch subprocess primitives directly. The runner installs a
 // runtime guard that blocks child_process calls inside each test process. This
 // static guard makes imports fail review before they become slow tests.
+const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
+
 const ALLOW = new Set([
-  "src/platform/proc.ts",
   "test/no-subprocess-guard.mjs",
   "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
@@ -84,8 +85,8 @@ describe("subprocess bypass guard", () => {
       .map((f) => path.relative(root, f).split(path.sep).join("/"))
       .sort();
 
-    assert.ok(users.includes("src/platform/proc.ts"), "proc.ts is the production spawn seam");
-    const offenders = users.filter((f) => !ALLOW.has(f));
+    assert.ok(users.includes(PRODUCTION_PROCESS_SEAM), "proc.ts is the production spawn seam");
+    const offenders = users.filter((f) => f !== PRODUCTION_PROCESS_SEAM && !ALLOW.has(f));
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
   });
 
