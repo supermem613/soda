@@ -6,6 +6,7 @@ const DEFAULT_MANIFEST = "test/pal-manifest.json";
 const DEFAULT_MIGRATION_MAP = "test/interop-migration-map.json";
 const DEFAULT_GUARD = "test/unit/no-spawn-bypass.test.ts";
 const PATTERN_SCAN_EXCLUDE = new Set([
+  "test/unit/no-spawn-bypass.test.ts",
   "test/unit/test-exception-inventory.test.ts",
 ]);
 

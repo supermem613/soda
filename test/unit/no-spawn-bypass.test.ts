@@ -9,11 +9,11 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 // Tests must not touch subprocess primitives directly. This static guard makes
 // imports fail review before they become slow tests.
 const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
+const GUARD_FILE = "test/unit/no-spawn-bypass.test.ts";
 
 const ALLOW = new Set([
   "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
-  "test/unit/no-spawn-bypass.test.ts",
 ]);
 
 const FORBIDDEN = [
@@ -29,10 +29,6 @@ const FORBIDDEN = [
   /node-pty/,
 ];
 
-const BACKEND_SETUP_ALLOW = new Set([
-  "test/unit/no-spawn-bypass.test.ts",
-]);
-
 const BACKEND_SETUP_INFRA = new Set([
   "test/e2e/harness.ts",
   "test/support/testBackend.ts",
@@ -45,6 +41,10 @@ const BACKEND_SETUP_FORBIDDEN = [
   /withTemporaryGitBackend/,
   /withNoGitBackend/,
 ];
+
+function relativeFile(file: string): string {
+  return path.relative(root, file).split(path.sep).join("/");
+}
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -63,13 +63,14 @@ function walk(dir: string): string[] {
 }
 
 function walkTestFiles(dir: string): string[] {
-  return walk(dir).filter((file) => file.endsWith(".test.ts"));
+  return walk(dir).filter((file) => file.endsWith(".test.ts") && relativeFile(file) !== GUARD_FILE);
 }
 
 function walkBackendSetupGuardFiles(dir: string): string[] {
-  return walk(dir).filter((file) =>
-    !BACKEND_SETUP_INFRA.has(path.relative(root, file).split(path.sep).join("/")),
-  );
+  return walk(dir).filter((file) => {
+    const relativePath = relativeFile(file);
+    return relativePath !== GUARD_FILE && !BACKEND_SETUP_INFRA.has(relativePath);
+  });
 }
 
 describe("subprocess bypass guard", () => {
@@ -79,7 +80,7 @@ describe("subprocess bypass guard", () => {
         const text = readFileSync(f, "utf8");
         return FORBIDDEN.some((pattern) => pattern.test(text));
       })
-      .map((f) => path.relative(root, f).split(path.sep).join("/"))
+      .map((f) => relativeFile(f))
       .sort();
 
     assert.ok(users.includes(PRODUCTION_PROCESS_SEAM), "proc.ts is the production spawn seam");
@@ -93,10 +94,9 @@ describe("subprocess bypass guard", () => {
         const text = readFileSync(f, "utf8");
         return BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(text));
       })
-      .map((f) => path.relative(root, f).split(path.sep).join("/"))
+      .map((f) => relativeFile(f))
       .sort();
 
-    const offenders = users.filter((f) => !BACKEND_SETUP_ALLOW.has(f));
-    assert.deepEqual(offenders, [], `test git backend setup is centralized: ${offenders.join(", ")}`);
+    assert.deepEqual(users, [], `test git backend setup is centralized: ${users.join(", ")}`);
   });
 });
