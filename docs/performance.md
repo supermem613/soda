@@ -104,6 +104,10 @@ Span vocabulary:
   `vdiff:resolve-content-references`, `vdiff:html-write`). These record into the
   same universal recorder, so `sd vdiff --perf` produces a breakdown exactly like
   any other command.
+- Live `sd vdiff` records foreground startup separately from worker-owned server
+  and browser activity. The foreground process returns after worker readiness;
+  the worker continues to own `/data`, `/file`, `/action`, `/blame`, `/keepalive`,
+  `/shutdown`, and `/perf` until heartbeat idle close or authenticated shutdown.
 
 Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
