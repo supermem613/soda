@@ -268,7 +268,7 @@ agent should be able to drop one at a time), give each step its own numbered
 changelist and pack that:
 
 ```bash
-sd reopen -c <cl> <files...>   # move this step's files into their own CL
+sd assign -c <cl> <files...>   # move this step's files into their own CL
 sd pack <cl> -o "$STEPS/NN-slug.dpk"
 ```
 

@@ -1,0 +1,9 @@
+Usage: sd assign [options] <files...>
+
+Move opened files between pending changelists
+
+Options:
+  -c <cl>           target changelist
+  -d <description>  set/update the target changelist description when files are
+                    assigned
+  -h, --help        display help for command

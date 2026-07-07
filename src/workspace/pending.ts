@@ -1,7 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { chunkViews } from "../chunks/ownership.js";
+import { chunkViews, dropAllAssignmentsForCls } from "../chunks/ownership.js";
 import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
 import { DEFAULT_CL, looksLikeCommitSha } from "../domain/types.js";
@@ -115,8 +115,8 @@ export function readPendingStaleOpenedDiagnostics(pending: PendingState, repoRoo
         haveRev: file.haveRev ?? null,
         issue,
         repairHint: issue === "missing-have-rev"
-          ? "Repair this opened record by reopening it with sd reopen -c <cl> <path> or restoring a valid have-revision."
-          : "Repair this opened record by reopening it with sd reopen -c <cl> <path> or restoring a valid have-revision (head or a blob id).",
+          ? "Repair this opened record by assigning it with sd assign -c <cl> <path> or restoring a valid have-revision."
+          : "Repair this opened record by assigning it with sd assign -c <cl> <path> or restoring a valid have-revision (head or a blob id).",
       });
     }
   }
@@ -250,6 +250,31 @@ export function normalizePath(p: string): string {
   // on Windows; case-sensitive elsewhere. Always forward-slash.
   const canonical = p.split("\\").join("/").normalize("NFC");
   return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+export function pruneEmptyNamedChangelists(pending: PendingState): void {
+  const toDelete = Object.entries(pending.changelists)
+    .filter(([cl, ch]) => cl !== DEFAULT_CL && ch.files.length === 0)
+    .map(([cl]) => cl);
+  const deleted = new Set(toDelete);
+  for (const cl of toDelete) {
+    delete pending.changelists[cl];
+  }
+  dropAllAssignmentsForCls(pending.chunkOwnership, deleted);
+}
+
+export function drainPendingChangelist(pending: PendingState, cl: string, depotPaths: Iterable<string>): void {
+  const ch = pending.changelists[cl];
+  if (!ch) {
+    return;
+  }
+  const remove = new Set(depotPaths);
+  const before = ch.files.length;
+  ch.files = ch.files.filter((file) => !remove.has(file.depotPath));
+  if (ch.files.length !== before) {
+    ch.updatedAt = new Date().toISOString();
+  }
+  pruneEmptyNamedChangelists(pending);
 }
 
 export function ensureChangelist(pending: PendingState, cl: string): PendingChangelist {

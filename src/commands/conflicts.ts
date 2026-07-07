@@ -25,7 +25,7 @@ import type { CarryConflict, SdGlobalOpts } from "../domain/types.js";
  * drives.
  *
  * Owning changelists are derived from live pending state, not the snapshot
- * recorded when the conflict was carried, so a later `sd reopen` or chunk
+ * recorded when the conflict was carried, so a later `sd assign` or chunk
  * re-assignment is reflected instead of reporting a stale owner.
  */
 export function buildConflictsResult(

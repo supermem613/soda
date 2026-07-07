@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { lookupBlobsAtBatch, hashObjectForPathNoWrite } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { readPending, mutatePendingIfChanged } from "../workspace/pending.js";
+import { readPending, mutatePendingIfChanged, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { isLockHeld } from "../workspace/locks.js";
 import { submitAtomicDir } from "../workspace/paths.js";
 import { dropAssignments } from "../chunks/ownership.js";
@@ -132,6 +132,7 @@ export async function repairStaleOpened(
 
     let changed = false;
     const now = new Date().toISOString();
+    const beforeClCount = Object.keys(state.changelists).length;
     for (const [clName, ch] of Object.entries(state.changelists)) {
       const before = ch.files.length;
       const retained: StaleOpenedRecord[] = [];
@@ -156,7 +157,8 @@ export async function repairStaleOpened(
       }
       result.retained.push(...retained);
     }
-    return changed;
+    pruneEmptyNamedChangelists(state);
+    return changed || Object.keys(state.changelists).length !== beforeClCount;
   });
 
   return result;

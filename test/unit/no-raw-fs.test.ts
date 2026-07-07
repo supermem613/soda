@@ -10,7 +10,7 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 // Direct `from "node:fs"` imports are confined to these sanctioned modules.
 // Every other source file must reach the filesystem through the hostFs seam
 // (src/platform/hostFs.ts) so filesystem IO can be swapped for MemoryPal's
-// in-memory overlay in the e2e harness.
+// in-memory overlay in the component harness.
 const SANCTIONED = new Set([
   // The seam itself owns the single real node:fs import; everything else
   // (including the git plumbing that reads .git/worktree layout) routes through

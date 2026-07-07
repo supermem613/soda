@@ -187,7 +187,7 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 | (no mark-for-edit verb) | ✅ | No `sd edit` / `add` / `delete`. Edit files normally; auto-discovery tracks the change into `default`. A path is "opened" exactly when it differs from HEAD. |
 | `sd change [<name>] [-d <cl>]` | ✅ | Create or delete a named pending CL. The name is its identity; the description is the commit message, set at submit. |
 | `sd opened [-a] [-c <cl>]` | ✅ | Opened files grouped by pending CL, with per-file chunk ownership. |
-| `sd reopen -c <cl> <files...>` | ✅ | Move opened files between CLs; auto-creates the target. Globs (`*.ts`, `dir/...`) match the opened set. |
+| `sd assign -c <cl> <files...>` | ✅ | Move opened files between CLs; auto-creates the target. Globs (`*.ts`, `dir/...`) match the opened set. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ | Assign a file's changed lines to a CL so one dirty file submits / packs / shelves across CLs. `-d` unassigns. Content-anchored; survives line shifts. |
 | `sd chunks [<file>]` | ✅ | Structured read paired with `sd chunk`: every change chunk with worktree range, HEAD anchor, owning CL. See [`docs/DIFF.md`](./docs/DIFF.md). |
 | `sd revert [-a] [-c <cl>] <path>` | ✅ | Byte-exact restore from `haveRev`; chunk-aware; globs match the opened set. |
@@ -279,7 +279,7 @@ These look like missing features but are deliberate; do not add verbs for them.
 | Topic | Decision |
 | --- | --- |
 | **Rename** | soda models a rename as **delete-old + add-new** everywhere (`--no-renames` in discovery, pack, undo), consistent across submit and ownership. git itself stores no rename. No `sd move` verb; threading a 5th action through types / pack / submit / diff / undo is real cost for a synthetic concept. (Optional future: *display* "renamed a→b" for a same-content add/delete pair — presentation only.) |
-| **Reset / unstage** | No index tier exists — a file is opened iff it differs from HEAD. The real intent behind "unstage" (take a file out of the set I'll commit) is `sd reopen -c <holding-cl>` (park), `sd revert` (drop), or `sd shelf save` (stash) — arguably better than git's single index. Ref-moving `reset --hard` stays raw git. No `sd reset` verb. |
+| **Reset / unstage** | No index tier exists — a file is opened iff it differs from HEAD. The real intent behind "unstage" (take a file out of the set I'll commit) is `sd assign -c <holding-cl>` (park), `sd revert` (drop), or `sd shelf save` (stash) — arguably better than git's single index. Ref-moving `reset --hard` stays raw git. No `sd reset` verb. |
 
 ---
 

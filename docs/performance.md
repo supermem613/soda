@@ -7,6 +7,35 @@ of the toggle marker, and never spawns a git subprocess.
 
 Large-repo sidequests can be started sparsely to avoid materializing the full worktree; that lowers checkout cost. Full sidequest checkouts still use capped parallel checkout config so checkout work stays bounded.
 
+## Coverage classification
+
+Run the ordinary contract and component suites before changing any coverage entry. That
+classification rule keeps the current coverage location visible before moving a
+case to a contract card, a MemoryPal scenario, or an explicit subprocess
+contract.
+
+- `contract-card`: coverage that should live as a contract card.
+- `memory scenario`: coverage that should stay as a MemoryPal scenario.
+- `subprocess contract`: coverage that should remain in an explicit subprocess
+  contract.
+
+No case is moved before it has been classified into one of these destinations.
+
+## Coverage status
+
+The current coverage model lives in contract cards and MemoryPal scenarios, with
+explicit subprocess contracts for the cases that still need a real subprocess.
+Ordinary MemoryPal tests stay in-process; platform-specific cases remain
+explicit.
+
+This coverage split makes no sub-60s performance claim.
+
+## Explicit subprocess rationale
+
+The active coverage model keeps the default path in contract cards and MemoryPal
+scenarios, while only the platform-specific subprocess cases get dedicated
+subprocess contracts.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads
@@ -47,6 +76,13 @@ environment variables.
 - `runCli` writes the JSON report after dispatch and echoes its path to stderr.
   stdout stays JSON-only, so the report never pollutes the command envelope. A
   failed report write is forensic only and never changes the command result.
+
+## Contract-card rule for git usage
+
+Any git usage that is part of soda's git call graph and can affect stdout or
+status while also leaving durable side effects needs a contract card. Consider
+refs, index, objects, worktree, remote state, conflict state, and config as the
+side effects that must be accounted for.
 
 ## The report
 

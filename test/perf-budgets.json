@@ -6,6 +6,11 @@
       "file": "test/interop/sd-git-sync-contention.test.ts",
       "nameIncludes": "concurrent cross-clone contention",
       "maxMs": 180000
+    },
+    {
+      "file": "test/contracts/smoke/production.test.ts",
+      "nameIncludes": "contract+smoke",
+      "maxMs": 60000
     }
   ]
 }

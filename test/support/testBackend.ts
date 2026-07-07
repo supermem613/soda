@@ -27,8 +27,20 @@ class RecordingGitBackend implements GitBackend {
     return this.inner.run(args, opts);
   }
 
+  runUserGit(args: string[], opts: ProcRunOpts): ProcResult {
+    if (!this.inner.runUserGit) {
+      throw new Error("runner backend does not support user git");
+    }
+    this.record(["user-git", ...args]);
+    return this.inner.runUserGit(args, opts);
+  }
+
   readHead(repoRoot: string): { sha: string | null; ref: string | null } {
     return this.inner.readHead(repoRoot);
+  }
+
+  hasRepo(repoRoot: string): boolean {
+    return this.inner.hasRepo?.(repoRoot) ?? true;
   }
 
   init(repoRoot: string, opts: ProcRunOpts): CommandResult {

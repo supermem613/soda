@@ -70,7 +70,8 @@ specified in [`MERGE.md`](./MERGE.md) (§ "vdiff — 3-way merge surface").
 ```bash
 sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
-sd diff <file>...  # explicit files (ungrouped)
+sd diff .          # opened files under the invocation directory
+sd diff src/...    # opened files under src recursively
 ```
 
 soda is JSON-only, so **structured `sd diff` carries the complete machine
@@ -96,7 +97,7 @@ One `file` record per file (per CL in grouped output), carrying `kind` plus:
 | `diff` | string | **Chunk-only** unified text: starts at the first `@@`. Empty or `Binary files ... differ` for binary. |
 
 The `kind` discriminator plus these nine fields are **locked** by
-`test/e2e/scenarios/diff-contract.test.ts` across edit / add / delete / binary /
+`test/component/diff-contract.test.ts` across edit / add / delete / binary /
 multi-CL. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
 fields are identical.
 
@@ -126,7 +127,8 @@ chunk ownership by worktree line number.
 
 ```bash
 sd chunks          # every change chunk of every opened text file
-sd chunks <file>   # filter to one file
+sd chunks .        # opened text files under the invocation directory
+sd chunks src/...  # opened text files under src recursively
 ```
 
 `{ ok: true, command: "chunks", data: ChunkView[] }`, one record per chunk:
@@ -174,7 +176,9 @@ sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
   loses its last chunk.
 
 There is intentionally **no glob form** of `sd chunk`: a line range is
-inherently per-file. The visualizer always issues one `sd chunk` per file.
+inherently per-file. It requires one concrete repo file and rejects selectors
+such as `.`, `...`, `dir/...`, `*`, and `?`. The visualizer always issues one
+`sd chunk` per file.
 
 ---
 
@@ -276,7 +280,7 @@ These hold by construction; build on them rather than re-deriving them.
    longer matches, that assignment falls back to `default`; `sd opened` surfaces
    a one-line warning. `sd chunks` will simply report the chunk as `default`.
 6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
-   free. Only `sd chunk` / `sd reopen` / `sd revert` / `sd submit` change state.
+   free. Only `sd chunk` / `sd assign` / `sd revert` / `sd submit` change state.
 
 ---
 

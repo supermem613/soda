@@ -13,9 +13,9 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, readPending } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { changeSegments, chunkSignature } from "../chunks/ownership.js";
+import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
 import { buildMergeRecords } from "../vdiff/mergeRecords.js";
@@ -25,6 +25,7 @@ import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
+import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
@@ -37,13 +38,14 @@ export function registerVdiff(globals: SdGlobalOpts) {
     const finishBoot = startPerfMilestone(perf, "boot", { html: Boolean(cmdOpts.html), fromDiff: Boolean(capturedDiffPath), stream: Boolean(cmdOpts.stream) });
     const finishStream = cmdOpts.stream ? startPerfMilestone(perf, "stream", { stream: cmdOpts.stream }) : undefined;
     try {
+      const workingDir = invocationWorkingDir(globals);
       if (capturedDiffPath || cmdOpts.stdin) {
         try {
           const bundle = cmdOpts.stdin
             ? readDiffJson(await readStdin(), "stdin")
-            : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
+            : readDiffFile(resolveFilesystemArtifactPath(workingDir, capturedDiffPath ?? ""));
           const rs = cmdOpts.html
-            ? writeHtmlResult(cmdOpts.html, bundle, process.cwd(), perf)
+            ? writeHtmlResult(cmdOpts.html, bundle, workingDir, perf)
             : await serveResult(() => bundle, undefined, undefined, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
@@ -86,7 +88,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           }
         };
         if (cmdOpts.html) {
-          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot, perf);
+          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), invocationWorkingDir(ctx.globals), perf);
           return rs;
         }
 
@@ -336,7 +338,7 @@ export async function handleVdiffAction(
   if (!isRecord(raw)) {
     throw new SodaError({ sdMessage: "soda: invalid vdiff action payload." });
   }
-  if (raw.action === "reopen") {
+  if (raw.action === "assign") {
     await moveFilesToChangelist(ctx, stringField(raw, "cl"), stringArrayField(raw, "files"));
     return getBundle();
   }
@@ -406,7 +408,7 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
     throw invalidPendingClName(target);
   }
   if (files.length === 0) {
-    throw new SodaError({ sdMessage: "soda: vdiff reopen action needs at least one file." });
+    throw new SodaError({ sdMessage: "soda: vdiff assign action needs at least one file." });
   }
 
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
@@ -431,11 +433,13 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
       const src = state.changelists[opened.cl];
       src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
       src.updatedAt = new Date().toISOString();
+      dropAssignments(state.chunkOwnership, opened.file.depotPath, opened.cl);
 
       opened.file.auto = false;
       state.changelists[target].files.push(opened.file);
       state.changelists[target].updatedAt = new Date().toISOString();
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 
@@ -506,6 +510,7 @@ async function moveChunkToChangelist(ctx: SdContext, target: string, file: strin
       });
       state.changelists[target].updatedAt = new Date().toISOString();
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 
@@ -539,6 +544,7 @@ async function moveChunkToDefaultChangelist(
         state.changelists[cl].updatedAt = new Date().toISOString();
       }
     }
+    pruneEmptyNamedChangelists(state);
   });
 }
 

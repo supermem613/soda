@@ -6,20 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
-// Tests must not touch subprocess primitives directly. The runner installs a
-// runtime guard that blocks child_process calls inside each test process. This
-// static guard makes imports fail review before they become slow tests.
-const ALLOW = new Set([
-  "src/platform/proc.ts",
-  "test/run.mjs",
-  "test/no-subprocess-guard.mjs",
-  "test/interop/support/real-interop.ts",
-  "test/interop/sidequest-orphan.test.ts",
-  "test/interop/repo-bootstrap-production.test.ts",
-  "test/interop/vdiff-blame.test.ts",
-  "test/unit/no-bypass.test.ts",
-  "test/unit/no-spawn-bypass.test.ts",
-]);
+// Tests must not touch subprocess primitives directly. This static guard makes
+// imports fail review before they become slow tests.
+const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
+const GUARD_FILE = "test/unit/no-spawn-bypass.test.ts";
+
+const ALLOW = new Set<string>();
 
 const FORBIDDEN = [
   /child_process/,
@@ -34,11 +26,10 @@ const FORBIDDEN = [
   /node-pty/,
 ];
 
-const BACKEND_SETUP_ALLOW = new Set([
-  "test/run.mjs",
-  "test/e2e/harness.ts",
+const BACKEND_SETUP_INFRA = new Set([
+  "test/component/harness.ts",
+  "test/support/testRepo.ts",
   "test/support/testBackend.ts",
-  "test/unit/no-spawn-bypass.test.ts",
 ]);
 
 const BACKEND_SETUP_FORBIDDEN = [
@@ -48,6 +39,10 @@ const BACKEND_SETUP_FORBIDDEN = [
   /withTemporaryGitBackend/,
   /withNoGitBackend/,
 ];
+
+function relativeFile(file: string): string {
+  return path.relative(root, file).split(path.sep).join("/");
+}
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -65,31 +60,35 @@ function walk(dir: string): string[] {
   return out;
 }
 
+function walkTestFiles(dir: string): string[] {
+  return walk(dir).filter((file) => file.endsWith(".test.ts") && relativeFile(file) !== GUARD_FILE);
+}
+
 describe("subprocess bypass guard", () => {
-  it("only the production seam, runner, and guards touch process-creation APIs", () => {
-    const users = [...walk(path.join(root, "src")), ...walk(path.join(root, "test"))]
+  it("only the production seam and test guards touch process-creation APIs", () => {
+    const users = [...walk(path.join(root, "src")), ...walkTestFiles(path.join(root, "test"))]
       .filter((f) => {
         const text = readFileSync(f, "utf8");
         return FORBIDDEN.some((pattern) => pattern.test(text));
       })
-      .map((f) => path.relative(root, f).split(path.sep).join("/"))
+      .map((f) => relativeFile(f))
       .sort();
 
-    assert.ok(users.includes("src/platform/proc.ts"), "proc.ts is the production spawn seam");
-    const offenders = users.filter((f) => !ALLOW.has(f));
+    assert.ok(users.includes(PRODUCTION_PROCESS_SEAM), "proc.ts is the production spawn seam");
+    const offenders = users.filter((f) => f !== PRODUCTION_PROCESS_SEAM && !ALLOW.has(f));
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
   });
 
-  it("centralizes test git backend setup in the runner and harness", () => {
-    const users = walk(path.join(root, "test"))
+  it("keeps backend setup ownership centralized in true infrastructure only", () => {
+    const owners = walk(path.join(root, "test"))
       .filter((f) => {
-        const text = readFileSync(f, "utf8");
-        return BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(text));
+        const relativePath = relativeFile(f);
+        return relativePath !== GUARD_FILE && BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(readFileSync(f, "utf8")));
       })
-      .map((f) => path.relative(root, f).split(path.sep).join("/"))
+      .map((f) => relativeFile(f))
       .sort();
 
-    const offenders = users.filter((f) => !BACKEND_SETUP_ALLOW.has(f));
-    assert.deepEqual(offenders, [], `test git backend setup is centralized: ${offenders.join(", ")}`);
+    const offenders = owners.filter((file) => !BACKEND_SETUP_INFRA.has(file));
+    assert.deepEqual(offenders, [], `backend setup ownership must stay in true infrastructure: ${offenders.join(", ")}`);
   });
 });

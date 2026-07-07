@@ -11,18 +11,18 @@
 import assert from "node:assert/strict";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
-import { TestRepo, type RunResult } from "../e2e/harness.js";
+import { TestRepo, type RunResult } from "../support/testRepo.js";
 
 export interface ScenarioResult {
   repo: TestRepo;
   result: RunResult;
 }
 
-// --- Shared deterministic setups (copied from the matching e2e tests) ---------
+// --- Shared deterministic setups (copied from the matching component tests) ---------
 
 /**
  * Produce a single edit/edit carried conflict on conf.txt and stay on the
- * stream. Mirrors makeConflict in test/e2e/scenarios/conflicts-cmd.test.ts so
+ * stream. Mirrors makeConflict in test/component/conflicts-cmd.test.ts so
  * the goldened `conflicts` / `resolve` output matches a known-good setup.
  */
 async function makeConflict(r: TestRepo): Promise<void> {
@@ -42,7 +42,7 @@ async function makeConflict(r: TestRepo): Promise<void> {
 /**
  * Build two local streams that diverge on the same line over a common base and
  * leave the worktree on feature-b. Mirrors divergentStreams in
- * test/e2e/scenarios/merge-stream.test.ts.
+ * test/component/merge-stream.test.ts.
  */
 async function divergentStreams(r: TestRepo): Promise<void> {
   await r.runSd(["stream", "feature-a"]);
@@ -186,11 +186,11 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "help-reopen",
-    description: "sd help reopen",
+    name: "help-assign",
+    description: "sd help assign",
     run: async () => {
       const repo = new TestRepo();
-      return { repo, result: await repo.runSd(["help", "reopen"]) };
+      return { repo, result: await repo.runSd(["help", "assign"]) };
     },
   },
   {
@@ -340,13 +340,13 @@ export const scenarios: GoldenScenario[] = [
     },
   },
   {
-    name: "reopen-to-cl",
-    description: "sd reopen moves an opened file into a named changelist",
+    name: "assign-to-cl",
+    description: "sd assign moves an opened file into a named changelist",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       repo.writeFile("a.txt", "a edited\n");
       await repo.runSd(["change", "fix-auth"]);
-      return { repo, result: await repo.runSd(["reopen", "-c", "fix-auth", "a.txt"]) };
+      return { repo, result: await repo.runSd(["assign", "-c", "fix-auth", "a.txt"]) };
     },
   },
   {

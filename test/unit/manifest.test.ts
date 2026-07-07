@@ -221,7 +221,6 @@ describe("manifest encode / decode", () => {
     assert.throws(() => decodeManifest(text), SodaError);
   });
 });
-
 describe("facet naming", () => {
   it("builds stem from seqno, leaf, and rev", () => {
     assert.equal(facetStem(0, "//depot/foo/bar.txt", 3), "00_bar.txt_v3");

@@ -257,6 +257,21 @@ export function dropAllAssignmentsForCl(ownership: ChunkOwnership | undefined, c
   }
 }
 
+/** Remove assignments naming any listed changelist with one ownership scan. */
+export function dropAllAssignmentsForCls(ownership: ChunkOwnership | undefined, cls: ReadonlySet<string>): void {
+  if (!ownership || cls.size === 0) {
+    return;
+  }
+  for (const depotPath of Object.keys(ownership)) {
+    const remaining = ownership[depotPath].filter((assignment) => !cls.has(assignment.cl));
+    if (remaining.length > 0) {
+      ownership[depotPath] = remaining;
+    } else {
+      delete ownership[depotPath];
+    }
+  }
+}
+
 /**
  * The bytes changelist `cl` contributes for a file, honoring chunk ownership.
  * Unassigned changes belong to `fallbackCl`: pass the submitting CL itself for a

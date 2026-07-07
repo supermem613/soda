@@ -162,7 +162,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   // Opened-files surface. Files are opened automatically by auto-discovery
   // (any working-tree change is sunk into the default changelist); there are no
-  // mark-for-edit verbs. Use `reopen -c <cl>` to move opened files into a named
+  // mark-for-edit verbs. Use `assign -c <cl>` to move opened files into a named
   // changelist.
   program
     .command("opened")
@@ -183,12 +183,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerRevert(globals) as CommandAction;
     }));
   program
-    .command("reopen <files...>")
+    .command("assign <files...>")
     .description("Move opened files between pending changelists")
     .option("-c <cl>", "target changelist")
+    .option("-d <description>", "set/update the target changelist description when files are assigned")
     .action(lazyAction(async () => {
-      const { registerReopen } = await import("./commands/reopen.js");
-      return registerReopen(globals) as CommandAction;
+      const { registerAssign } = await import("./commands/assign.js");
+      return registerAssign(globals) as CommandAction;
     }));
   program
     .command("chunk <spec>")
@@ -537,9 +538,10 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
-    .command("pack <change>")
+    .command("pack [change]")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
+    .option("--from-diff <file>", "pack a captured sd diff JSON output")
     .action(lazyAction(async () => {
       const { registerPack } = await import("./commands/pack.js");
       return registerPack(globals) as CommandAction;

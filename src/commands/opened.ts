@@ -3,10 +3,10 @@ import { depotToRepoRel, runReadCommand } from "../runtime.js";
 import { fileVisibleForChangelist, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { conflictOwners } from "./conflictView.js";
-import { DEFAULT_CL } from "../domain/types.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
+import { retireConsumedOpened } from "../reconcile/selfHeal.js";
 
 interface OpenedFile {
   path: string;
@@ -45,12 +45,10 @@ interface OpenedConflict {
  * default-only view; default is now already all CLs).
  *
  * The structured output nests files under their owning changelist:
- * `data.changelists[].files[]`. A named/numbered changelist appears even when
- * it owns no files (an empty `files` array) so created/cleared/submitted CLs
- * stay visible — this is what absorbs the retired pending surface. Carried
- * conflicts are a sibling concern and live in a top-level `data.conflicts[]`
- * (a conflict can be owned by more than one changelist, so it is not nested
- * under a single CL).
+ * `data.changelists[].files[]`. Empty changelists are omitted entirely, so the
+ * pending surface only exposes CLs that still have files. Carried conflicts are
+ * a sibling concern and live in a top-level `data.conflicts[]` (a conflict can
+ * be owned by more than one changelist, so it is not nested under a single CL).
  */
 function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: string | null }> | undefined }): OpenedBlockMetadata {
   const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
@@ -67,6 +65,7 @@ function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
 export function registerOpened(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; a?: boolean }) => {
     return runReadCommand("opened", globals, async (ctx) => {
+      await retireConsumedOpened(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
       const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
       emitAutoDiscoveryWarnings(preview.warnings, preview.addedCount);
       const pending = preview.pending;
@@ -84,11 +83,9 @@ export function registerOpened(globals: SdGlobalOpts) {
           continue;
         }
 
-        // The default changelist is the implicit auto-discovery sink, so an
-        // empty default is the "nothing opened" state and is omitted. A
-        // named/numbered changelist is an explicit agent-created bucket, so it
-        // stays visible even when empty.
-        const showHeader = cl !== DEFAULT_CL || ch.files.length > 0;
+        // Empty changelists are omitted entirely: a named/numbered CL only shows
+        // up while it still owns at least one opened file.
+        const showHeader = ch.files.length > 0;
         if (!showHeader) {
           continue;
         }

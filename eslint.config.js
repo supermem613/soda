@@ -22,7 +22,7 @@ export default tseslint.config(
     // and merge engines, taxing startup. sd status runs on every shell prompt
     // and must stay lean and local. Load commands with a dynamic import inside
     // lazyAction instead. See src/cli/route-runner.ts and
-    // test/e2e/scenarios/route-laziness.test.ts.
+    // test/component/route-laziness.test.ts.
     files: ["src/cli-routes/**/*.ts"],
     rules: {
       "no-restricted-imports": ["error", {

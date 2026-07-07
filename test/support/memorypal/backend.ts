@@ -39,6 +39,18 @@ function fail(stderr: string, status = 1): BackendResult {
   return { status, stdout: Buffer.alloc(0), stderr };
 }
 
+// Test-only fault injection for the user's real .git/index. Simulates a
+// concurrent process holding .git/index.lock: the next N writes to the REAL
+// index (never soda's scratch index) fail with a lock error. submit's
+// post-commit index refresh must retry and settle the index rather than leave a
+// stale entry behind.
+let pendingRealIndexWriteFailures = 0;
+
+/** Arm the next `count` real-index writes to fail with a lock error. */
+export function failNextRealIndexWrites(count: number): void {
+  pendingRealIndexWriteFailures = count > 0 ? count : 0;
+}
+
 function diffTreeishPair(args: string[]): [string, string] | null {
   const revs = args.slice(1).filter((arg) => !arg.startsWith("-"));
   return revs.length === 2 ? [revs[0], revs[1]] : null;
@@ -418,7 +430,7 @@ export class MemGitBackend {
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
-        `memgit: '${sub}' is not supported by the in-memory PAL. true real-Git tests belong under test/interop and run with npm run test:interop, not tag real-required.`,
+        `memgit: '${sub}' is not supported by the in-memory PAL. Unsupported MemoryPal git operations require explicit contract or production-backend coverage, not a tag or bypass.`,
         128,
       );
     }
@@ -474,6 +486,18 @@ export class MemGitBackend {
 
   private hashObject(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const write = args.includes("-w");
+    if (args.includes("--stdin-paths")) {
+      const paths = (opts.stdin ?? Buffer.alloc(0))
+        .toString("utf8")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const oids = paths.map((p) => {
+        const buf = fs.readFileSync(path.resolve(opts.cwd, p));
+        return write ? repo.writeBlob(buf) : repo.hashBlobNoWrite(buf);
+      });
+      return ok(oids.length > 0 ? oids.join("\n") + "\n" : "");
+    }
     const hasStdin = args.includes("--stdin");
     let content = opts.stdin ?? Buffer.alloc(0);
     if (!hasStdin) {
@@ -747,6 +771,10 @@ export class MemGitBackend {
 
   private updateIndex(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const idx = this.indexFor(repo, opts);
+    if (!idx.scratch && pendingRealIndexWriteFailures > 0) {
+      pendingRealIndexWriteFailures -= 1;
+      return fail("fatal: Unable to create '.git/index.lock': File exists.\n", 128);
+    }
     const set = (path: string, mode: string, oid: string): void => {
       if (idx.scratch) {
         idx.entries.set(path, { mode, oid, path });
@@ -761,6 +789,29 @@ export class MemGitBackend {
         repo.updateIndexRemove(path);
       }
     };
+    if (args.includes("--index-info")) {
+      const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
+      for (const raw of input.split("\n")) {
+        const line = raw.trim();
+        if (line.length === 0) {
+          continue;
+        }
+        const tab = line.indexOf("\t");
+        if (tab < 0) {
+          continue;
+        }
+        const meta = line.slice(0, tab).trim().split(/\s+/);
+        const p = line.slice(tab + 1);
+        const mode = meta[0];
+        const oid = meta[1] ?? "";
+        if (mode === "0" || /^0+$/.test(oid)) {
+          remove(p);
+        } else {
+          set(p, mode, oid);
+        }
+      }
+      return ok();
+    }
     if (args.includes("--cacheinfo")) {
       const spec = args[args.indexOf("--cacheinfo") + 1];
       const [mode, oid, ...pathParts] = spec.split(",");
