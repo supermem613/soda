@@ -90,8 +90,10 @@ export async function startVdiffServer(
         }
         writeNoContent(res);
         res.once("finish", () => {
-          stopWatchdog();
-          void close(server).then(() => options?.onIdleClose?.());
+          setImmediate(() => {
+            stopWatchdog();
+            void close(server, { force: true }).then(() => options?.onIdleClose?.());
+          });
         });
         return;
       }
@@ -307,7 +309,7 @@ function listen(server: http.Server, host: string): Promise<number> {
   });
 }
 
-function close(server: http.Server): Promise<void> {
+function close(server: http.Server, opts?: { force?: boolean }): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((err) => {
       if (err) {
@@ -317,6 +319,9 @@ function close(server: http.Server): Promise<void> {
       resolve();
     });
     server.closeIdleConnections?.();
+    if (opts?.force) {
+      server.closeAllConnections?.();
+    }
   });
 }
 

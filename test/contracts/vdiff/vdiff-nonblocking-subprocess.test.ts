@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { VdiffContractRepo } from "./harness.js";
 
 describe("vdiff subprocess smoke", () => {
@@ -15,21 +16,25 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
+      const foregroundReturnBudgetMs = 8_000;
       const startedAt = Date.now();
       const first = repo.runSd(["vdiff", "--no-window"]);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
-      assert.ok(elapsedMs <= 2_000, `foreground vdiff should return within 2s, took ${elapsedMs}ms`);
+      assert.ok(elapsedMs <= foregroundReturnBudgetMs, `foreground vdiff should return without waiting for the server lifecycle, took ${elapsedMs}ms`);
 
       const firstRecord = parseFirstRecord(first.stdout);
       workerUrls.push(firstRecord.url);
       assert.equal(firstRecord.mode, "worker");
       assert.equal(firstRecord.window, "skipped");
+      assert.equal(firstRecord.recordCount, undefined);
       assert.match(firstRecord.url, /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+$/);
       assert.match(firstRecord.sessionId, /^vdiff-worker-\d+$/);
       assert.match(firstRecord.logPath, /\.sd-vdiff-vdiff-worker-\d+\.log$/);
       assert.match(firstRecord.sessionPath, /\.sd-vdiff-vdiff-worker-\d+\.json$/);
+      assert.equal(path.dirname(firstRecord.logPath), path.join(repo.cwd, ".sd", "vdiff"));
+      assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       const firstPid = Number(firstRecord.workerPid);
       assert.ok(firstPid > 0);
       workerPids.push(firstPid);

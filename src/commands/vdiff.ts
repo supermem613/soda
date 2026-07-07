@@ -61,11 +61,11 @@ function createWorkerReadyChannel(state: LiveWorkerBootstrapState): VdiffWorkerR
   };
 }
 
-function createWorkerDiagnosticPaths(sessionId: string): { logPath: string; sessionPath: string } {
+function createWorkerDiagnosticPaths(sessionId: string, baseDir = process.cwd()): { logPath: string; sessionPath: string } {
   const suffix = sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
   return {
-    logPath: path.join(process.cwd(), `.sd-vdiff-${suffix}.log`),
-    sessionPath: path.join(process.cwd(), `.sd-vdiff-${suffix}.json`),
+    logPath: path.join(baseDir, `.sd-vdiff-${suffix}.log`),
+    sessionPath: path.join(baseDir, `.sd-vdiff-${suffix}.json`),
   };
 }
 
@@ -96,7 +96,7 @@ export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payl
   }
 }
 
-async function launchLiveForegroundWorker(noWindow: boolean): Promise<ResultSet> {
+async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = process.cwd()): Promise<ResultSet> {
   const state: LiveWorkerBootstrapState = { readiness: null, ready: false };
   const readyChannel = createWorkerReadyChannel(state);
   const workerArgs = noWindow ? [INTERNAL_VDIFF_WORKER_ARG, "--no-window"] : [INTERNAL_VDIFF_WORKER_ARG];
@@ -122,7 +122,7 @@ async function launchLiveForegroundWorker(noWindow: boolean): Promise<ResultSet>
   }
 
   const sessionId = readiness?.sessionId ?? `vdiff-worker-${launch.pid ?? process.pid}`;
-  const diagnostics = createWorkerDiagnosticPaths(sessionId);
+  const diagnostics = createWorkerDiagnosticPaths(sessionId, diagnosticsDir);
   if (!state.ready) {
     launch.closeReadyChannel?.();
     terminateDetachedVdiffWorker(launch.pid);
@@ -205,8 +205,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
 
       return await runCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
-        if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.stream && !cmdOpts.internalWorker) {
-          return launchLiveForegroundWorker(noWindow);
+        if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.internalWorker) {
+          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"));
         }
 
         // The full bundle inlines every file's content. Static --html and the
@@ -293,7 +293,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
             return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
           };
         const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow);
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow, path.join(ctx.workspaceDir, "vdiff"));
       });
     } finally {
       finishBoot?.();
@@ -365,9 +365,10 @@ async function serveResult(
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
+  diagnosticsDir = process.cwd(),
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow)
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow, diagnosticsDir)
     : serveLegacy(getBundle, handleAction, getFile, getBlame, perf);
 }
 
@@ -379,6 +380,7 @@ async function serveProgressive(
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
+  diagnosticsDir = process.cwd(),
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -410,7 +412,7 @@ async function serveProgressive(
   installShutdown(server);
 
   const sessionId = `vdiff-worker-${process.pid}`;
-  const diagnostics = createWorkerDiagnosticPaths(sessionId);
+  const diagnostics = createWorkerDiagnosticPaths(sessionId, diagnosticsDir);
   try {
     const readiness: VdiffWorkerReadiness | undefined = readyChannel
       ? {

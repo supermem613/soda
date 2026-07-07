@@ -103,6 +103,19 @@ describe("vdiff worker seam", () => {
     assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
   });
 
+  it("routes live stream foreground launch through the same detached worker path", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(source, /if \(!cmdOpts\.html && !cmdOpts\.c && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\)\);/);
+  });
+
+  it("keeps worker diagnostics under soda state instead of the repo root", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(source, /serveResult\([\s\S]*path\.join\(ctx\.workspaceDir, "vdiff"\)\)/);
+    assert.doesNotMatch(source, /createWorkerDiagnosticPaths\(sessionId\);\s*try/);
+  });
+
   it("surfaces worker bootstrap failures as failure results with session and log diagnostics", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
