@@ -74,6 +74,7 @@ describe("test exception inventory", () => {
     assert.equal(inventory.summary.interopTestFiles, 0, "interop test files should stay eliminated");
     assert.equal(inventory.summary.subprocessAllowEntries, 0, "subprocess allowlist entries should stay eliminated");
     assert.equal(inventory.summary.backendSetupAllowEntries, 0, "backend setup allowlist entries should stay eliminated");
+    assert.equal(inventory.summary.items, 0, "exception inventory should stay empty");
     assert.ok(
       inventory.items.every((item) =>
         item.categories.some((category) =>
