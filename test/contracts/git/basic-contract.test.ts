@@ -6,6 +6,8 @@ import { uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { runGitCard, type GitCardDefinition, type GitCardRunContext } from "./harness.js";
 
+const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -335,6 +337,42 @@ const statusAndDiffCard: GitCardDefinition = {
   ],
 };
 
+let blameContentsOutput = "";
+let blameContentsBaseCommit = "";
+
+const blameContentsCard: GitCardDefinition = {
+  name: "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+  setup: async (ctx) => {
+    ctx.writeFile("file.txt", "alpha\nbeta\n");
+    configureUser(ctx);
+
+    const add = ctx.runCommand(["add", "file.txt"]);
+    assert.equal(add.status, 0, "the baseline file should be staged");
+    const commit = ctx.runCommand(["commit", "-m", "base"]);
+    assert.equal(commit.status, 0, "the baseline commit should succeed");
+    const head = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(head.status, 0, "HEAD should resolve after the baseline commit");
+    blameContentsBaseCommit = head.stdout.trim();
+
+    ctx.writeFile("rendered.txt", "alpha-changed\nbeta\n");
+    const blame = ctx.runCommand(["blame", "--line-porcelain", "--contents", "rendered.txt", "--", "file.txt"]);
+    assert.equal(blame.status, 0, "blame --contents should run");
+    blameContentsOutput = blame.stdout;
+  },
+  commands: [],
+  sideEffects: [
+    {
+      name: "blame --contents emits synthetic metadata for changed rendered lines and real metadata for unchanged lines",
+      assert: () => {
+        const headers = blameContentsOutput.split(/\r?\n/).filter((line) => /^[0-9a-f]{40,64}\s+\d+\s+\d+(?:\s+\d+)?$/.test(line));
+        assert.equal(headers.length, 2, "blame should emit one porcelain header per line");
+        assert.ok(headers[0].startsWith(ALL_ZERO_COMMIT), "the changed first line should use the synthetic all-zero commit");
+        assert.ok(headers[1].startsWith(blameContentsBaseCommit), "the unchanged second line should keep the committed base sha");
+      },
+    },
+  ],
+};
+
 const execBitCard: GitCardDefinition = {
   name: "exec-bit-preserved-on-commit",
   setup: async (ctx) => {
@@ -470,6 +508,12 @@ describe("git contract cards", () => {
     assert.match(output, /sd submit/i, "the blocked commit should point users to sd submit");
   });
 
+  it("runs a raw user git commit after uninit card against the runner-selected production backend", async () => {
+    const result = await runGitCard(rawUserGitCommitUnblockedAfterUninitCard);
+    assert.equal(result.commands.length, 1, "the raw-user-git-after-uninit card should run the unblocked commit command");
+    assert.equal(result.commands[0].status, 0, "the raw commit after uninit should succeed");
+  });
+
   it("runs a raw user git push card against the runner-selected production backend", async () => {
     const result = await runGitCard(rawUserGitPushBlockedCard);
     assert.equal(result.commands.length, 1, "the raw-user-git-push card should run the blocked push command");
@@ -481,7 +525,7 @@ describe("git contract cards", () => {
   });
 
   it("runs a side-effect card and compares committed command output", async () => {
-   const result = await runGitCard(basicSideEffectCard);
+    const result = await runGitCard(basicSideEffectCard);
     assert.equal(result.commands.length, 6, "the card should run the full card command sequence");
     const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
 
@@ -513,6 +557,11 @@ describe("git contract cards", () => {
     const [statusCommand] = result.commands;
     assert.equal(statusCommand.status, 0, "the status card should inspect git status");
     assert.ok(statusCommand.stdout.includes("hello.txt"), "the status card should report the modified file in status output");
+  });
+
+  it("runs a blame-contents card", async () => {
+    const result = await runGitCard(blameContentsCard);
+    assert.equal(result.commands.length, 0, "the blame-contents card should run its verification implicitly inside setup");
   });
 
   it("runs an exec-bit card", async () => {

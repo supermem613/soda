@@ -4,9 +4,7 @@
     "memory-scenario",
     "smoke-ring"
   ],
-  "interop": [
-    "test/interop/vdiff-blame.test.ts"
-  ],
+  "interop": [],
   "entries": [
     {
       "file": "test/contracts/git/basic-contract.test.ts",
@@ -31,31 +29,9 @@
         "card": "e2e/sync-reconcile-memory",
         "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios are now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts"
       }
-    },
-    {
-      "file": "test/interop/vdiff-blame.test.ts",
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path",
-      "notes": "real blame coverage for vdiff annotation and metadata rendering",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path"
-      }
     }
   ],
-  "productionEntries": {
-    "test/interop/vdiff-blame.test.ts": {
-      "classification": "smoke-ring",
-      "destination": null,
-      "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path",
-      "notes": "real blame coverage for vdiff annotation and metadata rendering",
-      "coverage": {
-        "kind": "smoke-exemption",
-        "reason": "validates blame annotation and blame-driven diff metadata through the real git blame pipeline and vdiff rendering path"
-      }
-    }
-  },
+  "productionEntries": {},
   "memoryEntries": {
     "test/interop/sd-git-sync-two-way.test.ts": {
       "classification": "memory-scenario",

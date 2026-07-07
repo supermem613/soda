@@ -16,7 +16,6 @@ const ALLOW = new Set([
   "test/interop/support/real-interop.ts",
   "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
-  "test/interop/vdiff-blame.test.ts",
   "test/unit/no-bypass.test.ts",
   "test/unit/no-spawn-bypass.test.ts",
 ]);
