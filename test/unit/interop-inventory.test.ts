@@ -165,26 +165,7 @@ describe("interop inventory", () => {
     }
 
     const memoryScenarioEntries = mapEntries.filter((entry) => entry.classification === "memory-scenario");
-    assert.equal(memoryScenarioEntries.length, 1, "expected exactly one memory-scenario migration entry");
-    const memoryScenarioEntry = memoryScenarioEntries[0];
-    assert.ok(memoryScenarioEntry, "expected a memory-scenario migration entry");
-    assert.equal(memoryScenarioEntry.file, "test/interop/sd-git-sync-two-way.test.ts");
-    assert.match(memoryScenarioEntry.reason, /divergent append reconciliation/i);
-    assert.match(memoryScenarioEntry.reason, /same-path sync conflict\/continue/i);
-    assert.match(memoryScenarioEntry.reason, /same-path pull conflict\/continue/i);
-    assert.match(memoryScenarioEntry.reason, /clean same-path lockfile pull auto-merge/i);
-    assert.doesNotMatch(memoryScenarioEntry.reason, /production-only/i);
-    assert.match(memoryScenarioEntry.notes, /divergent append reconciliation/i);
-    assert.match(memoryScenarioEntry.notes, /same-path sync conflict\/continue/i);
-    assert.match(memoryScenarioEntry.notes, /same-path pull conflict\/continue/i);
-    assert.match(memoryScenarioEntry.notes, /clean same-path lockfile pull auto-merge/i);
-    assert.doesNotMatch(memoryScenarioEntry.notes, /production-only/i);
-    assert.ok(memoryScenarioEntry.coverage, "expected coverage metadata for the memory-scenario entry");
-    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /divergent append reconciliation/i);
-    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /same-path sync conflict\/continue/i);
-    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /same-path pull conflict\/continue/i);
-    assert.match(memoryScenarioEntry.coverage?.reason ?? "", /clean same-path lockfile pull auto-merge/i);
-    assert.doesNotMatch(memoryScenarioEntry.coverage?.reason ?? "", /production-only/i);
+    assert.deepEqual(memoryScenarioEntries, [], "migration map should not retain stale memory-scenario entries");
 
     const manifestEntries = manifest.productionEntries ?? {};
     for (const file of interopEntries) {

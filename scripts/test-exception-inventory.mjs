@@ -59,6 +59,9 @@ function fileExists(root, rel) {
 
 function walk(root, rel = "") {
   const abs = path.join(root, rel);
+  if (!fs.existsSync(abs)) {
+    return [];
+  }
   const entries = fs.readdirSync(abs, { withFileTypes: true });
   const out = [];
   for (const entry of entries) {

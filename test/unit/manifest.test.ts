@@ -283,10 +283,6 @@ describe("production manifest taxonomy", () => {
       memoryEntriesSorted,
       "memoryEntries should match migration-map memory-scenario files",
     );
-    assert.ok(
-      memoryEntries.includes("test/interop/sd-git-sync-two-way.test.ts"),
-      "selected memory entry should remain in manifest.memoryEntries",
-    );
   });
 });
 
