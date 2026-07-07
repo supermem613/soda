@@ -29,8 +29,9 @@ describe("package scripts", () => {
     const inventoryScript = pkg.scripts?.["test:interop:inventory"] ?? "";
 
     assert.ok(inventoryScript, "expected test:interop:inventory script to exist");
-    assert.match(inventoryScript, /\binventory\b/);
-    assert.match(inventoryScript, /test\/pal-manifest\.json/);
+    assert.match(inventoryScript, /node\s+scripts\/interop-inventory\.mjs\b/);
+    assert.match(inventoryScript, /--manifest\s+test\/pal-manifest\.json\b/);
+    assert.match(inventoryScript, /--out\s+test-results\/interop-inventory\.json\b/);
   });
 
   it("includes a contracts script that targets the contracts suite", () => {

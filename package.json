@@ -16,7 +16,7 @@
     "test:contracts": "node test/run.mjs --mode ci test/contracts/**/*.test.ts",
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
-    "test:interop:inventory": "node dist/cli.js inventory test/pal-manifest.json",
+    "test:interop:inventory": "node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json",
     "ci": "npm run build && npm run prepare-tests && npm run test:ci",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",

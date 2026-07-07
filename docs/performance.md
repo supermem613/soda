@@ -28,6 +28,12 @@ The current inventory run reports:
 The inventory workflow is refreshed with:
 
 ```
+npm run test:interop:inventory
+```
+
+which runs:
+
+```
 node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json
 ```
 
