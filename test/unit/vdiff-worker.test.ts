@@ -83,6 +83,9 @@ describe("vdiff worker seam", () => {
       error: undefined,
       hint: undefined,
       status: undefined,
+      cwd: undefined,
+      repoRoot: undefined,
+      idleCloseReason: undefined,
     });
   });
 

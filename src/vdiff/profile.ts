@@ -21,7 +21,13 @@ export function ensureVdiffBrowserProfileDir(homeDir?: string): string {
 // Best-effort recreate of a profile that failed to launch (e.g. a stale
 // SingletonLock or a corrupt profile blocking startup). The directory is
 // removed and recreated empty so the next launch onboards a clean profile.
+// An active profile is preserved so a concurrently running session keeps its
+// existing profile directory intact.
 export function recreateVdiffBrowserProfile(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(path.join(dir, ".active"))) {
+    return;
+  }
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {

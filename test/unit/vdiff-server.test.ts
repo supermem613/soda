@@ -186,6 +186,29 @@ describe("vdiff server lifecycle", () => {
     }
   });
 
+  it("exposes /healthz as a tokenless payload and gates non-public routes without CORS", async () => {
+    const server = await startVdiffServer(() => records);
+    try {
+      const healthUrl = new URL(server.url);
+      healthUrl.pathname = "/healthz";
+      const healthRes = await fetch(healthUrl);
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.headers.get("cache-control"), "no-store");
+      assert.equal(healthRes.headers.get("access-control-allow-origin"), null);
+      assert.deepEqual(await healthRes.json(), { ok: true });
+
+      const guardedUrl = new URL(server.url);
+      guardedUrl.pathname = "/data";
+      guardedUrl.searchParams.delete("token");
+      const guardedRes = await fetch(guardedUrl);
+      assert.equal(guardedRes.status, 403, "non-public endpoints are token-gated");
+      assert.equal(guardedRes.headers.get("cache-control"), "no-store");
+      assert.equal(guardedRes.headers.get("access-control-allow-origin"), null);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("does not expose /perf until perf is enabled", async () => {
     const server = await startVdiffServer(() => records);
     try {

@@ -1,3 +1,6 @@
+import { fs } from "../platform/hostFs.js";
+import path from "node:path";
+
 export interface VdiffWorkerReadiness {
   ok: boolean;
   sessionId: string;
@@ -14,6 +17,9 @@ export interface VdiffWorkerReadiness {
   error?: string;
   hint?: string;
   status?: string;
+  cwd?: string;
+  repoRoot?: string;
+  idleCloseReason?: string;
 }
 
 export interface VdiffWorkerReadyChannel {
@@ -48,10 +54,35 @@ export function parseVdiffWorkerReadiness(line: string): VdiffWorkerReadiness | 
       error: parsed.error,
       hint: parsed.hint,
       status: parsed.status,
+      cwd: typeof parsed.cwd === "string" ? parsed.cwd : undefined,
+      repoRoot: typeof parsed.repoRoot === "string" ? parsed.repoRoot : undefined,
+      idleCloseReason: typeof parsed.idleCloseReason === "string" ? parsed.idleCloseReason : undefined,
     };
   } catch {
     return null;
   }
+}
+
+export function writeVdiffWorkerReadiness(payload: VdiffWorkerReadiness): void {
+  const baseDir = payload.cwd ?? (payload.sessionPath || payload.logPath ? path.dirname(payload.sessionPath || payload.logPath) : process.cwd());
+  const sessionPath = payload.sessionPath || path.join(baseDir, `.sd-vdiff-${suffixForSession(payload.sessionId)}.json`);
+  const logPath = payload.logPath || path.join(baseDir, `.sd-vdiff-${suffixForSession(payload.sessionId)}.log`);
+  const cwd = payload.cwd ?? path.dirname(sessionPath);
+  const repoRoot = payload.repoRoot ?? cwd;
+  const normalized: VdiffWorkerReadiness = {
+    ...payload,
+    sessionId: payload.sessionId,
+    workerPid: payload.workerPid ?? process.pid,
+    cwd,
+    repoRoot,
+    sessionPath,
+    logPath,
+    status: payload.status ?? (payload.ok ? "ready" : "failed"),
+  };
+
+  pruneVdiffDiagnostics(path.dirname(sessionPath));
+  writeAtomicFile(sessionPath, `${JSON.stringify(sessionRecord(normalized))}\n`);
+  appendAtomicFile(logPath, `${JSON.stringify(logRecord(normalized))}\n`);
 }
 
 export function sendVdiffWorkerReadiness(readyChannel: VdiffWorkerReadyChannel, payload: VdiffWorkerReadiness): void {
@@ -61,4 +92,84 @@ export function sendVdiffWorkerReadiness(readyChannel: VdiffWorkerReadyChannel, 
   if (typeof readyChannel.close === "function") {
     readyChannel.close();
   }
+}
+
+function sessionRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+  return {
+    pid: payload.workerPid,
+    cwd: payload.cwd ?? path.dirname(payload.sessionPath),
+    repoRoot: payload.repoRoot ?? payload.cwd ?? path.dirname(payload.sessionPath),
+    url: payload.url,
+    status: payload.status,
+    startedAt: payload.startedAt,
+    readyAt: payload.readyAt,
+    launcher: payload.launcher,
+    error: payload.error,
+    idleCloseReason: payload.idleCloseReason,
+    sessionId: payload.sessionId,
+    workerPid: payload.workerPid,
+  };
+}
+
+function logRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+  return {
+    sessionId: payload.sessionId,
+    workerPid: payload.workerPid,
+    url: payload.url,
+    status: payload.status,
+    launcher: payload.launcher,
+    error: payload.error,
+    idleCloseReason: payload.idleCloseReason,
+    startedAt: payload.startedAt,
+    readyAt: payload.readyAt,
+  };
+}
+
+function suffixForSession(sessionId: string): string {
+  return sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
+}
+
+function pruneVdiffDiagnostics(dir: string): void {
+  if (!fs.existsSync(dir)) {
+    return;
+  }
+  const staleBefore = Date.now() - 31 * 24 * 60 * 60 * 1000;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    if (!/^\.sd-vdiff-.*\.(json|log)$/.test(entry.name)) {
+      continue;
+    }
+    const fullPath = path.join(dir, entry.name);
+    try {
+      if (fs.statSync(fullPath).mtimeMs < staleBefore) {
+        fs.rmSync(fullPath, { force: true });
+      }
+    } catch {
+      // Keep pruning best-effort; the next write will surface an actual error.
+    }
+  }
+}
+
+function writeAtomicFile(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
+  try {
+    fs.writeFileSync(tempPath, content, "utf8");
+    fs.rmSync(filePath, { force: true });
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // Ignore cleanup errors; the original write failure is the relevant error.
+    }
+    throw err;
+  }
+}
+
+function appendAtomicFile(filePath: string, content: string): void {
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
+  writeAtomicFile(filePath, `${existing}${content}`);
 }

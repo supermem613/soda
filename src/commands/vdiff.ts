@@ -9,7 +9,7 @@ import { startVdiffServer } from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
-import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
+import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
 import { launchDetachedVdiffWorker } from "../platform/proc.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
@@ -70,9 +70,6 @@ function createWorkerDiagnosticPaths(sessionId: string): { logPath: string; sess
 }
 
 export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payload?: Partial<VdiffWorkerReadiness>): void {
-  if (!readyChannel) {
-    return;
-  }
   const readyMessage: VdiffWorkerReadiness = {
     ok: payload?.ok ?? true,
     sessionId: payload?.sessionId ?? "vdiff-worker",
@@ -89,8 +86,14 @@ export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payl
     error: payload?.error,
     hint: payload?.hint,
     status: payload?.status,
+    cwd: payload?.cwd,
+    repoRoot: payload?.repoRoot,
+    idleCloseReason: payload?.idleCloseReason,
   };
-  sendVdiffWorkerReadiness(readyChannel, readyMessage);
+  writeVdiffWorkerReadiness(readyMessage);
+  if (readyChannel) {
+    sendVdiffWorkerReadiness(readyChannel, readyMessage);
+  }
 }
 
 async function launchLiveForegroundWorker(): Promise<ResultSet> {
