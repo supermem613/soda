@@ -1,3 +1,4 @@
+import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { pal } from "../git/pal.js";
@@ -5,6 +6,8 @@ import { readHeadDirect } from "../git/head.js";
 import { splitPathRev, resolveRev } from "../git/revspec.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import type { SdContext } from "../context.js";
+import { invocationWorkingDir } from "./pathPolicy.js";
 
 /**
  * sd files <pattern...> — list tracked files matching repo-relative glob(s).
@@ -45,13 +48,12 @@ export function registerFiles(globals: SdGlobalOpts) {
         }
         patternsRel.push((pathPart || "**").replace(/^\/\/depot\//, ""));
       }
-      const regexes = patternsRel.map((p) => globToRegex(p));
-
       const r = pal.commit.lsTreeNameOnly(ref, ctx.repoRoot);
       if (r.status !== 0) {
         return rs;
       }
       const all = r.stdout.split(/\r?\n/).filter(Boolean);
+      const regexes = patternsRel.flatMap((p) => buildTrackedPathPatterns(p, ctx, all)).map((p) => globToRegex(p));
 
       for (const f of all) {
         if (regexes.some((re) => re.test(f))) {
@@ -61,6 +63,56 @@ export function registerFiles(globals: SdGlobalOpts) {
       return rs;
     });
   };
+}
+
+export function expandTrackedPathsAt(rawPath: string, ref: string, ctx: SdContext): string[] {
+  const r = pal.commit.lsTreeNameOnly(ref, ctx.repoRoot);
+  if (r.status !== 0) {
+    return [];
+  }
+  const all = r.stdout.split(/\r?\n/).filter(Boolean);
+  const regexes = buildTrackedPathPatterns(rawPath, ctx, all).map((pattern) => globToRegex(pattern));
+  return all.filter((repoRel) => regexes.some((re) => re.test(repoRel)));
+}
+
+export function buildTrackedPathPatterns(rawPath: string, ctx: SdContext, trackedPaths: readonly string[]): string[] {
+  const cleaned = (rawPath || ".").replace(/^\/\/depot\//, "").replace(/^\.\//, "");
+  const cwdRel = invocationRepoRel(ctx);
+  if (cleaned === "." || cleaned === "" || cleaned === "...") {
+    return [cwdRel ? `${cwdRel}/...` : "..."];
+  }
+  if (hasWildcard(cleaned)) {
+    return [cleaned];
+  }
+  const absolute = resolveFromInvocation(ctx, cleaned);
+  const repoRel = path.relative(ctx.repoRoot, absolute).split(path.sep).join("/");
+  if (repoRel === "" || repoRel === ".") {
+    return ["..."];
+  }
+  const patterns = [repoRel];
+  const prefix = `${repoRel}/`;
+  if (cleaned.endsWith("/") || trackedPaths.some((candidate) => candidate.startsWith(prefix))) {
+    patterns.push(`${repoRel}/...`);
+  }
+  return patterns;
+}
+
+function resolveFromInvocation(ctx: SdContext, rawPath: string): string {
+  if (path.isAbsolute(rawPath)) {
+    return rawPath;
+  }
+  return path.resolve(invocationWorkingDir(ctx.globals), rawPath);
+}
+
+function invocationRepoRel(ctx: SdContext): string {
+  const rel = path.relative(ctx.repoRoot, invocationWorkingDir(ctx.globals));
+  if (rel === "" || rel === ".") {
+    return "";
+  }
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return "";
+  }
+  return rel.split(path.sep).join("/");
 }
 
 const TRIDOT = "\u0001";
@@ -79,4 +131,8 @@ export function globToRegex(glob: string): RegExp {
   s = s.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   s = s.replace(TRIDOT_RE, ".*").replace(STAR_RE, "[^/]*").replace(QMARK_RE, ".");
   return new RegExp(`^${s}$`);
+}
+
+function hasWildcard(spec: string): boolean {
+  return spec.includes("*") || spec.includes("?") || spec.includes("...");
 }

@@ -1,13 +1,13 @@
-import path from "node:path";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { structured } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { runGlobalCommand } from "../runtime.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
+import { invocationWorkingDir, resolveRepoWorktreePath } from "./pathPolicy.js";
 
 function resolveTarget(globals: SdGlobalOpts, targetPath?: string): string {
-  return path.resolve(globals.workingDir ?? process.cwd(), targetPath ?? ".");
+  return resolveRepoWorktreePath(invocationWorkingDir(globals), targetPath ?? ".");
 }
 
 export function registerInit(globals: SdGlobalOpts) {

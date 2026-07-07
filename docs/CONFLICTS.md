@@ -85,9 +85,13 @@ ref.
 ```text
 <operation>
 sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd resolve <file> [--chunk <id>] --current|--incoming|--base
 sd continue
 ```
+
+`sd resolve` takes one concrete conflicted repo file. It rejects selector syntax
+such as `.`, `...`, `dir/...`, `*`, and `?` because each resolution decision is
+recorded against a single conflict path.
 
 Use `sd abort` instead of `sd continue` when the transaction should be discarded.
 Abort restores the active worktree to its pre-transaction content and clears the

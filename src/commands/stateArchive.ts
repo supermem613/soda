@@ -8,6 +8,7 @@ import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { runCommand, runMutatingCommand } from "../runtime.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { readPending } from "../workspace/pending.js";
+import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 interface ExportStateOptions {
   output?: string;
@@ -43,13 +44,14 @@ type StateContext = {
   workspaceDir: string;
   wtName: string;
   homeDir: string;
+  globals?: Pick<SdGlobalOpts, "workingDir">;
 };
 
 export async function exportState(ctx: StateContext, output: string | undefined, command: string): Promise<StructuredResult> {
   if (!output) {
     throw new SodaError({ sdMessage: `soda: ${command} requires --output <file>.` });
   }
-  const out = path.resolve(output);
+  const out = resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals ?? {}), output);
   const head = readHeadDirect(ctx.repoRoot);
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
   const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
@@ -83,7 +85,7 @@ export async function importState(ctx: StateContext, from: string | undefined, c
   if (!from) {
     throw new SodaError({ sdMessage: `soda: ${command} requires --from <file>.` });
   }
-  const archive = await readArchive(path.resolve(from));
+  const archive = await readArchive(resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals ?? {}), from));
   if (!archive.has(MANIFEST)) {
     throw new SodaError({ sdMessage: `soda: ${command} archive is missing manifest.json.` });
   }

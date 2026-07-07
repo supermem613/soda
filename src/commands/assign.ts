@@ -1,12 +1,13 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
-import { expandWildcardArgs, type OpenedRef } from "./pathargs.js";
+import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import { invocationWorkingDir } from "./pathPolicy.js";
 
 /**
  * sd assign -c <cl> <files...> — move opened files between pending CLs.
@@ -53,7 +54,7 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
         opened.push({ rel: depotToRepoRel(f.depotPath), abs: f.workspacePath });
       }
     }
-    const { expanded, unmatched } = expandWildcardArgs(files, opened);
+    const { expanded, unmatched } = expandPathArgs(files, opened, invocationWorkingDir(ctx.globals));
     if (unmatched.length > 0) {
       throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
     }

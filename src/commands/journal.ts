@@ -12,6 +12,7 @@ import { productionHost } from "../platform/host.js";
 import { assertInitialized } from "../runtime.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 interface JournalOptions {
   limit?: string;
@@ -72,6 +73,7 @@ export function registerJournal(globals: SdGlobalOpts) {
 export async function runJournal(globals: SdGlobalOpts, op: string | undefined, opts: JournalOptions): Promise<StructuredResult> {
   const workspaceDir = resolveWorkspaceDir(globals);
   const journalRoot = journalDir(workspaceDir);
+  const workingDir = invocationWorkingDir(globals);
   const selection = op ?? "list";
   switch (selection) {
     case "list":
@@ -81,9 +83,9 @@ export async function runJournal(globals: SdGlobalOpts, op: string | undefined, 
     case "redoable":
       return new StructuredResult("journal", listRedoableOperations(journalRoot, workspaceDir, opts));
     case "export":
-      return new StructuredResult("journal", await exportJournal(journalRoot, opts));
+      return new StructuredResult("journal", await exportJournal(journalRoot, opts, workingDir));
     case "import":
-      return new StructuredResult("journal", await importJournal(journalRoot, opts));
+      return new StructuredResult("journal", await importJournal(journalRoot, opts, workingDir));
     default:
       return new StructuredResult("journal", detailJournalOperation(journalRoot, selection));
   }
@@ -272,11 +274,11 @@ function parseSince(value: string | undefined): number | null {
   return since;
 }
 
-async function exportJournal(journalRoot: string, opts: JournalOptions): Promise<{ file: string; entries: number; records: number }> {
+async function exportJournal(journalRoot: string, opts: JournalOptions, workingDir: string): Promise<{ file: string; entries: number; records: number }> {
   if (!opts.output) {
     throw new SodaError({ sdMessage: "soda: journal export requires --output <file>." });
   }
-  const file = path.resolve(opts.output);
+  const file = resolveFilesystemArtifactPath(workingDir, opts.output);
   const entries = collectJournalEntries(journalRoot);
   const manifest = {
     kind: "soda-journal-export",
@@ -293,11 +295,11 @@ async function exportJournal(journalRoot: string, opts: JournalOptions): Promise
   return { file, entries: archiveEntries.length, records: readRecords(journalRoot).length };
 }
 
-async function importJournal(journalRoot: string, opts: JournalOptions): Promise<{ importedDir: string; entries: number; records: number }> {
+async function importJournal(journalRoot: string, opts: JournalOptions, workingDir: string): Promise<{ importedDir: string; entries: number; records: number }> {
   if (!opts.from) {
     throw new SodaError({ sdMessage: "soda: journal import requires --from <file>." });
   }
-  const archive = await readArchive(path.resolve(opts.from));
+  const archive = await readArchive(resolveFilesystemArtifactPath(workingDir, opts.from));
   const manifest = archive.get("manifest.json");
   if (!manifest) {
     throw new SodaError({ sdMessage: "soda: journal import archive is missing manifest.json." });

@@ -29,9 +29,10 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("pack <change>")
+    .command("pack [change]")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
+    .option("--from-diff <file>", "pack a captured sd diff JSON output")
     .action(lazyAction(async () => {
       const { registerPack } = await import("../commands/pack.js");
       return registerPack(globals) as CommandAction;

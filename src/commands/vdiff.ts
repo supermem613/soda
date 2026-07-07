@@ -25,6 +25,7 @@ import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
+import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string }) => {
@@ -37,13 +38,14 @@ export function registerVdiff(globals: SdGlobalOpts) {
     const finishBoot = startPerfMilestone(perf, "boot", { html: Boolean(cmdOpts.html), fromDiff: Boolean(capturedDiffPath), stream: Boolean(cmdOpts.stream) });
     const finishStream = cmdOpts.stream ? startPerfMilestone(perf, "stream", { stream: cmdOpts.stream }) : undefined;
     try {
+      const workingDir = invocationWorkingDir(globals);
       if (capturedDiffPath || cmdOpts.stdin) {
         try {
           const bundle = cmdOpts.stdin
             ? readDiffJson(await readStdin(), "stdin")
-            : readDiffFile(path.resolve(process.cwd(), capturedDiffPath ?? ""));
+            : readDiffFile(resolveFilesystemArtifactPath(workingDir, capturedDiffPath ?? ""));
           const rs = cmdOpts.html
-            ? writeHtmlResult(cmdOpts.html, bundle, process.cwd(), perf)
+            ? writeHtmlResult(cmdOpts.html, bundle, workingDir, perf)
             : await serveResult(() => bundle, undefined, undefined, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
@@ -86,7 +88,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           }
         };
         if (cmdOpts.html) {
-          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), ctx.repoRoot, perf);
+          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), invocationWorkingDir(ctx.globals), perf);
           return rs;
         }
 
