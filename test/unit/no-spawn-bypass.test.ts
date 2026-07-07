@@ -32,8 +32,12 @@ const FORBIDDEN = [
 ];
 
 const BACKEND_SETUP_ALLOW = new Set([
-  "test/e2e/harness.ts",
   "test/unit/no-spawn-bypass.test.ts",
+]);
+
+const BACKEND_SETUP_INFRA = new Set([
+  "test/e2e/harness.ts",
+  "test/support/testBackend.ts",
 ]);
 
 const BACKEND_SETUP_FORBIDDEN = [
@@ -66,7 +70,7 @@ function walkTestFiles(dir: string): string[] {
 
 function walkBackendSetupGuardFiles(dir: string): string[] {
   return walk(dir).filter((file) =>
-    path.relative(root, file).split(path.sep).join("/") !== "test/support/testBackend.ts",
+    !BACKEND_SETUP_INFRA.has(path.relative(root, file).split(path.sep).join("/")),
   );
 }
 
