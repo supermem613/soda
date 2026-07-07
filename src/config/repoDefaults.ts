@@ -29,12 +29,22 @@ export function matchRepoDefaults(entries: readonly RepoDefaultConfigEntry[] | u
 
   const repo = normalizeRepoUri(repoUri);
   const merged: RepoDefaultValues = {};
-  for (const entry of entries) {
-    if (matchesRepoPattern(normalizeRepoUri(entry.match), repo)) {
-      Object.assign(merged, entry.values);
-    }
+  for (const entry of matchingRepoDefaults(entries, repo)) {
+    Object.assign(merged, entry.values);
   }
   return merged;
+}
+
+export function matchingRepoDefaults(
+  entries: readonly RepoDefaultConfigEntry[] | undefined,
+  repoUri: string,
+): RepoDefaultConfigEntry[] {
+  if (!entries || entries.length === 0) {
+    return [];
+  }
+
+  const repo = normalizeRepoUri(repoUri);
+  return entries.filter((entry) => matchesRepoPattern(normalizeRepoUri(entry.match), repo));
 }
 
 function matchesRepoPattern(pattern: string, repo: string): boolean {

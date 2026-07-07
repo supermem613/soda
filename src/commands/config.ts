@@ -5,7 +5,12 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { productionHost } from "../platform/host.js";
 import { SodaError } from "../errors.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
-import { ConfigResolver, parseConfigKey, type RepoDefaultConfigRecord } from "../config/resolver.js";
+import {
+  ConfigResolver,
+  parseConfigKey,
+  type RepoDefaultApplyRecord,
+  type RepoDefaultConfigRecord,
+} from "../config/resolver.js";
 import type { ConfigEntry, ConfigScope } from "../config/schema.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { beginBlackboxCapture, writeBlackboxEnd } from "../runtime.js";
@@ -16,6 +21,7 @@ interface ConfigOptions {
   workspace?: boolean;
   repo?: boolean;
   showOrigin?: boolean;
+  dryRun?: boolean;
 }
 
 export function registerConfig(globals: SdGlobalOpts) {
@@ -49,14 +55,19 @@ async function runConfig(
 ): Promise<ResultSet> {
   const command = op ?? "list";
   const scope = selectedScope(opts);
-  const needsWorkspace = command === "migrate" || scope === "workspace" || (scope === null && command !== "path");
+  const repoDefaultsSubcommand = command === "repo-defaults" ? args[0] ?? "list" : "";
+  const needsWorkspace =
+    command === "migrate" ||
+    repoDefaultsSubcommand === "apply" ||
+    scope === "workspace" ||
+    (scope === null && command !== "path");
   const ctx = needsWorkspace ? await buildContext({ cwd: process.cwd(), globals }) : null;
   const homeDir = (globals.host ?? productionHost).homeDir();
   const resolver = makeResolver(ctx, homeDir);
 
   switch (command) {
     case "repo-defaults":
-      return configRepoDefaults(resolver, scope, args);
+      return configRepoDefaults(resolver, scope, args, opts.dryRun === true, ctx);
     case "get":
       return configGet(resolver, scope, args, opts.showOrigin === true);
     case "set":
@@ -125,14 +136,16 @@ async function configRepoDefaults(
   resolver: ConfigResolver,
   scope: ConfigScope | null,
   args: string[],
+  dryRun: boolean,
+  ctx: SdContext | null,
 ): Promise<ResultSet> {
-  if (scope !== "profile") {
+  const subcommand = args[0] ?? "list";
+  if (subcommand !== "apply" && scope !== "profile") {
     throw new SodaError({
       sdMessage: "soda: repo defaults are stored in profile config.",
       hint: "Use --profile with `sd config repo-defaults`.",
     });
   }
-  const subcommand = args[0] ?? "list";
   switch (subcommand) {
     case "list":
       if (args.length !== 1) {
@@ -144,10 +157,25 @@ async function configRepoDefaults(
         throw new SodaError({ sdMessage: "Usage: config repo-defaults set --profile <match> <key> <value>" });
       }
       return repoDefaultsResult([await resolver.setRepoDefault(args[1], args[2], args[3])]);
+    case "unset":
+      if (args.length !== 3) {
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults unset --profile <match> <key>" });
+      }
+      return repoDefaultsResult([await resolver.unsetRepoDefault(args[1], args[2])]);
+    case "remove":
+      if (args.length !== 2) {
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults remove --profile <match>" });
+      }
+      return repoDefaultsActionResult([await resolver.removeRepoDefault(args[1])]);
+    case "apply":
+      if (args.length !== 1) {
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults apply [--dry-run]" });
+      }
+      return repoDefaultsApplyResult(await resolver.applyRepoDefaults(ctx?.meta.originUrl ?? null, dryRun));
     default:
       throw new SodaError({
         sdMessage: `soda: unknown repo-defaults operation "${subcommand}".`,
-        hint: "Use one of: list, set.",
+        hint: "Use one of: list, set, unset, remove, apply.",
       });
   }
 }
@@ -229,6 +257,34 @@ function repoDefaultsResult(entries: RepoDefaultConfigRecord[]): ResultSet {
       { tag: "match", value: entry.match },
       { tag: "key", value: entry.key },
       { tag: "value", value: entry.value },
+      { tag: "scope", value: entry.scope },
+      { tag: "sourcePath", value: entry.sourcePath },
+    ]);
+  }
+  return rs;
+}
+
+function repoDefaultsActionResult(entries: Array<{ match: string; action: string; scope: string; sourcePath: string }>): ResultSet {
+  const rs = new ResultSet("config");
+  for (const entry of entries) {
+    rs.addRecord([
+      { tag: "match", value: entry.match },
+      { tag: "action", value: entry.action },
+      { tag: "scope", value: entry.scope },
+      { tag: "sourcePath", value: entry.sourcePath },
+    ]);
+  }
+  return rs;
+}
+
+function repoDefaultsApplyResult(entries: RepoDefaultApplyRecord[]): ResultSet {
+  const rs = new ResultSet("config");
+  for (const entry of entries) {
+    rs.addRecord([
+      { tag: "match", value: entry.match },
+      { tag: "key", value: entry.key },
+      { tag: "value", value: entry.value },
+      { tag: "action", value: entry.action },
       { tag: "scope", value: entry.scope },
       { tag: "sourcePath", value: entry.sourcePath },
     ]);

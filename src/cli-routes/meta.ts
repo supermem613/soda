@@ -66,6 +66,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")
     .option("--repo", "alias for --workspace")
     .option("--show-origin", "include the source scope and file for values")
+    .option("--dry-run", "preview config repo-defaults apply without writing workspace config")
     .action(lazyAction(async () => {
       const { registerConfig } = await import("../commands/config.js");
       return registerConfig(globals) as CommandAction;

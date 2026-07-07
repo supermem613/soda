@@ -78,6 +78,70 @@ describe("sd config", () => {
     }
   });
 
+  it("unsets and removes profile repo defaults", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    const match = "https://dev.azure.com/office/ISS/_git/augloop-workflows";
+    try {
+      assert.equal((await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.root", "C:\\s"])).status, 0);
+      assert.equal((await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.setup", "off"])).status, 0);
+
+      const unset = await r.runSd(["config", "repo-defaults", "unset", "--profile", match, "sidequest.setup"]);
+      assert.equal(unset.status, 0, unset.stdout);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.home, ".sd", "config.json"), "utf8")), {
+        version: 1,
+        repoDefaults: [{ match, values: { "sidequest.root": "C:\\s" } }],
+      });
+
+      const remove = await r.runSd(["config", "repo-defaults", "remove", "--profile", match]);
+      assert.equal(remove.status, 0, remove.stdout);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.home, ".sd", "config.json"), "utf8")), {
+        version: 1,
+      });
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("applies profile repo defaults to the current workspace without overwriting existing values", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    const match = "https://dev.azure.com/office/ISS/_git/augloop-workflows";
+    const sparse = ".scopes,.yarn,plugins/.augloop";
+    try {
+      r.runGit(["remote", "add", "origin", match]);
+      assert.equal((await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.root", "C:\\s"])).status, 0);
+      assert.equal((await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.setup", "off"])).status, 0);
+      assert.equal((await r.runSd(["config", "repo-defaults", "set", "--profile", match, "sidequest.sparse", sparse])).status, 0);
+      assert.equal((await r.runSd(["config", "set", "sidequest.root", "D:\\manual"])).status, 0);
+
+      const workspacePath = path.join(r.cwd, ".sd", "config.json");
+      const beforeDryRun = fs.readFileSync(workspacePath, "utf8");
+      const dryRun = json(await r.runSd(["config", "repo-defaults", "apply", "--dry-run"])).data;
+      assert.deepEqual(dryRun, [
+        { match, key: "sidequest.root", value: "C:\\s", action: "skip-existing", scope: "workspace", sourcePath: workspacePath },
+        { match, key: "sidequest.setup", value: "off", action: "would-apply", scope: "workspace", sourcePath: workspacePath },
+        { match, key: "sidequest.sparse", value: sparse, action: "would-apply", scope: "workspace", sourcePath: workspacePath },
+      ]);
+      assert.equal(fs.readFileSync(workspacePath, "utf8"), beforeDryRun);
+
+      const applied = json(await r.runSd(["config", "repo-defaults", "apply"])).data;
+      assert.deepEqual(applied, [
+        { match, key: "sidequest.root", value: "C:\\s", action: "skip-existing", scope: "workspace", sourcePath: workspacePath },
+        { match, key: "sidequest.setup", value: "off", action: "applied", scope: "workspace", sourcePath: workspacePath },
+        { match, key: "sidequest.sparse", value: sparse, action: "applied", scope: "workspace", sourcePath: workspacePath },
+      ]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(workspacePath, "utf8")), {
+        version: 1,
+        sidequest: {
+          root: "D:\\manual",
+          setup: "off",
+          sparse,
+        },
+      });
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("writes workspace config and reports origins", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
