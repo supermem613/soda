@@ -72,7 +72,7 @@ describe("test exception inventory", () => {
     const inventory = buildExceptionInventory({ root: REPO_ROOT });
 
     assert.equal(inventory.summary.interopTestFiles, 0, "interop test files should stay eliminated");
-    assert.ok(inventory.summary.subprocessAllowEntries > 0, "subprocess guard allowlist entries should be inventoried");
+    assert.equal(inventory.summary.subprocessAllowEntries, 0, "subprocess allowlist entries should stay eliminated");
     assert.equal(inventory.summary.backendSetupAllowEntries, 0, "backend setup allowlist entries should stay eliminated");
     assert.ok(
       inventory.items.every((item) =>

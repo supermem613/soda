@@ -11,9 +11,7 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
 const GUARD_FILE = "test/unit/no-spawn-bypass.test.ts";
 
-const ALLOW = new Set([
-  "test/interop/repo-bootstrap-production.test.ts",
-]);
+const ALLOW = new Set<string>();
 
 const FORBIDDEN = [
   /child_process/,
