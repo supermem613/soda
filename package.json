@@ -17,6 +17,7 @@
     "test:prod": "node test/run.mjs --mode prod",
     "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
     "test:interop:inventory": "node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json",
+    "test:exception:inventory": "node scripts/test-exception-inventory.mjs --root . --out test-results/test-exception-inventory.json",
     "ci": "npm run build && npm run prepare-tests && npm run test:ci",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",

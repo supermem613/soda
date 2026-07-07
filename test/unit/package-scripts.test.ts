@@ -46,4 +46,17 @@ describe("package scripts", () => {
     assert.match(contractsScript, /--mode\s+ci\b/);
     assert.match(contractsScript, /test\/contracts/);
   });
+
+  it("includes an exception inventory script for leftover test exceptions", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+
+    const inventoryScript = pkg.scripts?.["test:exception:inventory"] ?? "";
+
+    assert.ok(inventoryScript, "expected test:exception:inventory script to exist");
+    assert.match(inventoryScript, /node\s+scripts\/test-exception-inventory\.mjs\b/);
+    assert.match(inventoryScript, /--root\s+\./);
+    assert.match(inventoryScript, /--out\s+test-results\/test-exception-inventory\.json\b/);
+  });
 });

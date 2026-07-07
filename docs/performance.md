@@ -39,6 +39,17 @@ which runs:
 node scripts/interop-inventory.mjs --manifest test/pal-manifest.json --out test-results/interop-inventory.json
 ```
 
+Run the broader exception inventory before planning the next migration slice:
+
+```
+npm run test:exception:inventory
+```
+
+That report inventories every remaining `test/interop` file plus every explicit
+subprocess, backend setup, production routing, or smoke-exemption surface.
+Ordinary memory-only scenarios and ordinary contract tests are intentionally not
+listed unless they carry one of those exceptions.
+
 This migration status makes no sub-60s performance claim.
 
 ## Remaining smoke-ring rationale
