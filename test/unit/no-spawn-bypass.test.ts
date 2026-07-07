@@ -33,7 +33,6 @@ const FORBIDDEN = [
 
 const BACKEND_SETUP_ALLOW = new Set([
   "test/e2e/harness.ts",
-  "test/support/testBackend.ts",
   "test/unit/no-spawn-bypass.test.ts",
 ]);
 
@@ -65,6 +64,12 @@ function walkTestFiles(dir: string): string[] {
   return walk(dir).filter((file) => file.endsWith(".test.ts"));
 }
 
+function walkBackendSetupGuardFiles(dir: string): string[] {
+  return walk(dir).filter((file) =>
+    path.relative(root, file).split(path.sep).join("/") !== "test/support/testBackend.ts",
+  );
+}
+
 describe("subprocess bypass guard", () => {
   it("only the production seam and test guards touch process-creation APIs", () => {
     const users = [...walk(path.join(root, "src")), ...walkTestFiles(path.join(root, "test"))]
@@ -80,8 +85,8 @@ describe("subprocess bypass guard", () => {
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
   });
 
-  it("centralizes test git backend setup in the harness", () => {
-    const users = walk(path.join(root, "test"))
+  it("keeps backend setup out of ordinary test files", () => {
+    const users = walkBackendSetupGuardFiles(path.join(root, "test"))
       .filter((f) => {
         const text = readFileSync(f, "utf8");
         return BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(text));
