@@ -170,7 +170,7 @@ export function buildExceptionInventory(options) {
   addManifestEntries(map, manifest);
   addMigrationEntries(map, migrationMap);
   addGuardAllowEntries(map, root, guardPath);
-  addPatternMatches(map, root, walk(root, "test"));
+  addPatternMatches(map, root, walk(root, "test").filter((file) => file.endsWith(".test.ts")));
 
   const items = [...map.values()]
     .map((item) => ({

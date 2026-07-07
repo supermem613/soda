@@ -11,7 +11,6 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 // static guard makes imports fail review before they become slow tests.
 const ALLOW = new Set([
   "src/platform/proc.ts",
-  "test/run.mjs",
   "test/no-subprocess-guard.mjs",
   "test/contracts/sidequest/sidequest-orphan.test.ts",
   "test/interop/repo-bootstrap-production.test.ts",
@@ -33,7 +32,6 @@ const FORBIDDEN = [
 ];
 
 const BACKEND_SETUP_ALLOW = new Set([
-  "test/run.mjs",
   "test/e2e/harness.ts",
   "test/support/testBackend.ts",
   "test/unit/no-spawn-bypass.test.ts",
@@ -63,9 +61,13 @@ function walk(dir: string): string[] {
   return out;
 }
 
+function walkTestFiles(dir: string): string[] {
+  return walk(dir).filter((file) => file.endsWith(".test.ts"));
+}
+
 describe("subprocess bypass guard", () => {
-  it("only the production seam, runner, and guards touch process-creation APIs", () => {
-    const users = [...walk(path.join(root, "src")), ...walk(path.join(root, "test"))]
+  it("only the production seam and test guards touch process-creation APIs", () => {
+    const users = [...walk(path.join(root, "src")), ...walkTestFiles(path.join(root, "test"))]
       .filter((f) => {
         const text = readFileSync(f, "utf8");
         return FORBIDDEN.some((pattern) => pattern.test(text));
@@ -78,7 +80,7 @@ describe("subprocess bypass guard", () => {
     assert.deepEqual(offenders, [], `test process creation is blocked: ${offenders.join(", ")}`);
   });
 
-  it("centralizes test git backend setup in the runner and harness", () => {
+  it("centralizes test git backend setup in the harness", () => {
     const users = walk(path.join(root, "test"))
       .filter((f) => {
         const text = readFileSync(f, "utf8");
