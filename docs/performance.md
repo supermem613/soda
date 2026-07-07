@@ -21,10 +21,12 @@ destinations.
 
 The current inventory run reports:
 
-- One memory-scenario file
+- Two memory-scenario files
 - Four migrated sync scenarios
 - 6 remaining production/smoke-ring entries
 - `test/e2e/scenarios/sync-reconcile-memory.test.ts` is routed to the memory scenario and is no longer production routed
+- `test/e2e/scenarios/sidequest-lifecycle.test.ts` is routed to the memory scenario and is no longer production routed
+- `test/e2e/scenarios/repo-bootstrap.test.ts`, `test/e2e/scenarios/repo-identity-invariant.test.ts`, and `test/e2e/scenarios/doctor-fix.test.ts` now carry the in-memory bootstrap, identity, and doctor coverage that used to live under `test/contracts/{bootstrap,identity,doctor}`; the old non-git contract directories are removed from the routing inventory
 
 The inventory workflow is refreshed with:
 
