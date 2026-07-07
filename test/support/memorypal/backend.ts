@@ -426,7 +426,7 @@ export class MemGitBackend {
     }
     if (OUT_OF_SUBSET.has(sub)) {
       return fail(
-        `memgit: '${sub}' is not supported by the in-memory PAL. true real-Git tests belong under test/interop and run with npm run test:interop, not tag real-required.`,
+        `memgit: '${sub}' is not supported by the in-memory PAL. Unsupported MemoryPal git operations require explicit contract or production-backend coverage, not a tag or bypass.`,
         128,
       );
     }

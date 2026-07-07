@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
@@ -11,11 +11,9 @@
     "build:src": "tsc",
     "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
     "pretest": "npm run build:src && npm run prepare-tests",
-    "test": "node test-results/compiled/test/run.mjs --mode default --concurrency 4 --precompiled",
-    "test:ci": "node test-results/compiled/test/run.mjs --mode ci --precompiled",
-    "test:prod": "node test/run.mjs --mode prod",
-    "test:interop": "node test/run.mjs --mode prod test/interop/**/*.test.ts",
-    "ci": "npm run build && npm run prepare-tests && npm run test:ci",
+    "test": "node test-results/compiled/test/run.mjs --concurrency 4 --precompiled",
+    "test:contracts": "node test/run.mjs test/contracts/**/*.test.ts",
+    "ci": "npm run build && npm run test",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",

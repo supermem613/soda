@@ -48,7 +48,9 @@ export interface WindowLaunch {
  */
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
+  runUserGit?(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
+  hasRepo?(repoRoot: string): boolean;
   /** Initialize a repository at repoRoot. Optional; defaults real. */
   init?(repoRoot: string, opts: ProcRunOpts): CommandResult;
   /** Clone repoUrl into targetPath. Optional; defaults real. */
@@ -187,6 +189,24 @@ function trustedGitPrefix(): string[] {
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
   const r = spawnSync("git", [...trustedGitPrefix(), ...args], hiddenSpawnSyncOptions({
+    cwd: opts.cwd,
+    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    input: opts.stdin,
+    maxBuffer: MAX_GIT_BUFFER,
+  }));
+  if (r.error) {
+    throw r.error;
+  }
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? Buffer.alloc(0),
+    stderr: r.stderr?.toString("utf8") ?? "",
+  };
+}
+
+/** Run git as a user would, without sd's trusted hook bypass. Contract tests use this for hook behavior. */
+export function realUserGitRun(args: string[], opts: ProcRunOpts): ProcResult {
+  const r = spawnSync("git", args, hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,

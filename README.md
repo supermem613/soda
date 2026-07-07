@@ -375,9 +375,6 @@ day-to-day specifics that flow from them.
 npm run build
 npm run lint
 npm test
-npm run test:ci
-npm run test:prod
-npm run test:interop
 npm run ci
 npm run clean
 ```
@@ -403,9 +400,33 @@ src/
   commands/             # one file per `sd` command
 test/
   run.mjs               # HOME-sandboxed cross-platform test runner
-  interop/              # real-git interop coverage
-  e2e/                 # end-to-end scenarios
+  unit/                 # fast in-process unit tests
+  component/            # component-style CLI and workspace scenarios
+  contracts/            # contract cards and explicit subprocess contracts
+  golden/               # golden fixtures and deterministic scenario builders
+  fixtures/             # shared test fixtures and support data
+  support/              # shared test harnesses and helpers
 ```
+
+| Test kind | Folder | Backend | Use when |
+| --- | --- | --- | --- |
+| Unit | `test/unit/` | MemoryPal runner backend | Pure functions, command builders, static guards |
+| Component | `test/component/` | MemoryPal runner backend | `sd` command and workspace behavior through `TestRepo` |
+| Contracts | `test/contracts/` | Production git backend | Minimal real-git primitives MemoryPal must match |
+| Golden | `test/golden/` | MemoryPal runner backend | Stable CLI output snapshots |
+
+Harness responsibility map:
+
+- `test/support/` contains shared primitives. These are support files, not a third test layer.
+- `test/component/harness.ts` and `test/contracts/git/harness.ts` are fixed layer entry points.
+- `test/support/testRepo.ts` is a shared primitive for repo fixture setup used by component tests.
+- `test/support/testBackend.ts` is a shared primitive for the backend adapter used by the test harness.
+- `test/support/goldenHelpers.ts` is a shared primitive for golden fixtures and snapshot comparisons.
+
+The backend is selected only by `test/run.mjs` from the file path.
+
+If a test needs real git, add the minimal contract card under `test/contracts/`.
+Do not create a new test folder or runner mode.
 
 ## Roadmap
 

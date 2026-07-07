@@ -196,17 +196,17 @@ Output is contract; it is tested as contract.
 - **Exact-stdout goldens.** Every feasible command has a scenario in
   `test/golden/scenarios.ts`; `npm run update-goldens` captures
   `test/golden/corpus/<name>/`. Non-deterministic fields are scrubbed by
-  `normalize()` in `test/e2e/harness.ts` (HOME/CWD, SHAs, dates, CL ids,
+  `normalize()` in `test/component/harness.ts` (HOME/CWD, SHAs, dates, CL ids,
   `timingMs`, status tokens, cliVersion, node version). Any **new**
   non-deterministic field needs a new scrub rule there before its golden is
   stable. Commands that cannot be made deterministic (`update`, `vdiff` serve)
   are documented as exceptions; network commands golden their `-n` preview.
-- **Envelope parity.** `test/e2e/scenarios/envelope-contract.test.ts` asserts the
+- **Envelope parity.** `test/component/envelope-contract.test.ts` asserts the
   catalog's declared envelope keys equal a real success and error envelope.
-- **Shape parity.** `test/e2e/scenarios/schema-shape.test.ts` asserts each
+- **Shape parity.** `test/component/schema-shape.test.ts` asserts each
   reshaped command's declared `output.schema` container and keys match the actual
   payload, and that `cls`/`paths` are real arrays.
-- **Universal fields.** `test/e2e/scenarios/meta-json.test.ts` asserts every
+- **Universal fields.** `test/component/meta-json.test.ts` asserts every
   envelope type (success, structured, raw, both error paths) carries
   `schemaVersion` and `timingMs`.
 
@@ -222,7 +222,7 @@ same commit. Known in-repo consumers:
 | `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
 The VS Code extension's `schemaVersion` pin is guarded by
-`test/integration/vscode-extension-build.test.ts`, which also typechecks the
+`test/component/vscode-extension-build.test.ts`, which also typechecks the
 extension when its toolchain is installed.
 
 ---

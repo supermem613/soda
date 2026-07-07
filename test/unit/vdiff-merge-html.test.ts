@@ -1,5 +1,5 @@
 // Unit coverage for the vdiff 3-way merge RENDERER. The conflict data + write
-// contract is proven end-to-end in test/e2e/scenarios/vdiff-merge.test.ts; this
+// contract is proven end-to-end in test/component/vdiff-merge.test.ts; this
 // asserts that renderVdiffHtml ships the merge surface and embeds the merge
 // bundle, so a kind:"merge" record is rendered as ref-headed panes with per-chunk
 // Accept actions wired to the single applyResolution funnel (resolveTakeChunk /

@@ -22,7 +22,6 @@ import { Worker } from "node:worker_threads";
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
-const PAL_MANIFEST = "test/pal-manifest.json";
 
 class RunnerExit extends Error {
   constructor(code) {
@@ -51,78 +50,24 @@ const style = {
 };
 
 /**
-* PAL routing is mode-driven:
-*
-*   --mode prod    : every discovered file on production.
-*   --mode ci      : files listed in test/pal-manifest.json interop run on
-*                    production; every other file runs on memory.
-*   --mode default : files listed in test/pal-manifest.json interop are excluded;
-*                    every remaining file runs on memory.
-*
-*   --pal <name>   : force every selected file to that PAL and overrides --mode.
-*   no --mode/--pal: use SODA_TEST_PAL when set, otherwise production.
+* PAL routing is path-driven: contracts run on production, every other file runs on memory.
 */
-export function resolveRouting(opts, env = process.env) {
-  const manifest = readPalManifest(opts);
-  const interopFiles = new Set(manifest.interop);
-  const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
-  const envPal = env.SODA_TEST_PAL === "memory" ? "memory" : "production";
+export function resolveRouting() {
   const palFor = (file) => {
-    if (forced) {
-      return forced;
-    }
-    if (!opts.mode) {
-      return envPal;
-    }
     const normalized = file.split("\\").join("/");
-    if (opts.mode === "prod") {
+    if (normalized.startsWith("test/contracts/")) {
       return "production";
-    }
-    if (opts.mode === "ci") {
-      return interopFiles.has(normalized) ? "production" : "memory";
     }
     return "memory";
   };
-  const label = forced ? `${forced} (forced)` : opts.mode ?? envPal;
-  return { label, palFor };
-}
-
-function readPalManifest(opts, platform = process.platform) {
-  try {
-    const manifest = JSON.parse(readFileSync(PAL_MANIFEST, "utf8"));
-    const normalizeEntries = (entries) => opts.precompiled ? precompiledPatterns(entries ?? []) : entries ?? [];
-    return {
-      interop: normalizeEntries(manifest.interop),
-      platformExcludes: normalizeEntries(manifest.platformExcludes?.[platform]),
-    };
-  } catch (err) {
-    if (!(err && err.code === "ENOENT")) {
-      throw err;
-    }
-  }
-  return { interop: [], platformExcludes: [] };
-}
-
-export function filterRunnableFiles(files, opts, platform = process.platform) {
-  const manifest = readPalManifest(opts, platform);
-  const platformExcludes = new Set(manifest.platformExcludes);
-  if (opts.mode === "default") {
-    const interop = new Set(manifest.interop);
-    return files.filter((file) => !interop.has(file.split("\\").join("/")) && !platformExcludes.has(file.split("\\").join("/")));
-  }
-  return files.filter((file) => !platformExcludes.has(file.split("\\").join("/")));
+  return { palFor };
 }
 
 function usage(log = console.log) {
   log(`Usage: node test/run.mjs [options] [glob...]
- 
+  
 Options:
 --fail-fast                 Stop scheduling new files after the first failing file
---mode <name>               PAL routing: prod (all files on production), ci
-                            (interop files on production, all others on memory),
-                            or default (skip interop files and run the rest on memory)
---pal <name>                Force the PAL (production | memory). Overrides the
-                            SODA_TEST_PAL env var for this run and its children
 --name <pattern>            Run tests whose names match the node:test pattern
 --slow-threshold <ms>       Override the slow-test reporting threshold
 --concurrency <n>           Override file-level concurrency
@@ -141,9 +86,7 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
     budgetsPath: DEFAULT_BUDGETS,
     concurrency: null,
     failFast: false,
-    mode: null,
     namePattern: null,
-    pal: null,
     patterns: [],
     precompiled: false,
     reportPath: DEFAULT_REPORT,
@@ -161,10 +104,6 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
       exit(0);
     } else if (key === "--fail-fast") {
       opts.failFast = true;
-    } else if (key === "--mode") {
-      opts.mode = valueAfterEquals ?? argv[++i];
-    } else if (key === "--pal") {
-      opts.pal = valueAfterEquals ?? argv[++i];
     } else if (key === "--verbose") {
       opts.verbose = true;
     } else if (key === "--name") {
@@ -244,16 +183,11 @@ function loadBudgets(path) {
   }
 }
 
-function defaultConcurrency(patterns, env = process.env) {
-  // Heavy real-subprocess interop files oversubscribe the machine past four
-  // concurrent lanes: a single sync file measured 31.6s alone versus 68s under
-  // eight-way load. Cap the default at four so interop and CI trade a little
-  // idle core headroom for far less per-process contention.
+function defaultConcurrency(_patterns, env = process.env) {
+  // Cap the default at four so CI trade a little idle core headroom for far
+  // less per-process contention.
   const cpuLimit = Math.min(cpus().length, 4);
-  const isE2eOnly = patterns.every((p) => p.split("\\").join("/").startsWith("test/e2e/"));
-  const raw = env.SODA_TEST_CONCURRENCY
-   ?? (isE2eOnly ? env.SODA_TEST_E2E_CONCURRENCY : undefined)
-   ?? String(cpuLimit);
+  const raw = env.SODA_TEST_CONCURRENCY ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
 }
@@ -431,9 +365,8 @@ process.stderr.write = ((chunk, enc, cb) => {
  }
  return true;
 });
-const concurrencyFlag = workerData.concurrencyFlag;
-if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
- process.execArgv.push(concurrencyFlag);
+if (!process.execArgv.includes("--test-concurrency=false")) {
+ process.execArgv.push("--test-concurrency=false");
 }
 globalThis.__SODA_TEST_WORKER = true;
 delete process.env.NODE_TEST_CONTEXT;
@@ -552,7 +485,6 @@ reporter.on("end", () => {
           cwd: process.cwd(),
           file,
           namePattern: opts.namePattern,
-          concurrencyFlag: nodeTestConcurrencyFlag(file),
           backendInstallerUrl: pathToFileURL(join(process.cwd(), "test", "support", `testBackend.${opts.precompiled ? "js" : "ts"}`)).href,
           env,
           pal: env.SODA_TEST_PAL,
@@ -607,11 +539,6 @@ reporter.on("end", () => {
   });
 }
 
-export function nodeTestConcurrencyFlag(file) {
-  const normalized = file.split("\\").join("/");
-  return normalized.startsWith("test/e2e/") ? "--test-concurrency=false" : "--test-concurrency=true";
-}
-
 function writeReport(reportPath, report) {
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
@@ -652,12 +579,12 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       enterPrecompiledRoot();
     }
     const budgets = loadBudgets(opts.budgetsPath);
-    const routing = resolveRouting(opts, { ...process.env, ...envOverrides });
+    const routing = resolveRouting();
     const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
     const discoveredFiles = discover(filePatterns);
-    const allFiles = filterRunnableFiles(discoveredFiles, opts);
+    const allFiles = [...discoveredFiles];
 
     if (allFiles.length === 0) {
       error(`No test files found matching: ${opts.patterns.join(", ")}`);
@@ -771,7 +698,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         writeStderr("\r\x1b[2K");
       }
       log(summaryLine(exitCode === 0 ? "PASS" : "FAIL", elapsedMs, totalTests, results, totalPass, totalFail));
-      log(style.dim(`# files ${results.length}/${allFiles.length} | mode ${routing.label} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
+      log(style.dim(`# files ${results.length}/${allFiles.length} | pal mem ${palCounts.memory}/prod ${palCounts.production} | concurrency ${fileConcurrency}`));
       if (opts.namePattern) {
         log(style.dim(`# name pattern ${opts.namePattern}`));
       }
