@@ -6,6 +6,7 @@
 // bounded file-level parallelism. Reports slow files, slow tests, budget
 // violations, and writes a JSON report artifact for trend tracking.
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -165,6 +166,19 @@ function enterPrecompiledRoot() {
       throw err;
     }
   }
+}
+
+// Compiled-root runs must load emitted support modules, but nested fixture paths may still stay .ts so source fixtures resolve from the original tree.
+function resolveBackendInstallerUrl(cwd) {
+  const supportRoot = join(cwd, "test", "support");
+  const compiledInstallerPath = join(supportRoot, "testBackend.js");
+  const sourceInstallerPath = join(supportRoot, "testBackend.ts");
+  const normalizedCwd = cwd.split(/[\\/]/).join("/");
+  const isCompiledRoot = normalizedCwd.endsWith("/test-results/compiled");
+  if (isCompiledRoot || existsSync(compiledInstallerPath)) {
+    return pathToFileURL(compiledInstallerPath).href;
+  }
+  return pathToFileURL(sourceInstallerPath).href;
 }
 
 function loadBudgets(path) {
@@ -485,7 +499,7 @@ reporter.on("end", () => {
           cwd: process.cwd(),
           file,
           namePattern: opts.namePattern,
-          backendInstallerUrl: pathToFileURL(join(process.cwd(), "test", "support", `testBackend.${opts.precompiled ? "js" : "ts"}`)).href,
+          backendInstallerUrl: resolveBackendInstallerUrl(process.cwd()),
           env,
           pal: env.SODA_TEST_PAL,
         },
