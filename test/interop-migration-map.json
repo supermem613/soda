@@ -64,12 +64,12 @@
       "file": "test/interop/sd-git-sync-two-way.test.ts",
       "classification": "memory-scenario",
       "destination": "memory",
-      "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by MemoryPal",
-      "notes": "selected memory-scenario for this migration slice; divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge are covered by MemoryPal",
+      "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts",
+      "notes": "selected memory-scenario for this migration slice; divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge are covered by MemoryPal via test/e2e/scenarios/sync-reconcile-memory.test.ts",
       "coverage": {
         "kind": "contract-card",
-        "card": "interop/sd-git-sync-two-way",
-        "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by MemoryPal"
+        "card": "e2e/sync-reconcile-memory",
+        "reason": "selected divergent append reconciliation, same-path sync conflict/continue, same-path pull conflict/continue, and clean same-path lockfile pull auto-merge scenarios now covered by the in-memory sync reconcile scenario harness in test/e2e/scenarios/sync-reconcile-memory.test.ts"
       }
     },
     {

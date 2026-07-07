@@ -24,6 +24,7 @@ The current inventory run reports:
 - One memory-scenario file
 - Four migrated sync scenarios
 - 6 remaining production/smoke-ring entries
+- `test/e2e/scenarios/sync-reconcile-memory.test.ts` is routed to the memory scenario and is no longer production routed
 
 The inventory workflow is refreshed with:
 
