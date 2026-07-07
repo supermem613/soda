@@ -31,7 +31,6 @@ declare module "*.mjs" {
     durationMs: number;
   }
 
-  export function nodeTestConcurrencyFlag(file: string): "--test-concurrency=false" | "--test-concurrency=true";
   export function resolveRouting(): {
     palFor(file: string): "memory" | "production";
   };

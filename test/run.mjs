@@ -183,16 +183,11 @@ function loadBudgets(path) {
   }
 }
 
-function defaultConcurrency(patterns, env = process.env) {
-  // Heavy real-subprocess interop files oversubscribe the machine past four
-  // concurrent lanes: a single sync file measured 31.6s alone versus 68s under
-  // eight-way load. Cap the default at four so interop and CI trade a little
-  // idle core headroom for far less per-process contention.
+function defaultConcurrency(_patterns, env = process.env) {
+  // Cap the default at four so CI trade a little idle core headroom for far
+  // less per-process contention.
   const cpuLimit = Math.min(cpus().length, 4);
-  const isE2eOnly = patterns.every((p) => p.split("\\").join("/").startsWith("test/e2e/"));
-  const raw = env.SODA_TEST_CONCURRENCY
-   ?? (isE2eOnly ? env.SODA_TEST_E2E_CONCURRENCY : undefined)
-   ?? String(cpuLimit);
+  const raw = env.SODA_TEST_CONCURRENCY ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
 }
@@ -370,9 +365,8 @@ process.stderr.write = ((chunk, enc, cb) => {
  }
  return true;
 });
-const concurrencyFlag = workerData.concurrencyFlag;
-if (concurrencyFlag && !process.execArgv.includes(concurrencyFlag)) {
- process.execArgv.push(concurrencyFlag);
+if (!process.execArgv.includes("--test-concurrency=false")) {
+ process.execArgv.push("--test-concurrency=false");
 }
 globalThis.__SODA_TEST_WORKER = true;
 delete process.env.NODE_TEST_CONTEXT;
@@ -491,7 +485,6 @@ reporter.on("end", () => {
           cwd: process.cwd(),
           file,
           namePattern: opts.namePattern,
-          concurrencyFlag: nodeTestConcurrencyFlag(file),
           backendInstallerUrl: pathToFileURL(join(process.cwd(), "test", "support", `testBackend.${opts.precompiled ? "js" : "ts"}`)).href,
           env,
           pal: env.SODA_TEST_PAL,
@@ -544,11 +537,6 @@ reporter.on("end", () => {
       }
     });
   });
-}
-
-export function nodeTestConcurrencyFlag(file) {
-  const normalized = file.split("\\").join("/");
-  return normalized.startsWith("test/e2e/") ? "--test-concurrency=false" : "--test-concurrency=true";
 }
 
 function writeReport(reportPath, report) {

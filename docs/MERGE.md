@@ -402,7 +402,7 @@ flowchart LR
 
 - **#2 before #1**: branch divergence dead-ends real users today and reuses all
   proven plumbing; #1 is the same engine with a different pair of tips.
-- The gating first step is a **RED integration test for the pending-merge
+- The gating first step is a **RED component test for the pending-merge
   finalize path** (records one conflict + a transaction, markers materialize,
   submit refuses, `sd resolve --current` clears, submit produces a correct
   2-parent merge commit, crash-safe). It stays red until Phase 1 lands and is the
@@ -410,10 +410,10 @@ flowchart LR
 
 ---
 
-## 10. Test strategy (TDD: unit / component / e2e)
+## 10. Test strategy (TDD: unit / component)
 
-Every phase is built test-first across three layers; conflicts are exercised at
-each layer, not only end to end.
+Every phase is built test-first across unit and component layers; conflicts are
+exercised at each layer, not only at the component boundary.
 
 ### Unit (pure functions; tmp repo only where git is needed)
 
@@ -446,7 +446,7 @@ each layer, not only end to end.
 - crash-atomicity: a kill between record-write and marker-write → heal
   re-materializes from the record (the `viewFlushed:false` signature).
 
-### E2E (built CLI against a bare remote / two local streams; JSON asserted)
+### Component (built CLI against a bare remote / two local streams; JSON asserted)
 
 - **#2 branch divergence (the gating test):** a stream and `origin/<branch>` both
   edit the same line → records exactly one conflict **+ a `MergeTransaction`**

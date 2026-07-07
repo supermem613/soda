@@ -7,7 +7,7 @@ of the toggle marker, and never spawns a git subprocess.
 
 ## Coverage classification
 
-Run the ordinary contract and e2e suites before changing any coverage entry. That
+Run the ordinary contract and component suites before changing any coverage entry. That
 classification rule keeps the current coverage location visible before moving a
 case to a contract card, a MemoryPal scenario, or an explicit subprocess
 contract.

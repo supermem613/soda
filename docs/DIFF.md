@@ -96,7 +96,7 @@ One `file` record per file (per CL in grouped output), carrying `kind` plus:
 | `diff` | string | **Chunk-only** unified text: starts at the first `@@`. Empty or `Binary files ... differ` for binary. |
 
 The `kind` discriminator plus these nine fields are **locked** by
-`test/e2e/scenarios/diff-contract.test.ts` across edit / add / delete / binary /
+`test/component/diff-contract.test.ts` across edit / add / delete / binary /
 multi-CL. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
 fields are identical.
 

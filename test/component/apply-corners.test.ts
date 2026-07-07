@@ -1,0 +1,86 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import path from "node:path";
+import { TestRepo } from "./harness.js";
+
+type JsonEnvelope = {
+  ok: boolean;
+  command: string;
+  data?: Array<Record<string, unknown>>;
+  error?: string;
+  hint?: string;
+};
+
+type PendingFile = {
+  depotPath: string;
+  workspacePath: string;
+  action: string;
+};
+
+type PendingState = {
+  changelists: Record<string, { files: PendingFile[] }>;
+};
+
+function parseJson(stdout: string): JsonEnvelope {
+  return JSON.parse(stdout) as JsonEnvelope;
+}
+
+describe("apply", () => {
+  it("applies a packed edit into a newly minted pending changelist", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "packed\n" });
+      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
+      assert.equal(packOut.status, 0, packOut.stderr);
+
+      const revertOut = await r.runSd(["revert", "-a"]);
+      assert.equal(revertOut.status, 0, revertOut.stderr);
+      assert.equal(r.readFile("a.txt"), "base\n");
+
+      const applyOut = await r.runSd(["apply", archivePath]);
+      assert.equal(applyOut.status, 0, applyOut.stderr);
+
+      const envelope = parseJson(applyOut.stdout);
+      assert.equal(envelope.ok, true);
+      assert.equal(envelope.command, "apply");
+      const cl = (envelope.data?.[0] as Record<string, unknown> | undefined)?.cl;
+      assert.equal(typeof cl, "string");
+
+      const pending = r.readPending() as PendingState;
+      assert.ok(pending.changelists[cl as string]);
+      const entry = pending.changelists[cl as string].files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(entry, `expected a.txt to be opened by apply in ${cl}`);
+      assert.equal(entry?.action, "edit");
+      assert.equal(r.readFile("a.txt"), "packed\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("applies a pack into an explicit pending changelist", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "packed\n" });
+      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
+      assert.equal(packOut.status, 0, packOut.stderr);
+
+      const revertOut = await r.runSd(["revert", "-a"]);
+      assert.equal(revertOut.status, 0, revertOut.stderr);
+      assert.equal(r.readFile("a.txt"), "base\n");
+
+      const targetCl = await r.newCl("target");
+      const applyOut = await r.runSd(["apply", "-c", targetCl, archivePath]);
+      assert.equal(applyOut.status, 0, applyOut.stderr);
+
+      const pending = r.readPending() as PendingState;
+      const entry = pending.changelists[targetCl]?.files.find((file) => file.depotPath === "//depot/a.txt");
+      assert.ok(entry, `expected a.txt to be applied into ${targetCl}`);
+      assert.equal(entry?.action, "edit");
+      assert.equal(r.readFile("a.txt"), "packed\n");
+    } finally {
+      r.destroy();
+    }
+  });
+});

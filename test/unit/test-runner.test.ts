@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeTestConcurrencyFlag, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -176,8 +176,8 @@ describe("test runner", () => {
     assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
   });
 
-  it("runs e2e files in a worker without in-file node:test concurrency", async () => {
-    const testDir = path.join(REPO_ROOT, "test", "e2e", `.runner-concurrency-${process.pid}`);
+  it("runs every file in a worker with in-file node:test concurrency disabled", async () => {
+    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-concurrency-${process.pid}`);
     const testFile = path.join(testDir, "concurrency-flag.test.ts");
     fs.mkdirSync(testDir, { recursive: true });
     fs.writeFileSync(
@@ -185,7 +185,7 @@ describe("test runner", () => {
       [
         'import { test } from "node:test";',
         'import { strict as assert } from "node:assert";',
-        'test("runner passes the e2e concurrency flag", () => {',
+        'test("runner passes the concurrency flag to the worker", () => {',
         "  assert.equal(globalThis.__SODA_TEST_WORKER, true);",
         '  assert.ok(process.execArgv.includes("--test-concurrency=false"));',
         '});',
@@ -226,11 +226,6 @@ describe("test runner", () => {
     }
   });
 
-  it("chooses node:test concurrency flags by file family", () => {
-    assert.equal(nodeTestConcurrencyFlag("test/e2e/scenarios/sample.test.ts"), "--test-concurrency=false");
-    assert.equal(nodeTestConcurrencyFlag("test/unit/sample.test.ts"), "--test-concurrency=true");
-  });
- 
   it("routes contract files to production and ordinary files to memory", () => {
     const routing = resolveRouting();
 

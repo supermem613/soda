@@ -400,8 +400,12 @@ src/
   commands/             # one file per `sd` command
 test/
   run.mjs               # HOME-sandboxed cross-platform test runner
-  interop/              # real-git interop coverage
-  e2e/                 # end-to-end scenarios
+  unit/                 # fast in-process unit tests
+  component/            # component-style CLI and workspace scenarios
+  contracts/            # contract cards and explicit subprocess contracts
+  golden/               # golden fixtures and deterministic scenario builders
+  fixtures/             # shared test fixtures and support data
+  support/              # shared test harnesses and helpers
 ```
 
 ## Roadmap

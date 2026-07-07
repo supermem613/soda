@@ -44,7 +44,7 @@ async function withDoctorRunner<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // Smoke test: doctor module loads and runChecks-style shape is intact.
-// Real environment checks belong in test/integration/.
+// Real environment checks belong in test/component/.
 describe("doctor", () => {
   it("imports without error", async () => {
     const mod = await import("../../src/commands/doctor.js");
