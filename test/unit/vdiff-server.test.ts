@@ -106,6 +106,8 @@ describe("vdiff server lifecycle", () => {
       dataUrl.pathname = "/data";
       const data = await (await fetch(dataUrl)).json() as { ok: boolean; data: Array<Record<string, unknown>> };
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the cheap manifest");
+      const manifestRecord = data.data.find((r) => r.path === "f.txt");
+      assert.ok(manifestRecord && manifestRecord.kind === "file", "/data carries the manifest row for the file");
       assert.ok(!data.data.some((r) => typeof r.oldContent === "string"), "the manifest carries no file content");
 
       const fileUrl = new URL(server.url);
