@@ -689,6 +689,8 @@ describe("sd sidequest finish flow", () => {
       assert.equal(summary?.sidequestState, "orphaned", "status summary reports the terminal orphaned sidequest state");
       assert.equal(summary?.sidequestName, "feat", "status summary includes the sidequest name");
       assert.equal(summary?.mergeCommit, mergeCommit, "status summary includes the merge commit");
+      assert.equal(summary?.mainRepo?.root, r.cwd, "status summary preserves the origin repo root for an orphaned husk");
+      assert.equal(summary?.mainRepo?.name, path.basename(r.cwd), "status summary names the origin repo for an orphaned husk");
       assert.match(summary?.reclaimHint ?? "", /sd doctor --fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
     } finally {
       r.destroy();

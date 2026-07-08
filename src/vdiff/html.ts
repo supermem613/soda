@@ -1,5 +1,6 @@
 import { resolveContentReferences } from "../diff/bundleStore.js";
 import { expandVdiffRecords } from "./expandDiff.js";
+import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 
 export type VdiffRecord = Record<string, unknown>;
 
@@ -15,12 +16,60 @@ const SODA_FAVICON_SVG =
   `</g><circle r="116"/></g></svg>`;
 const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
 
+function renderSidebarMarkup(bundle: VdiffRecord[]): string {
+  const files = getReviewStreamFiles(bundle);
+  if (!files.length) {
+    return `<div id="cl-files"></div>`;
+  }
+  const rows = files.map((file) => {
+    const path = escapeHtml(getReviewStreamFilePath(file));
+    const fileName = escapeHtml(getReviewStreamFileName(file));
+    const pathContext = escapeHtml(getReviewStreamFilePathContext(file));
+    const cl = escapeHtml(getReviewStreamFileCl(file));
+    const rawAction = getReviewStreamFileAction(file);
+    const action = escapeHtml(rawAction);
+    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
+    const badgeText = action ? action.toUpperCase().slice(0, 3) : "MOD";
+    const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
+    const title = escapeHtml(rawAction ? `${rawAction}: ${getReviewStreamFilePath(file)}` : getReviewStreamFilePath(file));
+    const pathContextMarkup = pathContext ? `<span class="file-path-context">${pathContext}</span>` : "";
+    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}"><span class="file-action ${actionClass}">${badgeText}</span><span class="file-row-meta"><span class="file-name">${fileName}</span>${pathContextMarkup}</span></div>`;
+  }).join("");
+  return `<div id="cl-files">${rows}</div>`;
+}
+
+function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
+  const files = getReviewStreamFiles(bundle);
+  if (!files.length) {
+    return `<div class="continuous-review-stream continuous-review-stream-empty" data-review-stream><div class="review-stream-main"><div class="review-stream-placeholder">No changed files</div></div></div>`;
+  }
+  const sections = files.map((file) => {
+    const path = escapeHtml(getReviewStreamFilePath(file));
+    const fileName = escapeHtml(getReviewStreamFileName(file));
+    const pathContext = escapeHtml(getReviewStreamFilePathContext(file));
+    const cl = escapeHtml(getReviewStreamFileCl(file));
+    const rawAction = getReviewStreamFileAction(file) || "edit";
+    const action = escapeHtml(rawAction);
+    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
+    const additions = getReviewStreamFileAdditions(file);
+    const deletions = getReviewStreamFileDeletions(file);
+    const statsMarkup = additions !== null || deletions !== null ? `<div class="review-stream-file-stats">${additions !== null ? `<span class="review-stream-stat review-stream-stat-add">+${additions}</span>` : ""}${deletions !== null ? `<span class="review-stream-stat review-stream-stat-del">-${deletions}</span>` : ""}</div>` : "";
+    const pathContextMarkup = pathContext ? `<div class="review-stream-file-section-path-context">${pathContext}</div>` : "";
+    const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
+    const contextControls = `<div class="seg file-context-controls" role="group" aria-label="Context for ${fileName}" data-file-context-controls data-review-stream-file-key="${fileKey}"><button class="seg-btn file-ctx-btn active" type="button" data-file-ctx-mode="changes" data-review-stream-file-key="${fileKey}">Changes</button><button class="seg-btn file-ctx-btn" type="button" data-file-ctx-mode="all" data-review-stream-file-key="${fileKey}">All</button></div>`;
+    const jumpTargetId = buildReviewStreamJumpTargetId(file);
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
+  }).join("");
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><div class="review-stream-nav-pair" data-review-stream-file-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button></div><div class="review-stream-nav-pair" data-review-stream-hunk-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
+}
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
   const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
+  const sidebarMarkup = renderSidebarMarkup(resolvedBundle);
+  const reviewStreamMarkup = renderReviewStreamMarkup(resolvedBundle);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -64,7 +113,9 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 .cl-file.active{color:var(--accent)}
 .cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
 .file-action{display:inline-flex;align-items:center;justify-content:center;height:16px;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
-.file-path{overflow:hidden;text-overflow:ellipsis}
+.file-row-meta{display:flex;flex-direction:column;min-width:0;gap:1px}
+.file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.file-path-context{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted)}
 .act-add{background:#3fb950}.act-edit{background:#d29922}.act-delete{background:#f85149}.act-rename{background:#a371f7}.act-other{background:var(--muted)}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 #pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
@@ -168,11 +219,46 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-whole{border:1px solid var(--border);border-radius:8px}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
+.continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
+.review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+.review-stream-nav-pair{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1}
+.review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
+.review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
+.review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 28px 24px 16px;overflow:auto;min-height:0}
+.review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
+.review-stream-file-section.active-file{border-color:var(--accent)}
+.review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
+.review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-stream-file-section-path,.review-stream-file-section-path-context{font-size:10px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-stream-file-section-meta{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.file-context-controls .seg-btn{padding:2px 8px;font-size:10px}
+.review-stream-file-stats{display:inline-flex;gap:6px}
+.review-stream-stat{font-size:10px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:999px}
+.review-stream-stat-add{background:rgba(63,185,80,.16);color:#3fb950}
+.review-stream-stat-del{background:rgba(248,81,73,.16);color:#f85149}
+.review-stream-file-section-action{display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--fg);background:rgba(125,133,144,.2)}
+.review-stream-file-section-action.act-add{background:rgba(63,185,80,.18);color:#3fb950}
+.review-stream-file-section-action.act-edit{background:rgba(210,153,34,.2);color:#d29922}
+.review-stream-file-section-action.act-delete{background:rgba(248,81,73,.2);color:#f85149}
+.review-stream-file-section-action.act-rename{background:rgba(163,113,247,.2);color:#a371f7}
+.review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
+.review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
+.continuous-review-stream{position:relative}
+.change-overview{position:absolute;top:48px;right:5px;bottom:10px;width:8px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none;z-index:2}
+.change-overview-marker{position:absolute;left:2px;width:5px;min-height:3px;border-radius:3px;background:var(--accent)}
+.change-overview-marker.add{background:#3fb950}
+.change-overview-marker.del{background:#f85149}
+.change-overview-marker.chg{background:#d29922}
+tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
 </style>
 </head>
 <body>
 <script type="application/json" id="sd-vdiff-data" data-sd-vdiff-data>${json}</script>
-<nav id="sidebar">
+<nav id="sidebar" data-review-stream-left-pane>
   <div id="ws-head">
     <div id="ws-path" class="ws-path" data-ws-path></div>
     <div id="ws-ref" class="ws-ref" data-ws-ref></div>
@@ -180,7 +266,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
   </div>
   <div id="cl-list">
     <div id="cl-section-title" class="cl-section-head">Changelists</div>
-    <div id="cl-files"></div>
+    ${sidebarMarkup}
   </div>
 </nav>
 <main id="file-pane" data-file-pane>
@@ -208,9 +294,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
       </button>
     </div>
   </div>
-  <div id="pane-content">
-    <div id="empty">Select a file</div>
-  </div>
+  <div id="pane-content">${reviewStreamMarkup}</div>
 </main>
 <div id="ctx-menu"></div>
 <div id="toast"></div>
@@ -224,13 +308,16 @@ var files=[];
 var meta={};
 var viewMode='unified';
 var ctxVisible=false;
+var fileCtxVisible={};
 var activeFile=null;
+var activeHunkEl=null;
 var activeEditUnlocked=false;
 var editLocks={};
 var expandedContextGroups={};
 var selectedFileKeys={};
 var dataSignature='';
 var refreshInFlight=false;
+var loadingIndicatorDepth=0;
 var clFilesEl=document.getElementById('cl-files');
 var activeEl=null;
 var merges=[];
@@ -302,11 +389,12 @@ function setData(nextData,opts){
   loadedFiles={};
   inflightFiles={};
   prefetchGen++;
-  files=data.filter(function(r){return r.kind==='file';});
+  files=data.filter(function(r){return r.kind==='file';}).sort(compareFilesByPath);
   merges=data.filter(function(r){return r.kind==='merge';});
   mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
   meta=data.find(function(r){return r.kind==='meta';})||{};
   renderSidebar();
+  renderReviewStream();
   prefetchFiles();
   // A merge in progress is the priority surface. Re-show the active conflict
   // across a refresh; if it cleared (fully resolved), fall through to the files.
@@ -331,7 +419,7 @@ function setData(nextData,opts){
   if(!nextActive)nextActive=files[0]||null;
   if(nextActive){
     selectOnlyFile(nextActive,findFileLink(nextActive));
-    showFile(nextActive,findFileLink(nextActive));
+    jumpToReviewStreamFile(nextActive,findFileLink(nextActive));
   }else if(merges.length){
     openMerge(String(merges[0].path),findMergeLink(String(merges[0].path)));
   }else{
@@ -404,6 +492,50 @@ function statSpan(kind,text,title){
   return el;
 }
 
+function compareFilesByPath(a,b){
+  var pathCompare=String(a.path||'').replace(/\\\\/g,'/').localeCompare(String(b.path||'').replace(/\\\\/g,'/'));
+  if(pathCompare!==0)return pathCompare;
+  return String(a.cl||'default').localeCompare(String(b.cl||'default'));
+}
+
+function reviewStreamFileName(path){
+  path=String(path||'');
+  if(!path)return '';
+  path=path.replace(/\\\\/g,'/');
+  var idx=path.lastIndexOf('/');
+  return idx>=0?path.slice(idx+1):path;
+}
+
+function reviewStreamFilePathContext(path){
+  path=String(path||'');
+  if(!path)return '';
+  path=path.replace(/\\\\/g,'/');
+  var idx=path.lastIndexOf('/');
+  return idx>0?path.slice(0,idx):'';
+}
+
+function reviewStreamFileAdditions(file){
+  if(!file||typeof file!=='object')return null;
+  if(typeof file.additions==='number'&&isFinite(file.additions))return file.additions;
+  if(typeof file.additions==='string'&&file.additions.trim()!==''){var parsed=Number(file.additions);return isFinite(parsed)?parsed:null;}
+  if(file.stats&&typeof file.stats==='object'){
+    if(typeof file.stats.additions==='number'&&isFinite(file.stats.additions))return file.stats.additions;
+    if(typeof file.stats.additions==='string'&&file.stats.additions.trim()!==''){var parsedStats=Number(file.stats.additions);return isFinite(parsedStats)?parsedStats:null;}
+  }
+  return null;
+}
+
+function reviewStreamFileDeletions(file){
+  if(!file||typeof file!=='object')return null;
+  if(typeof file.deletions==='number'&&isFinite(file.deletions))return file.deletions;
+  if(typeof file.deletions==='string'&&file.deletions.trim()!==''){var parsed=Number(file.deletions);return isFinite(parsed)?parsed:null;}
+  if(file.stats&&typeof file.stats==='object'){
+    if(typeof file.stats.deletions==='number'&&isFinite(file.stats.deletions))return file.stats.deletions;
+    if(typeof file.stats.deletions==='string'&&file.stats.deletions.trim()!==''){var parsedStats=Number(file.stats.deletions);return isFinite(parsedStats)?parsedStats:null;}
+  }
+  return null;
+}
+
 function renderSidebar(){
   var clMap={},clOrder=[],validKeys={};
   for(var i=0;i<files.length;i++){
@@ -425,19 +557,37 @@ function renderSidebar(){
     var h=document.createElement('div');h.className='cl-name';h.textContent=cl;h.setAttribute('data-cl-name',cl);g.appendChild(h);
     clMap[cl].forEach(function(fi){
       var action=actionMeta(fi.action);
+      var pathText=String(fi.path||'');
+      var fileNameText=reviewStreamFileName(pathText);
+      var pathContextText=reviewStreamFilePathContext(pathText);
       var a=document.createElement('div');
       a.className='cl-file';
-      a.setAttribute('data-cl-file',String(fi.path));
+      a.setAttribute('data-review-stream-file-row','');
+      a.setAttribute('data-review-stream-file-name',fileNameText);
+      a.setAttribute('data-review-stream-file-path',pathText);
+      a.setAttribute('data-review-stream-file-path-context',pathContextText);
+      a.setAttribute('data-review-stream-file-cl',cl);
+      a.setAttribute('data-review-stream-file-key',fileKey(fi));
+      a.setAttribute('data-cl-file',pathText);
       a.setAttribute('data-cl',cl);
       a.setAttribute('data-file-action',String(fi.action||''));
-      a.title=action.title+': '+String(fi.path);
+      a.title=action.title+': '+pathText;
       var badge=document.createElement('span');
       badge.className='file-action '+action.className;
       badge.textContent=action.label;
-      var pathEl=document.createElement('span');
-      pathEl.className='file-path';
-      pathEl.textContent=String(fi.path);
-      a.appendChild(badge);a.appendChild(pathEl);
+      var rowMeta=document.createElement('span');
+      rowMeta.className='file-row-meta';
+      var nameEl=document.createElement('span');
+      nameEl.className='file-name';
+      nameEl.textContent=fileNameText;
+      rowMeta.appendChild(nameEl);
+      if(pathContextText){
+        var pathContextEl=document.createElement('span');
+        pathContextEl.className='file-path-context';
+        pathContextEl.textContent=pathContextText;
+        rowMeta.appendChild(pathContextEl);
+      }
+      a.appendChild(badge);a.appendChild(rowMeta);
       (function(f,el){
         el.addEventListener('click',function(e){
           if(e.metaKey||e.ctrlKey){
@@ -445,15 +595,181 @@ function renderSidebar(){
           }else{
             selectOnlyFile(f,el);
           }
-          showFile(f,el);
+          jumpToReviewStreamFile(f,el);
         });
       })(fi,a);
       if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
+      if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
       g.appendChild(a);
     });
     clFilesEl.appendChild(g);
   });
   renderConflictSection();
+}
+
+function renderReviewStream(){
+  var content=document.getElementById('pane-content');
+  if(!content)return;
+  content.innerHTML='';
+  activeHunkEl=null;
+  if(!files.length){
+    content.innerHTML='<div id="empty">No changed files</div>';
+    return;
+  }
+  var wrap=document.createElement('div');
+  wrap.className='continuous-review-stream';
+  wrap.setAttribute('data-review-stream','');
+  var toolbar=document.createElement('div');
+  toolbar.className='review-stream-toolbar';
+  var progress=document.createElement('div');
+  progress.className='review-stream-progressive-controls';
+  progress.setAttribute('data-review-stream-navigation','');
+  var fileNav=document.createElement('div');
+  fileNav.className='review-stream-nav-pair';
+  fileNav.setAttribute('data-review-stream-file-nav','');
+  fileNav.appendChild(reviewNavButton('data-review-stream-prev-file','Previous file','↑',function(){navigateReviewStreamFile(-1);}));
+  fileNav.appendChild(reviewNavButton('data-review-stream-next-file','Next file','↓',function(){navigateReviewStreamFile(1);}));
+  var hunkNav=document.createElement('div');
+  hunkNav.className='review-stream-nav-pair';
+  hunkNav.setAttribute('data-review-stream-hunk-nav','');
+  hunkNav.appendChild(reviewNavButton('data-review-stream-prev-hunk','Previous hunk','←',function(){navigateReviewStreamHunk(-1);}));
+  hunkNav.appendChild(reviewNavButton('data-review-stream-next-hunk','Next hunk','→',function(){navigateReviewStreamHunk(1);}));
+  progress.appendChild(fileNav);progress.appendChild(hunkNav);
+  toolbar.appendChild(progress);
+  var main=document.createElement('div');
+  main.className='review-stream-main';
+  for(var j=0;j<files.length;j++){
+    var sectionFile=files[j];
+    var pathText=String(sectionFile.path||'');
+    var fileNameText=reviewStreamFileName(pathText);
+    var pathContextText=reviewStreamFilePathContext(pathText);
+    var action=actionMeta(sectionFile.action);
+    var additions=reviewStreamFileAdditions(sectionFile);
+    var deletions=reviewStreamFileDeletions(sectionFile);
+    var section=document.createElement('section');
+    section.className='review-stream-file-section';
+    section.setAttribute('data-review-stream-jump-target','');
+    section.setAttribute('data-review-stream-section-target','');
+    section.setAttribute('data-review-stream-file-name',fileNameText);
+    section.setAttribute('data-review-stream-file-path',pathText);
+    section.setAttribute('data-review-stream-file-path-context',pathContextText);
+    section.setAttribute('data-review-stream-file-cl',String(sectionFile.cl||'default'));
+    section.setAttribute('data-review-stream-file-key',fileKey(sectionFile));
+    if(activeFile&&fileKey(activeFile)===fileKey(sectionFile))section.classList.add('active-file');
+    section.id='review-stream-'+encodeURIComponent(String(sectionFile.cl||'default'))+'-'+encodeURIComponent(pathText);
+    var header=document.createElement('div');
+    header.className='review-stream-file-section-header';
+    header.setAttribute('data-review-stream-file-header','');
+    header.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
+    var heading=document.createElement('div');
+    heading.className='review-stream-file-section-heading';
+    var title=document.createElement('div');
+    title.className='review-stream-file-section-title';
+    title.textContent=fileNameText;
+    heading.appendChild(title);
+    var pathEl=document.createElement('div');
+    pathEl.className='review-stream-file-section-path';
+    pathEl.textContent=pathText;
+    heading.appendChild(pathEl);
+    if(pathContextText){
+      var pathContextEl=document.createElement('div');
+      pathContextEl.className='review-stream-file-section-path-context';
+      pathContextEl.textContent=pathContextText;
+      heading.appendChild(pathContextEl);
+    }
+    var meta=document.createElement('div');
+    meta.className='review-stream-file-section-meta';
+    meta.appendChild(renderFileContextControls(sectionFile));
+    if(additions!==null||deletions!==null){
+      var stats=document.createElement('div');
+      stats.className='review-stream-file-stats';
+      if(additions!==null){
+        var addStat=document.createElement('span');
+        addStat.className='review-stream-stat review-stream-stat-add';
+        addStat.textContent='+'+additions;
+        stats.appendChild(addStat);
+      }
+      if(deletions!==null){
+        var delStat=document.createElement('span');
+        delStat.className='review-stream-stat review-stream-stat-del';
+        delStat.textContent='-'+deletions;
+        stats.appendChild(delStat);
+      }
+      meta.appendChild(stats);
+    }
+    var actionEl=document.createElement('div');
+    actionEl.className='review-stream-file-section-action '+action.className;
+    actionEl.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
+    actionEl.textContent=String(sectionFile.action||'edit');
+    meta.appendChild(actionEl);
+    header.appendChild(heading);header.appendChild(meta);
+    var body=document.createElement('div');
+    body.className='review-stream-file-section-body';
+    section.appendChild(header);section.appendChild(body);
+    main.appendChild(section);
+    hydrateReviewStreamSection(sectionFile,body,section);
+  }
+  var overview=document.createElement('div');
+  overview.className='change-overview';
+  overview.setAttribute('data-change-overview','scrollbar');
+  wrap.appendChild(toolbar);wrap.appendChild(main);
+  wrap.appendChild(overview);
+  content.appendChild(wrap);
+  applyCtxVisibility();
+  requestAnimationFrame(updateChangeOverview);
+}
+
+function hydrateReviewStreamSection(f,bodyEl,sectionEl){
+  var key=fileKey(f);
+  var record=resolveFileRecord(f);
+  if(record&&recordHasBody(record)){
+    renderReviewStreamSectionBody(bodyEl,record);
+    return;
+  }
+  bodyEl.innerHTML='<div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading '+esc(String(f.path||''))+'…</div>';
+  if(!liveFileUrl){
+    renderReviewStreamSectionBody(bodyEl,f);
+    return;
+  }
+  ensureFileLoaded(f)
+    .then(function(){
+      if(!sectionEl||!sectionEl.isConnected)return;
+      var rec=loadedFiles[key]||f;
+      if(rec&&recordHasBody(rec)){
+        renderReviewStreamSectionBody(bodyEl,rec);
+      }
+    })
+    .then(null,function(){
+      if(!sectionEl||!sectionEl.isConnected)return;
+      bodyEl.innerHTML='<div class="review-stream-placeholder" data-review-stream-hydration="deferred">Could not load '+esc(String(f.path||''))+'</div>';
+    });
+}
+
+function renderReviewStreamSectionBody(bodyEl,f){
+  bodyEl.innerHTML='';
+  var lang=detectLang(String(f.path||''));
+  if(viewMode==='split'){
+    bodyEl.appendChild(renderSplit(f,lang));
+  }else{
+    bodyEl.appendChild(renderUnified(f,lang,null));
+  }
+  applyCtxVisibility();
+  requestAnimationFrame(updateChangeOverview);
+}
+
+function jumpToReviewStreamFile(f,link){
+  activeMergePath='';
+  if(activeEl&&activeEl!==link)activeEl.classList.remove('active');
+  activeFile=f;
+  activeEl=link||findFileLink(f);
+  blameRequestToken++;
+  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
+  expandedContextGroups={};
+  updateEditLock();
+  document.getElementById('pane-info').textContent=String(f.path||'');
+  renderReviewStream();
+  var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  if(section)scrollReviewStreamTo(section,'start');
 }
 
 function renderConflictSection(){
@@ -522,16 +838,17 @@ function fileFromElement(el){
 }
 
 function findFileLink(f){
-  var nodes=clFilesEl.querySelectorAll('.cl-file');
+  var nodes=document.querySelectorAll('.cl-file, .review-stream-file-row');
   for(var i=0;i<nodes.length;i++){
     if(nodes[i].getAttribute('data-cl-file')===String(f.path)&&nodes[i].getAttribute('data-cl')===String(f.cl||'default'))return nodes[i];
+    if(nodes[i].getAttribute('data-review-stream-file-path')===String(f.path)&&nodes[i].getAttribute('data-review-stream-file-cl')===String(f.cl||'default'))return nodes[i];
   }
   return null;
 }
 
 function showFile(f,link){
   activeMergePath='';
-  if(activeEl)activeEl.classList.remove('active');
+  if(activeEl&&activeEl!==link)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   blameRequestToken++;
   if(link)link.classList.add('active');
@@ -539,11 +856,110 @@ function showFile(f,link){
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
-  var full=resolveFileRecord(f);
-  if(full){renderFileBody(full);return;}
-  if(liveFileUrl){loadFileBody(f);return;}
-  // No body and no server to page from: render whatever the record carries.
-  renderFileBody(f);
+  renderReviewStream();
+  var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  if(section)scrollReviewStreamTo(section,'start');
+}
+
+function reviewNavButton(attr,label,text,handler){
+  var btn=document.createElement('button');
+  btn.className='review-stream-progress-btn';
+  btn.type='button';
+  btn.setAttribute(attr,'');
+  btn.setAttribute('aria-label',label);
+  btn.title=label;
+  btn.textContent=text;
+  btn.addEventListener('click',handler);
+  return btn;
+}
+
+function renderFileContextControls(f){
+  var key=fileKey(f);
+  var visible=fileCtxVisible[key]===undefined?ctxVisible:!!fileCtxVisible[key];
+  var controls=document.createElement('div');
+  controls.className='seg file-context-controls';
+  controls.setAttribute('role','group');
+  controls.setAttribute('aria-label','Context for '+String(f.path||''));
+  controls.setAttribute('data-file-context-controls','');
+  controls.setAttribute('data-review-stream-file-key',key);
+  controls.appendChild(fileContextButton(key,'changes','Changes',!visible));
+  controls.appendChild(fileContextButton(key,'all','All',visible));
+  return controls;
+}
+
+function fileContextButton(key,mode,label,active){
+  var btn=document.createElement('button');
+  btn.className='seg-btn file-ctx-btn'+(active?' active':'');
+  btn.type='button';
+  btn.setAttribute('data-file-ctx-mode',mode);
+  btn.setAttribute('data-review-stream-file-key',key);
+  btn.textContent=label;
+  btn.addEventListener('click',function(){
+    fileCtxVisible[key]=mode==='all';
+    applyCtxVisibility();
+  });
+  return btn;
+}
+
+function navigateReviewStreamFile(delta){
+  if(!files.length)return;
+  var idx=-1;
+  if(activeFile){
+    var activeKey=fileKey(activeFile);
+    for(var i=0;i<files.length;i++){
+      if(fileKey(files[i])===activeKey){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(delta>0?0:files.length-1):(idx+delta+files.length)%files.length;
+  var nextFile=files[nextIndex];
+  var link=findFileLink(nextFile);
+  selectOnlyFile(nextFile,link);
+  jumpToReviewStreamFile(nextFile,link);
+}
+
+function navigateReviewStreamHunk(delta){
+  var hunks=Array.prototype.slice.call(document.querySelectorAll('#pane-content .review-stream-file-section [data-context-menu]'));
+  if(!hunks.length)return;
+  var idx=activeHunkEl?hunks.indexOf(activeHunkEl):-1;
+  if(idx<0&&activeFile){
+    var activeKey=fileKey(activeFile);
+    for(var i=0;i<hunks.length;i++){
+      var section=hunks[i].closest('.review-stream-file-section');
+      if(section&&section.getAttribute('data-review-stream-file-key')===activeKey){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(delta>0?0:hunks.length-1):(idx+delta+hunks.length)%hunks.length;
+  activateReviewStreamHunk(hunks[nextIndex]);
+}
+
+function activateReviewStreamHunk(row){
+  if(activeHunkEl&&activeHunkEl!==row)activeHunkEl.classList.remove('active-hunk');
+  activeHunkEl=row;
+  row.classList.add('active-hunk');
+  var section=row.closest('.review-stream-file-section');
+  if(section){
+    var path=section.getAttribute('data-review-stream-file-path')||'';
+    var cl=section.getAttribute('data-review-stream-file-cl')||'default';
+    var file=files.find(function(f){return String(f.path||'')===path&&String(f.cl||'default')===cl;})||null;
+    if(file){
+      activeFile=file;
+      activeEl=findFileLink(file);
+      selectOnlyFile(file,activeEl);
+      document.getElementById('pane-info').textContent=String(file.path||'');
+    }
+  }
+  scrollReviewStreamTo(row,'center');
+}
+
+function scrollReviewStreamTo(target,block){
+  var main=document.querySelector('.review-stream-main');
+  if(!main||!target)return;
+  var mainRect=main.getBoundingClientRect();
+  var targetRect=target.getBoundingClientRect();
+  var targetTop=(targetRect.top-mainRect.top)+main.scrollTop;
+  if(block==='center')targetTop=targetTop-(main.clientHeight/2)+(targetRect.height/2);
+  main.scrollTo({top:targetTop,behavior:'smooth'});
+  requestAnimationFrame(updateChangeOverview);
 }
 
 // A record is renderable when it carries its own body (static export, committed
@@ -566,6 +982,12 @@ function recordBodySig(f){
   return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
 }
 
+function setLoadingIndicator(active){
+  loadingIndicatorDepth=Math.max(0,loadingIndicatorDepth+(active?1:-1));
+  var refreshBtn=document.getElementById('refresh-data');
+  if(refreshBtn)refreshBtn.classList.toggle('spinning',refreshInFlight||loadingIndicatorDepth>0);
+}
+
 // Load one file body per request. Stores are guarded by the prefetch generation
 // so a stale response from a superseded bundle is dropped.
 function ensureFileLoaded(f){
@@ -578,6 +1000,7 @@ function ensureFileLoaded(f){
     return Promise.resolve();
   }
   if(inflightFiles[key])return inflightFiles[key];
+  setLoadingIndicator(true);
   if(perfEnabled){
     clientPerfEvent('cache-miss',{path:path,cl:cl});
     clientPerfEvent('file-fetch',{path:path,cl:cl});
@@ -603,7 +1026,7 @@ function ensureFileLoaded(f){
       if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'error'});} 
       throw new Error('load failed');
     });
-  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];});
+  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];setLoadingIndicator(false);});
   inflightFiles[key]=p;
   return p;
 }
@@ -1077,26 +1500,57 @@ function parseDiffRows(diff){
   return rows;
 }
 
+var CONTEXT_RADIUS=10;
+
 function appendRows(tbl,rows,f,lang,blameData){
   var showBlame=!!blameData;
   var blameEntries=showBlame?mapBlameRowsToDiffRows(rows,blameData):[];
   var spans=showBlame?buildBlameBlockSpans(blameEntries):[];
-  for(var i=0,group=0,rowIndex=0;i<rows.length;i++){
-    if(rows[i].kind!=='ctx'){
-      tbl.appendChild(buildRow(rows[i],f,lang,'',showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
-      rowIndex++;
+  var runs=buildContextRuns(rows);
+  for(var runIndex=0,group=0,rowIndex=0;runIndex<runs.length;runIndex++){
+    var run=runs[runIndex];
+    if(run.kind==='hidden'){
+      var id='g'+(++group);
+      tbl.appendChild(buildElideRow(id,run.rows));
+      for(var hr=0;hr<run.rows.length;hr++){
+        tbl.appendChild(buildRow(run.rows[hr],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+        rowIndex++;
+      }
       continue;
     }
-    var start=i,ctxRows=[];
-    while(i<rows.length&&rows[i].kind==='ctx'){ctxRows.push(rows[i]);i++;}
-    i--;
-    var id='g'+(++group);
-    tbl.appendChild(buildElideRow(id,ctxRows));
-    for(var j=0;j<ctxRows.length;j++){
-      tbl.appendChild(buildRow(ctxRows[j],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+    for(var ri=0;ri<run.rows.length;ri++){
+      tbl.appendChild(buildRow(run.rows[ri],f,lang,'',showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
       rowIndex++;
     }
   }
+}
+
+function buildContextRuns(rows){
+  var out=[];
+  for(var i=0;i<rows.length;i++){
+    if(rows[i].kind!=='ctx'){
+      out.push({kind:'visible',rows:[rows[i]]});
+      continue;
+    }
+    var ctxRows=[];
+    while(i<rows.length&&rows[i].kind==='ctx'){ctxRows.push(rows[i]);i++;}
+    i--;
+    var hasBefore=out.length>0;
+    var hasAfter=i<rows.length-1;
+    if(!hasBefore&&!hasAfter){
+      out.push({kind:'visible',rows:ctxRows});
+      continue;
+    }
+    var before=hasBefore?Math.min(CONTEXT_RADIUS,ctxRows.length):0;
+    var after=hasAfter?Math.min(CONTEXT_RADIUS,ctxRows.length-before):0;
+    var head=ctxRows.slice(0,before);
+    var hidden=ctxRows.slice(before,ctxRows.length-after);
+    var tail=after>0?ctxRows.slice(ctxRows.length-after):[];
+    if(head.length)out.push({kind:'visible',rows:head});
+    if(hidden.length)out.push({kind:'hidden',rows:hidden});
+    if(tail.length)out.push({kind:'visible',rows:tail});
+  }
+  return out;
 }
 
 function buildElideRow(group,rows){
@@ -1121,7 +1575,7 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
   var chg=t!=='ctx';
   var tr=document.createElement('tr');
   tr.className=t;
-  if(t==='ctx'){tr.setAttribute('data-elided-context',group);}
+  if(t==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   if(chg){
     tr.setAttribute('data-context-menu',t);
     tr.setAttribute('data-file',String(f.path));
@@ -1155,7 +1609,8 @@ function renderUnified(f,lang,blameData){
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
-  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang,blameData);
+  var rows=parseDiffRows(getRecordDiff(f));
+  appendRows(tbl,rows,f,lang,blameData);
   return tbl;
 }
 
@@ -1196,18 +1651,41 @@ function renderSplit(f,lang){
   return wrap;
 }
 
+function updateChangeOverview(){
+  var rail=document.querySelector('[data-change-overview="scrollbar"]');
+  var main=document.querySelector('.review-stream-main');
+  if(!rail||!main)return;
+  rail.innerHTML='';
+  var rows=main.querySelectorAll('[data-context-menu]');
+  var height=Math.max(1,main.scrollHeight);
+  var mainRect=main.getBoundingClientRect();
+  for(var c=0;c<rows.length;c++){
+    var marker=document.createElement('span');
+    var kind=rows[c].classList.contains('add')?'add':rows[c].classList.contains('del')?'del':'chg';
+    var rowRect=rows[c].getBoundingClientRect();
+    var rowTop=(rowRect.top-mainRect.top)+main.scrollTop;
+    marker.className='change-overview-marker '+kind;
+    marker.setAttribute('data-change-overview-marker',kind);
+    marker.style.top=Math.max(0,Math.min(98,Math.round((rowTop/height)*100)))+'%';
+    rail.appendChild(marker);
+  }
+}
+
 function appendSplitRows(tbl,pairs,f,lang){
-  for(var i=0,group=0;i<pairs.length;i++){
-    if(pairs[i].kind!=='ctx'){
-      tbl.appendChild(buildSplitRow(pairs[i],f,lang,''));
+  var runs=buildContextRuns(pairs);
+  for(var runIndex=0,group=0;runIndex<runs.length;runIndex++){
+    var run=runs[runIndex];
+    if(run.kind==='hidden'){
+      var id='s'+(++group);
+      tbl.appendChild(buildSplitElideRow(id,run.rows));
+      for(var hr=0;hr<run.rows.length;hr++){
+        tbl.appendChild(buildSplitRow(run.rows[hr],f,lang,id));
+      }
       continue;
     }
-    var ctxPairs=[];
-    while(i<pairs.length&&pairs[i].kind==='ctx'){ctxPairs.push(pairs[i]);i++;}
-    i--;
-    var id='s'+(++group);
-    tbl.appendChild(buildSplitElideRow(id,ctxPairs));
-    for(var j=0;j<ctxPairs.length;j++){tbl.appendChild(buildSplitRow(ctxPairs[j],f,lang,id));}
+    for(var ri=0;ri<run.rows.length;ri++){
+      tbl.appendChild(buildSplitRow(run.rows[ri],f,lang,''));
+    }
   }
 }
 
@@ -1230,7 +1708,7 @@ function buildSplitElideRow(group,ctxPairs){
 function buildSplitRow(pair,f,lang,group){
   var tr=document.createElement('tr');
   tr.className=pair.kind==='chg'?'chg':'ctx';
-  if(pair.kind==='ctx'){tr.setAttribute('data-elided-context',group);}
+  if(pair.kind==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   var changeRow=pair.right||pair.left;
   if(pair.kind==='chg'&&changeRow){
     tr.setAttribute('data-context-menu','chg');
@@ -1290,13 +1768,19 @@ function applyCtxVisibility(){
   var rows=document.querySelectorAll('[data-elided-context]');
   for(var i=0;i<rows.length;i++){
     var group=rows[i].getAttribute('data-elided-context');
-    if(ctxVisible||expandedContextGroups[group])rows[i].classList.add('show');
+    var rowSection=rows[i].closest?rows[i].closest('.review-stream-file-section'):null;
+    var rowKey=rowSection?rowSection.getAttribute('data-review-stream-file-key'):'';
+    var rowCtxVisible=rowKey&&fileCtxVisible[rowKey]!==undefined?!!fileCtxVisible[rowKey]:ctxVisible;
+    if(rowCtxVisible||expandedContextGroups[group])rows[i].classList.add('show');
     else rows[i].classList.remove('show');
   }
   var markers=document.querySelectorAll('[data-elision-marker]');
   for(var j=0;j<markers.length;j++){
     var markerGroup=markers[j].getAttribute('data-elision-marker');
-    if(ctxVisible||expandedContextGroups[markerGroup])markers[j].classList.add('hidden');
+    var markerSection=markers[j].closest?markers[j].closest('.review-stream-file-section'):null;
+    var markerKey=markerSection?markerSection.getAttribute('data-review-stream-file-key'):'';
+    var markerCtxVisible=markerKey&&fileCtxVisible[markerKey]!==undefined?!!fileCtxVisible[markerKey]:ctxVisible;
+    if(markerCtxVisible||expandedContextGroups[markerGroup])markers[j].classList.add('hidden');
     else markers[j].classList.remove('hidden');
   }
   var ctxBtns=document.querySelectorAll('.ctx-btn');
@@ -1305,6 +1789,15 @@ function applyCtxVisibility(){
     if(isAll===ctxVisible)ctxBtns[c].classList.add('active');
     else ctxBtns[c].classList.remove('active');
   }
+  var fileCtxBtns=document.querySelectorAll('.file-ctx-btn');
+  for(var fcb=0;fcb<fileCtxBtns.length;fcb++){
+    var key=fileCtxBtns[fcb].getAttribute('data-review-stream-file-key')||'';
+    var mode=fileCtxBtns[fcb].getAttribute('data-file-ctx-mode')||'changes';
+    var visible=key&&fileCtxVisible[key]!==undefined?!!fileCtxVisible[key]:ctxVisible;
+    if((mode==='all')===visible)fileCtxBtns[fcb].classList.add('active');
+    else fileCtxBtns[fcb].classList.remove('active');
+  }
+  requestAnimationFrame(updateChangeOverview);
 }
 
 var ctxModeBtns=document.querySelectorAll('.ctx-btn');
@@ -1312,6 +1805,7 @@ for(var cm=0;cm<ctxModeBtns.length;cm++){
   (function(btn){
     btn.addEventListener('click',function(){
       ctxVisible=btn.getAttribute('data-ctx-mode')==='all';
+      fileCtxVisible={};
       applyCtxVisibility();
     });
   })(ctxModeBtns[cm]);
@@ -1364,8 +1858,7 @@ function refreshData(silent){
     return;
   }
   refreshInFlight=true;
-  var refreshBtn=document.getElementById('refresh-data');
-  if(refreshBtn)refreshBtn.classList.add('spinning');
+  setLoadingIndicator(true);
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){
       if(!res.ok)throw new Error('refresh failed');
@@ -1382,13 +1875,13 @@ function refreshData(silent){
         // Unchanged refresh preserves any cached active file body. It only
         // lazily fetches the active file if it was never loaded.
         if(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody(activeFile)&&!loadedFiles[fileKey(activeFile)]){
-          loadFileBody(activeFile);
+          renderReviewStream();
         }
         if(!silent)toast('No changes');
       }
     })
     .catch(function(){if(!silent)toast('Refresh failed');})
-    .finally(function(){refreshInFlight=false;var b=document.getElementById('refresh-data');if(b)b.classList.remove('spinning');});
+    .finally(function(){refreshInFlight=false;setLoadingIndicator(false);});
 }
 
 document.getElementById('edit-lock').addEventListener('click',function(){

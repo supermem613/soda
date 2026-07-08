@@ -526,6 +526,31 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
+  it("status inside a live sidequest exposes the owning main repo", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as {
+        data: { summary: { repoRoot: string; mainRepo: Record<string, string | null> } };
+      }).data.summary;
+
+      assert.equal(summary.repoRoot, sqPath, "status keeps repoRoot as the inspected sidequest worktree");
+      assert.equal(summary.mainRepo.root, r.cwd, "mainRepo root points at the origin worktree");
+      assert.equal(summary.mainRepo.name, path.basename(r.cwd), "mainRepo name falls back to the origin root basename without a remote");
+      assert.equal(summary.mainRepo.repository, null, "mainRepo repository is null without an origin remote");
+      assert.equal(summary.mainRepo.remoteUrl, null, "mainRepo remoteUrl is null without an origin remote");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("reports how far the origin has advanced since the fork point via 'list' originAhead", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();

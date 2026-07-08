@@ -21,7 +21,7 @@ import { changeSegments, chunkSignature, dropAssignments } from "../chunks/owner
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
 import { buildMergeRecords } from "../vdiff/mergeRecords.js";
-import { enrichVdiffMeta, manifestFileRecords } from "../vdiff/bundle.js";
+import { enrichVdiffMeta, manifestFileRecords, sortVdiffFileRecords } from "../vdiff/bundle.js";
 import { expandVdiffRecords } from "../vdiff/expandDiff.js";
 import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
@@ -864,13 +864,13 @@ function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
 }
 
 function resultSetToRecords(rs: ResultSet): VdiffRecord[] {
-  return rs.records.map((record) => {
+  return sortVdiffFileRecords(rs.records.map((record) => {
     const out: VdiffRecord = {};
     for (const field of record.fields) {
       addField(out, field);
     }
     return out;
-  });
+  }));
 }
 
 function addField(out: VdiffRecord, field: ResultField): void {

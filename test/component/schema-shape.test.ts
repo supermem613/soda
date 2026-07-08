@@ -110,6 +110,13 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     }
   });
 
+  it("status schema declares mainRepo fields", () => {
+    const declared = declaredSchema("status");
+    for (const field of ["mainRepo", "root", "name", "repository", "remoteUrl"]) {
+      assert.match(declared, new RegExp(`\\b${field}\\b`), `status schema must mention ${field}`);
+    }
+  });
+
   it("status uses summary and null branch on named streams", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {

@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
 import { fullContextUnifiedDiff, inflateUnifiedDiffToFullContext } from "../../src/vdiff/expandDiff.js";
-import { manifestFileRecords } from "../../src/vdiff/bundle.js";
+import { manifestFileRecords, sortVdiffFileRecords } from "../../src/vdiff/bundle.js";
 import type { PendingState } from "../../src/domain/types.js";
 
 function fileBundle(over?: Partial<VdiffRecord>): VdiffRecord[] {
@@ -110,6 +110,35 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /id="refresh-data" class="icon-btn"/, "refresh is an icon button");
     assert.match(html, /<svg/, "the refresh icon ships an svg");
     assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
+  });
+
+  it("uses arrow review navigation controls wired to client handlers", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /aria-label="Previous file"[^>]*>↑/, "previous file uses an up arrow");
+    assert.match(html, /aria-label="Next file"[^>]*>↓/, "next file uses a down arrow");
+    assert.match(html, /aria-label="Previous hunk"[^>]*>←/, "previous hunk uses a left arrow");
+    assert.match(html, /aria-label="Next hunk"[^>]*>→/, "next hunk uses a right arrow");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-file-nav/, "file arrows are visually paired");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-hunk-nav/, "hunk arrows are visually paired");
+    assert.match(html, /function navigateReviewStreamFile/, "file arrows call a navigation helper");
+    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a navigation helper");
+    assert.match(html, /function scrollReviewStreamTo/, "navigation scrolls the review stream scroller directly");
+    assert.match(html, /main\.scrollTo\(\{top:targetTop,behavior:'smooth'\}\)/, "navigation uses the review stream scroll container");
+    assert.doesNotMatch(html, /row\.scrollIntoView/, "hunk navigation does not rely on row scrollIntoView");
+    assert.doesNotMatch(html, /section\.scrollIntoView/, "file navigation does not rely on section scrollIntoView");
+    assert.doesNotMatch(html, /border-radius:999px;background:rgba\(88,166,255,.08\)/, "navigation has no enveloping pill");
+    assert.doesNotMatch(html, /Loading later files in background/, "loading is shown through the refresh spinner");
+    assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
+  });
+
+  it("keeps change overview markers on the overall scrollbar, not inside diff tables", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /data-change-overview="scrollbar"/, "the overview rail belongs to the review stream scrollbar");
+    assert.match(html, /function updateChangeOverview/, "the client can recompute marker positions");
+    assert.match(html, /requestAnimationFrame\(updateChangeOverview\)/, "layout changes refresh marker positions");
+    assert.match(html, /main\.scrollHeight/, "marker positions are based on the scrollable content height");
+    assert.doesNotMatch(html, /diff-with-overview/, "diff tables do not carry their own overview rail");
+    assert.doesNotMatch(html, /appendChangeOverview\(wrap,rows\)/, "file renderers do not inject rails into table wrappers");
   });
 
   it("renders a blame toggle and wires the client to /blame", () => {
@@ -267,7 +296,20 @@ describe("vdiff / lazy file loading", () => {
       assert.ok(rec.cl === "default" || rec.cl === "feature", "carries the owning changelist");
       assert.ok(!("diff" in rec) && !("oldContent" in rec) && !("newContent" in rec), "carries no heavy diff or content fields");
     }
-    // The default changelist sorts last, matching the full bundle enumeration.
-    assert.equal(recs[recs.length - 1].cl, "default");
+    assert.deepEqual(recs.map((rec) => rec.path), ["src/a.ts", "src/b.ts"], "manifest rows sort by path");
+    assert.deepEqual(recs.map((rec) => rec.cl), ["default", "feature"], "path sorting preserves owning changelists");
+  });
+
+  it("sorts vdiff file records at the source so fetch queues follow full-path order", () => {
+    const records = sortVdiffFileRecords([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/zeta.ts", cl: "z" },
+      { kind: "merge", path: "conflict.ts" },
+      { kind: "file", path: "README.md", cl: "docs" },
+      { kind: "file", path: "src/alpha.ts", cl: "a" },
+    ]);
+
+    assert.deepEqual(records.map((record) => record.kind), ["meta", "file", "file", "file", "merge"]);
+    assert.deepEqual(records.filter((record) => record.kind === "file").map((record) => record.path), ["README.md", "src/alpha.ts", "src/zeta.ts"]);
   });
 });

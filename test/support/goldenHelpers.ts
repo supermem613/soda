@@ -30,6 +30,7 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   }
   out = out.replace(/<CWD>([\\/][^\s"']*)/g, (_m, rest: string) => "<CWD>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
   out = out.replace(/<HOME>([\\/][^\s"']*)/g, (_m, rest: string) => "<HOME>" + rest.replace(/\\/g, "/").replace(/\/+/g, "/"));
+  out = replaceAll(out, `"name":"${path.basename(ctx.cwd)}"`, '"name":"<CWD_BASENAME>"');
   const user = ctx.user ?? os.userInfo().username;
   const host = ctx.host ?? os.hostname();
   if (user) {
