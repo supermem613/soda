@@ -379,8 +379,8 @@ export function buildSchema(cliVersion: string, pathPrefix: string[] = [], summa
     schemaVersion: SCHEMA_VERSION,
     cliVersion,
     envelope: {
-      stdout: "Every command emits a JSON envelope: success is { ok:true, command, schemaVersion, timingMs, data }; error is { ok:false, command, schemaVersion, timingMs, error, hint }. Usage errors may also include optional top-level `missingParameter`, `schema`, or `help` fields. timingMs is the command's execution time in milliseconds. `data` is one of three shapes per command: a list (T[]), a tree ({ <plural>: Node[] } with nested child arrays), or a single object. soda is JSON-only; only `--help` and usage screens are plain text. The global --version flag is the text exception and stays human-readable. `sd schema` itself is the self-describing catalog and is emitted unwrapped (with schemaVersion and timingMs).",
-      stderr: "progress, diagnostics, and reconcile narration",
+      stdout: "Every command emits a JSON envelope: success is { ok:true, command, schemaVersion, timingMs, data }; error is { ok:false, command, schemaVersion, timingMs, error, hint }. Invalid non-help usage returns a JSON error envelope and may include optional top-level `missingParameter`, `schema`, or `help` fields. timingMs is the command's execution time in milliseconds. `data` is one of three shapes per command: a list (T[]), a tree ({ <plural>: Node[] } with nested child arrays), or a single object. soda is JSON-only; only `sd help` and explicit `--help` screens are plain text. The global --version flag is the text exception and stays human-readable. `sd schema` itself is the self-describing catalog and is emitted unwrapped (with schemaVersion and timingMs).",
+      stderr: "explicit help text plus temporary migration-listed non-help diagnostics",
       successEnvelope: ["ok", "command", "schemaVersion", "timingMs", "data"],
       errorEnvelope: ["ok", "command", "schemaVersion", "timingMs", "error", "hint", "schema"],
     },

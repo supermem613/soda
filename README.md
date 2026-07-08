@@ -81,12 +81,13 @@ flows, side roles, abort/continue semantics, and troubleshooting.
 
 ### JSON-only output
 
-Every command emits a structured JSON envelope — `{ ok, command, data }` on
-success, `{ ok, command, error, hint }` on failure — so an agent can parse
-results without scraping text. soda is **JSON-only**: there is no human or
-tagged output format. The one exception is `sd help` and `--help` usage screens,
-which stay plain text. `sd schema` is the machine-readable catalog of every
-command, flag, and output shape.
+Every command emits a structured JSON envelope: `{ ok, command, data }` on
+success, `{ ok, command, error, hint }` on failure. Invalid non-help usage also
+uses JSON and may include `missingParameter`, `schema`, or `help` pointers. soda
+is **JSON-only**: there is no human or tagged output format. The text surfaces
+are `sd help`, explicit `--help` screens, and the global `sd --version`
+exception. `sd schema` is the machine-readable catalog of every command, flag,
+and output shape.
 
 ### Packs you can rewind
 
@@ -248,7 +249,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>] [--sparse <paths...>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths, ideal for large repos; returns the worktree `path` so an agent can work there. |
-| `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead` — commits the origin gained since the fork point). |
+| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead`: commits the origin gained since the fork point). Bare `sd sidequest` is invalid usage and returns a JSON error with schema and help pointers. |
 | `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
@@ -377,8 +378,10 @@ day-to-day specifics that flow from them.
 - **`schema` ships in v0.1.0** so agents can discover the command surface
   without scraping help text.
 - **JSON only.** Every command emits a JSON envelope; there is no human or
-  tagged output format. Only `sd help` / `--help` usage screens are plain text.
-  Every command, flag, and output shape is described by `sd schema`.
+  tagged output format. Only `sd help`, explicit `--help` screens, and
+  `sd --version` are plain text. Invalid non-help usage returns JSON with schema
+  or help pointers. Every command, flag, and output shape is described by
+  `sd schema`.
 
 ## Development
 

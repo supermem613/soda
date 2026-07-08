@@ -5,9 +5,10 @@ command that violates a rule here is a bug, not a style preference. It is the
 contract new commands learn from so the surface stays consistent and optimal for
 the agents that drive it.
 
-soda is **agent-first** and **JSON-only**. The only text surfaces are `--help`
-and the bare usage screen (produced by commander, not by command code). Every
-other byte a command writes to stdout is one JSON envelope.
+soda is **agent-first** and **JSON-only**. The only text surfaces are `sd help`,
+explicit `--help` screens, and the global `sd --version` text exception.
+Invalid non-help usage returns a JSON error envelope. Every other byte a
+command writes to stdout is one JSON envelope.
 
 Companion docs: [`PRINCIPLES.md`](./PRINCIPLES.md) (engineering charter),
 [`DIFF.md`](./DIFF.md) (the one deliberately flat render stream).
@@ -42,9 +43,9 @@ Field rules:
 - `error` / `hint` — present only on error. `error` is the user-facing message,
   `hint` the next-step suggestion. Both are strings.
 - `missingParameter` / `schema` / `help` — optional usage-error fields that may
-  appear on invalid-usage envelopes to describe the missing arg or point a caller
-  at the relevant schema/help surface. These are not part of the base success
-  envelope and are only used on error envelopes.
+  appear on invalid non-help usage envelopes to describe the missing arg or
+  point a caller at the relevant schema/help surface. These are not part of the
+  base success envelope and are only used on error envelopes.
 
 The base envelope key set is **frozen**. Do not add top-level fields outside the
 base success/error shape; usage-error subtypes may add the optional
@@ -81,6 +82,7 @@ The complete set of emit sites (keep this list whole when adding fields):
 
 `sd schema` is the one envelope exception: it emits the catalog object directly
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
+`sd --version` is the global human-readable text exception.
 
 ### Temporary non-help stderr migration inventory
 

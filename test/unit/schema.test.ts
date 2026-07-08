@@ -78,7 +78,12 @@ describe("schema", () => {
     // soda is JSON-only: the envelope says JSON is the only output and there is
     // no human/text format flag.
     assert.match(schema.envelope.stdout, /JSON/);
-    assert.match(schema.envelope.stdout, /JSON-only|no human|only `--help`/i);
+    assert.match(schema.envelope.stdout, /only `sd help` and explicit `--help` screens are plain text/i);
+    assert.match(schema.envelope.stdout, /Invalid non-help usage returns a JSON error envelope/);
+    assert.match(schema.envelope.stdout, /missingParameter/);
+    assert.match(schema.envelope.stdout, /schema/);
+    assert.match(schema.envelope.stdout, /help/);
+    assert.match(schema.envelope.stdout, /--version flag is the text exception/);
 
     const flagNames = new Set(schema.globalFlags.map((f) => f.name));
     for (const flag of ["--text", "-ztag", "--json", "-Mj", "-G"]) {

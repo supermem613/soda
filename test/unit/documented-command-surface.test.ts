@@ -81,6 +81,9 @@ describe("documented sd command surface", () => {
           const parts = fragment.split(/\s+/).map(cleanToken).filter(Boolean);
           const sdIndex = parts.indexOf("sd");
           const command = parts[sdIndex + 1];
+          if (globalFlags.has(command)) {
+            continue;
+          }
           if (!command || isNegativeReference(line)) {
             continue;
           }
@@ -116,6 +119,9 @@ describe("documented sd command surface", () => {
           const parts = fragment.split(/\s+/).map(cleanToken).filter(Boolean);
           const sdIndex = parts.indexOf("sd");
           const command = parts[sdIndex + 1];
+          if (globalFlags.has(command)) {
+            continue;
+          }
           if (!command || isNegativeReference(line)) {
             continue;
           }
