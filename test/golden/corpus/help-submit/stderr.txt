@@ -1,8 +1,28 @@
-Usage: sd submit [options]
+Usage:
+  sd submit
 
-Submit a pending changelist as a git commit
+Description
+Submit a pending changelist as a git commit.
 
-Options:
-  -c <cl>           changelist to submit (default: 'default')
-  -d <description>  override changelist description
-  -h, --help        display help for command
+Arguments
+None.
+
+Flags
+- -c: CL to submit.
+- -d: Description override.
+
+Examples
+- Run: sd submit -d 'fix'
+
+Critical cases
+- Submit a pending changelist as a git commit.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

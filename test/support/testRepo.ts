@@ -103,6 +103,8 @@ async function inProcessRun(
   const origErr = process.stderr.write.bind(process.stderr);
   const stderrIsTtyDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
   const stderrColumnsDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "columns");
+  const callerStderrIsTty = process.stderr.isTTY === true;
+  const preservesStderrTty = args[0] === "help" && args.length > 1;
   process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
     stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = typeof enc === "function" ? enc : cb;
@@ -111,7 +113,7 @@ async function inProcessRun(
     }
     return true;
   }) as typeof process.stderr.write;
-  Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: false });
+  Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: preservesStderrTty ? callerStderrIsTty : false });
   Object.defineProperty(process.stderr, "columns", { configurable: true, value: undefined });
   const keys = new Set(Object.keys(env));
   const previousValues = new Map<string, string | undefined>();

@@ -30,7 +30,7 @@ import { journalDir } from "../journal/paths.js";
 import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
-import { renderSidequestHelp } from "../cli/sidequest-help.js";
+import { formatRawError } from "../formatters/index.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
@@ -63,17 +63,23 @@ export function registerSidequest(globals: SdGlobalOpts) {
     name: string | undefined,
     cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[] },
   ) => {
-    const verb = op ?? "help";
+    const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
     const sparsePathsOpt = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
-    if (verb === "help") {
+    if (verb === "") {
       const io = globals.host ?? productionHost;
-      io.err(renderSidequestHelp());
-      // Bare `sd sidequest` is a usage surface: it shows help and performs no
-      // operation. Exit like bare `sd` and `--help` so the run never trips the
-      // journal sentinel forensics for a command that legitimately did not
-      // journal.
+      io.out(
+        formatRawError(
+          "sidequest",
+          "soda: missing required argument 'op'.",
+          "Run 'sd help sidequest' for usage.",
+          {
+            missingParameter: "op",
+            schema: "sd schema sidequest",
+          },
+        ),
+      );
       io.exit(1);
     }
     if (verb === "start" || verb === "finish" || verb === "refresh") {

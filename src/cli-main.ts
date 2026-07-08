@@ -3,9 +3,8 @@ import { fs } from "./platform/hostFs.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
-import { formatRawError } from "./formatters/index.js";
-import { formatTopLevelHelp } from "./cli/help-format.js";
-import { renderSidequestHelp } from "./cli/sidequest-help.js";
+import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
+import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
@@ -13,6 +12,14 @@ const VERSION = (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: stri
 
 type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
+
+function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {
+  const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
+  return {
+    columns: host?.columns ?? process.stderr.columns,
+    isTTY: host?.isTTY ?? process.stderr.isTTY === true,
+  };
+}
 
 function extractCommandOpts(args: unknown[]): Record<string, unknown> {
   const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
@@ -52,6 +59,41 @@ function isHelpRequest(args: readonly string[]): boolean {
     }
   }
   return false;
+}
+
+function resolveMainCommandName(remaining: readonly string[]): string | undefined {
+  for (const arg of remaining) {
+    if (arg === "--") {
+      break;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
+}
+
+function extractMissingParameter(message: string): string | undefined {
+  const match = message.match(/missing (?:required )?(?:argument|option) ['"]?([^'"]+)['"]?/i);
+  return match?.[1];
+}
+
+function buildUsageErrorDetails(remaining: readonly string[], message: string): StructuredErrorEnvelopeDetails {
+  const details: StructuredErrorEnvelopeDetails = {};
+  const missingParameter = extractMissingParameter(message);
+  if (missingParameter) {
+    details.missingParameter = missingParameter;
+  }
+  const commandName = resolveMainCommandName(remaining);
+  if (commandName) {
+    details.schema = `sd schema ${commandName}`;
+  }
+  return details;
+}
+
+function isVersionRequest(args: readonly string[]): boolean {
+  return args.includes("--version") || args.includes("-V");
 }
 
 export function buildProgram(globals: SdGlobalOpts): Command {
@@ -152,13 +194,14 @@ export function buildProgram(globals: SdGlobalOpts): Command {
         schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
-  program
+  const updateCmd = program
     .command("update")
     .description("Self-update: git pull, npm install, and rebuild sd")
     .action(lazyAction(async () => {
       const { updateCommand } = await import("./commands/update.js");
       return () => updateCommand();
     }));
+  updateCmd.helpInformation = () => renderCommandHelp("update", resolveHelpOutput(globals));
 
   // Opened-files surface. Files are opened automatically by auto-discovery
   // (any working-tree change is sunk into the default changelist); there are no
@@ -365,13 +408,14 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   // Git-wrapper daily loop. These let sd be a full git wrapper for routine
   // navigation so you never drop to raw `git`. Raw `git` stays available as the
   // explicit bypass for advanced operations (merge/rebase/cherry-pick/remote).
-  program
+  const statusCmd = program
     .command("status")
     .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
     .action(lazyAction(async () => {
       const { registerStatus } = await import("./commands/status.js");
       return registerStatus(globals) as CommandAction;
     }));
+  statusCmd.helpInformation = () => renderCommandHelp("status", resolveHelpOutput(globals));
   program
     .command("config [op] [args...]")
     .description("Get, set, list, import, and manage repo-default soda configuration")
@@ -583,7 +627,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSidequest } = await import("./commands/sidequest.js");
       return registerSidequest(globals) as CommandAction;
     }));
-  sidequestCmd.helpInformation = () => renderSidequestHelp();
+  sidequestCmd.helpInformation = () => renderCommandHelp("sidequest", resolveHelpOutput(globals));
 
   program.helpInformation = () => formatTopLevelHelp(program);
 
@@ -593,6 +637,11 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
+
+  if (isVersionRequest(remaining)) {
+    host.out(`sd v${VERSION}\n`);
+    host.exit(0);
+  }
 
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented
@@ -643,7 +692,14 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      host.out(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
+      host.out(
+        formatRawError(
+          resolveMainCommandName(remaining) ?? "sd",
+          `soda: ${message}`,
+          "Run 'sd help' for usage.",
+          buildUsageErrorDetails(remaining, message),
+        ),
+      );
       host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.

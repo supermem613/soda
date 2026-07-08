@@ -73,9 +73,31 @@ export function formatResultOrStructured(result: ResultSet | StructuredResult): 
   return result instanceof StructuredResult ? formatStructured(result) : formatResult(result);
 }
 
-export function formatErrorJson(command: string, error: SodaError): string {
-  return (
-    JSON.stringify({
+export interface StructuredErrorEnvelopeDetails {
+  missingParameter?: string;
+  schema?: string;
+  help?: string;
+}
+
+function addStructuredErrorDetails(
+  payload: Record<string, unknown>,
+  details?: StructuredErrorEnvelopeDetails,
+): Record<string, unknown> {
+  if (details?.missingParameter !== undefined) {
+    payload.missingParameter = details.missingParameter;
+  }
+  if (details?.schema !== undefined) {
+    payload.schema = details.schema;
+  }
+  if (details?.help !== undefined) {
+    payload.help = details.help;
+  }
+  return payload;
+}
+
+export function formatErrorJson(command: string, error: SodaError, details?: StructuredErrorEnvelopeDetails): string {
+  const payload = addStructuredErrorDetails(
+    {
       ok: false,
       command,
       schemaVersion: SCHEMA_VERSION,
@@ -83,8 +105,10 @@ export function formatErrorJson(command: string, error: SodaError): string {
       error: error.sdMessage,
       hint: error.hint,
       ...(error.detail !== undefined ? { detail: error.detail } : {}),
-    }) + "\n"
+    },
+    details,
   );
+  return JSON.stringify(payload) + "\n";
 }
 
 /**
@@ -92,9 +116,15 @@ export function formatErrorJson(command: string, error: SodaError): string {
  * commander parse failures and the self-update command. Keeps `schemaVersion`
  * and `timingMs` consistent with the formatter chokepoint.
  */
-export function formatRawError(command: string, message: string, hint: string): string {
-  return (
-    JSON.stringify({ ok: false, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), error: message, hint }) +
-    "\n"
+export function formatRawError(
+  command: string,
+  message: string,
+  hint: string,
+  details?: StructuredErrorEnvelopeDetails,
+): string {
+  const payload = addStructuredErrorDetails(
+    { ok: false, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), error: message, hint },
+    details,
   );
+  return JSON.stringify(payload) + "\n";
 }

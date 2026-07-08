@@ -1,8 +1,30 @@
-Usage: sd pack [options] [change]
+Usage:
+  sd pack
 
-Pack a changelist into a portable .dpk archive
+Description
+Pack a changelist or captured diff into a portable .dpk archive.
 
-Options:
-  -o <file>           output .dpk path (default: <cl>.dpk)
-  --from-diff <file>  pack a captured sd diff JSON output
-  -h, --help          display help for command
+Arguments
+None.
+
+Flags
+- -o: Output .dpk path (default: <cl>.dpk).
+- --from-diff: Pack captured sd diff JSON output.
+
+Examples
+- Run: sd pack 1234.5
+- Example 2: sd pack default -o my.dpk
+- Example 3: sd pack --from-diff diff.json -o review.dpk
+
+Critical cases
+- Pack a changelist or captured diff into a portable .dpk archive.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.
