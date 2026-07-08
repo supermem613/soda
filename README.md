@@ -24,7 +24,7 @@ workspace when you want to return the checkout to plain Git.
 
 ## 0.7.0 release notes and migration
 
-This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 3`.
+This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream. Existing `.sd/streams.json`, `conflicts.json`, and `resolution-cache.json` data migrates through `sd doctor --fix`, while normal commands fail loudly on legacy persistent state instead of rewriting it in place.
 
 ## What makes it different
 
@@ -112,9 +112,11 @@ Everything `soda` needs that git cannot express lives in a single gitignored
 agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
 inspection still works. `sd doctor` compares the managed sidecar metadata with the
 live Git repo state for the repo path, origin URL, first commit, stream identity,
-and hook path; `sd doctor --fix` repairs safe stale sidecar metadata drift so
-`sd status`, `sd push`, and the managed hooks stay aligned. `sd uninit` removes
-the managed hook config and the repo `.sd/` workspace.
+and hook path, and it reports registered persistent-state schema drift without
+mutating it; `sd doctor --fix` repairs safe stale sidecar metadata drift and
+performs doctor-owned schema migrations so `sd status`, `sd push`, and the
+managed hooks stay aligned. See [`docs/SCHEMA-MIGRATIONS.md`](./docs/SCHEMA-MIGRATIONS.md).
+`sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
 ---
 

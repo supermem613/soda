@@ -10,6 +10,12 @@ and the current repo workspace.
 | Profile | `~/.sd/config.json` | User-wide identity and defaults. |
 | Workspace | `<repo>/.sd/config.json` | Repo-local identity and soda settings. |
 
+Config files are versioned JSON (`"version": 1` today). If a profile or
+workspace config ever drifts to a legacy, mixed, or future schema, normal
+commands fail loudly instead of rewriting it in place. Config repair is manual
+today. The broader persisted-state registry and doctor-owned migration rules
+live in [`SCHEMA-MIGRATIONS.md`](./SCHEMA-MIGRATIONS.md).
+
 Effective values resolve in this order:
 
 ```text
