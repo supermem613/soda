@@ -43,7 +43,7 @@ During rollout, existing renderer compatibility remains by continuing to support
 the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
 canonical record.
 
-## `sd vdiff` window mode
+## `sd vdiff` live window
 
 ```bash
 sd vdiff                         # open the visual diff in an app window

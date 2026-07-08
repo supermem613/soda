@@ -261,7 +261,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "vdiff");
       assert.equal(payload.data[0].path, "vdiff.html");
-      assert.equal(payload.data[0].mode, "html");
+      assert.equal(payload.data[0].mode, undefined);
 
       const html = fs.readFileSync(outFile, "utf8");
       assertClientScriptsParse(html);

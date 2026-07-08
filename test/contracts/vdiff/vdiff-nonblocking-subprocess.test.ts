@@ -26,7 +26,7 @@ describe("vdiff subprocess smoke", () => {
 
       const firstRecord = parseFirstRecord(first.stdout);
       workerUrls.push(firstRecord.url);
-      assert.equal(firstRecord.mode, "worker");
+      assert.equal(firstRecord.mode, undefined);
       assert.equal(firstRecord.window, "skipped");
       assert.equal(firstRecord.recordCount, undefined);
       assert.match(firstRecord.url, /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+$/);

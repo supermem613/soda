@@ -117,7 +117,7 @@ Examples in-tree:
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 
 `vdiff` is a flat `ResultSet`. In live mode the foreground process returns after
-the detached worker is ready and emits one record with `url`, `mode`, `window`,
+the detached worker is ready and emits one record with `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
 `recordCount` in live worker mode because the worker computes and serves diff
 data lazily through the browser endpoints. Static `--html` and captured input

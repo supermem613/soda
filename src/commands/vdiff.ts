@@ -345,7 +345,6 @@ function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.
     rs.addRecord(
       [
         { tag: "path", value: displayPath },
-        { tag: "mode", value: "html" },
         { tag: "recordCount", value: bundle.length },
       ],
       `${displayPath} - visual diff written`,
@@ -514,14 +513,12 @@ function installShutdown(server: { close: () => Promise<void> }): void {
 
 function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?: number | null, readiness?: VdiffWorkerReadiness | null): ResultSet {
   const rs = new ResultSet("vdiff");
-  const resolvedMode = readiness?.mode ?? (windowLaunch.ok ? "window" : "server");
   const resolvedWindow = readiness?.window ?? (windowLaunch.ok ? "launched" : "unavailable");
   const resolvedLauncher = readiness?.launcher ?? windowLaunch.launcher;
   const resolvedPid = readiness?.browserPid ?? windowLaunch.pid;
   rs.addRecord(
     [
       { tag: "url", value: url },
-      { tag: "mode", value: resolvedMode },
       { tag: "window", value: resolvedWindow },
       ...(resolvedLauncher ? [{ tag: "launcher", value: resolvedLauncher }] : []),
       ...(resolvedPid ? [{ tag: "pid", value: resolvedPid }] : []),
