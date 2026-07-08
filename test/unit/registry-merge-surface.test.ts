@@ -23,7 +23,8 @@ describe("registry / merge surface parity", () => {
   it("catalogs the local stream merge command with its positional and modes", () => {
     const s = spec("merge");
     assert.ok(s, "registry catalogs 'merge' so it appears in sd schema");
-    assert.deepEqual(s!.input.positionals, ["stream"], "merge takes the source stream positional");
+    assert.deepEqual(s!.input.positionals.map((arg) => arg.name), ["stream"], "merge takes the source stream positional");
+    assert.equal(s!.input.positionals[0]?.required, false, "merge stream positional is optional");
     const flags = s!.input.flags.map((f) => f.name);
     assert.ok(flags.includes("-f"), "merge documents the -f force flag");
     assert.ok(flags.includes("--abort"), "merge documents --abort");

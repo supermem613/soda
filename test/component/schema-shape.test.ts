@@ -38,6 +38,35 @@ const objectCases: Array<{ command: string; args: string[]; keys: string[]; setu
 ];
 
 describe("schema shape: declared output.schema matches emitted shape", () => {
+  it("exposes help metadata fields in the schema catalog", () => {
+    const schema = buildSchema("1.0.0") as {
+      commands: Array<{
+        path: string[];
+        description?: string;
+        labeledExamples?: unknown[];
+        exitCodes?: unknown[];
+        seeAlso?: unknown[];
+      }>;
+    };
+    const missing: string[] = [];
+    for (const command of schema.commands) {
+      const path = command.path.join(" ");
+      if (typeof command.description !== "string" || command.description.trim().length === 0) {
+        missing.push(`${path}: description`);
+      }
+      if (!Array.isArray(command.labeledExamples) || command.labeledExamples.length === 0) {
+        missing.push(`${path}: labeledExamples`);
+      }
+      if (!Array.isArray(command.exitCodes) || command.exitCodes.length === 0) {
+        missing.push(`${path}: exitCodes`);
+      }
+      if (!Array.isArray(command.seeAlso) || command.seeAlso.length === 0) {
+        missing.push(`${path}: seeAlso`);
+      }
+    }
+    assert.deepEqual(missing, [], `schema help metadata missing: ${missing.join("; ")}`);
+  });
+
   for (const c of objectCases) {
     it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });

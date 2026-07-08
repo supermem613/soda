@@ -10,7 +10,12 @@ test("route parse error returns a JSON error envelope via the host and a nonzero
   const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
   const code = await runCli(["status", "--totally-unknown-flag"], cap.host);
   assert.notEqual(code, 0);
-  assert.match(cap.stdout(), /"ok":false/);
+  assert.equal(cap.stderr(), "");
+  const parsed = JSON.parse(cap.stdout()) as { ok: boolean; command: string; schema?: string; help?: string; };
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.command, "status");
+  const pointer = parsed.schema ?? parsed.help ?? "";
+  assert.match(pointer, /schema|help/i);
 });
 
 test("routed command help prints to stderr", async () => {

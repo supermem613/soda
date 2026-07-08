@@ -1,9 +1,30 @@
-Usage: sd assign [options] <files...>
+Usage:
+  sd assign
 
-Move opened files between pending changelists
+Description
+Move opened files between pending changelists.
 
-Options:
-  -c <cl>           target changelist
-  -d <description>  set/update the target changelist description when files are
-                    assigned
-  -h, --help        display help for command
+Arguments
+None.
+
+Flags
+- -c: Target changelist.
+- -d: Set or update the target changelist description when files are assigned.
+
+Examples
+- Run: sd assign -c 1234.5 src/main.ts
+- Example 2: sd assign -c 1234.5 .
+- Example 3: sd assign -c 1234.5 src/...
+
+Critical cases
+- Move opened files between pending changelists.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

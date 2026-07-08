@@ -38,3 +38,20 @@ test("unknown command returns JSON error envelope and nonzero", async () => {
   assert.notEqual(code, 0);
   assert.match(cap.stdout(), /"ok":false/);
 });
+
+test("sidequest without a subcommand returns a JSON error envelope on stdout and no stderr", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-runcli-"));
+  const cap = makeCaptureHost({ homeDir: home });
+
+  const code = await runCli(["sidequest"], cap.host);
+
+  assert.notEqual(code, 0);
+  assert.equal(cap.stderr(), "");
+  const parsed = JSON.parse(cap.stdout()) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.command, "sidequest");
+  const missing = parsed.missingParameter ?? parsed["missing-parameter"];
+  assert.equal(typeof missing, "string");
+  const pointer = parsed.schema ?? parsed.help ?? "";
+  assert.match(pointer, /sd schema sidequest/i);
+});

@@ -1,13 +1,37 @@
-Usage: sd journal [options] [op]
+Usage:
+  sd journal
 
-Inspect, export, or import the local journal operation history
+Description
+Inspect, export, or import the local journal operation history.
 
-Options:
-  --limit <n>          maximum operations for list/undoable/redoable (default:
-                       50)
-  --since <iso>        filter records at or after an ISO timestamp
-  --command <name>     filter by command name
-  --status <ok|error>  filter by end status
-  --output <file>      export: write the journal archive
-  --from <file>        import: read the journal archive
-  -h, --help           display help for command
+Arguments
+None.
+
+Flags
+- --limit: Maximum operations for list/undoable/redoable (default: 50).
+- --since: Filter records at or after an ISO timestamp.
+- --command: Filter by command name.
+- --status: Filter by end status: ok or error.
+- --output: Export the journal archive.
+- --from: Import the journal archive.
+
+Examples
+- Run: sd journal
+- Example 2: sd journal 123
+- Example 3: sd journal undoable
+- Example 4: sd journal redoable
+- Example 5: sd journal export --output journal.zip
+- Example 6: sd journal import --from journal.zip
+
+Critical cases
+- Inspect, export, or import the local journal operation history.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

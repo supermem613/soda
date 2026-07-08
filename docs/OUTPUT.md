@@ -5,9 +5,10 @@ command that violates a rule here is a bug, not a style preference. It is the
 contract new commands learn from so the surface stays consistent and optimal for
 the agents that drive it.
 
-soda is **agent-first** and **JSON-only**. The only text surfaces are `--help`
-and the bare usage screen (produced by commander, not by command code). Every
-other byte a command writes to stdout is one JSON envelope.
+soda is **agent-first** and **JSON-only**. The only text surfaces are `sd help`,
+explicit `--help` screens, and the global `sd --version` text exception.
+Invalid non-help usage returns a JSON error envelope. Every other byte a
+command writes to stdout is one JSON envelope.
 
 Companion docs: [`PRINCIPLES.md`](./PRINCIPLES.md) (engineering charter),
 [`DIFF.md`](./DIFF.md) (the one deliberately flat render stream).
@@ -41,10 +42,16 @@ Field rules:
 - `data` — the payload, present only on success. One of the three shapes in §5.
 - `error` / `hint` — present only on error. `error` is the user-facing message,
   `hint` the next-step suggestion. Both are strings.
+- `missingParameter` / `schema` / `help` — optional usage-error fields that may
+  appear on invalid non-help usage envelopes to describe the missing arg or
+  point a caller at the relevant schema/help surface. These are not part of the
+  base success envelope and are only used on error envelopes.
 
-The envelope key set is **frozen**. Do not add top-level fields. A future
-cross-cutting field (warnings, etc.) goes in a new `meta` object, not as a loose
-sibling — and that itself is a `schemaVersion` bump.
+The base envelope key set is **frozen**. Do not add top-level fields outside the
+base success/error shape; usage-error subtypes may add the optional
+`missingParameter` / `schema` / `help` fields above. A future cross-cutting
+field (warnings, etc.) goes in a new `meta` object, not as a loose sibling — and
+that itself is a `schemaVersion` bump.
 
 ## 2. One chokepoint, no exceptions
 
@@ -75,6 +82,24 @@ The complete set of emit sites (keep this list whole when adding fields):
 
 `sd schema` is the one envelope exception: it emits the catalog object directly
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
+`sd --version` is the global human-readable text exception.
+
+### Temporary non-help stderr migration inventory
+
+Non-help stderr is not a permanent output contract. Existing direct emitters are
+tracked as migration items until each has a JSON, event, or host-mediated
+replacement:
+
+| Category | Current files | Migration target |
+| --- | --- | --- |
+| Reconcile and discovery diagnostics | `src/context.ts`, `src/reconcile/autoDiscovery.ts`, `src/workspace/pending.ts`, `src/git/indexRefresh.ts`, `src/commands/opened.ts` | structured diagnostics or warnings metadata |
+| Submit and vdiff operational notices | `src/commands/submit.ts`, `src/commands/vdiff.ts` | structured result records or explicit worker diagnostics |
+| Platform stderr seam | `src/platform/host.ts` | keep as the only direct process wrapper for sanctioned text output |
+
+`test/unit/no-stderr-emitters.test.ts` guards the exact file/count inventory
+above, and `eslint.config.js` blocks new direct `process.stderr.write` and
+`console.*` output in production code. When an emitter is migrated, shrink the
+inventory in the test and this table in the same change.
 
 ## 3. `timingMs`
 
@@ -166,6 +191,12 @@ not a license to flatten agent trees.
   changelist records may carry `blockedOperations`, `reason`, and `markedAt`,
   and `status.summary` may add `blockedSubmit` without removing or reshaping
   existing fields.
+- Refusal records must carry their cause in structured fields on the command
+  record itself. Use a stable `reason` plus the concrete comparison inputs that
+  made the command refuse, such as current and incoming commit IDs, merge base,
+  ahead/behind counts, and binding names. The journal only preserves command
+  output preview as forensic evidence, so do not rely on hidden text or runtime
+  journal code to recover omitted cause data later.
 - Derive, don't duplicate: drop redundant counters an agent can compute
   (`files.length` replaced the old `fileCount`).
 
