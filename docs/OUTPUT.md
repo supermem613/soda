@@ -82,6 +82,23 @@ The complete set of emit sites (keep this list whole when adding fields):
 `sd schema` is the one envelope exception: it emits the catalog object directly
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
 
+### Temporary non-help stderr migration inventory
+
+Non-help stderr is not a permanent output contract. Existing direct emitters are
+tracked as migration items until each has a JSON, event, or host-mediated
+replacement:
+
+| Category | Current files | Migration target |
+| --- | --- | --- |
+| Reconcile and discovery diagnostics | `src/context.ts`, `src/reconcile/autoDiscovery.ts`, `src/workspace/pending.ts`, `src/git/indexRefresh.ts`, `src/commands/opened.ts` | structured diagnostics or warnings metadata |
+| Submit and vdiff operational notices | `src/commands/submit.ts`, `src/commands/vdiff.ts` | structured result records or explicit worker diagnostics |
+| Platform stderr seam | `src/platform/host.ts` | keep as the only direct process wrapper for sanctioned text output |
+
+`test/unit/no-stderr-emitters.test.ts` guards the exact file/count inventory
+above, and `eslint.config.js` blocks new direct `process.stderr.write` and
+`console.*` output in production code. When an emitter is migrated, shrink the
+inventory in the test and this table in the same change.
+
 ## 3. `timingMs`
 
 - It is `Math.round(performance.now())` read at the emit site. Because
