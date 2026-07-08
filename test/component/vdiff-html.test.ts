@@ -230,7 +230,7 @@ describe("vdiff / standalone HTML", () => {
     assert.doesNotMatch(html, /setAttribute\('data-review-stream-responsive-controls'/);
   });
 
-  it("ships per-file context controls, a change overview bar, and loading tied to the refresh spinner", () => {
+  it("ships per-file context controls, a scrollbar-level change overview, and loading tied to the refresh spinner", () => {
     const html = renderVdiffHtml([
       { kind: "meta", head: "HEAD" },
       { kind: "file", path: "src/alpha.ts", cl: "default", action: "edit", oldContent: "a\nb\nc\n", newContent: "a\nB\nc\n" },
@@ -239,12 +239,27 @@ describe("vdiff / standalone HTML", () => {
     assert.match(html, /data-file-context-controls/);
     assert.match(html, /data-file-ctx-mode="changes"/);
     assert.match(html, /data-file-ctx-mode="all"/);
-    assert.match(html, /data-change-overview/);
-    assert.match(html, /data-change-overview-marker/);
+    assert.match(html, /data-change-overview="scrollbar"/);
+    assert.match(html, /function updateChangeOverview/);
+    assert.doesNotMatch(html, /diff-with-overview/);
+    assert.doesNotMatch(html, /data-change-overview-container/);
     assert.match(html, /function setLoadingIndicator/);
     assert.match(html, /refreshBtn\.classList\.toggle\('spinning'/);
     assert.match(html, /ensureFileLoaded\(f\)[\s\S]*setLoadingIndicator\(true\)[\s\S]*setLoadingIndicator\(false\)/);
     assert.doesNotMatch(html, /Loading later files in background/);
+  });
+
+  it("keeps a ten-line context window around changes before collapsing unchanged rows", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "default", action: "edit", oldContent: "a\nb\nc\n", newContent: "a\nB\nc\n" },
+    ]);
+
+    assert.match(html, /var CONTEXT_RADIUS=10/);
+    assert.match(html, /function buildContextRuns/);
+    assert.match(html, /before=hasBefore\?Math\.min\(CONTEXT_RADIUS/);
+    assert.match(html, /after=hasAfter\?Math\.min\(CONTEXT_RADIUS/);
+    assert.match(html, /if\(t==='ctx'&&group\)\{tr\.setAttribute\('data-elided-context',group\);\}/);
   });
 
   it("prunes an emptied named CL when a vdiff assign action moves the last file out", async () => {

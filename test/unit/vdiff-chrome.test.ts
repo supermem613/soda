@@ -124,6 +124,16 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
   });
 
+  it("keeps change overview markers on the overall scrollbar, not inside diff tables", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /data-change-overview="scrollbar"/, "the overview rail belongs to the review stream scrollbar");
+    assert.match(html, /function updateChangeOverview/, "the client can recompute marker positions");
+    assert.match(html, /requestAnimationFrame\(updateChangeOverview\)/, "layout changes refresh marker positions");
+    assert.match(html, /main\.scrollHeight/, "marker positions are based on the scrollable content height");
+    assert.doesNotMatch(html, /diff-with-overview/, "diff tables do not carry their own overview rail");
+    assert.doesNotMatch(html, /appendChangeOverview\(wrap,rows\)/, "file renderers do not inject rails into table wrappers");
+  });
+
   it("renders a blame toggle and wires the client to /blame", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="blame-toggle"/, "a blame toggle control is present");

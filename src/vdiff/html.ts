@@ -60,7 +60,7 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
     return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
-  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div><div class="review-stream-main">${sections}</div></div>`;
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
@@ -223,7 +223,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
 .review-stream-progressive-controls{display:inline-flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--border);border-radius:999px;background:rgba(88,166,255,.08);color:var(--muted);font-size:11px}
 .review-stream-progress-btn{width:24px;height:22px;padding:0;border-radius:999px;font-size:13px;line-height:1}
-.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 16px 24px;overflow:auto;min-height:0}
+.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 28px 24px 16px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
 .review-stream-file-section.active-file{border-color:var(--accent)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
@@ -243,9 +243,8 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-file-section-action.act-rename{background:rgba(163,113,247,.2);color:#a371f7}
 .review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
 .review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
-.diff-with-overview{position:relative;min-width:0}
-.diff-with-overview .dtbl{padding-right:14px}
-.change-overview{position:absolute;top:0;right:2px;width:8px;height:100%;min-height:24px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none}
+.continuous-review-stream{position:relative}
+.change-overview{position:absolute;top:48px;right:5px;bottom:10px;width:8px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none;z-index:2}
 .change-overview-marker{position:absolute;left:2px;width:5px;min-height:3px;border-radius:3px;background:var(--accent)}
 .change-overview-marker.add{background:#3fb950}
 .change-overview-marker.del{background:#f85149}
@@ -699,9 +698,14 @@ function renderReviewStream(){
     main.appendChild(section);
     hydrateReviewStreamSection(sectionFile,body,section);
   }
+  var overview=document.createElement('div');
+  overview.className='change-overview';
+  overview.setAttribute('data-change-overview','scrollbar');
   wrap.appendChild(toolbar);wrap.appendChild(main);
+  wrap.appendChild(overview);
   content.appendChild(wrap);
   applyCtxVisibility();
+  requestAnimationFrame(updateChangeOverview);
 }
 
 function hydrateReviewStreamSection(f,bodyEl,sectionEl){
@@ -739,6 +743,7 @@ function renderReviewStreamSectionBody(bodyEl,f){
     bodyEl.appendChild(renderUnified(f,lang,null));
   }
   applyCtxVisibility();
+  requestAnimationFrame(updateChangeOverview);
 }
 
 function jumpToReviewStreamFile(f,link){
@@ -1475,26 +1480,57 @@ function parseDiffRows(diff){
   return rows;
 }
 
+var CONTEXT_RADIUS=10;
+
 function appendRows(tbl,rows,f,lang,blameData){
   var showBlame=!!blameData;
   var blameEntries=showBlame?mapBlameRowsToDiffRows(rows,blameData):[];
   var spans=showBlame?buildBlameBlockSpans(blameEntries):[];
-  for(var i=0,group=0,rowIndex=0;i<rows.length;i++){
-    if(rows[i].kind!=='ctx'){
-      tbl.appendChild(buildRow(rows[i],f,lang,'',showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
-      rowIndex++;
+  var runs=buildContextRuns(rows);
+  for(var runIndex=0,group=0,rowIndex=0;runIndex<runs.length;runIndex++){
+    var run=runs[runIndex];
+    if(run.kind==='hidden'){
+      var id='g'+(++group);
+      tbl.appendChild(buildElideRow(id,run.rows));
+      for(var hr=0;hr<run.rows.length;hr++){
+        tbl.appendChild(buildRow(run.rows[hr],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+        rowIndex++;
+      }
       continue;
     }
-    var start=i,ctxRows=[];
-    while(i<rows.length&&rows[i].kind==='ctx'){ctxRows.push(rows[i]);i++;}
-    i--;
-    var id='g'+(++group);
-    tbl.appendChild(buildElideRow(id,ctxRows));
-    for(var j=0;j<ctxRows.length;j++){
-      tbl.appendChild(buildRow(ctxRows[j],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
+    for(var ri=0;ri<run.rows.length;ri++){
+      tbl.appendChild(buildRow(run.rows[ri],f,lang,'',showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
       rowIndex++;
     }
   }
+}
+
+function buildContextRuns(rows){
+  var out=[];
+  for(var i=0;i<rows.length;i++){
+    if(rows[i].kind!=='ctx'){
+      out.push({kind:'visible',rows:[rows[i]]});
+      continue;
+    }
+    var ctxRows=[];
+    while(i<rows.length&&rows[i].kind==='ctx'){ctxRows.push(rows[i]);i++;}
+    i--;
+    var hasBefore=out.length>0;
+    var hasAfter=i<rows.length-1;
+    if(!hasBefore&&!hasAfter){
+      out.push({kind:'visible',rows:ctxRows});
+      continue;
+    }
+    var before=hasBefore?Math.min(CONTEXT_RADIUS,ctxRows.length):0;
+    var after=hasAfter?Math.min(CONTEXT_RADIUS,ctxRows.length-before):0;
+    var head=ctxRows.slice(0,before);
+    var hidden=ctxRows.slice(before,ctxRows.length-after);
+    var tail=after>0?ctxRows.slice(ctxRows.length-after):[];
+    if(head.length)out.push({kind:'visible',rows:head});
+    if(hidden.length)out.push({kind:'hidden',rows:hidden});
+    if(tail.length)out.push({kind:'visible',rows:tail});
+  }
+  return out;
 }
 
 function buildElideRow(group,rows){
@@ -1519,7 +1555,7 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
   var chg=t!=='ctx';
   var tr=document.createElement('tr');
   tr.className=t;
-  if(t==='ctx'){tr.setAttribute('data-elided-context',group);}
+  if(t==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   if(chg){
     tr.setAttribute('data-context-menu',t);
     tr.setAttribute('data-file',String(f.path));
@@ -1550,23 +1586,17 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
 }
 
 function renderUnified(f,lang,blameData){
-  var wrap=document.createElement('div');
-  wrap.className='diff-with-overview';
-  wrap.setAttribute('data-change-overview-container','');
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
   var rows=parseDiffRows(getRecordDiff(f));
   appendRows(tbl,rows,f,lang,blameData);
-  wrap.appendChild(tbl);
-  appendChangeOverview(wrap,rows);
-  return wrap;
+  return tbl;
 }
 
 function renderSplit(f,lang){
   var wrap=document.createElement('div');
-  wrap.className='split-grid diff-with-overview';
-  wrap.setAttribute('data-change-overview-container','');
+  wrap.className='split-grid';
   wrap.setAttribute('data-language',lang);
   var rows=parseDiffRows(getRecordDiff(f));
   // Pair rows so left and right stay aligned in a single table: context lines sit
@@ -1598,43 +1628,44 @@ function renderSplit(f,lang){
   tbl.appendChild(cg);
   appendSplitRows(tbl,pairs,f,lang);
   wrap.appendChild(tbl);
-  appendChangeOverview(wrap,rows);
   return wrap;
 }
 
-function appendChangeOverview(parent,rows){
-  var changes=[];
-  for(var i=0;i<rows.length;i++){
-    if(rows[i].kind!=='ctx')changes.push({row:rows[i],index:i});
-  }
-  if(!changes.length)return;
-  var rail=document.createElement('div');
-  rail.className='change-overview';
-  rail.setAttribute('data-change-overview','');
-  var denom=Math.max(1,rows.length-1);
-  for(var c=0;c<changes.length;c++){
+function updateChangeOverview(){
+  var rail=document.querySelector('[data-change-overview="scrollbar"]');
+  var main=document.querySelector('.review-stream-main');
+  if(!rail||!main)return;
+  rail.innerHTML='';
+  var rows=main.querySelectorAll('[data-context-menu]');
+  var height=Math.max(1,main.scrollHeight);
+  var mainRect=main.getBoundingClientRect();
+  for(var c=0;c<rows.length;c++){
     var marker=document.createElement('span');
-    var kind=changes[c].row.kind;
+    var kind=rows[c].classList.contains('add')?'add':rows[c].classList.contains('del')?'del':'chg';
+    var rowRect=rows[c].getBoundingClientRect();
+    var rowTop=(rowRect.top-mainRect.top)+main.scrollTop;
     marker.className='change-overview-marker '+kind;
     marker.setAttribute('data-change-overview-marker',kind);
-    marker.style.top=Math.max(0,Math.min(98,Math.round((changes[c].index/denom)*100)))+'%';
+    marker.style.top=Math.max(0,Math.min(98,Math.round((rowTop/height)*100)))+'%';
     rail.appendChild(marker);
   }
-  parent.appendChild(rail);
 }
 
 function appendSplitRows(tbl,pairs,f,lang){
-  for(var i=0,group=0;i<pairs.length;i++){
-    if(pairs[i].kind!=='ctx'){
-      tbl.appendChild(buildSplitRow(pairs[i],f,lang,''));
+  var runs=buildContextRuns(pairs);
+  for(var runIndex=0,group=0;runIndex<runs.length;runIndex++){
+    var run=runs[runIndex];
+    if(run.kind==='hidden'){
+      var id='s'+(++group);
+      tbl.appendChild(buildSplitElideRow(id,run.rows));
+      for(var hr=0;hr<run.rows.length;hr++){
+        tbl.appendChild(buildSplitRow(run.rows[hr],f,lang,id));
+      }
       continue;
     }
-    var ctxPairs=[];
-    while(i<pairs.length&&pairs[i].kind==='ctx'){ctxPairs.push(pairs[i]);i++;}
-    i--;
-    var id='s'+(++group);
-    tbl.appendChild(buildSplitElideRow(id,ctxPairs));
-    for(var j=0;j<ctxPairs.length;j++){tbl.appendChild(buildSplitRow(ctxPairs[j],f,lang,id));}
+    for(var ri=0;ri<run.rows.length;ri++){
+      tbl.appendChild(buildSplitRow(run.rows[ri],f,lang,''));
+    }
   }
 }
 
@@ -1657,7 +1688,7 @@ function buildSplitElideRow(group,ctxPairs){
 function buildSplitRow(pair,f,lang,group){
   var tr=document.createElement('tr');
   tr.className=pair.kind==='chg'?'chg':'ctx';
-  if(pair.kind==='ctx'){tr.setAttribute('data-elided-context',group);}
+  if(pair.kind==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   var changeRow=pair.right||pair.left;
   if(pair.kind==='chg'&&changeRow){
     tr.setAttribute('data-context-menu','chg');
@@ -1746,6 +1777,7 @@ function applyCtxVisibility(){
     if((mode==='all')===visible)fileCtxBtns[fcb].classList.add('active');
     else fileCtxBtns[fcb].classList.remove('active');
   }
+  requestAnimationFrame(updateChangeOverview);
 }
 
 var ctxModeBtns=document.querySelectorAll('.ctx-btn');
