@@ -516,6 +516,47 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
+  it("sd sync on the default stream records refusal cause in journal", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      const remote = withOrigin(r);
+      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      writeStreamBinding(r, "default", "origin", "main");
+      const base = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      await r.open("edit", ["a.txt"], { content: "local\n" });
+      assert.equal((await r.runSd(["submit", "-d", "local step"])).status, 0);
+      const current = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      advanceRemoteBranch(remote, "main");
+      const incoming = remoteTip(r, "main");
+
+      const res = await r.runSdRaw(["sync"]);
+      assert.equal(res.status, 0, `sync command should emit a refusal record without throwing: ${res.stdout}${res.stderr}`);
+      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; eventId?: string }> }).data[0];
+      assert.equal(syncRecord.status, "refuse");
+
+      const eventId = syncRecord.eventId;
+      assert.ok(typeof eventId === "string", "sync emitted an event id");
+      const journal = await r.runSdRaw(["journal", eventId]);
+      assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
+      const payload = JSON.parse(journal.stdout) as { data: { operation?: { detail?: Record<string, unknown> } } };
+      const detail = payload.data.operation?.detail;
+      assert.ok(detail, "journal operation exposes command detail");
+      assert.equal(detail.reason, "default-stream-binding-diverged");
+      assert.equal(detail.current, current);
+      assert.equal(detail.incoming, incoming);
+      assert.equal(detail.mergeBase, base);
+      assert.equal(detail.ahead, 1);
+      assert.equal(detail.behind, 1);
+      assert.equal(detail.bindingRemote, "origin");
+      assert.equal(detail.bindingRemoteBranch, "main");
+      assert.equal(detail.defaultBranchPresent, true);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("sd push <branch> on the default stream is rejected (no silent ignore)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {

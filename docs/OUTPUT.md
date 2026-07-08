@@ -166,6 +166,12 @@ not a license to flatten agent trees.
   changelist records may carry `blockedOperations`, `reason`, and `markedAt`,
   and `status.summary` may add `blockedSubmit` without removing or reshaping
   existing fields.
+- Refusal records must carry their cause in structured fields on the command
+  record itself. Use a stable `reason` plus the concrete comparison inputs that
+  made the command refuse, such as current and incoming commit IDs, merge base,
+  ahead/behind counts, and binding names. The journal only preserves command
+  output preview as forensic evidence, so do not rely on hidden text or runtime
+  journal code to recover omitted cause data later.
 - Derive, don't duplicate: drop redundant counters an agent can compute
   (`files.length` replaced the old `fileCount`).
 
