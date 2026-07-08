@@ -1,5 +1,6 @@
 import { resolveContentReferences } from "../diff/bundleStore.js";
 import { expandVdiffRecords } from "./expandDiff.js";
+import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileCl, getReviewStreamFilePath, getReviewStreamFiles } from "./reviewStream.js";
 
 export type VdiffRecord = Record<string, unknown>;
 
@@ -15,12 +16,43 @@ const SODA_FAVICON_SVG =
   `</g><circle r="116"/></g></svg>`;
 const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
 
+function renderSidebarMarkup(bundle: VdiffRecord[]): string {
+  const files = getReviewStreamFiles(bundle);
+  if (!files.length) {
+    return `<div id="cl-files"></div>`;
+  }
+  const rows = files.map((file) => {
+    const path = escapeHtml(getReviewStreamFilePath(file));
+    const cl = escapeHtml(getReviewStreamFileCl(file));
+    const action = escapeHtml(getReviewStreamFileAction(file));
+    const badgeText = action ? action.toUpperCase().slice(0, 3) : "MOD";
+    const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
+    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${escapeHtml(getReviewStreamFileAction(file) ? `${getReviewStreamFileAction(file)}: ${getReviewStreamFilePath(file)}` : getReviewStreamFilePath(file))}"><span class="file-action act-edit">${badgeText}</span><span class="file-path">${path}</span></div>`;
+  }).join("");
+  return `<div id="cl-files">${rows}</div>`;
+}
+
+function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
+  const files = getReviewStreamFiles(bundle);
+  if (!files.length) {
+    return `<div class="continuous-review-stream continuous-review-stream-empty" data-review-stream><div class="review-stream-main"><div class="review-stream-placeholder">No changed files</div></div></div>`;
+  }
+  const sections = files.map((file) => {
+    const path = escapeHtml(getReviewStreamFilePath(file));
+    const cl = escapeHtml(getReviewStreamFileCl(file));
+    const jumpTargetId = buildReviewStreamJumpTargetId(file);
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}"><div class="review-stream-file-section-header"><div class="review-stream-file-section-title">${path}</div><div class="review-stream-file-section-action">${escapeHtml(getReviewStreamFileAction(file) || "edit")}</div></div><div class="review-stream-placeholder">Loading ${path}…</div></section>`;
+  }).join("");
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-main">${sections}</div></div>`;
+}
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
   const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
+  const sidebarMarkup = renderSidebarMarkup(resolvedBundle);
+  const reviewStreamMarkup = renderReviewStreamMarkup(resolvedBundle);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -168,11 +200,18 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-whole{border:1px solid var(--border);border-radius:8px}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
+.continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
+.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 16px 24px;overflow:auto;min-height:0}
+.review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
+.review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-stream-file-section-action{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
 </style>
 </head>
 <body>
 <script type="application/json" id="sd-vdiff-data" data-sd-vdiff-data>${json}</script>
-<nav id="sidebar">
+<nav id="sidebar" data-review-stream-left-pane>
   <div id="ws-head">
     <div id="ws-path" class="ws-path" data-ws-path></div>
     <div id="ws-ref" class="ws-ref" data-ws-ref></div>
@@ -180,7 +219,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
   </div>
   <div id="cl-list">
     <div id="cl-section-title" class="cl-section-head">Changelists</div>
-    <div id="cl-files"></div>
+    ${sidebarMarkup}
   </div>
 </nav>
 <main id="file-pane" data-file-pane>
@@ -208,9 +247,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
       </button>
     </div>
   </div>
-  <div id="pane-content">
-    <div id="empty">Select a file</div>
-  </div>
+  <div id="pane-content">${reviewStreamMarkup}</div>
 </main>
 <div id="ctx-menu"></div>
 <div id="toast"></div>
@@ -307,6 +344,7 @@ function setData(nextData,opts){
   mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
   meta=data.find(function(r){return r.kind==='meta';})||{};
   renderSidebar();
+  renderReviewStream();
   prefetchFiles();
   // A merge in progress is the priority surface. Re-show the active conflict
   // across a refresh; if it cleared (fully resolved), fall through to the files.
@@ -331,7 +369,7 @@ function setData(nextData,opts){
   if(!nextActive)nextActive=files[0]||null;
   if(nextActive){
     selectOnlyFile(nextActive,findFileLink(nextActive));
-    showFile(nextActive,findFileLink(nextActive));
+    jumpToReviewStreamFile(nextActive,findFileLink(nextActive));
   }else if(merges.length){
     openMerge(String(merges[0].path),findMergeLink(String(merges[0].path)));
   }else{
@@ -427,6 +465,10 @@ function renderSidebar(){
       var action=actionMeta(fi.action);
       var a=document.createElement('div');
       a.className='cl-file';
+      a.setAttribute('data-review-stream-file-row','');
+      a.setAttribute('data-review-stream-file-path',String(fi.path));
+      a.setAttribute('data-review-stream-file-cl',cl);
+      a.setAttribute('data-review-stream-file-key',fileKey(fi));
       a.setAttribute('data-cl-file',String(fi.path));
       a.setAttribute('data-cl',cl);
       a.setAttribute('data-file-action',String(fi.action||''));
@@ -445,15 +487,109 @@ function renderSidebar(){
           }else{
             selectOnlyFile(f,el);
           }
-          showFile(f,el);
+          jumpToReviewStreamFile(f,el);
         });
       })(fi,a);
       if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
+      if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
       g.appendChild(a);
     });
     clFilesEl.appendChild(g);
   });
   renderConflictSection();
+}
+
+function renderReviewStream(){
+  var content=document.getElementById('pane-content');
+  if(!content)return;
+  content.innerHTML='';
+  if(!files.length){
+    content.innerHTML='<div id="empty">No changed files</div>';
+    return;
+  }
+  var wrap=document.createElement('div');
+  wrap.className='continuous-review-stream';
+  wrap.setAttribute('data-review-stream','');
+  var main=document.createElement('div');
+  main.className='review-stream-main';
+  for(var j=0;j<files.length;j++){
+    var sectionFile=files[j];
+    var section=document.createElement('section');
+    section.className='review-stream-file-section';
+    section.setAttribute('data-review-stream-jump-target','');
+    section.setAttribute('data-review-stream-file-path',String(sectionFile.path||''));
+    section.setAttribute('data-review-stream-file-cl',String(sectionFile.cl||'default'));
+    section.id='review-stream-'+encodeURIComponent(String(sectionFile.cl||'default'))+'-'+encodeURIComponent(String(sectionFile.path||''));
+    var header=document.createElement('div');
+    header.className='review-stream-file-section-header';
+    var title=document.createElement('div');
+    title.className='review-stream-file-section-title';
+    title.textContent=String(sectionFile.path||'');
+    var actionEl=document.createElement('div');
+    actionEl.className='review-stream-file-section-action';
+    actionEl.textContent=String(sectionFile.action||'edit');
+    header.appendChild(title);header.appendChild(actionEl);
+    var body=document.createElement('div');
+    body.className='review-stream-file-section-body';
+    section.appendChild(header);section.appendChild(body);
+    main.appendChild(section);
+    hydrateReviewStreamSection(sectionFile,body,section);
+  }
+  wrap.appendChild(main);
+  content.appendChild(wrap);
+}
+
+function hydrateReviewStreamSection(f,bodyEl,sectionEl){
+  var key=fileKey(f);
+  var record=resolveFileRecord(f);
+  if(record&&recordHasBody(record)){
+    renderReviewStreamSectionBody(bodyEl,record);
+    return;
+  }
+  bodyEl.innerHTML='<div class="review-stream-placeholder">Loading '+esc(String(f.path||''))+'…</div>';
+  if(!liveFileUrl){
+    renderReviewStreamSectionBody(bodyEl,f);
+    return;
+  }
+  ensureFileLoaded(f)
+    .then(function(){
+      if(!sectionEl||!sectionEl.isConnected)return;
+      var rec=loadedFiles[key]||f;
+      if(rec&&recordHasBody(rec)){
+        renderReviewStreamSectionBody(bodyEl,rec);
+      }
+    })
+    .then(null,function(){
+      if(!sectionEl||!sectionEl.isConnected)return;
+      bodyEl.innerHTML='<div class="review-stream-placeholder">Could not load '+esc(String(f.path||''))+'</div>';
+    });
+}
+
+function renderReviewStreamSectionBody(bodyEl,f){
+  bodyEl.innerHTML='';
+  var lang=detectLang(String(f.path||''));
+  if(viewMode==='split'){
+    bodyEl.appendChild(renderSplit(f,lang));
+  }else{
+    bodyEl.appendChild(renderUnified(f,lang,null));
+  }
+}
+
+function jumpToReviewStreamFile(f,link){
+  activeMergePath='';
+  if(activeEl&&activeEl!==link)activeEl.classList.remove('active');
+  activeFile=f;
+  activeEl=link||findFileLink(f);
+  blameRequestToken++;
+  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
+  expandedContextGroups={};
+  updateEditLock();
+  document.getElementById('pane-info').textContent=String(f.path||'');
+  renderReviewStream();
+  var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  if(section){
+    section.scrollIntoView({behavior:'smooth',block:'start'});
+  }
 }
 
 function renderConflictSection(){
@@ -522,16 +658,17 @@ function fileFromElement(el){
 }
 
 function findFileLink(f){
-  var nodes=clFilesEl.querySelectorAll('.cl-file');
+  var nodes=document.querySelectorAll('.cl-file, .review-stream-file-row');
   for(var i=0;i<nodes.length;i++){
     if(nodes[i].getAttribute('data-cl-file')===String(f.path)&&nodes[i].getAttribute('data-cl')===String(f.cl||'default'))return nodes[i];
+    if(nodes[i].getAttribute('data-review-stream-file-path')===String(f.path)&&nodes[i].getAttribute('data-review-stream-file-cl')===String(f.cl||'default'))return nodes[i];
   }
   return null;
 }
 
 function showFile(f,link){
   activeMergePath='';
-  if(activeEl)activeEl.classList.remove('active');
+  if(activeEl&&activeEl!==link)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   blameRequestToken++;
   if(link)link.classList.add('active');
@@ -539,11 +676,9 @@ function showFile(f,link){
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
-  var full=resolveFileRecord(f);
-  if(full){renderFileBody(full);return;}
-  if(liveFileUrl){loadFileBody(f);return;}
-  // No body and no server to page from: render whatever the record carries.
-  renderFileBody(f);
+  renderReviewStream();
+  var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  if(section){section.scrollIntoView({behavior:'smooth',block:'start'});} 
 }
 
 // A record is renderable when it carries its own body (static export, committed
@@ -1382,7 +1517,7 @@ function refreshData(silent){
         // Unchanged refresh preserves any cached active file body. It only
         // lazily fetches the active file if it was never loaded.
         if(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody(activeFile)&&!loadedFiles[fileKey(activeFile)]){
-          loadFileBody(activeFile);
+          renderReviewStream();
         }
         if(!silent)toast('No changes');
       }
