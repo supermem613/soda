@@ -233,6 +233,7 @@ interface ReconcileDetailFields {
   publishPlan?: string;
   bindingRemote?: string;
   bindingRemoteBranch?: string;
+  defaultBranchPresent?: boolean;
   unionedPaths?: string[];
   conflictPaths?: string[];
 }
@@ -256,6 +257,7 @@ function appendReconcileDetailFields(fields: ResultField[], detail?: ReconcileDe
   pushScalar("publishPlan", detail.publishPlan);
   pushScalar("bindingRemote", detail.bindingRemote);
   pushScalar("bindingRemoteBranch", detail.bindingRemoteBranch);
+  pushScalar("defaultBranchPresent", detail.defaultBranchPresent);
   for (const p of detail.unionedPaths ?? []) {
     fields.push({ tag: "unionPath", value: p });
   }
@@ -451,6 +453,7 @@ async function reconcileDefaultStreamBinding(
 
   const theirs = fr.tip;
   const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  const streams = readStreams(ctx.workspaceDir);
   const bindingDetail = {
     current: detail.current,
     incoming: detail.incoming,
@@ -459,6 +462,7 @@ async function reconcileDefaultStreamBinding(
     behind: detail.behind,
     bindingRemote: remote,
     bindingRemoteBranch: target,
+    defaultBranchPresent: Object.prototype.hasOwnProperty.call(streams, "defaultBranch"),
     unionedPaths: detail.unionedPaths,
     conflictPaths: detail.conflictPaths,
   } satisfies ReconcileDetailFields;
@@ -467,7 +471,7 @@ async function reconcileDefaultStreamBinding(
 
   if (action === "refuse") {
     return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
-      reason: "default stream and remote branch have diverged",
+      reason: "default-stream-binding-diverged",
       ...bindingDetail,
     });
   }
@@ -592,6 +596,7 @@ function defaultStreamBindingRecord(
   published: boolean,
   text: string,
   detail?: ReconcileDetailFields,
+  extraFields: ResultField[] = [],
 ): ResultSet {
   const rs = new ResultSet(label);
   const fields: ResultField[] = [
@@ -603,6 +608,7 @@ function defaultStreamBindingRecord(
     { tag: "tip", value: tip },
     { tag: "worktreeUpdated", value: worktreeUpdated },
     { tag: "published", value: published },
+    ...extraFields,
   ];
   appendReconcileDetailFields(fields, detail);
   const eventId = ctx.globals.journalEventId;
@@ -1109,6 +1115,7 @@ async function recordDefaultBranchDivergence(
     transactionId,
     bindingRemote: detailOverride?.bindingRemote,
     bindingRemoteBranch: detailOverride?.bindingRemoteBranch,
+    defaultBranchPresent: detailOverride?.defaultBranchPresent,
     unionedPaths: detailOverride?.unionedPaths ?? inspected.unionedPaths,
     conflictPaths: detailOverride?.conflictPaths ?? inspected.conflictPaths,
   });
