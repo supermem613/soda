@@ -109,8 +109,11 @@ Everything `soda` needs that git cannot express lives in a single gitignored
 `.sd/` directory next to `.git`. On first use, `soda` also points
 `core.hooksPath` at `.sd/git-hooks` so raw `git commit` and `git push` fail with
 agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
-inspection still works. `sd doctor` reports and repairs missing managed hooks;
-`sd uninit` removes the managed hook config and the repo `.sd/` workspace.
+inspection still works. `sd doctor` compares the managed sidecar metadata with the
+live Git repo state for the repo path, origin URL, first commit, stream identity,
+and hook path; `sd doctor --fix` repairs safe stale sidecar metadata drift so
+`sd status`, `sd push`, and the managed hooks stay aligned. `sd uninit` removes
+the managed hook config and the repo `.sd/` workspace.
 
 ---
 

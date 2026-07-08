@@ -16,8 +16,8 @@ export interface InitializeOptions {
  * The single mechanism that creates or adopts a soda workspace. `sd init` calls
  * it directly; `sd clone`/`sd connect` call it as their explicit final step; and
  * `sd doctor --fix` reuses it so adoption has exactly one codepath. It is
- * idempotent: on an already-initialized repo it returns the existing meta
- * unchanged, mints no new identity, and does not reinstall a healthy interlock.
+ * idempotent: on an already-initialized repo it preserves durable identity while
+ * refreshing stale live-Git metadata and never reinstalls a healthy interlock.
  *
  * Concurrency is serialized by the workspace lock, so two callers initializing
  * the same repo cannot half-create it. The durable id is minted before the rest
@@ -48,14 +48,30 @@ export async function initializeOrAdopt(repoRoot: string, opts: InitializeOption
         clonePrefix: prefix,
       };
       writeMeta(workspaceDir, meta);
-    } else if (url !== null && url !== meta.originUrl) {
-      // Adopt runs again whenever `sd connect` attaches a remote to an
-      // already-initialized repo (init then connect). The cached originUrl on
-      // meta backs hasConfiguredOrigin, so it must track the real remote or pull
-      // and sync silently short-circuit to up-to-date. Only refresh when git now
-      // reports a different non-null url, so a no-remote re-adopt stays untouched.
-      meta = { ...meta, originUrl: url };
-      writeMeta(workspaceDir, meta);
+    } else {
+      let changed = false;
+      const nextMeta: RepoMeta = { ...meta };
+      if (nextMeta.repoPath !== repoRoot) {
+        nextMeta.repoPath = repoRoot;
+        changed = true;
+      }
+      if (url !== null && url !== nextMeta.originUrl) {
+        // Adopt runs again whenever `sd connect` attaches a remote to an
+        // already-initialized repo (init then connect). The cached originUrl on
+        // meta backs hasConfiguredOrigin, so it must track the real remote or pull
+        // and sync silently short-circuit to up-to-date. Only refresh when git now
+        // reports a different non-null url, so a no-remote re-adopt stays untouched.
+        nextMeta.originUrl = url;
+        changed = true;
+      }
+      if (firstCommitSha !== null && firstCommitSha !== nextMeta.firstCommitSha) {
+        nextMeta.firstCommitSha = firstCommitSha;
+        changed = true;
+      }
+      if (changed) {
+        meta = nextMeta;
+        writeMeta(workspaceDir, meta);
+      }
     }
 
     if (!inspectGitInterlock(repoRoot).healthy) {
