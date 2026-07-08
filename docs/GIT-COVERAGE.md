@@ -9,8 +9,12 @@ know and tells you the `sd` way, how complete it is, and where the seams are.
 `sd` wraps git, but an sd-powered repo installs managed local hooks that block
 raw `git commit` and `git push` with errors pointing to `sd submit` and
 `sd push`. Read-only Git inspection and the raw bypasses below still work.
-Run `sd uninit` to remove the managed hooks and repo `.sd/` workspace when you
-want the checkout to return to plain Git.
+`sd doctor` compares the managed `.sd/` metadata with the live Git repo state,
+including the repo path, origin URL, first commit, stream identity, and hook
+path. When stale `.sd` metadata drifts from live Git, `sd doctor --fix` repairs
+the safe metadata drift that would otherwise make `sd push` disagree with
+`sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
+workspace when you want the checkout to return to plain Git.
 
 ## Legend
 
