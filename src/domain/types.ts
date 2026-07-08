@@ -218,8 +218,8 @@ export type ChunkDecision = { kind: "take-ref"; ref: "base" | "ours" | "theirs" 
  * Versioned workspace store for carried conflicts. `version` gates forward
  * evolution: a store written by a newer soda is refused rather than misread.
  * Each version is additive over the last (only optional fields were added): v2
- * added identity/mode/tripleHash fields, v3 added per-chunk `decisions`. A lower
- * store reads as the current version and is upgraded in place on the next write.
+ * added identity/mode/tripleHash fields, v3 added per-chunk `decisions`. Lower
+ * stores are migrated by `sd doctor --fix` before normal commands read them.
  */
 export interface ConflictState {
   version: 1 | 2 | 3;

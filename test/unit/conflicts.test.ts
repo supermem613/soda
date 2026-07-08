@@ -3,8 +3,10 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { SodaError } from "../../src/errors.js";
 import { readConflicts, writeConflictsDirect } from "../../src/workspace/conflicts.js";
 import { conflictsPath } from "../../src/workspace/paths.js";
+import { migratePersistentStore } from "../../src/workspace/persistentStores.js";
 
 function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-conf-")));
@@ -148,7 +150,7 @@ describe("conflicts workspace store (versioned)", () => {
     }
   });
 
-  it("reads a legacy v2 record (no decisions) and upgrades it to v3", () => {
+  it("requires doctor fix for a legacy v2 record before reading it", () => {
     const dir = tmpWorkspace();
     try {
       const p = conflictsPath(dir, "wt");
@@ -160,10 +162,15 @@ describe("conflicts workspace store (versioned)", () => {
           conflicts: [{ path: "v2.txt", cls: ["default"], base: "Yg==", ours: "bw==", theirs: "dA==", createdAt: "t" }],
         }),
       );
+      assert.throws(
+        () => readConflicts(dir, "wt"),
+        (error: unknown) => error instanceof SodaError && /legacy schema state version 2/i.test(error.sdMessage) && /sd doctor --fix/i.test(error.hint ?? ""),
+      );
+      const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
+      assert.ok(migration?.changed);
       const read = readConflicts(dir, "wt");
       assert.equal(read.version, 3);
       assert.equal(read.conflicts[0].decisions, undefined, "a legacy record has no decisions");
-      writeConflictsDirect(dir, "wt", read);
       const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
       assert.equal(onDisk.version, 3);
     } finally {
@@ -171,12 +178,11 @@ describe("conflicts workspace store (versioned)", () => {
     }
   });
 
-  it("upgrades a legacy v1 store in place to v3, preserving its records", () => {
+  it("migrates a legacy v1 store through doctor fix, preserving its records", () => {
     const dir = tmpWorkspace();
     try {
       const p = conflictsPath(dir, "wt");
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      // A store written by a pre-v2 soda: version 1, records lack the additive fields.
       fs.writeFileSync(
         p,
         JSON.stringify({
@@ -184,12 +190,16 @@ describe("conflicts workspace store (versioned)", () => {
           conflicts: [{ path: "legacy.txt", cls: ["default"], base: "Yg==", ours: "bw==", theirs: "dA==", createdAt: "t" }],
         }),
       );
+      assert.throws(
+        () => readConflicts(dir, "wt"),
+        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor --fix/i.test(error.hint ?? ""),
+      );
+      const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
+      assert.ok(migration?.changed);
       const read = readConflicts(dir, "wt");
       assert.equal(read.version, 3);
       assert.equal(read.conflicts.length, 1);
       assert.equal(read.conflicts[0].path, "legacy.txt");
-      // A write persists the upgrade: the on-disk version is now 3.
-      writeConflictsDirect(dir, "wt", read);
       const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
       assert.equal(onDisk.version, 3);
     } finally {

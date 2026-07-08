@@ -18,6 +18,7 @@ import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { readMeta } from "../workspace/repoMeta.js";
+import { inspectSchemaTrackedStores, migratePersistentStore } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
@@ -344,11 +345,138 @@ async function checkSidequestIdentity(globals: SdGlobalOpts, fix: boolean): Prom
 }
 
 
+function schemaAction(descriptor: { doctorAction: string }, status: string, fix: boolean): string {
+  if (status === "future") {
+    return "upgrade soda";
+  }
+  if (status === "unreadable") {
+    return fix ? "restore or repair manually" : "repair manually";
+  }
+  if (descriptor.doctorAction === "migrate" || descriptor.doctorAction === "repair") {
+    return fix ? "manual action required" : "run sd doctor --fix";
+  }
+  return fix ? "manual action required" : "inspect and repair manually";
+}
+
+function schemaHint(descriptor: { doctorAction: string }, status: string, fix: boolean): string | undefined {
+  if (status === "future") {
+    return "upgrade soda to read this newer persistent state";
+  }
+  if (status === "unreadable") {
+    return "restore from backup or repair the unreadable state manually";
+  }
+  if (descriptor.doctorAction === "migrate") {
+    return fix ? "automatic migration did not finish cleanly; repair this store manually" : "run `sd doctor --fix` to migrate this store";
+  }
+  if (descriptor.doctorAction === "repair") {
+    return fix ? "automatic repair did not finish cleanly; inspect this store manually" : "run `sd doctor --fix` to repair this store";
+  }
+  return "manual repair is required for this store";
+}
+
+async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  const homeDir = globals.host?.homeDir?.();
+  let repoRoot: string | undefined;
+  let workspaceDir: string | undefined;
+  let wtName: string | undefined;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    workspaceDir = repoWorkspaceDir(repoRoot);
+    wtName = worktreeName(repoRoot);
+  } catch {
+    repoRoot = undefined;
+    workspaceDir = undefined;
+    wtName = undefined;
+  }
+  const ctx = { homeDir, repoRoot, workspaceDir, wtName };
+  const tracked = inspectSchemaTrackedStores(ctx, { skipIds: ["workspace-streams"] });
+  const problems = tracked.filter(({ inspection }) => inspection.status !== "absent" && inspection.status !== "current" && inspection.status !== "unversioned");
+  if (!fix) {
+    if (problems.length === 0) {
+      return { name: "persistent-state-schema", ok: true, detail: "registered persistent state schemas are current" };
+    }
+    return {
+      name: "persistent-state-schema",
+      ok: false,
+      detail: `${problems.length} registered persistent store(s) need schema attention`,
+      hint: "run `sd doctor --fix` to migrate doctor-owned stores and inspect any remaining manual repairs",
+      records: problems.map(({ descriptor, inspection }) => ({
+        recordType: "issue",
+        name: "persistent-state-schema",
+        ok: false,
+        issueKind: descriptor.id,
+        path: inspection.path ?? undefined,
+        detail: inspection.detail,
+        action: schemaAction(descriptor, inspection.status, false),
+        hint: schemaHint(descriptor, inspection.status, false),
+      })),
+    };
+  }
+
+  const records: DoctorRecord[] = [];
+  let migrated = 0;
+  let unresolved = 0;
+  for (const problem of problems) {
+    const { descriptor } = problem;
+    let inspection = problem.inspection;
+    if ((inspection.status === "legacy" || inspection.status === "mixed") && descriptor.migrate) {
+      try {
+        const migration = migratePersistentStore(descriptor.id, ctx);
+        inspection = descriptor.inspect(ctx);
+        if (inspection.status === "current" || inspection.status === "absent" || inspection.status === "unversioned") {
+          migrated += migration?.changed ? 1 : 0;
+          records.push({
+            recordType: "fix",
+            name: "persistent-state-schema",
+            ok: true,
+            issueKind: descriptor.id,
+            path: migration?.path ?? inspection.path ?? undefined,
+            detail: migration?.detail ?? inspection.detail,
+            action: "migrated",
+            fixStatus: migration?.changed ? "migrated" : "noop",
+          });
+          continue;
+        }
+      } catch (err) {
+        inspection = {
+          ...inspection,
+          status: "unreadable",
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    unresolved += 1;
+    records.push({
+      recordType: "issue",
+      name: "persistent-state-schema",
+      ok: false,
+      issueKind: descriptor.id,
+      path: inspection.path ?? undefined,
+      detail: inspection.detail,
+      action: schemaAction(descriptor, inspection.status, true),
+      hint: schemaHint(descriptor, inspection.status, true),
+      fixStatus: descriptor.migrate ? "failed" : undefined,
+    });
+  }
+
+  if (records.length === 0) {
+    return { name: "persistent-state-schema", ok: true, detail: "registered persistent state schemas are current" };
+  }
+  return {
+    name: "persistent-state-schema",
+    ok: unresolved === 0,
+    detail: `persistent state schema repair: migrated ${migrated}, unresolved ${unresolved}`,
+    hint: unresolved === 0 ? undefined : "some registered persistent state still needs manual repair or a newer soda",
+    records,
+  };
+}
+
 export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
   const checks = [
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
+    await checkPersistentStateSchemas(globals, fix),
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
     await checkSidequestIdentity(globals, fix),

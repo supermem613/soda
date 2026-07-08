@@ -86,6 +86,10 @@ describe("doctor", () => {
         const strayPath = path.join(home, ".sd", "stray");
         fs.mkdirSync(strayPath, { recursive: true });
         fs.writeFileSync(path.join(strayPath, "note.txt"), "keep me", "utf8");
+        const profileVdiffPath = path.join(home, ".sd", "vdiff");
+        const repoVdiffPath = path.join(repo, ".sd", "vdiff");
+        fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
+        fs.mkdirSync(repoVdiffPath, { recursive: true });
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
@@ -97,8 +101,12 @@ describe("doctor", () => {
         assert.equal(out.data.some((record) => record.name === "node"), false);
         const repoIssue = out.data.find((record) => record.name === "repo-sd-structure" && record.path === legacyPath);
         const profileIssue = out.data.find((record) => record.name === "profile-sd-structure" && record.path === strayPath);
+        const profileVdiffIssue = out.data.find((record) => record.name === "profile-sd-structure" && record.path === profileVdiffPath);
+        const repoVdiffIssue = out.data.find((record) => record.name === "repo-sd-structure" && record.path === repoVdiffPath);
         assert.ok(repoIssue, "repo .sd issue record present");
         assert.ok(profileIssue, "profile .sd issue record present");
+        assert.equal(profileVdiffIssue, undefined, "profile vdiff state is canonical");
+        assert.equal(repoVdiffIssue, undefined, "workspace vdiff state is canonical");
         assert.equal(repoIssue!.recordType, "issue");
         assert.equal(repoIssue!.ok, false);
         assert.match(String(repoIssue!.detail), /(legacy|content|contains)/i);
@@ -124,6 +132,10 @@ describe("doctor", () => {
         const strayPath = path.join(home, ".sd", "stray");
         fs.mkdirSync(strayPath, { recursive: true });
         fs.writeFileSync(path.join(strayPath, "note.txt"), "keep me", "utf8");
+        const profileVdiffPath = path.join(home, ".sd", "vdiff");
+        const repoVdiffPath = path.join(repo, ".sd", "vdiff");
+        fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
+        fs.mkdirSync(repoVdiffPath, { recursive: true });
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
@@ -133,6 +145,8 @@ describe("doctor", () => {
 
         assert.equal(fs.existsSync(legacyPath), false);
         assert.equal(fs.existsSync(strayPath), false);
+        assert.equal(fs.existsSync(profileVdiffPath), true);
+        assert.equal(fs.existsSync(repoVdiffPath), true);
 
         assert.equal(out.data.some((record) => record.name === "node"), false);
         const repoIssue = out.data.find((record) => record.name === "repo-sd-structure" && record.path === legacyPath);

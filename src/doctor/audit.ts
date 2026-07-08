@@ -176,7 +176,7 @@ function readGitWorktreePaths(repoRoot: string): Set<string> {
 export function auditProfileSd(homeDir?: string): ProfileSdAudit {
   const root = profileDir(homeDir ?? os.homedir());
   const available = fs.existsSync(root) && fs.statSync(root).isDirectory();
-  const canonicalDirs = [path.basename(profileSidequestsRoot(homeDir)), path.basename(profileBlackboxDir(homeDir))];
+  const canonicalDirs = [path.basename(profileSidequestsRoot(homeDir)), path.basename(profileBlackboxDir(homeDir)), "vdiff"];
   return {
     root,
     available,
@@ -210,6 +210,7 @@ export function auditRepoSd(repoRoot?: string): RepoSdAudit {
     // must not flag or delete them; the perf-reports check owns their retention.
     "perf",
     "dev",
+    "vdiff",
   ];
   return {
     root: workspaceDir,
