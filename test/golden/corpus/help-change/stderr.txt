@@ -15,7 +15,20 @@ Flags
 - --message: Optional reason for submit protection.
 
 Examples
-- sd change fix-auth (create named CL)
-- sd change -d 1234.5 (delete CL)
-- sd change --block-submit fix-auth -m 'wip'
-- sd change --allow-submit fix-auth
+- Run: sd change fix-auth (create named CL)
+- Example 2: sd change -d 1234.5 (delete CL)
+- Example 3: sd change --block-submit fix-auth -m 'wip'
+- Example 4: sd change --allow-submit fix-auth
+
+Critical cases
+- Create, delete, or protect/unprotect a named pending CL.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

@@ -12,5 +12,18 @@ Flags
 - -a: All CLs.
 
 Examples
-- sd opened
-- sd opened -c fix-auth
+- Run: sd opened
+- Example 2: sd opened -c fix-auth
+
+Critical cases
+- List opened files grouped by pending changelist.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

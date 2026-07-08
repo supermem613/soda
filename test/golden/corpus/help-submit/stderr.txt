@@ -12,4 +12,17 @@ Flags
 - -d: Description override.
 
 Examples
-- sd submit -d 'fix'
+- Run: sd submit -d 'fix'
+
+Critical cases
+- Submit a pending changelist as a git commit.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

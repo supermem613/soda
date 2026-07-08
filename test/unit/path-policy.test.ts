@@ -136,9 +136,10 @@ describe("path policy inventory", () => {
         failures.push(`${policyKey(policy)} is not a registered command`);
         continue;
       }
+      const positionalNames = spec.input.positionals.map((arg) => arg.name);
       const args = new Set([
-        ...spec.input.positionals,
-        ...spec.input.positionals.flatMap((arg) => arg.split("|")),
+        ...positionalNames,
+        ...positionalNames.flatMap((arg) => arg.split("|")),
         ...spec.input.flags.map((flag) => flag.name),
       ]);
       if (!args.has(policy.argument)) {

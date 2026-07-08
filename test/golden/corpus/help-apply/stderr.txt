@@ -12,7 +12,20 @@ Flags
 - -c: Apply into existing/named pending CL (default: mint new).
 
 Examples
-- sd apply my.dpk
-- sd apply -f my.dpk
-- sd apply -c default my.dpk
-- sd apply -c a1b2.3 my.dpk
+- Run: sd apply my.dpk
+- Example 2: sd apply -f my.dpk
+- Example 3: sd apply -c default my.dpk
+- Example 4: sd apply -c a1b2.3 my.dpk
+
+Critical cases
+- Apply a .dpk archive into a new pending changelist.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

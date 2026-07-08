@@ -16,9 +16,22 @@ Flags
 - --from: Import the journal archive.
 
 Examples
-- sd journal
-- sd journal 123
-- sd journal undoable
-- sd journal redoable
-- sd journal export --output journal.zip
-- sd journal import --from journal.zip
+- Run: sd journal
+- Example 2: sd journal 123
+- Example 3: sd journal undoable
+- Example 4: sd journal redoable
+- Example 5: sd journal export --output journal.zip
+- Example 6: sd journal import --from journal.zip
+
+Critical cases
+- Inspect, export, or import the local journal operation history.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

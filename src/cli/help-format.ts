@@ -198,6 +198,10 @@ function formatExample(example: string | HelpExampleSpec): string {
   return `- ${example.label}: sd ${example.command}`;
 }
 
+function exampleCommand(example: string | HelpExampleSpec): string {
+  return typeof example === "string" ? example : example.command;
+}
+
 function formatSeeAlso(link: string | HelpSeeAlsoSpec): string {
   if (typeof link === "string") {
     return `- ${link}`;
@@ -253,7 +257,12 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
     lines.push("None.");
   }
 
-  const examples = [...(spec?.labeledExamples ?? []), ...(spec?.examples ?? [])];
+  const labeledExamples = spec?.labeledExamples ?? [];
+  const labeledCommands = new Set(labeledExamples.map(exampleCommand));
+  const examples = [
+    ...labeledExamples,
+    ...(spec?.examples ?? []).filter((example) => !labeledCommands.has(example)),
+  ];
   if (examples.length > 0) {
     lines.push("");
     lines.push(styleSection("Examples", resolvedOutput));

@@ -104,4 +104,33 @@ describe("documented sd command surface", () => {
 
     assert.deepEqual(failures, []);
   });
+
+  it("documents every registry command that is marked as documented", () => {
+    const documentedCommands = new Set<string>();
+    const files = scanRoots.flatMap((root) => walk(resolve(repoRoot, root)));
+
+    for (const file of files) {
+      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      for (const line of lines) {
+        for (const fragment of commandFragments(line)) {
+          const parts = fragment.split(/\s+/).map(cleanToken).filter(Boolean);
+          const sdIndex = parts.indexOf("sd");
+          const command = parts[sdIndex + 1];
+          if (!command || isNegativeReference(line)) {
+            continue;
+          }
+          if (topLevelCommands.has(command)) {
+            documentedCommands.add(command);
+          }
+        }
+      }
+    }
+
+    const missing = commandSpecs
+      .filter((spec) => spec.path.length === 1 && ((spec as { output?: { documented?: boolean } }).output?.documented ?? true) !== false)
+      .map((spec) => spec.path.join(" "))
+      .filter((path) => !documentedCommands.has(path));
+
+    assert.deepEqual(missing, [], `registry commands missing from docs: ${missing.join(", ")}`);
+  });
 });

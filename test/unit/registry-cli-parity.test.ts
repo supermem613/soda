@@ -59,7 +59,7 @@ describe("registry / CLI surface parity", () => {
           // declared with both a short and a long form must list both in the
           // registry. This enforces "all switches are in the registry".
           if (!registryFlags.has(token)) {
-            gaps.push(`${cmd.name()} ${token}`);
+            gaps.push(`${cmd.name()}: missing registry flag ${token}`);
           }
         }
       }
@@ -71,6 +71,75 @@ describe("registry / CLI surface parity", () => {
     const cliNames = new Set(program.commands.map((c) => c.name()));
     const phantom = topLevelSpecs.map((c) => c.path[0]).filter((name) => !cliNames.has(name));
     assert.deepEqual(phantom, [], `registry catalogs commands the CLI does not define: ${phantom.join(", ")}`);
+  });
+
+  it("records top-level command paths, aliases, option types, and positional requiredness", () => {
+    const drift: string[] = [];
+    for (const spec of topLevelSpecs) {
+      const name = spec.path[0];
+      const cliCommand = program.commands.find((command) => command.name() === name);
+      if (!cliCommand) {
+        continue;
+      }
+      if (spec.path.join(" ") !== name) {
+        drift.push(`${name}: registry path ${spec.path.join(" ")} != CLI path ${name}`);
+      }
+
+      const aliases = (spec as { aliases?: unknown }).aliases;
+      if (!Array.isArray(aliases)) {
+        drift.push(`${name}: missing aliases metadata`);
+      } else {
+        const cliAliases = cliCommand.aliases();
+        const expected = [...cliAliases].sort();
+        const actual = [...aliases].sort();
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          drift.push(`${name}: aliases ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`);
+        }
+      }
+
+      const registryFlags = Array.isArray((spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input?.flags)
+        ? (spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input!.flags!
+        : [];
+      for (const option of cliCommand.options) {
+        for (const token of optionTokens(option)) {
+          if (GLOBAL_FLAGS.has(token)) {
+            continue;
+          }
+          const registryFlag = registryFlags.find((flag) => flag.name === token);
+          if (!registryFlag) {
+            drift.push(`${name}: missing registry flag ${token}`);
+            continue;
+          }
+          const cliType = option.isBoolean?.() ? "boolean" : "string";
+          if (registryFlag.type !== cliType) {
+            drift.push(`${name}: flag ${token} type ${registryFlag.type ?? "<missing>"} != ${cliType}`);
+          }
+        }
+      }
+
+      const registryPositionals = spec.input.positionals;
+      const cliArguments = (cliCommand as { _args?: Array<{ required?: boolean }> })._args ?? [];
+      if (registryPositionals.length !== cliArguments.length) {
+        drift.push(`${name}: positional count ${registryPositionals.length} != ${cliArguments.length}`);
+      }
+      for (let index = 0; index < Math.max(registryPositionals.length, cliArguments.length); index += 1) {
+        const positional = registryPositionals[index];
+        if (!positional || typeof positional !== "object" || Array.isArray(positional)) {
+          drift.push(`${name}: positional ${index + 1} should be an object with name/required`);
+          continue;
+        }
+        const entry = positional as { name?: unknown; required?: unknown };
+        if (typeof entry.name !== "string" || typeof entry.required !== "boolean") {
+          drift.push(`${name}: positional ${index + 1} should declare name and required`);
+          continue;
+        }
+        const cliArgument = cliArguments[index];
+        if (cliArgument && cliArgument.required !== entry.required) {
+          drift.push(`${name}: positional ${index + 1} required ${entry.required} != CLI ${cliArgument.required}`);
+        }
+      }
+    }
+    assert.deepEqual(drift, [], `top-level registry metadata drift: ${drift.join("; ")}`);
   });
 
   it("catalogs the sidequest sparse-worktree switch in the registry", () => {

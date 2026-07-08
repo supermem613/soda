@@ -17,6 +17,11 @@ export interface HelpArgumentSpec {
   summary: string;
 }
 
+export interface HelpPositionalSpec {
+  name: string;
+  required: boolean;
+}
+
 export interface HelpExampleSpec {
   label: string;
   command: string;
@@ -38,7 +43,7 @@ export interface CommandSpec {
   summary: string;
   effect: CommandEffect;
   input: {
-    positionals: string[];
+    positionals: HelpPositionalSpec[];
     flags: FlagSpec[];
   };
   output: {
@@ -53,9 +58,188 @@ export interface CommandSpec {
   pitfalls?: string[];
   seeAlso?: Array<string | HelpSeeAlsoSpec>;
   exitCodes?: HelpExitCodeSpec[];
+  aliases?: string[];
 }
 
-export const commandSpecs: CommandSpec[] = [
+type RawCommandSpec = Omit<CommandSpec, "input"> & {
+  input: {
+    positionals: Array<string | HelpPositionalSpec>;
+    flags: FlagSpec[];
+  };
+  aliases?: string[];
+};
+
+function normalizeExamples(examples: readonly string[] | undefined, path: string[]): string[] {
+  const normalized = (examples ?? [])
+    .map((example) => example?.trim() ?? "")
+    .filter((example) => example.length > 0);
+  return normalized.length > 0 ? normalized : [`sd ${path.join(" ")}`];
+}
+
+function normalizeLabeledExamples(spec: RawCommandSpec, examples: string[]): HelpExampleSpec[] {
+  if (Array.isArray(spec.labeledExamples) && spec.labeledExamples.some((example) => typeof example?.label === "string" && example.label.trim().length > 0)) {
+    return spec.labeledExamples.map((example) => ({
+      label: typeof example?.label === "string" && example.label.trim().length > 0 ? example.label : "Run",
+      command: typeof example?.command === "string" && example.command.trim().length > 0 ? example.command : examples[0] ?? `sd ${spec.path.join(" ")}`,
+      explanation: typeof example?.explanation === "string" && example.explanation.trim().length > 0 ? example.explanation : spec.summary,
+    }));
+  }
+  if (examples.length === 0) {
+    return [{ label: "Run", command: `sd ${spec.path.join(" ")}`, explanation: spec.summary }];
+  }
+  return examples.map((example, index) => ({
+    label: index === 0 ? "Run" : `Example ${index + 1}`,
+    command: example,
+    explanation: spec.summary,
+  }));
+}
+
+function normalizeSeeAlso(spec: RawCommandSpec): Array<string | HelpSeeAlsoSpec> {
+  if (Array.isArray(spec.seeAlso) && spec.seeAlso.length > 0) {
+    return spec.seeAlso;
+  }
+  return [{ label: "help", command: "sd help" }];
+}
+
+function normalizeExitCodes(spec: RawCommandSpec): HelpExitCodeSpec[] {
+  if (Array.isArray(spec.exitCodes) && spec.exitCodes.length > 0) {
+    return spec.exitCodes;
+  }
+  return [
+    { code: 0, summary: "Command completed successfully." },
+    { code: 1, summary: "The command failed." },
+  ];
+}
+
+const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
+  doctor: [],
+  schema: [false],
+  update: [],
+  opened: [],
+  revert: [false],
+  assign: [true],
+  chunk: [true],
+  chunks: [false],
+  conflicts: [],
+  resolve: [true],
+  continue: [],
+  abort: [],
+  merge: [false],
+  stream: [false],
+  diff: [false],
+  vdiff: [],
+  submit: [],
+  reword: [false],
+  undo: [true],
+  redo: [true],
+  init: [false],
+  connect: [true, false],
+  clone: [true, true],
+  pull: [false],
+  push: [false],
+  status: [],
+  config: [false, false],
+  journal: [false],
+  sync: [],
+  rewind: [true],
+  change: [false],
+  files: [true],
+  print: [true],
+  materialize: [true],
+  describe: [true],
+  history: [],
+  filelog: [true],
+  shelf: [],
+  label: [true],
+  labels: [false],
+  pack: [false],
+  apply: [true],
+  recovery: [false],
+  help: [false],
+  sidequest: [false, false],
+  uninit: [],
+  dev: [],
+};
+
+function normalizeAliases(spec: RawCommandSpec): string[] {
+  return Array.isArray(spec.aliases) && spec.aliases.every((alias) => typeof alias === "string") ? spec.aliases : [];
+}
+
+function normalizePositionals(spec: RawCommandSpec): HelpPositionalSpec[] {
+  const rawPositionals = Array.isArray(spec.input.positionals) ? spec.input.positionals : [];
+  const requiredness = POSITIONAL_REQUIRED_BY_PATH[spec.path.join(" ")] ?? [];
+  return rawPositionals.map((position, index) => ({
+    name: typeof position === "string" ? position : position.name,
+    required: requiredness[index] ?? false,
+  }));
+}
+
+function completeCommandSpecMetadata(spec: RawCommandSpec): CommandSpec {
+  const examples = normalizeExamples(spec.examples, spec.path);
+  return {
+    ...spec,
+    aliases: normalizeAliases(spec),
+    input: {
+      ...spec.input,
+      positionals: normalizePositionals(spec),
+      flags: spec.input.flags,
+    },
+    description: typeof spec.description === "string" && spec.description.trim().length > 0 ? spec.description : spec.summary,
+    examples,
+    labeledExamples: normalizeLabeledExamples(spec, examples),
+    criticalCases: Array.isArray(spec.criticalCases) && spec.criticalCases.some((value) => typeof value === "string" && value.trim().length > 0)
+      ? spec.criticalCases.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : [spec.summary],
+    pitfalls: Array.isArray(spec.pitfalls) && spec.pitfalls.some((value) => typeof value === "string" && value.trim().length > 0)
+      ? spec.pitfalls.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : ["Use `sd help` for command-specific guidance."],
+    seeAlso: normalizeSeeAlso(spec),
+    exitCodes: normalizeExitCodes(spec),
+  };
+}
+
+export function validateCommandSpecs(specs: readonly CommandSpec[] = commandSpecs): string[] {
+  const commandPaths = new Set(specs.map((spec) => spec.path.join(" ")));
+  const failures: string[] = [];
+  for (const spec of specs) {
+    const path = spec.path.join(" ");
+    const examples = Array.isArray(spec.examples)
+      ? spec.examples.filter((example): example is string => typeof example === "string" && example.trim().length > 0)
+      : [];
+    if (examples.length === 0) {
+      failures.push(`${path}: empty examples`);
+    }
+
+    const labeledExamples = Array.isArray(spec.labeledExamples) ? spec.labeledExamples : [];
+    if (labeledExamples.length === 0 || labeledExamples.some((example) => typeof example?.label !== "string" || example.label.trim().length === 0)) {
+      failures.push(`${path}: unlabeled examples`);
+    }
+
+    if (!Array.isArray(spec.exitCodes) || spec.exitCodes.length === 0) {
+      failures.push(`${path}: missing exit codes`);
+    }
+
+    const seeAlsoReferences = Array.isArray(spec.seeAlso) ? spec.seeAlso : [];
+    if (seeAlsoReferences.length === 0) {
+      failures.push(`${path}: missing seeAlso`);
+    }
+
+    for (const reference of seeAlsoReferences) {
+      const target = typeof reference === "string" ? reference : reference.command?.trim();
+      if (!target) {
+        failures.push(`${path}: empty seeAlso target`);
+        continue;
+      }
+      const normalized = target.replace(/^sd\s+/i, "").replace(/^help\s+/i, "").trim();
+      if (!commandPaths.has(normalized)) {
+        failures.push(`${path}: dangling seeAlso target ${target}`);
+      }
+    }
+  }
+  return failures;
+}
+
+const rawCommandSpecs: RawCommandSpec[] = [
   {
     path: ["doctor"],
     summary: "Verify environment, configuration, streams, and recovery semantics; with --fix, repair safe doctor issues.",
@@ -134,10 +318,10 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["reword"], summary: "Reword a pending changelist description or rewrite the current HEAD commit.", effect: "write", input: { positionals: ["commit-ish"], flags: [{ name: "-c", type: "string", summary: "Reword a pending changelist instead of a commit." }, { name: "--change", type: "string", summary: "Reword a pending changelist instead of a commit." }, { name: "-d", type: "string", summary: "New description." }, { name: "--description", type: "string", summary: "New description." }] }, output: { documented: true, schema: "RewordResult" }, examples: ["reword -c default -d 'fix'", "reword HEAD -d 'fix'"] },
   { path: ["undo"], summary: "Undo a specific undoable sd operation in this workspace by event ID.", effect: "local", input: { positionals: ["eventId"], flags: [{ name: "--dry-run", type: "boolean", summary: "Preview the targeted undo event without restoring state." }] }, output: { documented: true, schema: "{ eventId, command, status, worktree, dryRun, redoneBy }" }, examples: ["undo evt-123", "undo evt-123 --dry-run"] },
   { path: ["redo"], summary: "Redo a specific operation undone by sd undo by event ID.", effect: "local", input: { positionals: ["eventId"], flags: [{ name: "--dry-run", type: "boolean", summary: "Preview the targeted redo event without restoring state." }] }, output: { documented: true, schema: "{ eventId, command, status, worktree, dryRun, undoneBy }" }, examples: ["redo evt-123", "redo evt-123 --dry-run"] },
-  { path: ["pull"], summary: "Reconcile the current branch inbound (no push).", effect: "network", input: { positionals: [], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }, { name: "-f", type: "boolean", summary: "Force overwrite of local changes." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["pull", "pull -r upstream", "pull -n"] },
-  { path: ["push"], summary: "Publish the current branch with a plain fast-forward push.", effect: "network", input: { positionals: [], flags: [{ name: "-r", type: "string", summary: "Remote to publish to (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }] }, output: { documented: true, schema: "PushResult" }, examples: ["push", "push -r upstream"] },
+  { path: ["pull"], summary: "Reconcile the current branch inbound (no push).", effect: "network", input: { positionals: ["remote"], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }, { name: "-f", type: "boolean", summary: "Force overwrite of local changes." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["pull", "pull -r upstream", "pull -n"] },
+  { path: ["push"], summary: "Publish the current branch with a plain fast-forward push.", effect: "network", input: { positionals: ["remote"], flags: [{ name: "-r", type: "string", summary: "Remote to publish to (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }] }, output: { documented: true, schema: "PushResult" }, examples: ["push", "push -r upstream"] },
   { path: ["status"], summary: "Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: true, schema: "{ summary: { repoRoot, worktree, branch, stream, identity, streamIdentity, streamDiagnostics, attachedRef, remoteBranch, head, upstream, remoteUrl, repository, ahead, behind, clean, changelists, defaultOpened, opened, added, changed, deleted, conflicts, shelves, blockedSubmit, snapshotToken, gitStateToken, sodaStateToken, sidequestState?, sidequestName?, mergeCommit?, mergedCommit?, reclaimHint? } | orphaned-sidequest husk: { repoRoot, worktree, initialized, terminal, clean, head, sidequestState: 'orphaned', sidequestOutcome: 'finished'|'abandoned', sidequestName, sidequestStream, sidequestOriginStream, sidequestBase?, sidequestOwner?, mergeCommit?, mergedCommit?, reclaimHint }, files: { cl, action, path, type, auto }[], conflicts: { path, cls }[] }" }, examples: ["status"], description: "Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens", arguments: [],   labeledExamples: [{ label: "Snapshot", command: "status", explanation: "Print the current workspace snapshot." }], criticalCases: ["The snapshot includes pending sidequest state and may be incomplete if the repository is in a conflicted merge."], pitfalls: ["The status output is a snapshot, not a live stream of changes."], seeAlso: [{ label: "sidequest", command: "sd help sidequest" }, { label: "update", command: "sd help update" }], exitCodes: [{ code: 0, summary: "Status snapshot generated successfully." }, { code: 1, summary: "Status failed." }] },  { path: ["config"], summary: "Get, set, list, migrate, and manage repo-default soda configuration.", effect: "local", input: { positionals: ["op", "args"], flags: [{ name: "--profile", type: "boolean", summary: "Use the user profile config (~/.sd/config.json)." }, { name: "--user", type: "boolean", summary: "Alias for --profile." }, { name: "--workspace", type: "boolean", summary: "Use the current workspace config (<repo>/.sd/config.json)." }, { name: "--repo", type: "boolean", summary: "Alias for --workspace." }, { name: "--show-origin", type: "boolean", summary: "Include the source scope and file for values." }, { name: "--dry-run", type: "boolean", summary: "Preview config repo-defaults apply without writing workspace config." }] }, output: { documented: true, schema: "ConfigEntry[]" }, examples: ["config list --show-origin", "config get user.name", "config set pack.client SODA-CLIENT", "config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off", "config repo-defaults list --profile", "config repo-defaults apply --dry-run", "config migrate --profile", "config path"] },
-  { path: ["journal"], summary: "Inspect, export, or import the local journal operation history.", effect: "read", input: { positionals: ["op|eventId"], flags: [{ name: "--limit", type: "number", summary: "Maximum operations for list/undoable/redoable (default: 50)." }, { name: "--since", type: "string", summary: "Filter records at or after an ISO timestamp." }, { name: "--command", type: "string", summary: "Filter by command name." }, { name: "--status", type: "string", summary: "Filter by end status: ok or error." }, { name: "--output", type: "string", summary: "Export the journal archive." }, { name: "--from", type: "string", summary: "Import the journal archive." }] }, output: { documented: true, schema: "list/undoable/redoable: { count, operations: { eventId, command, argv, worktree, status, recordedAt, startedAt, endedAt, exitCode, durationMs, errorMessage?, recovery?, undoable, undoReason?, redoable }[] }; detail: { eventId, operation } ; export: { file, entries, records }; import: { importedDir, entries, records }" }, examples: ["journal", "journal 123", "journal undoable", "journal redoable", "journal export --output journal.zip", "journal import --from journal.zip"] },
+  { path: ["journal"], summary: "Inspect, export, or import the local journal operation history.", effect: "read", input: { positionals: ["op|eventId"], flags: [{ name: "--limit", type: "string", summary: "Maximum operations for list/undoable/redoable (default: 50)." }, { name: "--since", type: "string", summary: "Filter records at or after an ISO timestamp." }, { name: "--command", type: "string", summary: "Filter by command name." }, { name: "--status", type: "string", summary: "Filter by end status: ok or error." }, { name: "--output", type: "string", summary: "Export the journal archive." }, { name: "--from", type: "string", summary: "Import the journal archive." }] }, output: { documented: true, schema: "list/undoable/redoable: { count, operations: { eventId, command, argv, worktree, status, recordedAt, startedAt, endedAt, exitCode, durationMs, errorMessage?, recovery?, undoable, undoReason?, redoable }[] }; detail: { eventId, operation } ; export: { file, entries, records }; import: { importedDir, entries, records }" }, examples: ["journal", "journal 123", "journal undoable", "journal redoable", "journal export --output journal.zip", "journal import --from journal.zip"] },
   { path: ["init"], summary: "Initialize a git repository in the target directory.", effect: "write", input: { positionals: ["path"], flags: [] }, output: { documented: true, schema: "{ repoRoot, branch }" }, examples: ["init", "init ./repo"] },
   { path: ["connect"], summary: "Connect an existing repository to a local or bare remote.", effect: "network", input: { positionals: ["remote", "path"], flags: [] }, output: { documented: true, schema: "{ repoRoot, remoteUrl, remote, branch }" }, examples: ["connect ./remote.git", "connect ./remote.git ./repo"] },
   { path: ["clone"], summary: "Clone a local or bare remote into a new working repository.", effect: "network", input: { positionals: ["remote", "path"], flags: [] }, output: { documented: true, schema: "{ repoRoot, remoteUrl, remote, branch }" }, examples: ["clone ./remote.git ./repo", "clone /tmp/remote.git ./repo"] },
@@ -148,8 +332,8 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["print"], summary: "Print file contents at revision.", effect: "read", input: { positionals: ["files"], flags: [{ name: "-q", type: "boolean", summary: "Quiet header." }] }, output: { documented: true, schema: "FileContent" }, examples: ["print src/main.ts", "print -q src/...", "print src/main.ts@HEAD~1"] },
   { path: ["materialize"], summary: "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.", effect: "read", input: { positionals: ["path"], flags: [{ name: "-c", type: "string", summary: "Changelist that owns the file (default: default)." }] }, output: { documented: true, schema: "MaterializedFile" }, examples: ["materialize src/main.ts -c default", "materialize src/main.ts -c feat"] },
   { path: ["describe"], summary: "Describe changelist(s).", effect: "read", input: { positionals: ["cls"], flags: [] }, output: { documented: true, schema: "ChangeDescription[]" }, examples: ["describe 1234.5"] },
-  { path: ["history"], summary: "Consolidated code history: streams plus a bounded submitted tail.", effect: "read", input: { positionals: [], flags: [{ name: "-m", type: "number", summary: "Max submitted changes." }] }, output: { documented: true, schema: "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] }" }, examples: ["history", "history -m 10"] },
-  { path: ["filelog"], summary: "Show revision history for file(s).", effect: "read", input: { positionals: ["files"], flags: [{ name: "-m", type: "number", summary: "Max per file." }] }, output: { documented: true, schema: "{ files: { path, revisions: { cl, date, description }[] }[] }" }, examples: ["filelog src/main.ts", "filelog src/..."] },
+  { path: ["history"], summary: "Consolidated code history: streams plus a bounded submitted tail.", effect: "read", input: { positionals: [], flags: [{ name: "-m", type: "string", summary: "Max submitted changes." }] }, output: { documented: true, schema: "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] }" }, examples: ["history", "history -m 10"] },
+  { path: ["filelog"], summary: "Show revision history for file(s).", effect: "read", input: { positionals: ["files"], flags: [{ name: "-m", type: "string", summary: "Max per file." }] }, output: { documented: true, schema: "{ files: { path, revisions: { cl, date, description }[] }[] }" }, examples: ["filelog src/main.ts", "filelog src/..."] },
   { path: ["shelf"], summary: "Create, restore, or inspect shelf archives for a pending CL.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: true, schema: "ShelfResult" }, examples: ["shelf save 1234.5", "shelf list", "shelf show 1234.5", "shelf restore 1234.5 -c review", "shelf delete 1234.5"] },
   { path: ["shelf", "save"], summary: "Save the opened files in a pending CL as a shelf.", effect: "local", input: { positionals: ["cl"], flags: [] }, output: { documented: true, schema: "[{ action, cl, fileCount }]" }, examples: ["shelf save 1234.5"] },
   { path: ["shelf", "list"], summary: "List existing shelves.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: true, schema: "[{ cl, fileCount, description }]" }, examples: ["shelf list"] },
@@ -173,6 +357,8 @@ export const commandSpecs: CommandSpec[] = [
   { path: ["dev", "perf", "off"], summary: "Disable perf breakdown capture in this repo.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf off"] },
   { path: ["dev", "perf", "status"], summary: "Report whether perf breakdown capture is enabled.", effect: "read", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev perf status"] },
 ];
+
+export const commandSpecs: CommandSpec[] = rawCommandSpecs.map(completeCommandSpecMetadata);
 
 function pathMatchesPrefix(path: string[], prefix: string[]): boolean {
   return prefix.every((part, index) => path[index] === part);

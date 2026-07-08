@@ -12,6 +12,19 @@ Flags
 - -d: Set or update the target changelist description when files are assigned.
 
 Examples
-- sd assign -c 1234.5 src/main.ts
-- sd assign -c 1234.5 .
-- sd assign -c 1234.5 src/...
+- Run: sd assign -c 1234.5 src/main.ts
+- Example 2: sd assign -c 1234.5 .
+- Example 3: sd assign -c 1234.5 src/...
+
+Critical cases
+- Move opened files between pending changelists.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

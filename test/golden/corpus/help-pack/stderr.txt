@@ -12,6 +12,19 @@ Flags
 - --from-diff: Pack captured sd diff JSON output.
 
 Examples
-- sd pack 1234.5
-- sd pack default -o my.dpk
-- sd pack --from-diff diff.json -o review.dpk
+- Run: sd pack 1234.5
+- Example 2: sd pack default -o my.dpk
+- Example 3: sd pack --from-diff diff.json -o review.dpk
+
+Critical cases
+- Pack a changelist or captured diff into a portable .dpk archive.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

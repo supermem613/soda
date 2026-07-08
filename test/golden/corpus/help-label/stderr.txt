@@ -12,6 +12,19 @@ Flags
 - -t: Annotated message.
 
 Examples
-- sd label release-2024-q1
-- sd label -t 'GA' release-2024-q1
-- sd label -o release-2024-q1
+- Run: sd label release-2024-q1
+- Example 2: sd label -t 'GA' release-2024-q1
+- Example 3: sd label -o release-2024-q1
+
+Critical cases
+- Create or delete a label (git tag).
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

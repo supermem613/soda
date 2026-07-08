@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { buildSchema, type CommandSpec } from "../../src/registry.js";
+import { buildSchema, type CommandSpec, validateCommandSpecs } from "../../src/registry.js";
 
 const REQUIRED_PATHS: string[] = [
   "doctor",
@@ -45,6 +45,29 @@ describe("schema", () => {
     const schema = buildSchema("0.1.0", ["doctor"], true) as { commandCount: number; commandPaths: string[][] };
     assert.equal(schema.commandCount, 1);
     assert.deepEqual(schema.commandPaths, [["doctor"]]);
+  });
+
+  it("returns full metadata for a selected command path", () => {
+    const schema = buildSchema("0.1.0", ["doctor"]) as {
+      commands: Array<{
+        path: string[];
+        description?: string;
+        labeledExamples?: unknown[];
+        exitCodes?: unknown[];
+        seeAlso?: unknown[];
+      }>;
+    };
+    assert.deepEqual(schema.commands.map((command) => command.path.join(" ")), ["doctor"]);
+    const doctor = schema.commands[0];
+    assert.ok(typeof doctor.description === "string" && doctor.description.trim().length > 0, "selected command should include description");
+    assert.ok(Array.isArray(doctor.labeledExamples) && doctor.labeledExamples.length > 0, "selected command should include labeled examples");
+    assert.ok(Array.isArray(doctor.exitCodes) && doctor.exitCodes.length > 0, "selected command should include exit codes");
+    assert.ok(Array.isArray(doctor.seeAlso) && doctor.seeAlso.length > 0, "selected command should include see-also references");
+  });
+
+  it("validates command-spec examples, exit codes, and see-also targets", () => {
+    const failures = validateCommandSpecs();
+    assert.deepEqual(failures, [], `invalid command specs: ${failures.join("; ")}`);
   });
 
   it("advertises a truthful JSON-only contract", () => {
@@ -100,6 +123,54 @@ describe("schema", () => {
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("branch"), false);
     assert.equal(seen.has("switch"), false);
+  });
+
+  it("requires help metadata for every generated command entry", () => {
+    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const failures: string[] = [];
+    for (const spec of schema.commands) {
+      const path = spec.path.join(" ");
+      const metadata = spec as CommandSpec & {
+        description?: unknown;
+        labeledExamples?: unknown;
+        exitCodes?: unknown;
+        seeAlso?: unknown;
+      };
+      if (typeof metadata.description !== "string" || metadata.description.trim().length === 0) {
+        failures.push(`${path}: missing description`);
+      }
+      if (!Array.isArray(metadata.labeledExamples) || metadata.labeledExamples.length === 0) {
+        failures.push(`${path}: missing labeledExamples`);
+      }
+      if (!Array.isArray(metadata.exitCodes) || metadata.exitCodes.length === 0) {
+        failures.push(`${path}: missing exitCodes`);
+      }
+      if (!Array.isArray(metadata.seeAlso) || metadata.seeAlso.length === 0) {
+        failures.push(`${path}: missing seeAlso`);
+      }
+    }
+    assert.deepEqual(failures, [], `commands missing help metadata: ${failures.join("; ")}`);
+  });
+
+  it("resolves every see-also target to a real registry command path", () => {
+    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> };
+    const commandPaths = new Set(schema.commands.map((command) => command.path.join(" ")));
+    const failures: string[] = [];
+    for (const spec of schema.commands) {
+      const path = spec.path.join(" ");
+      for (const reference of Array.isArray((spec as { seeAlso?: unknown }).seeAlso) ? ((spec as { seeAlso?: unknown }).seeAlso as Array<{ command?: string }> | []) : []) {
+        const target = reference.command?.trim();
+        if (!target) {
+          failures.push(`${path}: missing seeAlso target`);
+          continue;
+        }
+        const normalized = target.replace(/^sd\s+/i, "").replace(/^help\s+/i, "").trim();
+        if (!commandPaths.has(normalized)) {
+          failures.push(`${path}: unresolved seeAlso target ${target}`);
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `broken seeAlso references: ${failures.join("; ")}`);
   });
 
   it("exposes sidequest help metadata for help parity", () => {
