@@ -23,7 +23,7 @@ import { mergeTips } from "../merge/mergeTips.js";
 import { mergeCommits, buildTree } from "../merge/mergeCommits.js";
 import type { CleanWrite, MergeConflictRecord } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
-import { writeMergeTransactionDirect, mergeTransactionExists } from "../workspace/mergeTransaction.js";
+import { writeMergeTransactionDirect, mergeTransactionExists, readMergeTransaction } from "../workspace/mergeTransaction.js";
 import { readResolutionCache, lookupInCache } from "../workspace/resolutionCache.js";
 import { preResolveChunks } from "../merge/chunkRerere.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
@@ -43,6 +43,7 @@ import {
   pushFf,
   pushFailedMessage,
   ReconcileError,
+  inspectReconcilePlan,
   type ReconcileOutcome,
 } from "../git/divergence.js";
 import type { ProgressEvent } from "../cli/progress.js";
@@ -162,7 +163,9 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   }
 
   if (opts.preview) {
-    return previewReconcile(ctx, opts, usingBinding ? target : branch, remote);
+    return usingBinding
+      ? previewDefaultStreamBinding(ctx, opts, branch, remote, target)
+      : previewReconcile(ctx, opts, branch, remote);
   }
 
   if (usingBinding) {
@@ -219,6 +222,193 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   return buildResult(result, label, opts.publish);
 }
 
+interface ReconcileDetailFields {
+  reason?: string;
+  current?: string | null;
+  incoming?: string | null;
+  mergeBase?: string | null;
+  ahead?: number;
+  behind?: number;
+  transactionId?: string | null;
+  publishPlan?: string;
+  bindingRemote?: string;
+  bindingRemoteBranch?: string;
+  defaultBranchPresent?: boolean;
+  unionedPaths?: string[];
+  conflictPaths?: string[];
+}
+
+function appendReconcileDetailFields(fields: ResultField[], detail?: ReconcileDetailFields): ResultField[] {
+  if (!detail) {
+    return fields;
+  }
+  const pushScalar = (tag: string, value: string | number | boolean | null | undefined): void => {
+    if (value !== undefined) {
+      fields.push({ tag, value });
+    }
+  };
+  pushScalar("reason", detail.reason);
+  pushScalar("current", detail.current);
+  pushScalar("incoming", detail.incoming);
+  pushScalar("mergeBase", detail.mergeBase);
+  pushScalar("ahead", detail.ahead);
+  pushScalar("behind", detail.behind);
+  pushScalar("transactionId", detail.transactionId);
+  pushScalar("publishPlan", detail.publishPlan);
+  pushScalar("bindingRemote", detail.bindingRemote);
+  pushScalar("bindingRemoteBranch", detail.bindingRemoteBranch);
+  pushScalar("defaultBranchPresent", detail.defaultBranchPresent);
+  for (const p of detail.unionedPaths ?? []) {
+    fields.push({ tag: "unionPath", value: p });
+  }
+  for (const p of detail.conflictPaths ?? []) {
+    fields.push({ tag: "conflictPath", value: p });
+  }
+  return fields;
+}
+
+function bindingPublishPlan(
+  opts: ReconcileRunOpts,
+  action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
+  branch: string,
+  upstream: string,
+): string {
+  switch (action) {
+    case "up-to-date":
+      return `${branch} already matches ${upstream}; no repair or publish is needed.`;
+    case "ahead":
+      return opts.publish
+        ? `Would publish the current local tip of ${branch} to ${upstream} without a repair transaction.`
+        : `${branch} is already ahead of ${upstream}; no publish would occur.`;
+    case "fast-forward":
+      return opts.publish
+        ? `Would fast-forward ${branch} to ${upstream}; publish is a no-op because the remote already has the incoming tip.`
+        : `Would fast-forward ${branch} to ${upstream} locally.`;
+    case "refuse":
+      return opts.publish
+        ? `Would record a durable repair transaction. After resolve and verification, 'sd continue' would finalize and publish the repair to ${upstream}.`
+        : `Would record a durable repair transaction. After resolve and verification, run 'sd continue' to finalize the repair locally.`;
+  }
+}
+
+function previewDefaultStreamBindingText(
+  branch: string,
+  upstream: string,
+  action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
+  detail: ReconcileDetailFields,
+): string {
+  if (action === "up-to-date") {
+    return `${branch} is up to date with ${upstream}.`;
+  }
+  if (action === "ahead") {
+    return `${branch} is ahead of ${upstream}.`;
+  }
+  if (action === "fast-forward") {
+    return `Would fast-forward ${branch} to ${upstream}.`;
+  }
+  const parts: string[] = [];
+  if ((detail.unionedPaths?.length ?? 0) > 0) {
+    parts.push(`${detail.unionedPaths!.length} path(s) would union`);
+  }
+  if ((detail.conflictPaths?.length ?? 0) > 0) {
+    parts.push(`${detail.conflictPaths!.length} path(s) would conflict`);
+  }
+  const middle = parts.length > 0 ? `; ${parts.join('; ')}` : "";
+  return `Would record a repair transaction for ${branch} against ${upstream} because the local branch and remote branch have diverged${middle}.`;
+}
+
+function previewDefaultStreamBinding(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  branch: string,
+  remote: string,
+  target: string,
+): ResultSet {
+  const upstream = `${remote}/${target}`;
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label}: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+  const ours = revParse("HEAD", ctx.repoRoot);
+  if (!ours) {
+    throw new SodaError({ sdMessage: `soda: sd ${opts.label}: local branch ${branch} has no commits.` });
+  }
+
+  if (fr.kind === "missing" || fr.tip === null) {
+    const ahead = countCommits("HEAD", ctx.repoRoot);
+    const rs = new ResultSet(opts.label);
+    const fields: ResultField[] = [
+      { tag: "status", value: "preview" },
+      { tag: "branch", value: branch },
+      { tag: "remote", value: remote },
+      { tag: "branchTarget", value: target },
+      { tag: "upstream", value: upstream },
+      { tag: "worktreeUpdated", value: false },
+      { tag: "published", value: false },
+    ];
+    appendReconcileDetailFields(fields, {
+      current: ours,
+      incoming: null,
+      mergeBase: null,
+      ahead,
+      behind: 0,
+      publishPlan: missingUpstreamText(opts, branch, upstream, ahead),
+      bindingRemote: remote,
+      bindingRemoteBranch: target,
+    });
+    rs.addRecord(fields, missingUpstreamText(opts, branch, upstream, ahead));
+    return rs;
+  }
+
+  const theirs = fr.tip;
+  if (!theirs) {
+    return upToDate(opts.label, branch, upstream);
+  }
+  const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  const action =
+    theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
+  const rs = new ResultSet(opts.label);
+  const fields: ResultField[] = [
+    { tag: "status", value: "preview" },
+    { tag: "branch", value: branch },
+    { tag: "remote", value: remote },
+    { tag: "branchTarget", value: target },
+    { tag: "upstream", value: upstream },
+    { tag: "worktreeUpdated", value: false },
+    { tag: "published", value: false },
+  ];
+  appendReconcileDetailFields(fields, {
+    ...(action === "refuse" ? { reason: "default stream and remote branch have diverged" } : {}),
+    current: detail.current,
+    incoming: detail.incoming,
+    mergeBase: detail.mergeBase,
+    ahead: detail.ahead,
+    behind: detail.behind,
+    publishPlan: bindingPublishPlan(opts, action, branch, upstream),
+    bindingRemote: remote,
+    bindingRemoteBranch: target,
+    unionedPaths: detail.unionedPaths,
+    conflictPaths: detail.conflictPaths,
+  });
+  rs.addRecord(fields, previewDefaultStreamBindingText(branch, upstream, action, {
+    reason: action === "refuse" ? "default stream and remote branch have diverged" : undefined,
+    current: detail.current,
+    incoming: detail.incoming,
+    mergeBase: detail.mergeBase,
+    ahead: detail.ahead,
+    behind: detail.behind,
+    publishPlan: bindingPublishPlan(opts, action, branch, upstream),
+    bindingRemote: remote,
+    bindingRemoteBranch: target,
+    unionedPaths: detail.unionedPaths,
+    conflictPaths: detail.conflictPaths,
+  }));
+  return rs;
+}
+
 function resolveDefaultStreamBinding(
   ctx: SdContext,
   stream: string,
@@ -262,35 +452,28 @@ async function reconcileDefaultStreamBinding(
   }
 
   const theirs = fr.tip;
-  const action = theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
+  const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  const streams = readStreams(ctx.workspaceDir);
+  const bindingDetail = {
+    current: detail.current,
+    incoming: detail.incoming,
+    mergeBase: detail.mergeBase,
+    ahead: detail.ahead,
+    behind: detail.behind,
+    bindingRemote: remote,
+    bindingRemoteBranch: target,
+    defaultBranchPresent: Object.prototype.hasOwnProperty.call(streams, "defaultBranch"),
+    unionedPaths: detail.unionedPaths,
+    conflictPaths: detail.conflictPaths,
+  } satisfies ReconcileDetailFields;
+  const action =
+    theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
 
   if (action === "refuse") {
-    const mergeBaseResult = pal.history.mergeBase(ours, theirs, ctx.repoRoot);
-    const mergeBase = mergeBaseResult.status === 0 ? mergeBaseResult.stdout.trim() || null : null;
-    const streams = readStreams(ctx.workspaceDir);
-    return defaultStreamBindingRecord(
-      ctx,
-      opts.label,
-      branch,
-      remote,
-      target,
-      ours,
-      action,
-      false,
-      false,
-      "default stream and remote branch have diverged",
-      [
-        { tag: "reason", value: "default-stream-binding-diverged" },
-        { tag: "current", value: ours },
-        { tag: "incoming", value: theirs },
-        { tag: "mergeBase", value: mergeBase },
-        { tag: "ahead", value: revListCount(theirs, ours, ctx.repoRoot) },
-        { tag: "behind", value: revListCount(ours, theirs, ctx.repoRoot) },
-        { tag: "bindingRemote", value: remote },
-        { tag: "bindingRemoteBranch", value: target },
-        { tag: "defaultBranchPresent", value: Object.prototype.hasOwnProperty.call(streams, "defaultBranch") },
-      ],
-    );
+    return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
+      reason: "default-stream-binding-diverged",
+      ...bindingDetail,
+    });
   }
 
   if (action === "ahead") {
@@ -312,6 +495,7 @@ async function reconcileDefaultStreamBinding(
       false,
       published,
       published ? `Published ${branch} to ${upstream} at ${ours}.` : `local branch ${branch} is ahead of ${upstream}`,
+      bindingDetail,
     );
   }
 
@@ -325,7 +509,19 @@ async function reconcileDefaultStreamBinding(
       st.remoteBranch = target;
       s.streams[DEFAULT_STREAM] = st;
     });
-    return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, ours, action, false, opts.publish, `${branch} is up to date with ${upstream}`);
+    return defaultStreamBindingRecord(
+      ctx,
+      opts.label,
+      branch,
+      remote,
+      target,
+      ours,
+      action,
+      false,
+      opts.publish,
+      `${branch} is up to date with ${upstream}`,
+      bindingDetail,
+    );
   }
 
   if (countOpened(ctx) > 0 && !opts.force) {
@@ -352,7 +548,19 @@ async function reconcileDefaultStreamBinding(
     st.lastKnownHEAD = theirs;
     st.lastReconcileAt = new Date().toISOString();
   });
-  return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, theirs, "fast-forward", true, published, `Integrated ${upstream} into ${branch} at ${theirs}.`);
+  return defaultStreamBindingRecord(
+    ctx,
+    opts.label,
+    branch,
+    remote,
+    target,
+    theirs,
+    "fast-forward",
+    true,
+    published,
+    `Integrated ${upstream} into ${branch} at ${theirs}.`,
+    bindingDetail,
+  );
 }
 
 async function publishDefaultStreamBinding(ctx: SdContext, remote: string, target: string, ours: string): Promise<boolean> {
@@ -387,10 +595,11 @@ function defaultStreamBindingRecord(
   worktreeUpdated: boolean,
   published: boolean,
   text: string,
+  detail?: ReconcileDetailFields,
   extraFields: ResultField[] = [],
 ): ResultSet {
   const rs = new ResultSet(label);
-  const fields = [
+  const fields: ResultField[] = [
     { tag: "status", value: action },
     { tag: "branch", value: branch },
     { tag: "remote", value: remote },
@@ -401,6 +610,7 @@ function defaultStreamBindingRecord(
     { tag: "published", value: published },
     ...extraFields,
   ];
+  appendReconcileDetailFields(fields, detail);
   const eventId = ctx.globals.journalEventId;
   if (eventId) {
     fields.push({ tag: "eventId", value: eventId });
@@ -844,6 +1054,7 @@ async function recordDefaultBranchDivergence(
   target: string,
   ours: string,
   theirs: string,
+  detailOverride?: ReconcileDetailFields,
 ): Promise<ResultSet> {
   const upstream = `${remote}/${target}`;
   const origin: ConflictOrigin = opts.publish ? "sync-step" : "pull";
@@ -863,6 +1074,7 @@ async function recordDefaultBranchDivergence(
     current: false,
     commit: theirs,
   };
+  const inspected = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
 
   const { conflicts: records } = await recordMerge(ctx, {
     ours,
@@ -875,26 +1087,43 @@ async function recordDefaultBranchDivergence(
     label: opts.label,
     force: opts.force,
   });
+  const transactionId = readMergeTransaction(ctx.workspaceDir, ctx.wtName)?.id ?? null;
 
   const rs = new ResultSet(opts.label);
-  const nextCommand = opts.publish ? "sd continue" : "sd continue";
   const summary =
     records.length > 0
-      ? `${branch} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
-        `Resolve each file, then '${nextCommand}' to finalize the merge.`
-      : `${branch} and ${upstream} diverged with no conflicts. Run '${nextCommand}' to finalize the merge.`;
-  rs.addRecord(
-    [
-      { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
-      { tag: "branch", value: branch },
-      { tag: "remote", value: remote },
-      { tag: "upstream", value: upstream },
-      { tag: "current", value: ours },
-      { tag: "incoming", value: theirs },
-      { tag: "conflicts", value: records.length },
-    ],
-    summary,
-  );
+      ? `${branch} and ${upstream} diverged: ${records.length} conflict(s) recorded. Resolve each file, then 'sd continue' to finalize the merge.`
+      : `${branch} and ${upstream} diverged with no conflicts. Run 'sd continue' to finalize the merge.`;
+  const fields: ResultField[] = [
+    { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
+    { tag: "branch", value: branch },
+    { tag: "remote", value: remote },
+    { tag: "branchTarget", value: target },
+    { tag: "upstream", value: upstream },
+    { tag: "tip", value: ours },
+    { tag: "worktreeUpdated", value: true },
+    { tag: "published", value: false },
+    { tag: "conflicts", value: records.length },
+  ];
+  appendReconcileDetailFields(fields, {
+    reason: detailOverride?.reason,
+    current: inspected.current,
+    incoming: inspected.incoming,
+    mergeBase: inspected.mergeBase,
+    ahead: inspected.ahead,
+    behind: inspected.behind,
+    transactionId,
+    bindingRemote: detailOverride?.bindingRemote,
+    bindingRemoteBranch: detailOverride?.bindingRemoteBranch,
+    defaultBranchPresent: detailOverride?.defaultBranchPresent,
+    unionedPaths: detailOverride?.unionedPaths ?? inspected.unionedPaths,
+    conflictPaths: detailOverride?.conflictPaths ?? inspected.conflictPaths,
+  });
+  const eventId = ctx.globals.journalEventId;
+  if (eventId) {
+    fields.push({ tag: "eventId", value: eventId });
+  }
+  rs.addRecord(fields, summary);
   for (const c of records) {
     rs.addRecord(
       [
