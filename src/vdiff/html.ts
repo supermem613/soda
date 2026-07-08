@@ -60,7 +60,7 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
     return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
-  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><div class="review-stream-nav-pair" data-review-stream-file-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button></div><div class="review-stream-nav-pair" data-review-stream-hunk-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
@@ -221,8 +221,12 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
 .review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
-.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--border);border-radius:999px;background:rgba(88,166,255,.08);color:var(--muted);font-size:11px}
-.review-stream-progress-btn{width:24px;height:22px;padding:0;border-radius:999px;font-size:13px;line-height:1}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+.review-stream-nav-pair{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1}
+.review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
+.review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
+.review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 28px 24px 16px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
 .review-stream-file-section.active-file{border-color:var(--accent)}
@@ -620,10 +624,17 @@ function renderReviewStream(){
   var progress=document.createElement('div');
   progress.className='review-stream-progressive-controls';
   progress.setAttribute('data-review-stream-navigation','');
-  progress.appendChild(reviewNavButton('data-review-stream-prev-file','Previous file','↑',function(){navigateReviewStreamFile(-1);}));
-  progress.appendChild(reviewNavButton('data-review-stream-next-file','Next file','↓',function(){navigateReviewStreamFile(1);}));
-  progress.appendChild(reviewNavButton('data-review-stream-prev-hunk','Previous hunk','←',function(){navigateReviewStreamHunk(-1);}));
-  progress.appendChild(reviewNavButton('data-review-stream-next-hunk','Next hunk','→',function(){navigateReviewStreamHunk(1);}));
+  var fileNav=document.createElement('div');
+  fileNav.className='review-stream-nav-pair';
+  fileNav.setAttribute('data-review-stream-file-nav','');
+  fileNav.appendChild(reviewNavButton('data-review-stream-prev-file','Previous file','↑',function(){navigateReviewStreamFile(-1);}));
+  fileNav.appendChild(reviewNavButton('data-review-stream-next-file','Next file','↓',function(){navigateReviewStreamFile(1);}));
+  var hunkNav=document.createElement('div');
+  hunkNav.className='review-stream-nav-pair';
+  hunkNav.setAttribute('data-review-stream-hunk-nav','');
+  hunkNav.appendChild(reviewNavButton('data-review-stream-prev-hunk','Previous hunk','←',function(){navigateReviewStreamHunk(-1);}));
+  hunkNav.appendChild(reviewNavButton('data-review-stream-next-hunk','Next hunk','→',function(){navigateReviewStreamHunk(1);}));
+  progress.appendChild(fileNav);progress.appendChild(hunkNav);
   toolbar.appendChild(progress);
   var main=document.createElement('div');
   main.className='review-stream-main';
@@ -758,9 +769,7 @@ function jumpToReviewStreamFile(f,link){
   document.getElementById('pane-info').textContent=String(f.path||'');
   renderReviewStream();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
-  if(section){
-    section.scrollIntoView({behavior:'smooth',block:'start'});
-  }
+  if(section)scrollReviewStreamTo(section,'start');
 }
 
 function renderConflictSection(){
@@ -849,7 +858,7 @@ function showFile(f,link){
   document.getElementById('pane-info').textContent=String(f.path||'');
   renderReviewStream();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
-  if(section){section.scrollIntoView({behavior:'smooth',block:'start'});} 
+  if(section)scrollReviewStreamTo(section,'start');
 }
 
 function reviewNavButton(attr,label,text,handler){
@@ -939,7 +948,18 @@ function activateReviewStreamHunk(row){
       document.getElementById('pane-info').textContent=String(file.path||'');
     }
   }
-  row.scrollIntoView({behavior:'smooth',block:'center'});
+  scrollReviewStreamTo(row,'center');
+}
+
+function scrollReviewStreamTo(target,block){
+  var main=document.querySelector('.review-stream-main');
+  if(!main||!target)return;
+  var mainRect=main.getBoundingClientRect();
+  var targetRect=target.getBoundingClientRect();
+  var targetTop=(targetRect.top-mainRect.top)+main.scrollTop;
+  if(block==='center')targetTop=targetTop-(main.clientHeight/2)+(targetRect.height/2);
+  main.scrollTo({top:targetTop,behavior:'smooth'});
+  requestAnimationFrame(updateChangeOverview);
 }
 
 // A record is renderable when it carries its own body (static export, committed

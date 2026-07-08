@@ -118,8 +118,15 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /aria-label="Next file"[^>]*>↓/, "next file uses a down arrow");
     assert.match(html, /aria-label="Previous hunk"[^>]*>←/, "previous hunk uses a left arrow");
     assert.match(html, /aria-label="Next hunk"[^>]*>→/, "next hunk uses a right arrow");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-file-nav/, "file arrows are visually paired");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-hunk-nav/, "hunk arrows are visually paired");
     assert.match(html, /function navigateReviewStreamFile/, "file arrows call a navigation helper");
     assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a navigation helper");
+    assert.match(html, /function scrollReviewStreamTo/, "navigation scrolls the review stream scroller directly");
+    assert.match(html, /main\.scrollTo\(\{top:targetTop,behavior:'smooth'\}\)/, "navigation uses the review stream scroll container");
+    assert.doesNotMatch(html, /row\.scrollIntoView/, "hunk navigation does not rely on row scrollIntoView");
+    assert.doesNotMatch(html, /section\.scrollIntoView/, "file navigation does not rely on section scrollIntoView");
+    assert.doesNotMatch(html, /border-radius:999px;background:rgba\(88,166,255,.08\)/, "navigation has no enveloping pill");
     assert.doesNotMatch(html, /Loading later files in background/, "loading is shown through the refresh spinner");
     assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
   });
