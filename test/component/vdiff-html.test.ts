@@ -203,6 +203,31 @@ describe("vdiff / standalone HTML", () => {
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
   });
 
+  it("shows filename-first grouped sidebar rows, stream headers, and responsive stack/split controls without blocking file hydration", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/nested/alpha.ts", cl: "cl-b", action: "add" },
+      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-name="alpha\.ts"/);
+    assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/alpha\.ts"/);
+    assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/nested\/alpha\.ts"/);
+    assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="edit"/);
+    assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="add"/);
+    assert.match(html, /data-review-stream-section-target/);
+    assert.match(html, /data-review-stream-responsive-controls/);
+    assert.match(html, /data-review-stream-view-mode="stack"/);
+    assert.match(html, /data-review-stream-view-mode="split"/);
+    assert.match(html, /data-review-stream-hydration="deferred"/);
+    assert.match(html, /setAttribute\('data-review-stream-file-name'/);
+    assert.match(html, /setAttribute\('data-review-stream-file-header'/);
+    assert.match(html, /setAttribute\('data-review-stream-responsive-controls'/);
+  });
+
   it("prunes an emptied named CL when a vdiff assign action moves the last file out", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {

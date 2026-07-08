@@ -1,6 +1,6 @@
 import { resolveContentReferences } from "../diff/bundleStore.js";
 import { expandVdiffRecords } from "./expandDiff.js";
-import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileCl, getReviewStreamFilePath, getReviewStreamFiles } from "./reviewStream.js";
+import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 
 export type VdiffRecord = Record<string, unknown>;
 
@@ -23,11 +23,17 @@ function renderSidebarMarkup(bundle: VdiffRecord[]): string {
   }
   const rows = files.map((file) => {
     const path = escapeHtml(getReviewStreamFilePath(file));
+    const fileName = escapeHtml(getReviewStreamFileName(file));
+    const pathContext = escapeHtml(getReviewStreamFilePathContext(file));
     const cl = escapeHtml(getReviewStreamFileCl(file));
-    const action = escapeHtml(getReviewStreamFileAction(file));
+    const rawAction = getReviewStreamFileAction(file);
+    const action = escapeHtml(rawAction);
+    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
     const badgeText = action ? action.toUpperCase().slice(0, 3) : "MOD";
     const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
-    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${escapeHtml(getReviewStreamFileAction(file) ? `${getReviewStreamFileAction(file)}: ${getReviewStreamFilePath(file)}` : getReviewStreamFilePath(file))}"><span class="file-action act-edit">${badgeText}</span><span class="file-path">${path}</span></div>`;
+    const title = escapeHtml(rawAction ? `${rawAction}: ${getReviewStreamFilePath(file)}` : getReviewStreamFilePath(file));
+    const pathContextMarkup = pathContext ? `<span class="file-path-context">${pathContext}</span>` : "";
+    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}"><span class="file-action ${actionClass}">${badgeText}</span><span class="file-row-meta"><span class="file-name">${fileName}</span>${pathContextMarkup}</span></div>`;
   }).join("");
   return `<div id="cl-files">${rows}</div>`;
 }
@@ -39,11 +45,20 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
   }
   const sections = files.map((file) => {
     const path = escapeHtml(getReviewStreamFilePath(file));
+    const fileName = escapeHtml(getReviewStreamFileName(file));
+    const pathContext = escapeHtml(getReviewStreamFilePathContext(file));
     const cl = escapeHtml(getReviewStreamFileCl(file));
+    const rawAction = getReviewStreamFileAction(file) || "edit";
+    const action = escapeHtml(rawAction);
+    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
+    const additions = getReviewStreamFileAdditions(file);
+    const deletions = getReviewStreamFileDeletions(file);
+    const statsMarkup = additions !== null || deletions !== null ? `<div class="review-stream-file-stats">${additions !== null ? `<span class="review-stream-stat review-stream-stat-add">+${additions}</span>` : ""}${deletions !== null ? `<span class="review-stream-stat review-stream-stat-del">-${deletions}</span>` : ""}</div>` : "";
+    const pathContextMarkup = pathContext ? `<div class="review-stream-file-section-path-context">${pathContext}</div>` : "";
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
-    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}"><div class="review-stream-file-section-header"><div class="review-stream-file-section-title">${path}</div><div class="review-stream-file-section-action">${escapeHtml(getReviewStreamFileAction(file) || "edit")}</div></div><div class="review-stream-placeholder">Loading ${path}…</div></section>`;
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
-  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-main">${sections}</div></div>`;
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-next-file data-review-stream-next-hunk data-review-stream-loading-file><button class="review-stream-progress-btn" type="button" data-review-stream-next-file>Next file</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk>Next hunk</button><span class="review-stream-loading-file">Loading later files in background</span></div><div class="seg review-stream-layout-controls" role="group" aria-label="Review stream layout" data-review-stream-responsive-controls data-review-stream-layout-controls><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="stack">Stack</button><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="split">Split</button><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="auto">Auto</button></div></div><div class="review-stream-main">${sections}</div></div>`;
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
@@ -96,7 +111,9 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 .cl-file.active{color:var(--accent)}
 .cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
 .file-action{display:inline-flex;align-items:center;justify-content:center;height:16px;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
-.file-path{overflow:hidden;text-overflow:ellipsis}
+.file-row-meta{display:flex;flex-direction:column;min-width:0;gap:1px}
+.file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.file-path-context{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted)}
 .act-add{background:#3fb950}.act-edit{background:#d29922}.act-delete{background:#f85149}.act-rename{background:#a371f7}.act-other{background:var(--muted)}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 #pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
@@ -201,11 +218,28 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
+.review-stream-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px 0}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border:1px solid var(--border);border-radius:999px;background:rgba(88,166,255,.08);color:var(--muted);font-size:11px;flex-wrap:wrap}
+.review-stream-progress-btn{padding:2px 8px;border-radius:999px;font-size:10px;line-height:1.3}
+.review-stream-loading-file{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.review-stream-layout-controls{align-self:flex-start}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 16px 24px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
 .review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.review-stream-file-section-action{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.review-stream-file-section-path,.review-stream-file-section-path-context{font-size:10px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-stream-file-section-meta{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.review-stream-file-stats{display:inline-flex;gap:6px}
+.review-stream-stat{font-size:10px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:999px}
+.review-stream-stat-add{background:rgba(63,185,80,.16);color:#3fb950}
+.review-stream-stat-del{background:rgba(248,81,73,.16);color:#f85149}
+.review-stream-file-section-action{display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--fg);background:rgba(125,133,144,.2)}
+.review-stream-file-section-action.act-add{background:rgba(63,185,80,.18);color:#3fb950}
+.review-stream-file-section-action.act-edit{background:rgba(210,153,34,.2);color:#d29922}
+.review-stream-file-section-action.act-delete{background:rgba(248,81,73,.2);color:#f85149}
+.review-stream-file-section-action.act-rename{background:rgba(163,113,247,.2);color:#a371f7}
+.review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
 .review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
 </style>
 </head>
@@ -442,6 +476,44 @@ function statSpan(kind,text,title){
   return el;
 }
 
+function reviewStreamFileName(path){
+  path=String(path||'');
+  if(!path)return '';
+  path=path.replace(/\\\\/g,'/');
+  var idx=path.lastIndexOf('/');
+  return idx>=0?path.slice(idx+1):path;
+}
+
+function reviewStreamFilePathContext(path){
+  path=String(path||'');
+  if(!path)return '';
+  path=path.replace(/\\\\/g,'/');
+  var idx=path.lastIndexOf('/');
+  return idx>0?path.slice(0,idx):'';
+}
+
+function reviewStreamFileAdditions(file){
+  if(!file||typeof file!=='object')return null;
+  if(typeof file.additions==='number'&&isFinite(file.additions))return file.additions;
+  if(typeof file.additions==='string'&&file.additions.trim()!==''){var parsed=Number(file.additions);return isFinite(parsed)?parsed:null;}
+  if(file.stats&&typeof file.stats==='object'){
+    if(typeof file.stats.additions==='number'&&isFinite(file.stats.additions))return file.stats.additions;
+    if(typeof file.stats.additions==='string'&&file.stats.additions.trim()!==''){var parsedStats=Number(file.stats.additions);return isFinite(parsedStats)?parsedStats:null;}
+  }
+  return null;
+}
+
+function reviewStreamFileDeletions(file){
+  if(!file||typeof file!=='object')return null;
+  if(typeof file.deletions==='number'&&isFinite(file.deletions))return file.deletions;
+  if(typeof file.deletions==='string'&&file.deletions.trim()!==''){var parsed=Number(file.deletions);return isFinite(parsed)?parsed:null;}
+  if(file.stats&&typeof file.stats==='object'){
+    if(typeof file.stats.deletions==='number'&&isFinite(file.stats.deletions))return file.stats.deletions;
+    if(typeof file.stats.deletions==='string'&&file.stats.deletions.trim()!==''){var parsedStats=Number(file.stats.deletions);return isFinite(parsedStats)?parsedStats:null;}
+  }
+  return null;
+}
+
 function renderSidebar(){
   var clMap={},clOrder=[],validKeys={};
   for(var i=0;i<files.length;i++){
@@ -463,23 +535,37 @@ function renderSidebar(){
     var h=document.createElement('div');h.className='cl-name';h.textContent=cl;h.setAttribute('data-cl-name',cl);g.appendChild(h);
     clMap[cl].forEach(function(fi){
       var action=actionMeta(fi.action);
+      var pathText=String(fi.path||'');
+      var fileNameText=reviewStreamFileName(pathText);
+      var pathContextText=reviewStreamFilePathContext(pathText);
       var a=document.createElement('div');
       a.className='cl-file';
       a.setAttribute('data-review-stream-file-row','');
-      a.setAttribute('data-review-stream-file-path',String(fi.path));
+      a.setAttribute('data-review-stream-file-name',fileNameText);
+      a.setAttribute('data-review-stream-file-path',pathText);
+      a.setAttribute('data-review-stream-file-path-context',pathContextText);
       a.setAttribute('data-review-stream-file-cl',cl);
       a.setAttribute('data-review-stream-file-key',fileKey(fi));
-      a.setAttribute('data-cl-file',String(fi.path));
+      a.setAttribute('data-cl-file',pathText);
       a.setAttribute('data-cl',cl);
       a.setAttribute('data-file-action',String(fi.action||''));
-      a.title=action.title+': '+String(fi.path);
+      a.title=action.title+': '+pathText;
       var badge=document.createElement('span');
       badge.className='file-action '+action.className;
       badge.textContent=action.label;
-      var pathEl=document.createElement('span');
-      pathEl.className='file-path';
-      pathEl.textContent=String(fi.path);
-      a.appendChild(badge);a.appendChild(pathEl);
+      var rowMeta=document.createElement('span');
+      rowMeta.className='file-row-meta';
+      var nameEl=document.createElement('span');
+      nameEl.className='file-name';
+      nameEl.textContent=fileNameText;
+      rowMeta.appendChild(nameEl);
+      if(pathContextText){
+        var pathContextEl=document.createElement('span');
+        pathContextEl.className='file-path-context';
+        pathContextEl.textContent=pathContextText;
+        rowMeta.appendChild(pathContextEl);
+      }
+      a.appendChild(badge);a.appendChild(rowMeta);
       (function(f,el){
         el.addEventListener('click',function(e){
           if(e.metaKey||e.ctrlKey){
@@ -510,32 +596,121 @@ function renderReviewStream(){
   var wrap=document.createElement('div');
   wrap.className='continuous-review-stream';
   wrap.setAttribute('data-review-stream','');
+  var toolbar=document.createElement('div');
+  toolbar.className='review-stream-toolbar';
+  var progress=document.createElement('div');
+  progress.className='review-stream-progressive-controls';
+  progress.setAttribute('data-review-stream-next-file','');
+  progress.setAttribute('data-review-stream-next-hunk','');
+  progress.setAttribute('data-review-stream-loading-file','');
+  var nextFileBtn=document.createElement('button');
+  nextFileBtn.className='review-stream-progress-btn';
+  nextFileBtn.type='button';
+  nextFileBtn.setAttribute('data-review-stream-next-file','');
+  nextFileBtn.textContent='Next file';
+  var nextHunkBtn=document.createElement('button');
+  nextHunkBtn.className='review-stream-progress-btn';
+  nextHunkBtn.type='button';
+  nextHunkBtn.setAttribute('data-review-stream-next-hunk','');
+  nextHunkBtn.textContent='Next hunk';
+  var loadingEl=document.createElement('span');
+  loadingEl.className='review-stream-loading-file';
+  loadingEl.textContent='Loading later files in background';
+  progress.appendChild(nextFileBtn);progress.appendChild(nextHunkBtn);progress.appendChild(loadingEl);
+  var layout=document.createElement('div');
+  layout.className='seg review-stream-layout-controls';
+  layout.setAttribute('role','group');
+  layout.setAttribute('aria-label','Review stream layout');
+  layout.setAttribute('data-review-stream-responsive-controls','');
+  layout.setAttribute('data-review-stream-layout-controls','');
+  var stackBtn=document.createElement('button');
+  stackBtn.className='seg-btn review-stream-layout-control';
+  stackBtn.type='button';
+  stackBtn.setAttribute('data-review-stream-view-mode','stack');
+  stackBtn.textContent='Stack';
+  var splitBtn=document.createElement('button');
+  splitBtn.className='seg-btn review-stream-layout-control';
+  splitBtn.type='button';
+  splitBtn.setAttribute('data-review-stream-view-mode','split');
+  splitBtn.textContent='Split';
+  var autoBtn=document.createElement('button');
+  autoBtn.className='seg-btn review-stream-layout-control';
+  autoBtn.type='button';
+  autoBtn.setAttribute('data-review-stream-view-mode','auto');
+  autoBtn.textContent='Auto';
+  layout.appendChild(stackBtn);layout.appendChild(splitBtn);layout.appendChild(autoBtn);
+  toolbar.appendChild(progress);toolbar.appendChild(layout);
   var main=document.createElement('div');
   main.className='review-stream-main';
   for(var j=0;j<files.length;j++){
     var sectionFile=files[j];
+    var pathText=String(sectionFile.path||'');
+    var fileNameText=reviewStreamFileName(pathText);
+    var pathContextText=reviewStreamFilePathContext(pathText);
+    var action=actionMeta(sectionFile.action);
+    var additions=reviewStreamFileAdditions(sectionFile);
+    var deletions=reviewStreamFileDeletions(sectionFile);
     var section=document.createElement('section');
     section.className='review-stream-file-section';
     section.setAttribute('data-review-stream-jump-target','');
-    section.setAttribute('data-review-stream-file-path',String(sectionFile.path||''));
+    section.setAttribute('data-review-stream-section-target','');
+    section.setAttribute('data-review-stream-file-name',fileNameText);
+    section.setAttribute('data-review-stream-file-path',pathText);
+    section.setAttribute('data-review-stream-file-path-context',pathContextText);
     section.setAttribute('data-review-stream-file-cl',String(sectionFile.cl||'default'));
-    section.id='review-stream-'+encodeURIComponent(String(sectionFile.cl||'default'))+'-'+encodeURIComponent(String(sectionFile.path||''));
+    section.id='review-stream-'+encodeURIComponent(String(sectionFile.cl||'default'))+'-'+encodeURIComponent(pathText);
     var header=document.createElement('div');
     header.className='review-stream-file-section-header';
+    header.setAttribute('data-review-stream-file-header','');
+    header.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
+    var heading=document.createElement('div');
+    heading.className='review-stream-file-section-heading';
     var title=document.createElement('div');
     title.className='review-stream-file-section-title';
-    title.textContent=String(sectionFile.path||'');
+    title.textContent=fileNameText;
+    heading.appendChild(title);
+    var pathEl=document.createElement('div');
+    pathEl.className='review-stream-file-section-path';
+    pathEl.textContent=pathText;
+    heading.appendChild(pathEl);
+    if(pathContextText){
+      var pathContextEl=document.createElement('div');
+      pathContextEl.className='review-stream-file-section-path-context';
+      pathContextEl.textContent=pathContextText;
+      heading.appendChild(pathContextEl);
+    }
+    var meta=document.createElement('div');
+    meta.className='review-stream-file-section-meta';
+    if(additions!==null||deletions!==null){
+      var stats=document.createElement('div');
+      stats.className='review-stream-file-stats';
+      if(additions!==null){
+        var addStat=document.createElement('span');
+        addStat.className='review-stream-stat review-stream-stat-add';
+        addStat.textContent='+'+additions;
+        stats.appendChild(addStat);
+      }
+      if(deletions!==null){
+        var delStat=document.createElement('span');
+        delStat.className='review-stream-stat review-stream-stat-del';
+        delStat.textContent='-'+deletions;
+        stats.appendChild(delStat);
+      }
+      meta.appendChild(stats);
+    }
     var actionEl=document.createElement('div');
-    actionEl.className='review-stream-file-section-action';
+    actionEl.className='review-stream-file-section-action '+action.className;
+    actionEl.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
     actionEl.textContent=String(sectionFile.action||'edit');
-    header.appendChild(title);header.appendChild(actionEl);
+    meta.appendChild(actionEl);
+    header.appendChild(heading);header.appendChild(meta);
     var body=document.createElement('div');
     body.className='review-stream-file-section-body';
     section.appendChild(header);section.appendChild(body);
     main.appendChild(section);
     hydrateReviewStreamSection(sectionFile,body,section);
   }
-  wrap.appendChild(main);
+  wrap.appendChild(toolbar);wrap.appendChild(main);
   content.appendChild(wrap);
 }
 
@@ -546,7 +721,7 @@ function hydrateReviewStreamSection(f,bodyEl,sectionEl){
     renderReviewStreamSectionBody(bodyEl,record);
     return;
   }
-  bodyEl.innerHTML='<div class="review-stream-placeholder">Loading '+esc(String(f.path||''))+'…</div>';
+  bodyEl.innerHTML='<div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading '+esc(String(f.path||''))+'…</div>';
   if(!liveFileUrl){
     renderReviewStreamSectionBody(bodyEl,f);
     return;
@@ -561,7 +736,7 @@ function hydrateReviewStreamSection(f,bodyEl,sectionEl){
     })
     .then(null,function(){
       if(!sectionEl||!sectionEl.isConnected)return;
-      bodyEl.innerHTML='<div class="review-stream-placeholder">Could not load '+esc(String(f.path||''))+'</div>';
+      bodyEl.innerHTML='<div class="review-stream-placeholder" data-review-stream-hydration="deferred">Could not load '+esc(String(f.path||''))+'</div>';
     });
 }
 

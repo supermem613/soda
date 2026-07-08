@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
+import { getReviewStreamFileAdditions, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePathContext } from "../../src/vdiff/reviewStream.js";
 
 describe("vdiff review stream planning", () => {
   it("renders a manifest-backed continuous review stream shell with left-pane jump targets", () => {
@@ -23,5 +24,36 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /src\/beta\.ts/);
     assert.match(html, /src\/gamma\.ts/);
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
+  });
+
+  it("exposes next-file and next-hunk progression markers while later files are still loading", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
+      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(html, /data-review-stream-next-file/);
+    assert.match(html, /data-review-stream-next-hunk/);
+    assert.match(html, /data-review-stream-loading-file/);
+  });
+
+  it("exposes filename/path-context/stats helpers for review stream rows", () => {
+    const file: VdiffRecord = {
+      kind: "file",
+      path: "src/nested/alpha.ts",
+      cl: "cl-a",
+      action: "edit",
+      additions: 3,
+      deletions: 1,
+    };
+
+    assert.equal(getReviewStreamFileName(file), "alpha.ts");
+    assert.equal(getReviewStreamFilePathContext(file), "src/nested");
+    assert.equal(getReviewStreamFileAdditions(file), 3);
+    assert.equal(getReviewStreamFileDeletions(file), 1);
   });
 });
