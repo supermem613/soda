@@ -19,37 +19,41 @@ const EXEMPT_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["opened", ["opened"]],
   ["schema", ["schema"]],
   ["status", ["status"]],
+  ["uninit", ["uninit"]],
+  ["dev", ["dev", "git-interlock", "status"]],
 ]);
 
 function readJournalRecords(repo: TestRepo): JournalRecord[] {
-  let dir: string;
+  const dirs = new Set<string>([path.join(repo.home, ".sd", "journal")]);
   try {
-    dir = path.join(repo.workspaceRepoDir(), "journal");
+    dirs.add(path.join(repo.workspaceRepoDir(), "journal"));
   } catch {
-    return [];
+    // Establishing verbs can record before a repo workspace exists.
   }
-  try {
-    return fs
-      .readdirSync(dir)
-      .filter((name) => name.endsWith(".ndjson"))
-      .sort()
-      .flatMap((name) =>
-        fs
-          .readFileSync(path.join(dir, name), "utf8")
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .flatMap((line): JournalRecord[] => {
-            try {
-              const parsed = JSON.parse(line) as JournalRecord;
-              return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
-            } catch {
-              return [];
-            }
-          }),
-      );
-  } catch {
-    return [];
-  }
+  return [...dirs].flatMap((dir) => {
+    try {
+      return fs
+        .readdirSync(dir)
+        .filter((name) => name.endsWith(".ndjson"))
+        .sort()
+        .flatMap((name) =>
+          fs
+            .readFileSync(path.join(dir, name), "utf8")
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .flatMap((line): JournalRecord[] => {
+              try {
+                const parsed = JSON.parse(line) as JournalRecord;
+                return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
+              } catch {
+                return [];
+              }
+            }),
+        );
+    } catch {
+      return [];
+    }
+  });
 }
 
 function assertUndoMetadata(record: JournalRecord, command: string): void {

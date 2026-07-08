@@ -500,7 +500,7 @@ reporter.on("data", (event) => {
    stdoutLines.push('  duration_ms: ' + (details?.duration_ms ?? 0));
    stdoutLines.push("  location: '" + locationFile + ':' + line + ':' + column + "'");
    if (error) {
-     const message = error.message || String(error);
+     const message = error.message || error.cause || error.failureType || String(error);
      stdoutLines.push("  message: '" + escapeTapString(message) + "'");
      if (error.stack) {
        const stackLines = error.stack.split(/\r?\n/).map((stackLine) => stackLine.trim()).filter(Boolean);
@@ -539,7 +539,10 @@ reporter.on("error", (err) => {
 
 reporter.on("end", () => {
  const counts = summary.counts ?? {};
+ const cancelled = Number(counts.cancelled ?? 0);
  const unsupportedSkips = Math.max(Number(counts.skipped ?? 0), skippedTests.length);
+ const failed = Number(counts.failed ?? 0) + cancelled + unsupportedSkips;
+ const code = failed || summary.success === false ? 1 : 0;
  for (let i = skippedTests.length; i < unsupportedSkips; i++) {
    stdoutLines.push("not ok 1 - skipped tests are not supported");
    stdoutLines.push("  ---");
@@ -548,7 +551,7 @@ reporter.on("end", () => {
  }
  stdoutLines.push('# tests ' + (counts.tests ?? 0));
  stdoutLines.push('# pass ' + (counts.passed ?? 0));
- stdoutLines.push('# fail ' + (counts.failed ?? 0));
+ stdoutLines.push('# fail ' + failed);
  stdoutLines.push('# todo ' + (counts.todo ?? 0));
  stdoutLines.push('# duration_ms ' + Math.max(0, Math.round(summary.duration_ms ?? 0)));
  parentPort.postMessage({
@@ -557,10 +560,10 @@ reporter.on("end", () => {
      stdout: stdoutLines.join("\n"),
      rawStdout: rawStdoutChunks.join(""),
      rawStderr: rawStderrChunks.join(""),
-     code: counts.failed || unsupportedSkips ? 1 : 0,
+     code,
      tests: Number(counts.tests ?? 0),
      pass: Number(counts.passed ?? 0),
-     fail: Number(counts.failed ?? 0) + unsupportedSkips,
+     fail: failed,
    },
  });
 });

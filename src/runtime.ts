@@ -309,6 +309,8 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
       dir = profileJournalDir((globals.host ?? productionHost).homeDir());
     }
     const eventId = newJournalEventId();
+    const homeDir = (globals.host ?? productionHost).homeDir();
+    const undo: UndoCaptureHandle = { eligible: false, reason: "no worktree context" };
     // This write must happen before context build. A hang there needs a durable
     // begin without a matching end, and any capture failure must stay invisible.
     const begin: JournalBeginRecord = {
@@ -321,6 +323,7 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
       cwd: globals.workingDir ?? process.cwd(),
       worktree,
       pid: process.pid,
+      undo: toUndoRecordMeta(undo, name, eventId),
     };
     appendRecord(dir, begin);
     return {
@@ -330,7 +333,8 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
       command: name,
       argv: process.argv.slice(2),
       worktree,
-      homeDir: (globals.host ?? productionHost).homeDir(),
+      homeDir,
+      undo,
     };
   } catch {
     return null;

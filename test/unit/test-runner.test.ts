@@ -300,6 +300,37 @@ describe("test runner", () => {
     }
   });
 
+  it("fails a test file with node:test cancelled tests as failed tests", async () => {
+    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-cancelled-${process.pid}`);
+    const testFile = path.join(testDir, "cancelled-event.test.ts");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(
+      testFile,
+      [
+        'import { describe, it } from "node:test";',
+        'describe("parent", () => {',
+        '  it("cancelled child", async () => {});',
+        '  throw new Error("parent setup failed");',
+        "});",
+        "",
+      ].join(os.EOL),
+    );
+
+    try {
+      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
+      const run = await runRunner([rel]);
+      const plain = stripAnsi(run.stdout);
+
+      assert.equal(run.status, 1, run.stderr || run.stdout);
+      assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+      assert.match(plain, /not ok\s+\d+\s+-\s+cancelled child/m);
+      assert.match(plain, /test did not finish before its parent and was cancelled/);
+      assert.match(plain, /^FAIL tests=1 files=1 pass=0 fail=1 durationMs=\d+$/m);
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
   it("emits a quiet colored pass summary without raw TAP on success", async () => {
     const rel = "test/unit/synthetic-pass.test.ts";
     const run = await runRunner([rel], {}, syntheticRunnerOptions([passResult(rel, "passes")]));
