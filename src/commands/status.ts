@@ -7,7 +7,7 @@ import { formatErrorJson, formatStructured } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
-import { readHeadDirect, worktreeName } from "../git/head.js";
+import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
 import { originUrl, phantomEditPaths, repositoryFromRemoteUrl } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -93,6 +93,32 @@ interface StatusBlockMetadata {
   markedAt?: string;
 }
 
+interface StatusMainRepo {
+  root: string;
+  name: string;
+  repository: string | null;
+  remoteUrl: string | null;
+}
+
+function statusMainRepo(mainRepoRoot: string): StatusMainRepo {
+  const remoteUrl = originUrl(mainRepoRoot);
+  const repository = repositoryFromRemoteUrl(remoteUrl);
+  return {
+    root: mainRepoRoot,
+    name: repository ? repository.split("/").at(-1)! : path.basename(mainRepoRoot),
+    repository,
+    remoteUrl,
+  };
+}
+
+function statusMainRepoRoot(repoRoot: string): string {
+  try {
+    return path.dirname(mainGitDir(repoRoot));
+  } catch {
+    return repoRoot;
+  }
+}
+
 async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const cwd = globals.workingDir ?? process.cwd();
   const homeDir = globals.host?.homeDir();
@@ -130,6 +156,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
+  const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
   const head = readHeadDirect(repoRoot);
   const streamsState = readStreams(workspaceDir, { wtName });
   const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });
@@ -181,6 +208,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     upstream,
     remoteUrl: url,
     repository: repositoryFromRemoteUrl(url),
+    mainRepo,
     ahead: gitState.ahead,
     behind: gitState.behind,
     clean,
@@ -228,6 +256,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
 function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string): StructuredResult {
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
+  const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
   const gitState = readStatusGitState(repoRoot, { changelists: {} } as PendingState);
   const files = [...gitState.discovered].sort((left, right) => left.path.localeCompare(right.path));
   const attachedRef = head.ref ? head.ref.replace(/^refs\/heads\//, "") : null;
@@ -262,6 +291,7 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string):
     upstream: gitState.upstream,
     remoteUrl: url,
     repository: repositoryFromRemoteUrl(url),
+    mainRepo,
     ahead: gitState.ahead,
     behind: gitState.behind,
     clean,
@@ -314,6 +344,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   const headSha = orphanHuskHeadSha(repoRoot);
   const mergeCommit = entry.mergedCommit ?? entry.mergeCommit;
   const finished = Boolean(mergeCommit);
+  const mainRepo = statusMainRepo(entry.repoRoot ? path.resolve(entry.repoRoot) : repoRoot);
   const reclaimHint = finished
     ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.`
     : "This sidequest was abandoned; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.";
@@ -333,6 +364,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     sidequestName: entry.name ?? "",
     sidequestStream: entry.stream ?? "",
     sidequestOriginStream: entry.originStream ?? "",
+    mainRepo,
     ...(entry.baseSha ? { sidequestBase: entry.baseSha } : {}),
     ...(entry.owner ? { sidequestOwner: entry.owner } : {}),
     ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
