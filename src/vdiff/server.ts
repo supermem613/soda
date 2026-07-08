@@ -72,6 +72,7 @@ export async function startVdiffServer(
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/blame" ||
+        requestUrl.pathname === "/shutdown" ||
         requestUrl.pathname === "/keepalive" ||
         (perfEnabled && requestUrl.pathname === "/perf");
       if (!isKnownPath) {
@@ -80,6 +81,20 @@ export async function startVdiffServer(
       }
       if (requestUrl.searchParams.get("token") !== token) {
         writeText(res, 403, "forbidden");
+        return;
+      }
+      if (requestUrl.pathname === "/shutdown") {
+        if (req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        writeNoContent(res);
+        res.once("finish", () => {
+          setImmediate(() => {
+            stopWatchdog();
+            void close(server, { force: true }).then(() => options?.onIdleClose?.());
+          });
+        });
         return;
       }
       markActivity();
@@ -294,7 +309,7 @@ function listen(server: http.Server, host: string): Promise<number> {
   });
 }
 
-function close(server: http.Server): Promise<void> {
+function close(server: http.Server, opts?: { force?: boolean }): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((err) => {
       if (err) {
@@ -303,6 +318,10 @@ function close(server: http.Server): Promise<void> {
       }
       resolve();
     });
+    server.closeIdleConnections?.();
+    if (opts?.force) {
+      server.closeAllConnections?.();
+    }
   });
 }
 

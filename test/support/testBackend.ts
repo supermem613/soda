@@ -1,5 +1,5 @@
 import type { CommandResult, GitBackend, ProcResult, ProcRunOpts, SetupTool, WindowLaunch } from "../../src/platform/proc.js";
-import { setGitBackend } from "../../src/platform/proc.js";
+import { realRunCheck, setGitBackend } from "../../src/platform/proc.js";
 import { RealGitBackend } from "../../src/platform/realGitBackend.js";
 import { MemGitBackend } from "./memorypal/backend.js";
 
@@ -88,11 +88,11 @@ class RecordingGitBackend implements GitBackend {
     return this.inner.runSetup(tool, args, cwd);
   }
 
-  runCheck(tool: string, args: string[], cwd: string): CommandResult {
-    if (!this.inner.runCheck) {
-      throw new Error("runner backend does not support runCheck");
+  runCheck(tool: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): CommandResult {
+    if (this.inner.runCheck) {
+      return this.inner.runCheck(tool, args, cwd, env);
     }
-    return this.inner.runCheck(tool, args, cwd);
+    return realRunCheck(tool, args, cwd, 600000, env);
   }
 
   drainCalls(): string[][] {
@@ -133,6 +133,7 @@ class RecordingGitBackend implements GitBackend {
 }
 
 let activeRunnerBackend: RecordingGitBackend | null = null;
+let activeRunnerPal: TestPal | null = null;
 
 function requireRunnerBackend(): RecordingGitBackend {
   if (!activeRunnerBackend) {
@@ -172,6 +173,14 @@ export function installRunnerGitBackend(pal: TestPal): GitBackend {
     throw new Error(`invalid test PAL: ${String(pal)}`);
   }
   activeRunnerBackend = new RecordingGitBackend(backend);
+  activeRunnerPal = pal;
   setGitBackend(activeRunnerBackend);
   return activeRunnerBackend;
+}
+
+export function currentTestPal(): TestPal {
+  if (!activeRunnerPal) {
+    throw new Error("runner git backend has not been installed");
+  }
+  return activeRunnerPal;
 }

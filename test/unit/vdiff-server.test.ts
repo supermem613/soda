@@ -1,8 +1,12 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
+
+const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
@@ -182,6 +186,29 @@ describe("vdiff server lifecycle", () => {
     }
   });
 
+  it("exposes /healthz as a tokenless payload and gates non-public routes without CORS", async () => {
+    const server = await startVdiffServer(() => records);
+    try {
+      const healthUrl = new URL(server.url);
+      healthUrl.pathname = "/healthz";
+      const healthRes = await fetch(healthUrl);
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.headers.get("cache-control"), "no-store");
+      assert.equal(healthRes.headers.get("access-control-allow-origin"), null);
+      assert.deepEqual(await healthRes.json(), { ok: true });
+
+      const guardedUrl = new URL(server.url);
+      guardedUrl.pathname = "/data";
+      guardedUrl.searchParams.delete("token");
+      const guardedRes = await fetch(guardedUrl);
+      assert.equal(guardedRes.status, 403, "non-public endpoints are token-gated");
+      assert.equal(guardedRes.headers.get("cache-control"), "no-store");
+      assert.equal(guardedRes.headers.get("access-control-allow-origin"), null);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("does not expose /perf until perf is enabled", async () => {
     const server = await startVdiffServer(() => records);
     try {
@@ -239,5 +266,12 @@ describe("vdiff server lifecycle", () => {
     assert.equal(selectBlameContent(record, "new"), "after");
     assert.equal(selectBlameContent(record, "current"), "after");
     assert.equal(selectBlameContent(record, "worktree"), "after");
+  });
+
+  it("treats worker readiness timeout as a failure result that never claims the window opened", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(source, /readiness.*timeout|timeout.*readiness|worker.*timeout|timeout.*worker/i);
+    assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
   });
 });

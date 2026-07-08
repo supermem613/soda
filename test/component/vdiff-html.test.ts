@@ -261,7 +261,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "vdiff");
       assert.equal(payload.data[0].path, "vdiff.html");
-      assert.equal(payload.data[0].mode, "html");
+      assert.equal(payload.data[0].mode, undefined);
 
       const html = fs.readFileSync(outFile, "utf8");
       assertClientScriptsParse(html);
@@ -504,10 +504,10 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("documents the app-window launcher without serve-only switches", async () => {
+  it("documents the app-window launcher and server-only switch", async () => {
     const out = await runCliInProcess(here, ["schema"], os.homedir());
     assert.equal(out.status, 0, out.stderr || out.stdout);
-    assert.doesNotMatch(out.stdout, /--no-window/);
+    assert.match(out.stdout, /--no-window/);
     assert.doesNotMatch(out.stdout, /--no-open/);
   });
 
