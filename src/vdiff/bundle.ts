@@ -33,7 +33,7 @@ export function vdiffMetaFields(ctx: SdContext): VdiffMetaFields {
 export function enrichVdiffMeta(records: VdiffRecord[], ctx: SdContext): VdiffRecord[] {
   const fields = vdiffMetaFields(ctx);
   let found = false;
-  const out = records.map((record) => {
+  const out = sortVdiffFileRecords(records).map((record) => {
     if (record.kind === "meta") {
       found = true;
       return { ...record, ...fields };
@@ -44,6 +44,31 @@ export function enrichVdiffMeta(records: VdiffRecord[], ctx: SdContext): VdiffRe
     out.unshift({ kind: "meta", head: "", ...fields });
   }
   return out;
+}
+
+export function sortVdiffFileRecords(records: readonly VdiffRecord[]): VdiffRecord[] {
+  return [...records].sort((a, b) => {
+    const aKind = String(a.kind ?? "");
+    const bKind = String(b.kind ?? "");
+    if (aKind === "meta" || bKind === "meta") {
+      return aKind === bKind ? 0 : aKind === "meta" ? -1 : 1;
+    }
+    if (aKind === "file" && bKind === "file") {
+      return compareVdiffFileRecords(a, b);
+    }
+    if (aKind === "file" || bKind === "file") {
+      return aKind === "file" ? -1 : 1;
+    }
+    return 0;
+  });
+}
+
+function compareVdiffFileRecords(a: VdiffRecord, b: VdiffRecord): number {
+  const pathCompare = String(a.path ?? "").replace(/\\/g, "/").localeCompare(String(b.path ?? "").replace(/\\/g, "/"));
+  if (pathCompare !== 0) {
+    return pathCompare;
+  }
+  return String(a.cl ?? "default").localeCompare(String(b.cl ?? "default"));
 }
 
 /**
@@ -60,5 +85,5 @@ export function manifestFileRecords(pending: PendingState): VdiffRecord[] {
       records.push({ kind: "file", path: depotToRepoRel(f.depotPath), action: f.action, cl, type: f.type });
     }
   }
-  return records.sort((a, b) => String(a.path ?? "").localeCompare(String(b.path ?? "")) || String(a.cl ?? "default").localeCompare(String(b.cl ?? "default")));
+  return sortVdiffFileRecords(records);
 }

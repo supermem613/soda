@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
 import { fullContextUnifiedDiff, inflateUnifiedDiffToFullContext } from "../../src/vdiff/expandDiff.js";
-import { manifestFileRecords } from "../../src/vdiff/bundle.js";
+import { manifestFileRecords, sortVdiffFileRecords } from "../../src/vdiff/bundle.js";
 import type { PendingState } from "../../src/domain/types.js";
 
 function fileBundle(over?: Partial<VdiffRecord>): VdiffRecord[] {
@@ -291,5 +291,18 @@ describe("vdiff / lazy file loading", () => {
     }
     assert.deepEqual(recs.map((rec) => rec.path), ["src/a.ts", "src/b.ts"], "manifest rows sort by path");
     assert.deepEqual(recs.map((rec) => rec.cl), ["default", "feature"], "path sorting preserves owning changelists");
+  });
+
+  it("sorts vdiff file records at the source so fetch queues follow full-path order", () => {
+    const records = sortVdiffFileRecords([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/zeta.ts", cl: "z" },
+      { kind: "merge", path: "conflict.ts" },
+      { kind: "file", path: "README.md", cl: "docs" },
+      { kind: "file", path: "src/alpha.ts", cl: "a" },
+    ]);
+
+    assert.deepEqual(records.map((record) => record.kind), ["meta", "file", "file", "file", "merge"]);
+    assert.deepEqual(records.filter((record) => record.kind === "file").map((record) => record.path), ["README.md", "src/alpha.ts", "src/zeta.ts"]);
   });
 });
