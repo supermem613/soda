@@ -120,7 +120,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(pullRecord.bindingRemoteBranch, "main");
       assert.equal(pullRecord.current, localTip);
       assert.equal(pullRecord.incoming, remoteTip);
-      assert.equal(pullRecord.reason, "default stream and remote branch have diverged");
+      assert.equal(pullRecord.reason, "default-stream-binding-diverged");
       assert.equal(pullRecord.worktreeUpdated, true, JSON.stringify(pullRecord));
       assert.equal(pullRecord.published, false);
       const transactionId = String(pullRecord.transactionId ?? "");
@@ -136,7 +136,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
       const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: Record<string, unknown> }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
-      assert.equal(operation.detail?.reason, "default stream and remote branch have diverged");
+      assert.equal(operation.detail?.reason, "default-stream-binding-diverged");
       assert.equal(operation.detail?.current, localTip);
       assert.equal(operation.detail?.incoming, remoteTip);
       assert.equal(operation.detail?.bindingRemote, "origin");

@@ -516,7 +516,7 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("sd sync on the default stream records refusal cause in journal", async () => {
+  it("sd sync on the default stream records bound divergence cause in journal", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
@@ -532,9 +532,9 @@ describe("stream publishing (Phase C)", () => {
       const incoming = remoteTip(r, "main");
 
       const res = await r.runSdRaw(["sync"]);
-      assert.equal(res.status, 0, `sync command should emit a refusal record without throwing: ${res.stdout}${res.stderr}`);
+      assert.equal(res.status, 0, `sync command should emit a divergence record without throwing: ${res.stdout}${res.stderr}`);
       const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; eventId?: string }> }).data[0];
-      assert.equal(syncRecord.status, "refuse");
+      assert.equal(syncRecord.status, "merged");
 
       const eventId = syncRecord.eventId;
       assert.ok(typeof eventId === "string", "sync emitted an event id");
