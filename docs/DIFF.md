@@ -43,20 +43,38 @@ During rollout, existing renderer compatibility remains by continuing to support
 the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
 canonical record.
 
-## `sd vdiff` window mode
+## `sd vdiff` live window
 
 ```bash
 sd vdiff                         # open the visual diff in an app window
+sd vdiff --no-window             # serve the live visual diff without opening an app window
 sd vdiff --html vdiff.html       # write a self-contained HTML artifact
 sd vdiff --from-diff diff.json   # open a captured bundle read-only
 ```
 
-By default `sd vdiff` starts the local token-protected server and opens the
-surface in a chrome-less app window using an installed Edge, Chrome, or Chromium
-runtime. The terminal process owns the local server lifetime; press `Ctrl+C` to
-stop it. Closing the app window also stops the local server and returns control
-to the terminal. If no app-window runtime is available, `sd vdiff` falls back to
-serving the URL and reports why the window launch failed.
+By default live `sd vdiff` starts a detached worker and returns after that worker
+reports readiness. The worker owns the loopback server and app-window launch, so
+the terminal process does not wait for diff computation or `recordCount`. The
+success record includes the server `url`, `sessionId`, `workerPid`, `logPath`,
+and `sessionPath`; live mode omits `recordCount` because the browser fetches diff
+data lazily from the worker.
+
+`sd vdiff --no-window` uses the same detached worker and readiness contract but
+does not open an app window. It is for subprocess contracts, CI, and headless
+environments where the caller wants the URL and worker diagnostics without a
+visible browser.
+
+The worker keeps serving until the browser heartbeat goes idle, the authenticated
+`/shutdown` endpoint is called, or the process is terminated. If the worker does
+not report readiness within the bounded foreground wait, the parent returns a
+failure-shaped vdiff record with session/log diagnostics and terminates the
+worker process so failed launches do not leave detached servers behind.
+
+The browser endpoint contract is loopback-only. `/healthz` is public and returns
+only `{ "ok": true }`. `/`, `/data`, `/file`, `/action`, `/blame`,
+`/keepalive`, `/shutdown`, and `/perf` require the URL token; `/shutdown` accepts
+only `POST`. Responses do not emit CORS headers, and data-bearing responses use
+`Cache-Control: no-store`.
 
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**

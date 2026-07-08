@@ -116,6 +116,13 @@ Examples in-tree:
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 
+`vdiff` is a flat `ResultSet`. In live mode the foreground process returns after
+the detached worker is ready and emits one record with `url`, `window`,
+`sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
+`recordCount` in live worker mode because the worker computes and serves diff
+data lazily through the browser endpoints. Static `--html` and captured input
+modes may still report `recordCount` because they already have the bundle.
+
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**
 or **Object** shape. Build flat commands with `ResultSet`; build hierarchical or
