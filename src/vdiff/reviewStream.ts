@@ -1,7 +1,19 @@
 import type { VdiffRecord } from "./html.js";
 
 export function getReviewStreamFiles(bundle: readonly VdiffRecord[]): VdiffRecord[] {
-  return (bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[];
+  return ((bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[]).sort(compareReviewStreamFiles);
+}
+
+function compareReviewStreamFiles(a: VdiffRecord, b: VdiffRecord): number {
+  const pathCompare = normalizePath(getReviewStreamFilePath(a)).localeCompare(normalizePath(getReviewStreamFilePath(b)));
+  if (pathCompare !== 0) {
+    return pathCompare;
+  }
+  return getReviewStreamFileCl(a).localeCompare(getReviewStreamFileCl(b));
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/");
 }
 
 export function getReviewStreamFilePath(file: VdiffRecord): string {
@@ -29,14 +41,14 @@ function coerceCount(value: unknown): number | null {
 
 export function getReviewStreamFileName(file: VdiffRecord): string {
   const path = getReviewStreamFilePath(file);
-  const normalized = path.replace(/\\/g, "/");
+  const normalized = normalizePath(path);
   const lastSlash = normalized.lastIndexOf("/");
   return lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
 }
 
 export function getReviewStreamFilePathContext(file: VdiffRecord): string {
   const path = getReviewStreamFilePath(file);
-  const normalized = path.replace(/\\/g, "/");
+  const normalized = normalizePath(path);
   const lastSlash = normalized.lastIndexOf("/");
   return lastSlash > 0 ? normalized.slice(0, lastSlash) : "";
 }

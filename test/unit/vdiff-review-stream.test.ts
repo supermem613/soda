@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
-import { getReviewStreamFileAdditions, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePathContext } from "../../src/vdiff/reviewStream.js";
+import { getReviewStreamFileAdditions, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePathContext, getReviewStreamFiles } from "../../src/vdiff/reviewStream.js";
 
 describe("vdiff review stream planning", () => {
   it("renders a manifest-backed continuous review stream shell with left-pane jump targets", () => {
@@ -26,7 +26,7 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
   });
 
-  it("exposes next-file and next-hunk progression markers while later files are still loading", () => {
+  it("exposes working arrow navigation markers without a background-loading message", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },
       { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
@@ -37,8 +37,14 @@ describe("vdiff review stream planning", () => {
     const html = renderVdiffHtml(manifest);
 
     assert.match(html, /data-review-stream-next-file/);
+    assert.match(html, /data-review-stream-prev-file/);
     assert.match(html, /data-review-stream-next-hunk/);
-    assert.match(html, /data-review-stream-loading-file/);
+    assert.match(html, /data-review-stream-prev-hunk/);
+    assert.match(html, /aria-label="Previous file"[^>]*>↑/);
+    assert.match(html, /aria-label="Next file"[^>]*>↓/);
+    assert.match(html, /aria-label="Previous hunk"[^>]*>←/);
+    assert.match(html, /aria-label="Next hunk"[^>]*>→/);
+    assert.doesNotMatch(html, /Loading later files in background/);
   });
 
   it("exposes filename/path-context/stats helpers for review stream rows", () => {
@@ -55,5 +61,15 @@ describe("vdiff review stream planning", () => {
     assert.equal(getReviewStreamFilePathContext(file), "src/nested");
     assert.equal(getReviewStreamFileAdditions(file), 3);
     assert.equal(getReviewStreamFileDeletions(file), 1);
+  });
+
+  it("sorts review stream files by path before rendering", () => {
+    const files = getReviewStreamFiles([
+      { kind: "file", path: "src/zeta.ts", cl: "cl-b" },
+      { kind: "file", path: "README.md", cl: "cl-a" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-b" },
+    ]);
+
+    assert.deepEqual(files.map((file) => String(file.path)), ["README.md", "src/alpha.ts", "src/zeta.ts"]);
   });
 });

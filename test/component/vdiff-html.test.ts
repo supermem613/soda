@@ -203,29 +203,48 @@ describe("vdiff / standalone HTML", () => {
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
   });
 
-  it("shows filename-first grouped sidebar rows, stream headers, and responsive stack/split controls without blocking file hydration", () => {
+  it("shows sorted filename-first rows, stream headers, and one layout control surface without blocking file hydration", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },
-      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/zeta.ts", cl: "cl-a", action: "edit" },
       { kind: "file", path: "src/nested/alpha.ts", cl: "cl-b", action: "add" },
-      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
+      { kind: "file", path: "README.md", cl: "cl-a", action: "delete" },
     ];
 
     const html = renderVdiffHtml(manifest);
 
+    assert.ok(html.indexOf('data-review-stream-file-path="README.md"') < html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"'), "file rows are sorted by path");
+    assert.ok(html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"') < html.indexOf('data-review-stream-file-path="src/zeta.ts"'), "nested rows stay in path order");
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-name="alpha\.ts"/);
-    assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/alpha\.ts"/);
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/nested\/alpha\.ts"/);
+    assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/zeta\.ts"/);
     assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="edit"/);
     assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="add"/);
     assert.match(html, /data-review-stream-section-target/);
-    assert.match(html, /data-review-stream-responsive-controls/);
-    assert.match(html, /data-review-stream-view-mode="stack"/);
-    assert.match(html, /data-review-stream-view-mode="split"/);
+    assert.doesNotMatch(html, /data-review-stream-responsive-controls/);
+    assert.doesNotMatch(html, /data-review-stream-view-mode="stack"/);
+    assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/);
     assert.match(html, /data-review-stream-hydration="deferred"/);
     assert.match(html, /setAttribute\('data-review-stream-file-name'/);
     assert.match(html, /setAttribute\('data-review-stream-file-header'/);
-    assert.match(html, /setAttribute\('data-review-stream-responsive-controls'/);
+    assert.doesNotMatch(html, /setAttribute\('data-review-stream-responsive-controls'/);
+  });
+
+  it("ships per-file context controls, a change overview bar, and loading tied to the refresh spinner", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "default", action: "edit", oldContent: "a\nb\nc\n", newContent: "a\nB\nc\n" },
+    ]);
+
+    assert.match(html, /data-file-context-controls/);
+    assert.match(html, /data-file-ctx-mode="changes"/);
+    assert.match(html, /data-file-ctx-mode="all"/);
+    assert.match(html, /data-change-overview/);
+    assert.match(html, /data-change-overview-marker/);
+    assert.match(html, /function setLoadingIndicator/);
+    assert.match(html, /refreshBtn\.classList\.toggle\('spinning'/);
+    assert.match(html, /ensureFileLoaded\(f\)[\s\S]*setLoadingIndicator\(true\)[\s\S]*setLoadingIndicator\(false\)/);
+    assert.doesNotMatch(html, /Loading later files in background/);
   });
 
   it("prunes an emptied named CL when a vdiff assign action moves the last file out", async () => {

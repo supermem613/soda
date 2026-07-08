@@ -112,6 +112,18 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
   });
 
+  it("uses arrow review navigation controls wired to client handlers", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /aria-label="Previous file"[^>]*>↑/, "previous file uses an up arrow");
+    assert.match(html, /aria-label="Next file"[^>]*>↓/, "next file uses a down arrow");
+    assert.match(html, /aria-label="Previous hunk"[^>]*>←/, "previous hunk uses a left arrow");
+    assert.match(html, /aria-label="Next hunk"[^>]*>→/, "next hunk uses a right arrow");
+    assert.match(html, /function navigateReviewStreamFile/, "file arrows call a navigation helper");
+    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a navigation helper");
+    assert.doesNotMatch(html, /Loading later files in background/, "loading is shown through the refresh spinner");
+    assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
+  });
+
   it("renders a blame toggle and wires the client to /blame", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="blame-toggle"/, "a blame toggle control is present");
@@ -267,7 +279,7 @@ describe("vdiff / lazy file loading", () => {
       assert.ok(rec.cl === "default" || rec.cl === "feature", "carries the owning changelist");
       assert.ok(!("diff" in rec) && !("oldContent" in rec) && !("newContent" in rec), "carries no heavy diff or content fields");
     }
-    // The default changelist sorts last, matching the full bundle enumeration.
-    assert.equal(recs[recs.length - 1].cl, "default");
+    assert.deepEqual(recs.map((rec) => rec.path), ["src/a.ts", "src/b.ts"], "manifest rows sort by path");
+    assert.deepEqual(recs.map((rec) => rec.cl), ["default", "feature"], "path sorting preserves owning changelists");
   });
 });

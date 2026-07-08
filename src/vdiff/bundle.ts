@@ -60,5 +60,5 @@ export function manifestFileRecords(pending: PendingState): VdiffRecord[] {
       records.push({ kind: "file", path: depotToRepoRel(f.depotPath), action: f.action, cl, type: f.type });
     }
   }
-  return records;
+  return records.sort((a, b) => String(a.path ?? "").localeCompare(String(b.path ?? "")) || String(a.cl ?? "default").localeCompare(String(b.cl ?? "default")));
 }

@@ -55,10 +55,12 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const deletions = getReviewStreamFileDeletions(file);
     const statsMarkup = additions !== null || deletions !== null ? `<div class="review-stream-file-stats">${additions !== null ? `<span class="review-stream-stat review-stream-stat-add">+${additions}</span>` : ""}${deletions !== null ? `<span class="review-stream-stat review-stream-stat-del">-${deletions}</span>` : ""}</div>` : "";
     const pathContextMarkup = pathContext ? `<div class="review-stream-file-section-path-context">${pathContext}</div>` : "";
+    const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
+    const contextControls = `<div class="seg file-context-controls" role="group" aria-label="Context for ${fileName}" data-file-context-controls data-review-stream-file-key="${fileKey}"><button class="seg-btn file-ctx-btn active" type="button" data-file-ctx-mode="changes" data-review-stream-file-key="${fileKey}">Changes</button><button class="seg-btn file-ctx-btn" type="button" data-file-ctx-mode="all" data-review-stream-file-key="${fileKey}">All</button></div>`;
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
-    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
-  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-next-file data-review-stream-next-hunk data-review-stream-loading-file><button class="review-stream-progress-btn" type="button" data-review-stream-next-file>Next file</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk>Next hunk</button><span class="review-stream-loading-file">Loading later files in background</span></div><div class="seg review-stream-layout-controls" role="group" aria-label="Review stream layout" data-review-stream-responsive-controls data-review-stream-layout-controls><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="stack">Stack</button><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="split">Split</button><button class="seg-btn review-stream-layout-control" type="button" data-review-stream-view-mode="auto">Auto</button></div></div><div class="review-stream-main">${sections}</div></div>`;
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div><div class="review-stream-main">${sections}</div></div>`;
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
@@ -218,18 +220,18 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
-.review-stream-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px 0}
-.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border:1px solid var(--border);border-radius:999px;background:rgba(88,166,255,.08);color:var(--muted);font-size:11px;flex-wrap:wrap}
-.review-stream-progress-btn{padding:2px 8px;border-radius:999px;font-size:10px;line-height:1.3}
-.review-stream-loading-file{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-.review-stream-layout-controls{align-self:flex-start}
+.review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--border);border-radius:999px;background:rgba(88,166,255,.08);color:var(--muted);font-size:11px}
+.review-stream-progress-btn{width:24px;height:22px;padding:0;border-radius:999px;font-size:13px;line-height:1}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 16px 24px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
+.review-stream-file-section.active-file{border-color:var(--accent)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
 .review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .review-stream-file-section-path,.review-stream-file-section-path-context{font-size:10px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .review-stream-file-section-meta{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.file-context-controls .seg-btn{padding:2px 8px;font-size:10px}
 .review-stream-file-stats{display:inline-flex;gap:6px}
 .review-stream-stat{font-size:10px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:999px}
 .review-stream-stat-add{background:rgba(63,185,80,.16);color:#3fb950}
@@ -241,6 +243,14 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-file-section-action.act-rename{background:rgba(163,113,247,.2);color:#a371f7}
 .review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
 .review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
+.diff-with-overview{position:relative;min-width:0}
+.diff-with-overview .dtbl{padding-right:14px}
+.change-overview{position:absolute;top:0;right:2px;width:8px;height:100%;min-height:24px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none}
+.change-overview-marker{position:absolute;left:2px;width:5px;min-height:3px;border-radius:3px;background:var(--accent)}
+.change-overview-marker.add{background:#3fb950}
+.change-overview-marker.del{background:#f85149}
+.change-overview-marker.chg{background:#d29922}
+tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
 </style>
 </head>
 <body>
@@ -295,13 +305,16 @@ var files=[];
 var meta={};
 var viewMode='unified';
 var ctxVisible=false;
+var fileCtxVisible={};
 var activeFile=null;
+var activeHunkEl=null;
 var activeEditUnlocked=false;
 var editLocks={};
 var expandedContextGroups={};
 var selectedFileKeys={};
 var dataSignature='';
 var refreshInFlight=false;
+var loadingIndicatorDepth=0;
 var clFilesEl=document.getElementById('cl-files');
 var activeEl=null;
 var merges=[];
@@ -373,7 +386,7 @@ function setData(nextData,opts){
   loadedFiles={};
   inflightFiles={};
   prefetchGen++;
-  files=data.filter(function(r){return r.kind==='file';});
+  files=data.filter(function(r){return r.kind==='file';}).sort(compareFilesByPath);
   merges=data.filter(function(r){return r.kind==='merge';});
   mergeChunks=data.filter(function(r){return r.kind==='mergeChunk';});
   meta=data.find(function(r){return r.kind==='meta';})||{};
@@ -474,6 +487,12 @@ function statSpan(kind,text,title){
   el.textContent=text;
   if(title)el.title=title;
   return el;
+}
+
+function compareFilesByPath(a,b){
+  var pathCompare=String(a.path||'').replace(/\\\\/g,'/').localeCompare(String(b.path||'').replace(/\\\\/g,'/'));
+  if(pathCompare!==0)return pathCompare;
+  return String(a.cl||'default').localeCompare(String(b.cl||'default'));
 }
 
 function reviewStreamFileName(path){
@@ -589,6 +608,7 @@ function renderReviewStream(){
   var content=document.getElementById('pane-content');
   if(!content)return;
   content.innerHTML='';
+  activeHunkEl=null;
   if(!files.length){
     content.innerHTML='<div id="empty">No changed files</div>';
     return;
@@ -600,46 +620,12 @@ function renderReviewStream(){
   toolbar.className='review-stream-toolbar';
   var progress=document.createElement('div');
   progress.className='review-stream-progressive-controls';
-  progress.setAttribute('data-review-stream-next-file','');
-  progress.setAttribute('data-review-stream-next-hunk','');
-  progress.setAttribute('data-review-stream-loading-file','');
-  var nextFileBtn=document.createElement('button');
-  nextFileBtn.className='review-stream-progress-btn';
-  nextFileBtn.type='button';
-  nextFileBtn.setAttribute('data-review-stream-next-file','');
-  nextFileBtn.textContent='Next file';
-  var nextHunkBtn=document.createElement('button');
-  nextHunkBtn.className='review-stream-progress-btn';
-  nextHunkBtn.type='button';
-  nextHunkBtn.setAttribute('data-review-stream-next-hunk','');
-  nextHunkBtn.textContent='Next hunk';
-  var loadingEl=document.createElement('span');
-  loadingEl.className='review-stream-loading-file';
-  loadingEl.textContent='Loading later files in background';
-  progress.appendChild(nextFileBtn);progress.appendChild(nextHunkBtn);progress.appendChild(loadingEl);
-  var layout=document.createElement('div');
-  layout.className='seg review-stream-layout-controls';
-  layout.setAttribute('role','group');
-  layout.setAttribute('aria-label','Review stream layout');
-  layout.setAttribute('data-review-stream-responsive-controls','');
-  layout.setAttribute('data-review-stream-layout-controls','');
-  var stackBtn=document.createElement('button');
-  stackBtn.className='seg-btn review-stream-layout-control';
-  stackBtn.type='button';
-  stackBtn.setAttribute('data-review-stream-view-mode','stack');
-  stackBtn.textContent='Stack';
-  var splitBtn=document.createElement('button');
-  splitBtn.className='seg-btn review-stream-layout-control';
-  splitBtn.type='button';
-  splitBtn.setAttribute('data-review-stream-view-mode','split');
-  splitBtn.textContent='Split';
-  var autoBtn=document.createElement('button');
-  autoBtn.className='seg-btn review-stream-layout-control';
-  autoBtn.type='button';
-  autoBtn.setAttribute('data-review-stream-view-mode','auto');
-  autoBtn.textContent='Auto';
-  layout.appendChild(stackBtn);layout.appendChild(splitBtn);layout.appendChild(autoBtn);
-  toolbar.appendChild(progress);toolbar.appendChild(layout);
+  progress.setAttribute('data-review-stream-navigation','');
+  progress.appendChild(reviewNavButton('data-review-stream-prev-file','Previous file','↑',function(){navigateReviewStreamFile(-1);}));
+  progress.appendChild(reviewNavButton('data-review-stream-next-file','Next file','↓',function(){navigateReviewStreamFile(1);}));
+  progress.appendChild(reviewNavButton('data-review-stream-prev-hunk','Previous hunk','←',function(){navigateReviewStreamHunk(-1);}));
+  progress.appendChild(reviewNavButton('data-review-stream-next-hunk','Next hunk','→',function(){navigateReviewStreamHunk(1);}));
+  toolbar.appendChild(progress);
   var main=document.createElement('div');
   main.className='review-stream-main';
   for(var j=0;j<files.length;j++){
@@ -658,6 +644,8 @@ function renderReviewStream(){
     section.setAttribute('data-review-stream-file-path',pathText);
     section.setAttribute('data-review-stream-file-path-context',pathContextText);
     section.setAttribute('data-review-stream-file-cl',String(sectionFile.cl||'default'));
+    section.setAttribute('data-review-stream-file-key',fileKey(sectionFile));
+    if(activeFile&&fileKey(activeFile)===fileKey(sectionFile))section.classList.add('active-file');
     section.id='review-stream-'+encodeURIComponent(String(sectionFile.cl||'default'))+'-'+encodeURIComponent(pathText);
     var header=document.createElement('div');
     header.className='review-stream-file-section-header';
@@ -681,6 +669,7 @@ function renderReviewStream(){
     }
     var meta=document.createElement('div');
     meta.className='review-stream-file-section-meta';
+    meta.appendChild(renderFileContextControls(sectionFile));
     if(additions!==null||deletions!==null){
       var stats=document.createElement('div');
       stats.className='review-stream-file-stats';
@@ -712,6 +701,7 @@ function renderReviewStream(){
   }
   wrap.appendChild(toolbar);wrap.appendChild(main);
   content.appendChild(wrap);
+  applyCtxVisibility();
 }
 
 function hydrateReviewStreamSection(f,bodyEl,sectionEl){
@@ -748,6 +738,7 @@ function renderReviewStreamSectionBody(bodyEl,f){
   }else{
     bodyEl.appendChild(renderUnified(f,lang,null));
   }
+  applyCtxVisibility();
 }
 
 function jumpToReviewStreamFile(f,link){
@@ -856,6 +847,96 @@ function showFile(f,link){
   if(section){section.scrollIntoView({behavior:'smooth',block:'start'});} 
 }
 
+function reviewNavButton(attr,label,text,handler){
+  var btn=document.createElement('button');
+  btn.className='review-stream-progress-btn';
+  btn.type='button';
+  btn.setAttribute(attr,'');
+  btn.setAttribute('aria-label',label);
+  btn.title=label;
+  btn.textContent=text;
+  btn.addEventListener('click',handler);
+  return btn;
+}
+
+function renderFileContextControls(f){
+  var key=fileKey(f);
+  var visible=fileCtxVisible[key]===undefined?ctxVisible:!!fileCtxVisible[key];
+  var controls=document.createElement('div');
+  controls.className='seg file-context-controls';
+  controls.setAttribute('role','group');
+  controls.setAttribute('aria-label','Context for '+String(f.path||''));
+  controls.setAttribute('data-file-context-controls','');
+  controls.setAttribute('data-review-stream-file-key',key);
+  controls.appendChild(fileContextButton(key,'changes','Changes',!visible));
+  controls.appendChild(fileContextButton(key,'all','All',visible));
+  return controls;
+}
+
+function fileContextButton(key,mode,label,active){
+  var btn=document.createElement('button');
+  btn.className='seg-btn file-ctx-btn'+(active?' active':'');
+  btn.type='button';
+  btn.setAttribute('data-file-ctx-mode',mode);
+  btn.setAttribute('data-review-stream-file-key',key);
+  btn.textContent=label;
+  btn.addEventListener('click',function(){
+    fileCtxVisible[key]=mode==='all';
+    applyCtxVisibility();
+  });
+  return btn;
+}
+
+function navigateReviewStreamFile(delta){
+  if(!files.length)return;
+  var idx=-1;
+  if(activeFile){
+    var activeKey=fileKey(activeFile);
+    for(var i=0;i<files.length;i++){
+      if(fileKey(files[i])===activeKey){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(delta>0?0:files.length-1):(idx+delta+files.length)%files.length;
+  var nextFile=files[nextIndex];
+  var link=findFileLink(nextFile);
+  selectOnlyFile(nextFile,link);
+  jumpToReviewStreamFile(nextFile,link);
+}
+
+function navigateReviewStreamHunk(delta){
+  var hunks=Array.prototype.slice.call(document.querySelectorAll('#pane-content .review-stream-file-section [data-context-menu]'));
+  if(!hunks.length)return;
+  var idx=activeHunkEl?hunks.indexOf(activeHunkEl):-1;
+  if(idx<0&&activeFile){
+    var activeKey=fileKey(activeFile);
+    for(var i=0;i<hunks.length;i++){
+      var section=hunks[i].closest('.review-stream-file-section');
+      if(section&&section.getAttribute('data-review-stream-file-key')===activeKey){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(delta>0?0:hunks.length-1):(idx+delta+hunks.length)%hunks.length;
+  activateReviewStreamHunk(hunks[nextIndex]);
+}
+
+function activateReviewStreamHunk(row){
+  if(activeHunkEl&&activeHunkEl!==row)activeHunkEl.classList.remove('active-hunk');
+  activeHunkEl=row;
+  row.classList.add('active-hunk');
+  var section=row.closest('.review-stream-file-section');
+  if(section){
+    var path=section.getAttribute('data-review-stream-file-path')||'';
+    var cl=section.getAttribute('data-review-stream-file-cl')||'default';
+    var file=files.find(function(f){return String(f.path||'')===path&&String(f.cl||'default')===cl;})||null;
+    if(file){
+      activeFile=file;
+      activeEl=findFileLink(file);
+      selectOnlyFile(file,activeEl);
+      document.getElementById('pane-info').textContent=String(file.path||'');
+    }
+  }
+  row.scrollIntoView({behavior:'smooth',block:'center'});
+}
+
 // A record is renderable when it carries its own body (static export, committed
 // or stream preview, already-fetched live file). A manifest row carries only
 // path/cl/action, so it resolves to a cached fetched record or nothing.
@@ -876,6 +957,12 @@ function recordBodySig(f){
   return String(f.diff||'')+'\u0000'+String(f.oldContent||'')+'\u0000'+String(f.newContent||'');
 }
 
+function setLoadingIndicator(active){
+  loadingIndicatorDepth=Math.max(0,loadingIndicatorDepth+(active?1:-1));
+  var refreshBtn=document.getElementById('refresh-data');
+  if(refreshBtn)refreshBtn.classList.toggle('spinning',refreshInFlight||loadingIndicatorDepth>0);
+}
+
 // Load one file body per request. Stores are guarded by the prefetch generation
 // so a stale response from a superseded bundle is dropped.
 function ensureFileLoaded(f){
@@ -888,6 +975,7 @@ function ensureFileLoaded(f){
     return Promise.resolve();
   }
   if(inflightFiles[key])return inflightFiles[key];
+  setLoadingIndicator(true);
   if(perfEnabled){
     clientPerfEvent('cache-miss',{path:path,cl:cl});
     clientPerfEvent('file-fetch',{path:path,cl:cl});
@@ -913,7 +1001,7 @@ function ensureFileLoaded(f){
       if(perfEnabled){clientPerfEvent('file-fetch-end',{path:path,cl:cl,status:'error'});} 
       throw new Error('load failed');
     });
-  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];});
+  p['catch'](function(){}).then(function(){if(inflightFiles[key]===p)delete inflightFiles[key];setLoadingIndicator(false);});
   inflightFiles[key]=p;
   return p;
 }
@@ -1462,16 +1550,23 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
 }
 
 function renderUnified(f,lang,blameData){
+  var wrap=document.createElement('div');
+  wrap.className='diff-with-overview';
+  wrap.setAttribute('data-change-overview-container','');
   var tbl=document.createElement('table');
   tbl.className='dtbl';
   tbl.setAttribute('data-language',lang);
-  appendRows(tbl,parseDiffRows(getRecordDiff(f)),f,lang,blameData);
-  return tbl;
+  var rows=parseDiffRows(getRecordDiff(f));
+  appendRows(tbl,rows,f,lang,blameData);
+  wrap.appendChild(tbl);
+  appendChangeOverview(wrap,rows);
+  return wrap;
 }
 
 function renderSplit(f,lang){
   var wrap=document.createElement('div');
-  wrap.className='split-grid';
+  wrap.className='split-grid diff-with-overview';
+  wrap.setAttribute('data-change-overview-container','');
   wrap.setAttribute('data-language',lang);
   var rows=parseDiffRows(getRecordDiff(f));
   // Pair rows so left and right stay aligned in a single table: context lines sit
@@ -1503,7 +1598,29 @@ function renderSplit(f,lang){
   tbl.appendChild(cg);
   appendSplitRows(tbl,pairs,f,lang);
   wrap.appendChild(tbl);
+  appendChangeOverview(wrap,rows);
   return wrap;
+}
+
+function appendChangeOverview(parent,rows){
+  var changes=[];
+  for(var i=0;i<rows.length;i++){
+    if(rows[i].kind!=='ctx')changes.push({row:rows[i],index:i});
+  }
+  if(!changes.length)return;
+  var rail=document.createElement('div');
+  rail.className='change-overview';
+  rail.setAttribute('data-change-overview','');
+  var denom=Math.max(1,rows.length-1);
+  for(var c=0;c<changes.length;c++){
+    var marker=document.createElement('span');
+    var kind=changes[c].row.kind;
+    marker.className='change-overview-marker '+kind;
+    marker.setAttribute('data-change-overview-marker',kind);
+    marker.style.top=Math.max(0,Math.min(98,Math.round((changes[c].index/denom)*100)))+'%';
+    rail.appendChild(marker);
+  }
+  parent.appendChild(rail);
 }
 
 function appendSplitRows(tbl,pairs,f,lang){
@@ -1600,13 +1717,19 @@ function applyCtxVisibility(){
   var rows=document.querySelectorAll('[data-elided-context]');
   for(var i=0;i<rows.length;i++){
     var group=rows[i].getAttribute('data-elided-context');
-    if(ctxVisible||expandedContextGroups[group])rows[i].classList.add('show');
+    var rowSection=rows[i].closest?rows[i].closest('.review-stream-file-section'):null;
+    var rowKey=rowSection?rowSection.getAttribute('data-review-stream-file-key'):'';
+    var rowCtxVisible=rowKey&&fileCtxVisible[rowKey]!==undefined?!!fileCtxVisible[rowKey]:ctxVisible;
+    if(rowCtxVisible||expandedContextGroups[group])rows[i].classList.add('show');
     else rows[i].classList.remove('show');
   }
   var markers=document.querySelectorAll('[data-elision-marker]');
   for(var j=0;j<markers.length;j++){
     var markerGroup=markers[j].getAttribute('data-elision-marker');
-    if(ctxVisible||expandedContextGroups[markerGroup])markers[j].classList.add('hidden');
+    var markerSection=markers[j].closest?markers[j].closest('.review-stream-file-section'):null;
+    var markerKey=markerSection?markerSection.getAttribute('data-review-stream-file-key'):'';
+    var markerCtxVisible=markerKey&&fileCtxVisible[markerKey]!==undefined?!!fileCtxVisible[markerKey]:ctxVisible;
+    if(markerCtxVisible||expandedContextGroups[markerGroup])markers[j].classList.add('hidden');
     else markers[j].classList.remove('hidden');
   }
   var ctxBtns=document.querySelectorAll('.ctx-btn');
@@ -1615,6 +1738,14 @@ function applyCtxVisibility(){
     if(isAll===ctxVisible)ctxBtns[c].classList.add('active');
     else ctxBtns[c].classList.remove('active');
   }
+  var fileCtxBtns=document.querySelectorAll('.file-ctx-btn');
+  for(var fcb=0;fcb<fileCtxBtns.length;fcb++){
+    var key=fileCtxBtns[fcb].getAttribute('data-review-stream-file-key')||'';
+    var mode=fileCtxBtns[fcb].getAttribute('data-file-ctx-mode')||'changes';
+    var visible=key&&fileCtxVisible[key]!==undefined?!!fileCtxVisible[key]:ctxVisible;
+    if((mode==='all')===visible)fileCtxBtns[fcb].classList.add('active');
+    else fileCtxBtns[fcb].classList.remove('active');
+  }
 }
 
 var ctxModeBtns=document.querySelectorAll('.ctx-btn');
@@ -1622,6 +1753,7 @@ for(var cm=0;cm<ctxModeBtns.length;cm++){
   (function(btn){
     btn.addEventListener('click',function(){
       ctxVisible=btn.getAttribute('data-ctx-mode')==='all';
+      fileCtxVisible={};
       applyCtxVisibility();
     });
   })(ctxModeBtns[cm]);
@@ -1674,8 +1806,7 @@ function refreshData(silent){
     return;
   }
   refreshInFlight=true;
-  var refreshBtn=document.getElementById('refresh-data');
-  if(refreshBtn)refreshBtn.classList.add('spinning');
+  setLoadingIndicator(true);
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){
       if(!res.ok)throw new Error('refresh failed');
@@ -1698,7 +1829,7 @@ function refreshData(silent){
       }
     })
     .catch(function(){if(!silent)toast('Refresh failed');})
-    .finally(function(){refreshInFlight=false;var b=document.getElementById('refresh-data');if(b)b.classList.remove('spinning');});
+    .finally(function(){refreshInFlight=false;setLoadingIndicator(false);});
 }
 
 document.getElementById('edit-lock').addEventListener('click',function(){
