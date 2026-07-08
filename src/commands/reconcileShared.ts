@@ -1,7 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import crypto from "node:crypto";
-import { ResultSet } from "../domain/ResultSet.js";
+import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
@@ -265,7 +265,32 @@ async function reconcileDefaultStreamBinding(
   const action = theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
 
   if (action === "refuse") {
-    return defaultStreamBindingRecord(ctx, opts.label, branch, remote, target, ours, action, false, false, "default stream and remote branch have diverged");
+    const mergeBaseResult = pal.history.mergeBase(ours, theirs, ctx.repoRoot);
+    const mergeBase = mergeBaseResult.status === 0 ? mergeBaseResult.stdout.trim() || null : null;
+    const streams = readStreams(ctx.workspaceDir);
+    return defaultStreamBindingRecord(
+      ctx,
+      opts.label,
+      branch,
+      remote,
+      target,
+      ours,
+      action,
+      false,
+      false,
+      "default stream and remote branch have diverged",
+      [
+        { tag: "reason", value: "default-stream-binding-diverged" },
+        { tag: "current", value: ours },
+        { tag: "incoming", value: theirs },
+        { tag: "mergeBase", value: mergeBase },
+        { tag: "ahead", value: revListCount(theirs, ours, ctx.repoRoot) },
+        { tag: "behind", value: revListCount(ours, theirs, ctx.repoRoot) },
+        { tag: "bindingRemote", value: remote },
+        { tag: "bindingRemoteBranch", value: target },
+        { tag: "defaultBranchPresent", value: Object.prototype.hasOwnProperty.call(streams, "defaultBranch") },
+      ],
+    );
   }
 
   if (action === "ahead") {
@@ -362,6 +387,7 @@ function defaultStreamBindingRecord(
   worktreeUpdated: boolean,
   published: boolean,
   text: string,
+  extraFields: ResultField[] = [],
 ): ResultSet {
   const rs = new ResultSet(label);
   const fields = [
@@ -373,6 +399,7 @@ function defaultStreamBindingRecord(
     { tag: "tip", value: tip },
     { tag: "worktreeUpdated", value: worktreeUpdated },
     { tag: "published", value: published },
+    ...extraFields,
   ];
   const eventId = ctx.globals.journalEventId;
   if (eventId) {
