@@ -4,6 +4,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { TestRepo } from "./harness.js";
 
 describe("output format / JSON is the only format", () => {
@@ -30,11 +31,16 @@ describe("output format / JSON is the only format", () => {
     try {
       r.setGitConfig("remote.origin.url", "https://github.com/supermem613/soda.git");
       const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
-        data: { summary: Record<string, string | number | boolean | null> };
+        data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } };
       };
       const summary = js.data.summary;
       assert.equal(summary.remoteUrl, "https://github.com/supermem613/soda.git", "summary should expose the raw origin URL");
       assert.equal(summary.repository, "supermem613/soda", "summary should expose the normalized owner/name");
+      const mainRepo = summary.mainRepo;
+      assert.equal(mainRepo.root, summary.repoRoot, "mainRepo root should match the inspected root in a normal worktree");
+      assert.equal(mainRepo.remoteUrl, "https://github.com/supermem613/soda.git", "mainRepo should expose the raw origin URL");
+      assert.equal(mainRepo.repository, "supermem613/soda", "mainRepo should expose the normalized owner/name");
+      assert.equal(mainRepo.name, "soda", "mainRepo name should use the repository leaf when a remote is configured");
     } finally {
       r.destroy();
     }
@@ -44,11 +50,16 @@ describe("output format / JSON is the only format", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
-        data: { summary: Record<string, string | number | boolean | null> };
+        data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } };
       };
       const summary = js.data.summary;
       assert.equal(summary.remoteUrl, null, "summary remoteUrl is null without a remote");
       assert.equal(summary.repository, null, "summary repository is null without a remote");
+      const mainRepo = summary.mainRepo;
+      assert.equal(mainRepo.root, summary.repoRoot, "mainRepo root should match the inspected root in a normal worktree");
+      assert.equal(mainRepo.remoteUrl, null, "mainRepo remoteUrl is null without a remote");
+      assert.equal(mainRepo.repository, null, "mainRepo repository is null without a remote");
+      assert.equal(mainRepo.name, path.basename(String(summary.repoRoot)), "mainRepo name should fall back to the root basename");
     } finally {
       r.destroy();
     }

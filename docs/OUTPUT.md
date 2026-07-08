@@ -137,7 +137,7 @@ exactly three sanctioned shapes:
 Examples in-tree:
 
 - `opened` → `{ changelists: [ { cl, description, files: [ { path, rev, action, type, chunks? } ], blockedOperations: string[], reason?, markedAt? } ], conflicts: [ { path, cls } ] }`
-- `status` → `{ summary: { ..., blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
+- `status` → `{ summary: { ..., mainRepo: { root, name, repository, remoteUrl }, blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 
@@ -158,6 +158,13 @@ current stream identity is the primary location, `default` is the reserved base
 stream, and any branch field is only the backing implementation detail for that
 stream. Prompt integrations and shell prompts should read the status summary's
 stream/prompt identity instead of assuming a no-stream or branch-only state.
+
+`status.summary.repoRoot` is always the inspected worktree root. In a sidequest,
+that is the sidequest worktree. Consumers that need the owning main repository
+should read `status.summary.mainRepo`, which contains `root`, `name`,
+`repository`, and `remoteUrl`. `mainRepo.repository` and `mainRepo.remoteUrl` are
+`null` when no origin remote is configured, while `mainRepo.name` falls back to
+the owning root basename.
 
 ## 6. Nest hierarchical data; keep render streams flat
 

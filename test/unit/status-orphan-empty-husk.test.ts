@@ -90,6 +90,11 @@ describe("sd status — empty orphaned sidequest husk (no .git)", () => {
       assert.equal(summary.sidequestName, "feat", "status reports the sidequest name from the registry entry");
       assert.equal(summary.sidequestStream, "feat", "status reports the sidequest stream from the registry entry");
       assert.equal(summary.mergeCommit, mergedCommit, "status reports the fold merge commit for the husk");
+      const mainRepo = summary.mainRepo as Record<string, string | null>;
+      assert.equal(mainRepo.root, repo, "status reports the origin repo root from the registry entry");
+      assert.equal(mainRepo.name, "repo", "status reports the origin repo basename when no remote is configured");
+      assert.equal(mainRepo.repository, null, "status reports null origin repository when no remote is configured");
+      assert.equal(mainRepo.remoteUrl, null, "status reports null origin remote URL when no remote is configured");
       assert.match(String(summary.reclaimHint), /sd doctor --fix|start a new sidequest/, "status includes a reclaim hint");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
