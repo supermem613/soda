@@ -1,13 +1,12 @@
 import { resolutionCachePath } from "./paths.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
+import { assertCurrentPersistentStoreById } from "./persistentStores.js";
 import type { ResolutionCache, ResolutionCacheEntry, ChunkResolutionEntry } from "../domain/types.js";
 
 // The on-disk schema version this soda writes for resolution-cache.json. v2 is
 // the namespaced-key shape (`file:<hash>`, later `chunk:<sig>`); v1 used bare
-// `<hash>` keys. readResolutionCache accepts a v1 or v2 store and normalizes to
-// v2 (the bare keys remain readable via lookup); it refuses a higher version so a
-// newer store is never silently misread, and writing v2 makes an older soda
-// refuse the store rather than miss its namespaced entries.
+// `<hash>` keys. Normal reads only accept v2; `sd doctor --fix` owns v1 key
+// migration so old and new key spaces do not coexist silently.
 const RESOLUTION_CACHE_VERSION = 2 as const;
 
 function emptyCache(): ResolutionCache {
@@ -19,18 +18,19 @@ function emptyCache(): ResolutionCache {
  * unknown version. A missing store reads as empty. Like conflicts.json and
  * merge-transaction.json this is lock-free by contract: every caller (recordMerge
  * auto-apply, applyResolution record) already holds the WORKSPACE lock, so taking
- * it here would re-enter and deadlock. A legacy v1 store (bare-hash keys) reads as
- * v2; its keys are still found by the lookup fallback below.
+ * it here would re-enter and deadlock. A legacy v1 store fails loudly and points
+ * at `sd doctor --fix`.
  */
 export function readResolutionCache(workspaceDir: string): ResolutionCache {
+  assertCurrentPersistentStoreById("workspace-resolution-cache", { workspaceDir });
   const cache = readJsonStrict<ResolutionCache>(resolutionCachePath(workspaceDir), emptyCache());
-  if (cache.version !== 1 && cache.version !== RESOLUTION_CACHE_VERSION) {
+  if (cache.version !== RESOLUTION_CACHE_VERSION) {
     throw new Error(
       `workspace resolution-cache.json is version ${cache.version}, but this soda speaks version ${RESOLUTION_CACHE_VERSION}. ` +
         `Upgrade soda; it will not silently misread a newer resolution cache.`,
     );
   }
-  return { version: RESOLUTION_CACHE_VERSION, entries: cache.entries };
+  return cache;
 }
 
 /**
@@ -47,7 +47,7 @@ function fileKey(tripleHash: string): string {
 
 /**
  * Look up a whole-file resolution for a triple in an ALREADY-READ cache object.
- * Reads the namespaced `file:<hash>` key, falling back to a legacy bare-hash key.
+ * Reads the namespaced `file:<hash>` key.
  * Use this when a caller has read the cache once (e.g. the recordMerge auto-apply
  * loop) so the namespacing is not bypassed by a raw `entries[...]` access.
  */
@@ -55,17 +55,14 @@ export function lookupInCache(cache: ResolutionCache, tripleHash: string | undef
   if (!tripleHash) {
     return null;
   }
-  // Whole-file keys only ever hold a ResolutionCacheEntry (chunk entries live
-  // under the `chunk:` namespace), so the cast is sound.
-  return (cache.entries[fileKey(tripleHash)] ?? cache.entries[tripleHash] ?? null) as ResolutionCacheEntry | null;
+  return (cache.entries[fileKey(tripleHash)] ?? null) as ResolutionCacheEntry | null;
 }
 
 /**
  * Look up the durable whole-file resolution for a triple. Returns null for an
  * absent key or an absent/empty tripleHash, so a caller can safely query a v1
  * conflict record that predates content addressing. Reads the namespaced
- * `file:<hash>` key, falling back to a legacy bare-hash key from a pre-namespace
- * soda so an older store still auto-applies.
+ * `file:<hash>` key; `sd doctor --fix` migrates legacy bare-hash keys first.
  */
 export function lookupResolution(workspaceDir: string, tripleHash: string | undefined | null): ResolutionCacheEntry | null {
   return lookupInCache(readResolutionCache(workspaceDir), tripleHash);

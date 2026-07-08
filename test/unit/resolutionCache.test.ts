@@ -3,12 +3,14 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { SodaError } from "../../src/errors.js";
 import {
   readResolutionCache,
   lookupResolution,
   recordResolution,
 } from "../../src/workspace/resolutionCache.js";
 import { resolutionCachePath } from "../../src/workspace/paths.js";
+import { migratePersistentStore } from "../../src/workspace/persistentStores.js";
 
 function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-rcache-")));
@@ -107,10 +109,9 @@ describe("resolution cache (content-addressed, versioned)", () => {
     }
   });
 
-  it("still finds a legacy bare-hash entry written by an older soda", () => {
+  it("requires doctor fix before reading a legacy bare-hash entry", () => {
     const dir = tmpWorkspace();
     try {
-      // A pre-namespace cache stored the entry under the bare tripleHash.
       fs.writeFileSync(
         resolutionCachePath(dir),
         JSON.stringify({
@@ -118,9 +119,19 @@ describe("resolution cache (content-addressed, versioned)", () => {
           entries: { legacyhash: { resolution: Buffer.from("L\n").toString("base64"), mode: "100644", provenance: "take-worktree", recordedAt: "x" } },
         }),
       );
+      assert.throws(
+        () => readResolutionCache(dir),
+        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor --fix/i.test(error.hint ?? ""),
+      );
+      const migration = migratePersistentStore("workspace-resolution-cache", { workspaceDir: dir });
+      assert.ok(migration?.changed);
       const hit = lookupResolution(dir, "legacyhash");
       assert.ok(hit, "a legacy bare-hash entry is still found");
       assert.equal(Buffer.from(hit!.resolution!, "base64").toString("utf8"), "L\n");
+      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: Record<string, unknown> };
+      assert.equal(raw.version, 2);
+      assert.ok(raw.entries["file:legacyhash"]);
+      assert.equal(raw.entries.legacyhash, undefined);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

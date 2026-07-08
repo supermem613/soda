@@ -52,7 +52,7 @@ function simulateUnrecordedCarry(r: TestRepo, p: string): void {
     }),
   );
   // Crash before the record: no record, worktree at the rebased base.
-  fs.writeFileSync(cjPath, JSON.stringify({ version: 1, conflicts: [] }));
+  fs.writeFileSync(cjPath, JSON.stringify({ version: 3, conflicts: [] }));
   fs.writeFileSync(path.join(r.cwd, p), Buffer.from(rec.theirs!, "base64"));
 }
 
