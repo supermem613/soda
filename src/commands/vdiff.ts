@@ -34,7 +34,7 @@ export interface InternalVdiffLaunchFlags {
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
 const INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD = 3;
-const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 1800;
+const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 8_000;
 
 interface LiveWorkerBootstrapState {
   readiness: VdiffWorkerReadiness | null;
@@ -96,10 +96,16 @@ export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payl
   }
 }
 
-async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = process.cwd()): Promise<ResultSet> {
+async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = process.cwd(), routeOpts?: { stream?: string }): Promise<ResultSet> {
   const state: LiveWorkerBootstrapState = { readiness: null, ready: false };
   const readyChannel = createWorkerReadyChannel(state);
-  const workerArgs = noWindow ? [INTERNAL_VDIFF_WORKER_ARG, "--no-window"] : [INTERNAL_VDIFF_WORKER_ARG];
+  const workerArgs = [INTERNAL_VDIFF_WORKER_ARG];
+  if (routeOpts?.stream) {
+    workerArgs.push("--stream", routeOpts.stream);
+  }
+  if (noWindow) {
+    workerArgs.push("--no-window");
+  }
   const launch = launchDetachedVdiffWorker(
     process.execPath,
     [process.argv[1] ?? "", "vdiff", ...workerArgs],
@@ -206,7 +212,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       return await runCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
         if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.internalWorker) {
-          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"));
+          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: cmdOpts.stream });
         }
 
         // The full bundle inlines every file's content. Static --html and the

@@ -106,7 +106,15 @@ describe("vdiff worker seam", () => {
   it("routes live stream foreground launch through the same detached worker path", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
-    assert.match(source, /if \(!cmdOpts\.html && !cmdOpts\.c && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\)\);/);
+    assert.match(source, /if \(!cmdOpts\.html && !cmdOpts\.c && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\), \{ stream: cmdOpts\.stream \}\);/);
+  });
+
+  it("preserves stream preview arguments when relaunching the detached worker", () => {
+    const commandSource = readFileSync(vdiffCommandSourcePath, "utf8");
+    const routeSource = readFileSync(fileURLToPath(new URL("../../src/cli-routes/artifacts.ts", import.meta.url)), "utf8");
+
+    assert.match(commandSource, /routeOpts\?\.stream[\s\S]*workerArgs\.push\("--stream", routeOpts\.stream\)/);
+    assert.match(routeSource, /stream:\s*optionValue\(remaining,\s*"--stream"\)/);
   });
 
   it("keeps worker diagnostics under soda state instead of the repo root", () => {

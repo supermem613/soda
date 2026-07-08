@@ -6,7 +6,7 @@ import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction }
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
     const { registerVdiff } = await import("../commands/vdiff.js");
-    await registerVdiff(globals)({ internalWorker: true, noWindow: remaining.includes("--no-window") });
+    await registerVdiff(globals)({ internalWorker: true, noWindow: remaining.includes("--no-window"), stream: optionValue(remaining, "--stream") });
     return;
   }
 
@@ -55,4 +55,13 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   await parseRouteProgram(program, remaining, globals);
+}
+
+function optionValue(args: string[], name: string): string | undefined {
+  const index = args.indexOf(name);
+  if (index < 0) {
+    return undefined;
+  }
+  const value = args[index + 1];
+  return value && !value.startsWith("-") ? value : undefined;
 }
