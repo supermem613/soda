@@ -116,6 +116,21 @@ Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
 dominant work item.
 
+## `sd vdiff` no-harm measurements
+
+Use the universal perf capture path when validating `sd vdiff` stream work:
+
+- `sd vdiff --perf`
+- `sd vdiff --no-window --perf`
+- or `sd dev perf on` / `sd dev perf off` for sticky repo-local capture
+
+The no-harm expectation is that stream rendering does not regress boot. The
+initial view should remain available without waiting for every file body to load,
+and the `/data` + `/file` stream path should stay incremental at startup. P3 stream
+windowing was not implemented; it was skipped because P1/P2 no-harm evidence
+passed. B-style annotations remain a separate follow-up POR
+`vdiff-annotations-followup` and are not part of the shipped contract.
+
 ## Large sidequest checkouts
 
 `sd sidequest start --sparse <paths...>` is the large-repo path when an agent only

@@ -76,6 +76,20 @@ only `{ "ok": true }`. `/`, `/data`, `/file`, `/action`, `/blame`,
 only `POST`. Responses do not emit CORS headers, and data-bearing responses use
 `Cache-Control: no-store`.
 
+### Continuous review stream contract
+
+Live `sd vdiff` should preserve a continuous review stream contract. The initial
+`/data` response is the manifest/stream skeleton, `/file` hydrates file bodies in
+the background, the left pane stays as jump navigation, and the boot path does not
+block on all file bodies. The review surface should render incrementally so the
+initial viewport is available while later file bodies resolve. The existing
+offline bundle and static HTML artifact contracts remain unchanged.
+
+P3 stream windowing was skipped because P1/P2 no-harm evidence passed; it was not
+implemented as part of this change. B-style annotations remain a separate
+follow-up POR `vdiff-annotations-followup` and are not part of the shipped
+contract.
+
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**
 actions that funnel through the single `applyResolution` writer. That surface is
