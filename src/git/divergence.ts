@@ -6,6 +6,7 @@ import {
   revParse,
   resolveCommit,
   isAncestor,
+  revListCount,
 } from "./plumbing.js";
 import { mergeTips } from "../merge/mergeTips.js";
 import type { ProgressEvent } from "../cli/progress.js";
@@ -173,6 +174,47 @@ interface ReconcilePlan {
   theirsOnlyPaths: string[];
   unionedPaths: string[];
   conflicts: string[];
+}
+
+export interface ReconcileInspection {
+  current: string;
+  incoming: string;
+  mergeBase: string | null;
+  ahead: number;
+  behind: number;
+  unionedPaths: string[];
+  oursOnlyPaths: string[];
+  theirsOnlyPaths: string[];
+  conflictPaths: string[];
+}
+
+export function inspectReconcilePlan(repoRoot: string, ours: string, theirs: string): ReconcileInspection {
+  const mergeBaseSha = mergeBase(ours, theirs, repoRoot);
+  const inspection: ReconcileInspection = {
+    current: ours,
+    incoming: theirs,
+    mergeBase: mergeBaseSha,
+    ahead: revListCount(theirs, ours, repoRoot),
+    behind: revListCount(ours, theirs, repoRoot),
+    unionedPaths: [],
+    oursOnlyPaths: [],
+    theirsOnlyPaths: [],
+    conflictPaths: [],
+  };
+  if (!mergeBaseSha) {
+    return inspection;
+  }
+  const plan = planReconcile(
+    lsTreeBlobs(mergeBaseSha, repoRoot),
+    lsTreeBlobs(ours, repoRoot),
+    lsTreeBlobs(theirs, repoRoot),
+    repoRoot,
+  );
+  inspection.unionedPaths = plan.unionedPaths;
+  inspection.oursOnlyPaths = plan.oursOnlyPaths;
+  inspection.theirsOnlyPaths = plan.theirsOnlyPaths;
+  inspection.conflictPaths = plan.conflicts;
+  return inspection;
 }
  
 function emitProgress(
