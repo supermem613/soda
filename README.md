@@ -434,6 +434,8 @@ Harness responsibility map:
 The backend is selected only by `test/run.mjs` from the file path.
 
 If a test needs real git, add the minimal contract card under `test/contracts/`.
+Keep production contract files small and topic-focused. Add separate `*.test.ts`
+files for unrelated contract areas so `npm run test` can run them in parallel.
 Do not create a new test folder or runner mode.
 
 ## Roadmap
