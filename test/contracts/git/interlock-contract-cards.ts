@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
-import { runGitCard, type GitCardDefinition, type GitCardRunContext } from "./harness.js";
+import { type GitCardDefinition, type GitCardRunContext } from "./harness.js";
 
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
@@ -13,13 +12,13 @@ function configureUser(ctx: GitCardRunContext): void {
   assert.equal(userEmail.status, 0, "user.email should be configured");
 }
 
-function combineOutput(result: { stdout: string; stderr: string }): string {
+export function combineOutput(result: { stdout: string; stderr: string }): string {
   return `${result.stdout}\n${result.stderr}`.trim();
 }
 
 let preCommitBlockedInitialHead = "";
 
-const preCommitHookCard: GitCardDefinition = {
+export const preCommitHookCard: GitCardDefinition = {
   name: "pre-commit-hook",
   setup: async (ctx) => {
     configureUser(ctx);
@@ -58,7 +57,7 @@ const preCommitHookCard: GitCardDefinition = {
   ],
 };
 
-const rawUserGitCommitBlockedCard: GitCardDefinition = {
+export const rawUserGitCommitBlockedCard: GitCardDefinition = {
   name: "raw-user-git-commit-is-blocked-after-sd-init",
   setup: async (ctx) => {
     ctx.writeFile("README.md", "base\n");
@@ -73,7 +72,7 @@ const rawUserGitCommitBlockedCard: GitCardDefinition = {
   sideEffects: [],
 };
 
-const rawUserGitCommitUnblockedAfterUninitCard: GitCardDefinition = {
+export const rawUserGitCommitUnblockedAfterUninitCard: GitCardDefinition = {
   name: "raw-user-git-commit-is-unblocked-after-uninit",
   setup: async (ctx) => {
     ctx.writeFile("README.md", "base\n");
@@ -91,7 +90,7 @@ const rawUserGitCommitUnblockedAfterUninitCard: GitCardDefinition = {
   sideEffects: [],
 };
 
-const rawUserGitPushBlockedCard: GitCardDefinition = {
+export const rawUserGitPushBlockedCard: GitCardDefinition = {
   name: "raw-user-git-push-is-blocked-after-sd-init",
   setup: async (ctx) => {
     ctx.writeFile("README.md", "base\n");
@@ -108,7 +107,7 @@ const rawUserGitPushBlockedCard: GitCardDefinition = {
   sideEffects: [],
 };
 
-const userGitHookPathCard: GitCardDefinition = {
+export const userGitHookPathCard: GitCardDefinition = {
   name: "user-git-hook-path-is-honored",
   setup: async (ctx) => {
     ctx.writeFile("hello.txt", "hello\n");
@@ -149,45 +148,3 @@ const userGitHookPathCard: GitCardDefinition = {
     },
   ],
 };
-
-describe("git interlock contracts", () => {
-  it("runs a pre-commit hook card", async () => {
-    const result = await runGitCard(preCommitHookCard);
-    assert.equal(result.commands.length, 2, "the hook card should stage and attempt the blocked commit");
-    assert.equal(result.commands[0].status, 0, "the hook card should stage the modified file");
-    assert.equal(result.commands[1].status, 1, "the hook card should observe the blocked commit");
-  });
-
-  it("runs a raw user git commit card against the runner-selected production backend", async () => {
-    const result = await runGitCard(rawUserGitCommitBlockedCard);
-    assert.equal(result.commands.length, 1, "the raw-user-git-commit card should run the blocked commit command");
-    const [commitCommand] = result.commands;
-    assert.equal(commitCommand.status, 1, "the blocked commit should fail");
-    const output = combineOutput(commitCommand);
-    assert.match(output, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");
-    assert.match(output, /sd submit/i, "the blocked commit should point users to sd submit");
-  });
-
-  it("runs a raw user git commit after uninit card against the runner-selected production backend", async () => {
-    const result = await runGitCard(rawUserGitCommitUnblockedAfterUninitCard);
-    assert.equal(result.commands.length, 1, "the raw-user-git-after-uninit card should run the unblocked commit command");
-    assert.equal(result.commands[0].status, 0, "the raw commit after uninit should succeed");
-  });
-
-  it("runs a raw user git push card against the runner-selected production backend", async () => {
-    const result = await runGitCard(rawUserGitPushBlockedCard);
-    assert.equal(result.commands.length, 1, "the raw-user-git-push card should run the blocked push command");
-    const [pushCommand] = result.commands;
-    assert.equal(pushCommand.status, 1, "the blocked push should fail");
-    const output = combineOutput(pushCommand);
-    assert.match(output, /raw git push blocked/i, "the blocked push should mention the raw push interlock");
-    assert.match(output, /sd push/i, "the blocked push should point users to sd push");
-  });
-
-  it("runs a user-git hook-path card against the runner-selected production backend", async () => {
-    const result = await runGitCard(userGitHookPathCard);
-    assert.equal(result.commands.length, 2, "the hook-path card should run the blocked and trusted commit commands");
-    assert.equal(result.commands[0].status, 1, "the hook-path card should observe the blocked user git commit");
-    assert.equal(result.commands[1].status, 0, "the hook-path card should allow the trusted commit to proceed");
-  });
-});
