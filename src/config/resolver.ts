@@ -5,6 +5,7 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { ensureDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
+import { matchRepoDefaults, matchingRepoDefaults } from "./repoDefaults.js";
 import {
   CONFIG_DEFAULTS,
   CONFIG_KEYS,
@@ -17,6 +18,10 @@ import {
   type ConfigEntry,
   type ConfigKey,
   type ConfigScope,
+  isRepoDefaultConfigKey,
+  REPO_DEFAULT_CONFIG_KEYS,
+  type RepoDefaultConfigEntry,
+  type RepoDefaultConfigKey,
   type SodaConfigFile,
 } from "./schema.js";
 import { profileDir, workspaceConfigPath } from "./paths.js";
@@ -27,6 +32,23 @@ export interface ConfigResolverOptions {
   profileRoot?: string;
   homeDir?: string;
   cliOverrides?: Partial<Record<ConfigKey, string>>;
+}
+
+export interface RepoDefaultConfigRecord {
+  match: string;
+  key: RepoDefaultConfigKey;
+  value: string;
+  scope: "profile";
+  sourcePath: string;
+}
+
+export interface RepoDefaultApplyRecord {
+  match: string;
+  key: RepoDefaultConfigKey;
+  value: string;
+  action: "would-apply" | "applied" | "skip-existing";
+  scope: "workspace";
+  sourcePath: string;
 }
 
 export class ConfigResolver {
@@ -116,6 +138,109 @@ export class ConfigResolver {
     await this.mutate(scope, (config) => unsetConfigValue(config, key));
   }
 
+  listRepoDefaults(): RepoDefaultConfigRecord[] {
+    const sourcePath = this.pathFor("profile");
+    const config = readConfigFile(sourcePath);
+    return (config.repoDefaults ?? []).flatMap((entry) =>
+      Object.entries(entry.values).map(([key, value]) => ({
+        match: entry.match,
+        key: key as RepoDefaultConfigKey,
+        value,
+        scope: "profile" as const,
+        sourcePath,
+      })),
+    );
+  }
+
+  async setRepoDefault(match: string, key: string, value: string): Promise<RepoDefaultConfigRecord> {
+    const repoDefaultKey = parseRepoDefaultConfigKey(key);
+    if (match.trim().length === 0) {
+      throw new SodaError({ sdMessage: "soda: repo default match cannot be empty." });
+    }
+    if (value.trim().length === 0) {
+      throw new SodaError({ sdMessage: `soda: repo default ${repoDefaultKey} cannot be empty.` });
+    }
+
+    await this.mutate("profile", (config) => {
+      const repoDefaults = cloneRepoDefaults(config.repoDefaults);
+      let entry = repoDefaults.find((candidate) => candidate.match === match);
+      if (!entry) {
+        entry = { match, values: {} };
+        repoDefaults.push(entry);
+      }
+      entry.values[repoDefaultKey] = value;
+      return { ...config, repoDefaults };
+    });
+
+    return { match, key: repoDefaultKey, value, scope: "profile", sourcePath: this.pathFor("profile") };
+  }
+
+  async unsetRepoDefault(match: string, key: string): Promise<RepoDefaultConfigRecord> {
+    const repoDefaultKey = parseRepoDefaultConfigKey(key);
+    const sourcePath = this.pathFor("profile");
+    await this.mutate("profile", (config) => {
+      const repoDefaults = cloneRepoDefaults(config.repoDefaults);
+      const entry = repoDefaults.find((candidate) => candidate.match === match);
+      if (entry) {
+        delete entry.values[repoDefaultKey];
+      }
+      return withRepoDefaults(config, repoDefaults);
+    });
+    return { match, key: repoDefaultKey, value: "", scope: "profile", sourcePath };
+  }
+
+  async removeRepoDefault(match: string): Promise<{ match: string; action: "removed"; scope: "profile"; sourcePath: string }> {
+    const sourcePath = this.pathFor("profile");
+    await this.mutate("profile", (config) => withRepoDefaults(config, cloneRepoDefaults(config.repoDefaults).filter((entry) => entry.match !== match)));
+    return { match, action: "removed", scope: "profile", sourcePath };
+  }
+
+  async applyRepoDefaults(repoUri: string | null, dryRun: boolean): Promise<RepoDefaultApplyRecord[]> {
+    if (!repoUri || !this.workspaceDir) {
+      return [];
+    }
+    const profileConfig = readConfigFile(this.pathFor("profile"));
+    const merged = new Map<RepoDefaultConfigKey, { match: string; value: string }>();
+    for (const entry of matchingRepoDefaults(profileConfig.repoDefaults, repoUri)) {
+      for (const key of REPO_DEFAULT_CONFIG_KEYS) {
+        const value = entry.values[key];
+        if (value !== undefined) {
+          merged.set(key, { match: entry.match, value });
+        }
+      }
+    }
+
+    const workspacePath = this.pathFor("workspace");
+    let next = readConfigFile(workspacePath);
+    const records: RepoDefaultApplyRecord[] = [];
+    for (const key of REPO_DEFAULT_CONFIG_KEYS) {
+      const candidate = merged.get(key);
+      if (!candidate) {
+        continue;
+      }
+      const existing = configValue(next, key);
+      if (existing !== undefined) {
+        records.push({ match: candidate.match, key, value: candidate.value, action: "skip-existing", scope: "workspace", sourcePath: workspacePath });
+        continue;
+      }
+      records.push({
+        match: candidate.match,
+        key,
+        value: candidate.value,
+        action: dryRun ? "would-apply" : "applied",
+        scope: "workspace",
+        sourcePath: workspacePath,
+      });
+      if (!dryRun) {
+        next = setConfigValue(next, key, candidate.value);
+      }
+    }
+    if (!dryRun && records.some((record) => record.action === "applied")) {
+      writeConfigFile(workspacePath, next);
+    }
+    return records;
+  }
+
   async migrateGit(scope: ConfigScope): Promise<ConfigEntry[]> {
     const imports: Array<[ConfigKey, string]> = [];
     for (const key of CONFIG_KEYS) {
@@ -133,6 +258,33 @@ export class ConfigResolver {
     });
     const sourcePath = this.pathFor(scope);
     return imports.map(([key, value]) => ({ key, value, sourceType: scope, sourcePath, scope }));
+  }
+
+  async materializeRepoDefaults(repoUri: string | null): Promise<ConfigEntry[]> {
+    if (!repoUri || !this.workspaceDir) {
+      return [];
+    }
+    const profileConfig = readConfigFile(this.pathFor("profile"));
+    const defaults = matchRepoDefaults(profileConfig.repoDefaults, repoUri);
+    const imports = Object.entries(defaults) as Array<[RepoDefaultConfigKey, string]>;
+    if (imports.length === 0) {
+      return [];
+    }
+
+    const applied: ConfigEntry[] = [];
+    const workspacePath = this.pathFor("workspace");
+    let next = readConfigFile(workspacePath);
+    for (const [key, value] of imports) {
+      if (configValue(next, key) !== undefined) {
+        continue;
+      }
+      next = setConfigValue(next, key, value);
+      applied.push({ key, value, sourceType: "workspace", sourcePath: workspacePath, scope: "workspace" });
+    }
+    if (applied.length > 0) {
+      writeConfigFile(workspacePath, next);
+    }
+    return applied;
   }
 
   gitConfigArgs(): string[] {
@@ -217,6 +369,16 @@ export function parseConfigKey(raw: string): ConfigKey {
   });
 }
 
+export function parseRepoDefaultConfigKey(raw: string): RepoDefaultConfigKey {
+  if (isRepoDefaultConfigKey(raw)) {
+    return raw;
+  }
+  throw new SodaError({
+    sdMessage: `soda: repo defaults cannot set "${raw}".`,
+    hint: `Allowed repo default keys: ${REPO_DEFAULT_CONFIG_KEYS.join(", ")}.`,
+  });
+}
+
 export function readConfigFile(p: string): SodaConfigFile {
   if (!fs.existsSync(p)) {
     return emptyConfig();
@@ -245,4 +407,19 @@ function writeConfigFile(p: string, config: SodaConfigFile): void {
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);
+}
+
+function cloneRepoDefaults(entries: RepoDefaultConfigEntry[] | undefined): RepoDefaultConfigEntry[] {
+  return (entries ?? []).map((entry) => ({ match: entry.match, values: { ...entry.values } }));
+}
+
+function withRepoDefaults(config: SodaConfigFile, repoDefaults: RepoDefaultConfigEntry[]): SodaConfigFile {
+  const kept = repoDefaults.filter((entry) => Object.keys(entry.values).length > 0);
+  const next = { ...config };
+  if (kept.length === 0) {
+    delete next.repoDefaults;
+  } else {
+    next.repoDefaults = kept;
+  }
+  return next;
 }

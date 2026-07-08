@@ -1,5 +1,11 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  CHECKOUT_THRESHOLD_FOR_PARALLELISM_CONFIG_KEY,
+  CHECKOUT_THRESHOLD_FOR_PARALLELISM_DEFAULT,
+  CHECKOUT_WORKERS_CONFIG_KEY,
+  CHECKOUT_WORKERS_DEFAULT,
+} from "../config/schema.js";
 import { git, gitBuf, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
 
 import { fs } from "../platform/hostFs.js";
@@ -118,8 +124,42 @@ export function rebaseAbort(cwd: string): GitResult {
   return git(["rebase", "--abort"], { cwd });
 }
 
+export function worktreeAddDetachArgs(dir: string, ref: string): string[] {
+  return [
+    "-c",
+    `${CHECKOUT_WORKERS_CONFIG_KEY}=${CHECKOUT_WORKERS_DEFAULT}`,
+    "-c",
+    `${CHECKOUT_THRESHOLD_FOR_PARALLELISM_CONFIG_KEY}=${CHECKOUT_THRESHOLD_FOR_PARALLELISM_DEFAULT}`,
+    "worktree",
+    "add",
+    "--detach",
+    dir,
+    ref,
+  ];
+}
+
+export function worktreeAddNoCheckoutArgs(dir: string, ref: string): string[] {
+  return ["worktree", "add", "--no-checkout", "--detach", dir, ref];
+}
+
 export function worktreeAddDetach(dir: string, ref: string, cwd: string): GitResult {
-  return git(["worktree", "add", "--detach", dir, ref], { cwd });
+  return git(worktreeAddDetachArgs(dir, ref), { cwd });
+}
+
+export function worktreeAddNoCheckout(dir: string, ref: string, cwd: string): GitResult {
+  return git(worktreeAddNoCheckoutArgs(dir, ref), { cwd });
+}
+
+export function sparseCheckoutInitCone(cwd: string): GitResult {
+  return git(["sparse-checkout", "init", "--cone"], { cwd });
+}
+
+export function sparseCheckoutSet(paths: string[], cwd: string): GitResult {
+  const sparseResult = git(["sparse-checkout", "set", ...paths], { cwd });
+  if (sparseResult.status !== 0) {
+    return sparseResult;
+  }
+  return git(["reset", "--hard", "HEAD"], { cwd });
 }
 
 export function worktreeRemoveForce(dir: string, cwd: string): GitResult {

@@ -88,7 +88,8 @@ specified in [`MERGE.md`](./MERGE.md) (§ "vdiff — 3-way merge surface").
 ```bash
 sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
-sd diff <file>...  # explicit files (ungrouped)
+sd diff .          # opened files under the invocation directory
+sd diff src/...    # opened files under src recursively
 ```
 
 soda is JSON-only, so **structured `sd diff` carries the complete machine
@@ -144,7 +145,8 @@ chunk ownership by worktree line number.
 
 ```bash
 sd chunks          # every change chunk of every opened text file
-sd chunks <file>   # filter to one file
+sd chunks .        # opened text files under the invocation directory
+sd chunks src/...  # opened text files under src recursively
 ```
 
 `{ ok: true, command: "chunks", data: ChunkView[] }`, one record per chunk:
@@ -192,7 +194,9 @@ sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
   loses its last chunk.
 
 There is intentionally **no glob form** of `sd chunk`: a line range is
-inherently per-file. The visualizer always issues one `sd chunk` per file.
+inherently per-file. It requires one concrete repo file and rejects selectors
+such as `.`, `...`, `dir/...`, `*`, and `?`. The visualizer always issues one
+`sd chunk` per file.
 
 ---
 

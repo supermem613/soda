@@ -1,11 +1,17 @@
 export const CONFIG_VERSION = 1;
 
+export const CHECKOUT_WORKERS_CONFIG_KEY = "checkout.workers";
+export const CHECKOUT_THRESHOLD_FOR_PARALLELISM_CONFIG_KEY = "checkout.thresholdForParallelism";
+export const CHECKOUT_WORKERS_DEFAULT = 4;
+export const CHECKOUT_THRESHOLD_FOR_PARALLELISM_DEFAULT = 1;
+
 export const CONFIG_KEYS = [
   "user.name",
   "user.email",
   "pack.client",
   "sidequest.root",
   "sidequest.setup",
+  "sidequest.sparse",
   "sidequest.finishCheck",
   "journal.ringMaxBytes",
   "journal.segmentMaxBytes",
@@ -13,11 +19,19 @@ export const CONFIG_KEYS = [
 ] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
+export const REPO_DEFAULT_CONFIG_KEYS = ["sidequest.root", "sidequest.setup", "sidequest.sparse"] as const;
+export type RepoDefaultConfigKey = typeof REPO_DEFAULT_CONFIG_KEYS[number];
 export type ConfigScope = "profile" | "workspace";
 export type ConfigSourceType = ConfigScope | "git" | "default" | "cli";
 
+export interface RepoDefaultConfigEntry {
+  match: string;
+  values: Partial<Record<RepoDefaultConfigKey, string>>;
+}
+
 export interface SodaConfigFile {
   version: 1;
+  repoDefaults?: RepoDefaultConfigEntry[];
   user?: {
     name?: string;
     email?: string;
@@ -28,6 +42,7 @@ export interface SodaConfigFile {
   sidequest?: {
     root?: string;
     setup?: string;
+    sparse?: string;
     finishCheck?: string;
   };
   journal?: {
@@ -55,6 +70,10 @@ export function isConfigKey(key: string): key is ConfigKey {
   return (CONFIG_KEYS as readonly string[]).includes(key);
 }
 
+export function isRepoDefaultConfigKey(key: string): key is RepoDefaultConfigKey {
+  return (REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
+}
+
 export function emptyConfig(): SodaConfigFile {
   return { version: CONFIG_VERSION };
 }
@@ -71,6 +90,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.sidequest?.root;
     case "sidequest.setup":
       return config.sidequest?.setup;
+    case "sidequest.sparse":
+      return config.sidequest?.sparse;
     case "sidequest.finishCheck":
       return config.sidequest?.finishCheck;
     case "journal.ringMaxBytes":
@@ -99,6 +120,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "sidequest.setup":
       next.sidequest = { ...(next.sidequest ?? {}), setup: value };
+      break;
+    case "sidequest.sparse":
+      next.sidequest = { ...(next.sidequest ?? {}), sparse: value };
       break;
     case "sidequest.finishCheck":
       next.sidequest = { ...(next.sidequest ?? {}), finishCheck: value };
@@ -144,6 +168,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
         delete next.sidequest.setup;
       }
       break;
+    case "sidequest.sparse":
+      if (next.sidequest) {
+        delete next.sidequest.sparse;
+      }
+      break;
     case "sidequest.finishCheck":
       if (next.sidequest) {
         delete next.sidequest.finishCheck;
@@ -176,11 +205,17 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "user", "pack", "sidequest", "journal"]);
+  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "sidequest", "journal"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
     }
+  }
+  if (raw.repoDefaults !== undefined) {
+    if (!Array.isArray(raw.repoDefaults)) {
+      throw new Error(`config file ${sourcePath} field "repoDefaults" must be an array.`);
+    }
+    out.repoDefaults = raw.repoDefaults.map((entry, index) => parseRepoDefaultConfigEntry(entry, sourcePath, index));
   }
   if (raw.user !== undefined) {
     if (!isRecord(raw.user)) {
@@ -219,7 +254,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     if (!isRecord(raw.sidequest)) {
       throw new Error(`config file ${sourcePath} field "sidequest" must be an object.`);
     }
-    const allowedSidequest = new Set(["root", "setup", "finishCheck"]);
+    const allowedSidequest = new Set(["root", "setup", "sparse", "finishCheck"]);
     for (const key of Object.keys(raw.sidequest)) {
       if (!allowedSidequest.has(key)) {
         throw new Error(`config file ${sourcePath} has unknown sidequest key "${key}".`);
@@ -231,6 +266,9 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     }
     if (raw.sidequest.setup !== undefined) {
       out.sidequest.setup = parseString(raw.sidequest.setup, sourcePath, "sidequest.setup");
+    }
+    if (raw.sidequest.sparse !== undefined) {
+      out.sidequest.sparse = parseString(raw.sidequest.sparse, sourcePath, "sidequest.sparse");
     }
     if (raw.sidequest.finishCheck !== undefined) {
       out.sidequest.finishCheck = parseString(raw.sidequest.finishCheck, sourcePath, "sidequest.finishCheck");
@@ -278,8 +316,41 @@ function parseString(value: unknown, sourcePath: string, key: string): string {
   return value;
 }
 
+function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: number): RepoDefaultConfigEntry {
+  const prefix = `repoDefaults[${index}]`;
+  if (!isRecord(value)) {
+    throw new Error(`config file ${sourcePath} field "${prefix}" must be an object.`);
+  }
+  const allowedEntry = new Set(["match", "values"]);
+  for (const key of Object.keys(value)) {
+    if (!allowedEntry.has(key)) {
+      throw new Error(`config file ${sourcePath} has unknown ${prefix} key "${key}".`);
+    }
+  }
+  const match = parseString(value.match, sourcePath, `${prefix}.match`);
+  if (!isRecord(value.values)) {
+    throw new Error(`config file ${sourcePath} field "${prefix}.values" must be an object.`);
+  }
+  const valueKeys = Object.keys(value.values);
+  if (valueKeys.length === 0) {
+    throw new Error(`config file ${sourcePath} field "${prefix}.values" must not be empty.`);
+  }
+  const allowedValues = new Set<string>(REPO_DEFAULT_CONFIG_KEYS);
+  const values: Partial<Record<RepoDefaultConfigKey, string>> = {};
+  for (const key of valueKeys) {
+    if (!allowedValues.has(key)) {
+      throw new Error(`config file ${sourcePath} ${prefix}.values cannot set "${key}".`);
+    }
+    values[key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
+  }
+  return { match, values };
+}
+
 function cloneConfig(config: SodaConfigFile): SodaConfigFile {
   const next: SodaConfigFile = { version: CONFIG_VERSION };
+  if (config.repoDefaults !== undefined) {
+    next.repoDefaults = config.repoDefaults.map((entry) => ({ match: entry.match, values: { ...entry.values } }));
+  }
   if (config.user !== undefined) {
     next.user = config.user ? { ...config.user } : undefined;
   }
@@ -307,6 +378,7 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
     next.sidequest &&
     next.sidequest.root === undefined &&
     next.sidequest.setup === undefined &&
+    next.sidequest.sparse === undefined &&
     next.sidequest.finishCheck === undefined
   ) {
     delete next.sidequest;

@@ -51,17 +51,73 @@ const style = {
 };
 
 /**
-* PAL routing is path-driven: contracts run on production, every other file runs on memory.
+* PAL routing is mode-driven:
+*
+*   --mode prod    : every discovered file on production.
+*   --mode ci      : files listed in test/pal-manifest.json interop run on
+*                    production; every other file runs on memory.
+*   --mode default : files listed in test/pal-manifest.json interop are excluded;
+*                    every remaining file runs on memory.
+*
+*   --pal <name>   : force every selected file to that PAL and overrides --mode.
+*   no --mode/--pal: use SODA_TEST_PAL when set, otherwise memory.
 */
-export function resolveRouting() {
+function readPalManifest() {
+  const manifestPath = join(process.cwd(), "test", "pal-manifest.json");
+  const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+  return {
+    interop: Array.isArray(parsed.interop) ? parsed.interop : [],
+    platformExcludes: parsed.platformExcludes && typeof parsed.platformExcludes === "object" ? parsed.platformExcludes : {},
+  };
+}
+
+function manifestPathFor(file, opts) {
+  const normalized = file.split("\\").join("/");
+  return opts.precompiled && normalized.endsWith(".js") ? `${normalized.slice(0, -3)}.ts` : normalized;
+}
+
+export function resolveRouting(opts = {}, env = process.env) {
+  const manifest = readPalManifest();
+  const interopFiles = new Set(manifest.interop);
+  const forced = opts.pal ? (opts.pal === "memory" ? "memory" : "production") : null;
+  const envPal = env.SODA_TEST_PAL === "production" ? "production" : "memory";
   const palFor = (file) => {
     const normalized = file.split("\\").join("/");
+    const manifestPath = manifestPathFor(file, opts);
+    if (forced) {
+      return forced;
+    }
+    if (opts.mode === "prod") {
+      return "production";
+    }
     if (normalized.startsWith("test/contracts/")) {
       return "production";
+    }
+    if (opts.mode === "ci" && interopFiles.has(manifestPath)) {
+      return "production";
+    }
+    if (!opts.mode) {
+      return envPal;
     }
     return "memory";
   };
   return { palFor };
+}
+
+export function filterRunnableFiles(files, opts, platform = process.platform) {
+  const manifest = readPalManifest();
+  const interopFiles = new Set(manifest.interop);
+  const platformExcludes = new Set(manifest.platformExcludes[platform] ?? []);
+  return files.filter((file) => {
+    const manifestPath = manifestPathFor(file, opts);
+    if (platformExcludes.has(manifestPath)) {
+      return false;
+    }
+    if (opts.mode === "default" && interopFiles.has(manifestPath)) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function usage(log = console.log) {
@@ -69,6 +125,8 @@ function usage(log = console.log) {
   
 Options:
 --fail-fast                 Stop scheduling new files after the first failing file
+--mode <default|ci|prod>    Choose PAL routing mode
+--pal <memory|production>   Force every selected file to one PAL
 --name <pattern>            Run tests whose names match the node:test pattern
 --slow-threshold <ms>       Override the slow-test reporting threshold
 --concurrency <n>           Override file-level concurrency
@@ -87,7 +145,9 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
     budgetsPath: DEFAULT_BUDGETS,
     concurrency: null,
     failFast: false,
+    mode: null,
     namePattern: null,
+    pal: null,
     patterns: [],
     precompiled: false,
     reportPath: DEFAULT_REPORT,
@@ -105,6 +165,20 @@ function parseArgs(argv, { log = console.log, error = console.error, exit = (cod
       exit(0);
     } else if (key === "--fail-fast") {
       opts.failFast = true;
+    } else if (key === "--mode") {
+      opts.mode = valueAfterEquals ?? argv[++i];
+      if (!["default", "ci", "prod"].includes(opts.mode)) {
+        error(`Invalid --mode: ${opts.mode}`);
+        usage(log);
+        exit(2);
+      }
+    } else if (key === "--pal") {
+      opts.pal = valueAfterEquals ?? argv[++i];
+      if (!["memory", "production"].includes(opts.pal)) {
+        error(`Invalid --pal: ${opts.pal}`);
+        usage(log);
+        exit(2);
+      }
     } else if (key === "--verbose") {
       opts.verbose = true;
     } else if (key === "--name") {
@@ -593,12 +667,11 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       enterPrecompiledRoot();
     }
     const budgets = loadBudgets(opts.budgetsPath);
-    const routing = resolveRouting();
     const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
     const discoveredFiles = discover(filePatterns);
-    const allFiles = [...discoveredFiles];
+    const allFiles = filterRunnableFiles([...discoveredFiles], opts);
 
     if (allFiles.length === 0) {
       error(`No test files found matching: ${opts.patterns.join(", ")}`);
@@ -610,6 +683,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       : mkdtempSync(join(tmpdir(), "soda-test-home-"));
 
     const env = { ...process.env, ...envOverrides };
+    const routing = resolveRouting(opts, env);
     // The PAL is chosen per file by the router, so the inherited value must not
     // leak into children as a default.
     delete env.SODA_TEST_PAL;

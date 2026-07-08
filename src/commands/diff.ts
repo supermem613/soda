@@ -19,6 +19,8 @@ import { currentStream, readStreams, mutateStreams } from "../workspace/streams.
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import type { SdContext } from "../context.js";
+import { expandPathArgs, type OpenedRef } from "./pathargs.js";
+import { invocationWorkingDir } from "./pathPolicy.js";
 
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
@@ -196,9 +198,14 @@ export async function buildDiffResultSet(
       }
       return rs;
     }
+    const openedRefs: OpenedRef[] = ch.files.map((file) => ({ rel: depotToRepoRel(file.depotPath), abs: file.workspacePath }));
+    const { expanded, unmatched } = expandPathArgs(files, openedRefs, invocationWorkingDir(ctx.globals));
+    if (unmatched.length > 0) {
+      throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
+    }
     const requestedFiles =
       files.length > 0
-        ? files
+        ? expanded
           .map((fileArg) => {
             const abs = resolveFileArg(fileArg, ctx);
             const found = findOpenedFile(pending, abs);
@@ -248,7 +255,17 @@ export async function buildDiffResultSet(
       }
     }
   } else {
-    for (const f of files) {
+    const openedRefs: OpenedRef[] = [];
+    for (const ch of Object.values(pending.changelists)) {
+      for (const opened of ch.files) {
+        openedRefs.push({ rel: depotToRepoRel(opened.depotPath), abs: opened.workspacePath });
+      }
+    }
+    const { expanded, unmatched } = expandPathArgs(files, openedRefs, invocationWorkingDir(ctx.globals));
+    if (unmatched.length > 0) {
+      throw new SodaError({ sdMessage: `soda: no opened files match ${unmatched.join(", ")}` });
+    }
+    for (const f of expanded) {
       const abs = resolveFileArg(f, ctx);
       const found = findOpenedFile(pending, abs);
       if (!found) {

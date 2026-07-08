@@ -6,6 +6,11 @@ import { installGitInterlock, inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
 import { worktreeName } from "../git/head.js";
 import type { RepoMeta } from "../domain/types.js";
+import { ConfigResolver } from "../config/resolver.js";
+
+export interface InitializeOptions {
+  homeDir?: string;
+}
 
 /**
  * The single mechanism that creates or adopts a soda workspace. `sd init` calls
@@ -19,7 +24,7 @@ import type { RepoMeta } from "../domain/types.js";
  * of the layout so a crash never leaves a `.sd` that carries hooks or meta
  * without the repo-id that every later command requires.
  */
-export async function initializeOrAdopt(repoRoot: string): Promise<RepoMeta> {
+export async function initializeOrAdopt(repoRoot: string, opts: InitializeOptions = {}): Promise<RepoMeta> {
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
   const firstCommitSha = firstCommit(repoRoot);
@@ -56,6 +61,7 @@ export async function initializeOrAdopt(repoRoot: string): Promise<RepoMeta> {
     if (!inspectGitInterlock(repoRoot).healthy) {
       installGitInterlock(repoRoot);
     }
+    await new ConfigResolver({ repoRoot, workspaceDir, homeDir: opts.homeDir }).materializeRepoDefaults(meta.originUrl);
     return meta;
   });
 }

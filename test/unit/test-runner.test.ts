@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { filterRunnableFiles, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -233,6 +233,22 @@ describe("test runner", () => {
     assert.equal(routing.palFor("test/component/status.test.js"), "memory");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
     assert.equal(routing.palFor("test/golden/runner.test.js"), "memory");
+  });
+
+  it("routes direct no-mode unit slices to memory by default", () => {
+    const routing = resolveRouting({ mode: null, precompiled: false }, {});
+
+    assert.equal(routing.palFor("test/unit/sidequest-setup.test.ts"), "memory");
+  });
+ 
+  it("excludes platform-incompatible files before CI scheduling", () => {
+    const files = filterRunnableFiles(
+      ["test/interop/posix-exec-bit.test.js", "test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"],
+      { mode: "ci", precompiled: true },
+      "win32",
+    );
+ 
+    assert.deepEqual(files, ["test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"]);
   });
 
   it("fails unknown options through the parser", async () => {

@@ -32,6 +32,9 @@ import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
+const WINDOWS_MAX_PATH = 260;
+const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
+
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
  * stream. A sidequest is an isolated unit of work an agent STARTS, then FINISHES
@@ -55,10 +58,15 @@ import { renderSidequestHelp } from "../cli/sidequest-help.js";
  * backlink, so they never require the cwd to be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
-  return async (op: string | undefined, name: string | undefined, cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean }) => {
+  return async (
+    op: string | undefined,
+    name: string | undefined,
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[] },
+  ) => {
     const verb = op ?? "help";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
+    const sparsePathsOpt = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
     if (verb === "help") {
       const io = globals.host ?? productionHost;
       io.err(renderSidequestHelp());
@@ -73,7 +81,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
@@ -135,6 +143,113 @@ function parseOwnerFromArgv(argv: string[]): string | undefined {
   return undefined;
 }
 
+function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
+  const sparseIndex = argv.findIndex((arg) => arg === "--sparse");
+  if (sparseIndex < 0) {
+    return undefined;
+  }
+  const paths: string[] = [];
+  for (let i = sparseIndex + 1; i < argv.length; i++) {
+    const current = argv[i];
+    if (current.startsWith("--")) {
+      break;
+    }
+    paths.push(current);
+  }
+  return paths.length > 0 ? paths : undefined;
+}
+
+function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined): void {
+  if (!sparsePaths || sparsePaths.length === 0) {
+    return;
+  }
+  for (const sparsePath of sparsePaths) {
+    const resolvedPath = path.resolve(repoRoot, sparsePath);
+    const relativePath = path.relative(repoRoot, resolvedPath);
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      throw new SodaError({
+        sdMessage: `soda: sparse path must be inside the repository: ${sparsePath}`,
+        hint: "Use a path relative to the repository root.",
+      });
+    }
+    if (!fs.existsSync(resolvedPath)) {
+      throw new SodaError({
+        sdMessage: `soda: sparse path does not exist in the repository: ${sparsePath}`,
+        hint: "Choose an existing path relative to the repository root.",
+      });
+    }
+  }
+}
+
+function parseConfiguredSparsePaths(raw: string): string[] {
+  const parts = raw.split(",");
+  const paths = parts.map((part) => part.trim());
+  if (paths.some((part) => part.length === 0)) {
+    throw new SodaError({
+      sdMessage: "soda: sidequest.sparse contains an empty path segment.",
+      hint: "Use a comma-separated list of repository-relative paths, for example: src,docs",
+    });
+  }
+  return paths;
+}
+
+function resolveSparsePaths(ctx: SdContext, sparseOpt: string[] | undefined): string[] | undefined {
+  if (sparseOpt !== undefined) {
+    return sparseOpt;
+  }
+  const configured = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
+    .resolve("sidequest.sparse")?.value;
+  return configured === undefined ? undefined : parseConfiguredSparsePaths(configured);
+}
+
+function resolveRootWithinWindowsPathBudget(repoRoot: string, root: string, name: string, baseSha: string, explicitRoot: boolean): string {
+  if (process.platform !== "win32") {
+    return root;
+  }
+  const longestPath = longestTrackedPath(repoRoot, baseSha);
+  if (longestPath.length === 0 || fitsWindowsPathBudget(root, name, longestPath)) {
+    return root;
+  }
+  const fallback = path.join(path.parse(repoRoot).root, WINDOWS_SHORT_SIDEQUEST_ROOT);
+  if (!explicitRoot && fitsWindowsPathBudget(fallback, name, longestPath)) {
+    return fallback;
+  }
+  const attempted = path.join(root, name, longestPath).length;
+  const fallbackLength = path.join(fallback, name, longestPath).length;
+  throw new SodaError({
+    sdMessage: `soda: sidequest path would exceed Windows MAX_PATH (${attempted}/${WINDOWS_MAX_PATH}): ${path.join(root, name)}`,
+    hint: explicitRoot
+      ? `Use a shorter --root. The shortest automatic fallback would be ${fallback} (${fallbackLength}/${WINDOWS_MAX_PATH}).`
+      : `Use a shorter sidequest name or configure sidequest.root. The automatic fallback ${fallback} would still be ${fallbackLength}/${WINDOWS_MAX_PATH}.`,
+  });
+}
+
+function fitsWindowsPathBudget(root: string, name: string, longestPath: string): boolean {
+  return path.join(root, name, longestPath).length < WINDOWS_MAX_PATH;
+}
+
+function longestTrackedPath(repoRoot: string, ref: string): string {
+  const tree = pal.commit.lsTreeRecursiveZ(ref, repoRoot);
+  if (tree.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: failed to inspect tracked paths for sidequest path budget: ${tree.stderr.trim()}` });
+  }
+  let longest = "";
+  for (const record of tree.stdout.split("\0")) {
+    if (!record) {
+      continue;
+    }
+    const tab = record.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    const trackedPath = record.slice(tab + 1);
+    if (trackedPath.length > longest.length) {
+      longest = trackedPath;
+    }
+  }
+  return longest;
+}
+
 /** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
  * finish works regardless of which commander registration parsed the flags. */
 function parseAllFromArgv(argv: string[]): boolean {
@@ -157,7 +272,14 @@ function mainRepoRootOf(repoRoot: string): string {
   return path.dirname(mainGitDir(repoRoot));
 }
 
-async function startSidequest(ctx: SdContext, name: string, rootOpt: string | undefined, setupOpt?: string, owner?: string): Promise<ResultSet> {
+async function startSidequest(
+  ctx: SdContext,
+  name: string,
+  rootOpt: string | undefined,
+  setupOpt?: string,
+  owner?: string,
+  sparseOpt?: string[],
+): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
   await sweepOrphanedSidequests(ctx.repoRoot, ctx.homeDir);
@@ -204,7 +326,15 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
       ? head.ref ?? `refs/sd/streams/${originStream}`
       : `refs/sd/streams/${originStream}`;
 
-  const root = resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir);
+  const sparsePaths = resolveSparsePaths(ctx, sparseOpt);
+  validateSparsePaths(ctx.repoRoot, sparsePaths);
+  const root = resolveRootWithinWindowsPathBudget(
+    ctx.repoRoot,
+    resolveSidequestRoot(ctx.repoRoot, ctx.workspaceDir, rootOpt, ctx.homeDir, ctx.globals.workingDir ?? ctx.repoRoot),
+    name,
+    baseSha,
+    rootOpt !== undefined,
+  );
   const sqPath = path.join(root, name);
   if (fs.existsSync(sqPath)) {
     throw new SodaError({
@@ -220,12 +350,27 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
     throw new SodaError({ sdMessage: `soda: failed to create sidequest stream ref: ${mk.stderr.trim()}` });
   }
 
-  // Add the linked worktree, detached at the stream tip. --detach is required so
-  // two worktrees never share a branch checkout.
-  const add = pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
+  const sparse = Boolean(sparsePaths && sparsePaths.length > 0);
+  const add = sparse
+    ? pal.worktree.addNoCheckout(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot)
+    : pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
   if (add.status !== 0) {
     pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
     throw new SodaError({ sdMessage: `soda: failed to add sidequest worktree: ${add.stderr.trim()}` });
+  }
+  if (sparse) {
+    const init = pal.worktree.sparseCheckoutInitCone(sqPath);
+    if (init.status !== 0) {
+      pal.worktree.removeForce(sqPath, ctx.repoRoot);
+      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      throw new SodaError({ sdMessage: `soda: failed to initialize sparse checkout in sidequest worktree: ${init.stderr.trim()}` });
+    }
+    const set = pal.worktree.sparseCheckoutSet(sparsePaths!, sqPath);
+    if (set.status !== 0) {
+      pal.worktree.removeForce(sqPath, ctx.repoRoot);
+      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      throw new SodaError({ sdMessage: `soda: failed to set sparse checkout paths for sidequest worktree: ${set.stderr.trim()}` });
+    }
   }
   const wtName = worktreeName(sqPath);
   const createdAt = new Date().toISOString();
@@ -282,7 +427,7 @@ async function startSidequest(ctx: SdContext, name: string, rootOpt: string | un
   // is gitignored, so a new worktree has none). Runs AFTER the sidequest is safely
   // registered: a failed or skipped setup must never roll back the sidequest.
   const setupMode = resolveSetupMode(ctx, setupOpt);
-  const setup = runSidequestSetup(sqPath, setupMode);
+  const setup = runSidequestSetup(sqPath, setupMode, { sparse, sparsePaths: sparsePaths ?? [] });
   await mutateGlobalSidequests(ctx.homeDir, (s) => {
     const e = s.sidequests[name];
     if (e) {

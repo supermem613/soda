@@ -4,6 +4,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { withLock } from "../workspace/locks.js";
 import { applyResolution } from "../merge/applyResolution.js";
 import { SodaError } from "../errors.js";
+import { assertConcreteRepoFileArg } from "./pathPolicy.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -15,6 +16,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 export function registerResolve(globals: SdGlobalOpts) {
   return async (file: string, cmdOpts: { accept?: string; chunk?: string; current?: boolean; incoming?: boolean; base?: boolean } = {}) => {
     return runCommand("resolve", globals, async (ctx) => {
+      assertConcreteRepoFileArg("resolve", file);
       const repoRel = repoRelative(resolveFileArg(file, ctx), ctx);
       const roleAccept = acceptFromRoleFlags(cmdOpts);
       const accept = cmdOpts.accept ?? roleAccept;

@@ -124,7 +124,7 @@ Commands:
   - materialize [options] <path>
     Return base (HEAD) and changelist-owned post-image content for one file
 
-  - pack [options] <change>
+  - pack [options] [change]
     Pack a changelist into a portable .dpk archive
 
   - vdiff [options]
@@ -137,7 +137,7 @@ Commands:
 
   == Setup and help ==
   - config [options] [op] [args...]
-    Get, set, list, and import soda configuration
+    Get, set, list, import, and manage repo-default soda configuration
 
   - doctor [options]
     Health check: verify environment and configuration

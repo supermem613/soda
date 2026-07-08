@@ -20,3 +20,11 @@ test("routed command help prints to stderr", async () => {
   assert.equal(cap.stdout(), "");
   assert.match(cap.stderr(), /Usage: sd status/);
 });
+
+test("sidequest help lists the sparse-worktree flag", async () => {
+  const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
+  const code = await runCli(["sidequest", "start", "my-sidequest", "--sparse", "src/a.ts", "src/b.ts", "--help"], cap.host);
+  assert.equal(code, 0);
+  assert.equal(cap.stdout(), "");
+  assert.match(cap.stderr(), /--sparse <paths\.\.\.>/);
+});

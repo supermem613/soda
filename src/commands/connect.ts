@@ -5,16 +5,17 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { runGlobalCommand } from "../runtime.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
+import { invocationWorkingDir, resolveRepoWorktreePath } from "./pathPolicy.js";
 
 function resolveTarget(globals: SdGlobalOpts, targetPath?: string): string {
-  return path.resolve(globals.workingDir ?? process.cwd(), targetPath ?? ".");
+  return resolveRepoWorktreePath(invocationWorkingDir(globals), targetPath ?? ".");
 }
 
 function resolveRemoteUrl(globals: SdGlobalOpts, remoteUrl: string): string {
-  if (path.isAbsolute(remoteUrl)) {
+  if (path.isAbsolute(remoteUrl) || /^[a-z][a-z0-9+.-]*:\/\//i.test(remoteUrl) || /^[^\\/]+@[^:]+:.+/.test(remoteUrl)) {
     return remoteUrl;
   }
-  return path.resolve(globals.workingDir ?? process.cwd(), remoteUrl);
+  return resolveRepoWorktreePath(invocationWorkingDir(globals), remoteUrl);
 }
 
 export function registerConnect(globals: SdGlobalOpts) {
@@ -35,7 +36,7 @@ export function registerConnect(globals: SdGlobalOpts) {
       }
       // Adopt the connected repo through the one workspace-creation mechanism so
       // it lands with a complete .sd (id + meta + interlock).
-      await initializeOrAdopt(targetDir);
+      await initializeOrAdopt(targetDir, { homeDir: globals.host?.homeDir?.() });
       return structured("connect", { repoRoot: targetDir, remoteUrl: resolvedRemote, remote: "origin", branch: "main" });
     });
   };

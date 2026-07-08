@@ -7,6 +7,7 @@ import { materializeWithOwnership } from "../chunks/ownership.js";
 import { hashObjectNoWrite } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { SodaError } from "../errors.js";
+import { assertConcreteRepoFileArg } from "./pathPolicy.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 
 /**
@@ -50,6 +51,7 @@ export function registerMaterialize(globals: SdGlobalOpts) {
       // path comparison must fold case on Windows and NFC-normalize, exactly like
       // findOpenedFile, or `Foo.txt` vs `foo.txt` would miss. Every downstream
       // lookup (HEAD blob, chunk ownership, depot path) keys off the stored entry.
+      assertConcreteRepoFileArg("materialize", file);
       const abs = resolveFileArg(file, ctx);
       const normalized = normalizePath(abs);
       const opened = ch.files.find((f) => normalizePath(f.workspacePath) === normalized);

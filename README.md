@@ -176,6 +176,14 @@ including replay across machines and reconciling shared branches.
 45 commands. Grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
+Path arguments use command-specific families. Opened-file commands such as
+`sd assign`, `sd diff`, and `sd chunks` resolve `.`, `...`, globs, and `dir/...`
+against opened files under the invocation directory. Tracked-file commands such
+as `sd files`, `sd print`, `sd filelog`, and `sd rewind` resolve the same
+selectors against tracked files. Single-file commands such as `sd chunk`,
+`sd resolve`, and `sd materialize` require one concrete repo file and reject
+selectors with guidance.
+
 ### Setup & adoption
 
 These are the only commands that create the `.sd` workspace, all through the
@@ -198,11 +206,11 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. |
 | `sd change [<name>] [--block-submit <cl>] [--allow-submit <cl>] [-m <reason>] [-d <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`-d`), or protect/unprotect a CL from submit with `--block-submit` / `--allow-submit`. The optional reason is recorded with the block. |
-| `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). Globs (`*.ts`, `dir/...`) match against opened files. |
+| `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). `.`, `...`, globs, and `dir/...` match against opened files under the invocation directory. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
-| `sd chunks [<file>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The structured read paired with `sd chunk`. |
+| `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
-| `sd diff [<path>]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. |
+| `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. |
 | `sd vdiff` | Open, serve, or write the standalone visual diff surface. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
@@ -216,12 +224,12 @@ change auto-tracks into the `default` changelist.
 | `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
 | `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
-| `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
+| `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict for one concrete file. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd push [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams it publishes the stream's bound branch. |
 | `sd sync` | Reconcile inbound and publish the current stream (pull + push) in one step. Takes no path/rev args. |
-| `sd rewind <pathspec>[@<rev>]` | Restore one or more paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `./...`, a directory, or a glob; `@<rev>` defaults to `HEAD`. |
+| `sd rewind <pathspec>[@<rev>]` | Restore one or more tracked paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `.`, `...`, `dir/...`, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
 ### Sidequests
@@ -236,7 +244,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). Returns the worktree `path` so an agent can work there. |
+| `sd sidequest start <name> [--root <dir>] [--sparse <paths...>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths, ideal for large repos; returns the worktree `path` so an agent can work there. |
 | `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead` — commits the origin gained since the fork point). |
 | `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
@@ -248,13 +256,13 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
-| `sd files <pattern>[@<rev>]` | Lists tracked files matching a glob (`...`, `*`, `?`). `@<rev>` lists the tree at any revision instead of HEAD. |
-| `sd print <path>[@<rev>]` | Prints file contents; `@<rev>` reads any git revision, bare form reads HEAD. |
-| `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
+| `sd files <pattern>[@<rev>]` | Lists tracked files matching `.`, `...`, `dir/...`, `*`, or `?`. `@<rev>` lists the tree at any revision instead of HEAD. |
+| `sd print <pathspec>[@<rev>]` | Prints tracked file contents; `@<rev>` reads any git revision, bare form reads HEAD. Pathspecs may select one or more tracked files. |
+| `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one concrete file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd history [-m <n>]` | Stream-first history view for submitted changes and the current stream state. |
 | `sd journal [<query>]` | Inspect the local event journal and recovery metadata. |
-| `sd filelog <path>` | Per-file revision history. |
+| `sd filelog <pathspec>` | Per-file revision history for one or more tracked file selectors. |
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
@@ -264,7 +272,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
-| `sd pack <cl> -o <out.dpk>` | Builds a portable `.dpk` archive of a pending or submitted CL. |
+| `sd pack [<cl>] -o <out.dpk>` | Builds a portable `.dpk` archive of a pending or submitted CL. `sd pack --from-diff <diff.json> -o <out.dpk>` packs captured diff JSON instead. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash), lists shelves, inspects shelf contents, or deletes a shelf. |
 | `sd shelf restore <cl> [-c <target>]` | Restores a previously saved shelf into the workspace. |
