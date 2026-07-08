@@ -18,6 +18,18 @@ Both gaps are the **same primitive**: a merge of two arbitrary tips that
 resolution remain deferred; the structured sides are the contract they will
 drive.
 
+### Clean bound default-stream divergence repair
+
+If a bound default stream has diverged from its remote branch, repair it through
+`sd` without any raw git commands. Preview the merge first with `sd pull -n` or
+`sd sync -n`. The preview reports the current tip, incoming tip, merge base,
+ahead and behind counts, the binding remote, the binding remote branch,
+`worktreeUpdated: false`, and `published: false`. When the preview is
+acceptable, run `sd pull` or `sd sync` to record the pending merge transaction.
+Resolve any conflicts with `sd conflicts` and `sd resolve`, then finalize with
+`sd continue`. No raw git is needed. If you want the journal detail for the
+repair, look at the returned `eventId` and the operation detail.
+
 ---
 
 ## 1. The one decision that shapes everything

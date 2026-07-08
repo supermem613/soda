@@ -82,7 +82,8 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: st
   // Fork a stream and publish it to a fresh remote branch `shared`. The push
   // binds feature-x -> origin/shared at the common base (conf.txt == "orig").
   await r.runSd(["stream", "feature-x"]);
-  assert.equal((await r.runSd(["push", "shared"])).status, 0);
+  const pushShared = await r.runSd(["push", "shared"]);
+  assert.equal(pushShared.status, 0, `sd push shared: ${pushShared.stderr || pushShared.stdout}`);
 
   // The stream diverges: change conf.txt's only line and submit, advancing the
   // stream tip past the published base.
@@ -99,10 +100,41 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: st
   fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
   gitIn(r, up, ["add", "conf.txt"]);
   gitIn(r, up, ["commit", "-qm", "remote edit"]);
-  assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+  const pushSharedRemote = gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]);
+  assert.equal(pushSharedRemote.status, 0, `git push origin HEAD:shared: ${pushSharedRemote.stderr || pushSharedRemote.stdout}`);
   const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
   return { streamTip, remoteTip, remote, up };
+}
+
+async function makeBoundDefaultStreamDivergence(
+  r: TestRepo,
+  tmp: string,
+): Promise<{ streamTip: string; remoteTip: string }> {
+  const remote = path.join(tmp, "remote.git");
+  assert.equal(gitIn(r, tmp, ["init", "--bare", "-b", "main", remote]).status, 0);
+  assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
+  assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
+  assert.equal(r.runGit(["push", "-q", "origin", "HEAD:shared"]).status, 0);
+
+  assert.equal((await r.runSdRaw(["opened"])).status, 0);
+  writeStreamBinding(r, "default", "origin", "shared");
+
+  await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
+  assert.equal((await r.runSdRaw(["submit", "-d", "default stream edit"])).status, 0);
+  const streamTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+  const up = path.join(tmp, "up");
+  initRemoteWorktree(r, up, remote, "shared");
+  gitIn(r, up, ["config", "user.email", "u@t"]);
+  gitIn(r, up, ["config", "user.name", "u"]);
+  fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
+  gitIn(r, up, ["add", "conf.txt"]);
+  gitIn(r, up, ["commit", "-qm", "remote edit"]);
+  assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+  const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
+
+  return { streamTip, remoteTip };
 }
 
 /** Read the bound remote branch of a stream from the workspace registry. */
@@ -116,10 +148,21 @@ function boundBranch(r: TestRepo, stream: string): string | undefined {
 
 function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteBranch: string): void {
   const streamsPath = path.join(r.workspaceRepoDir(), "streams.json");
-  const reg = JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
-    streams: Record<string, { name?: string; remote?: string; remoteBranch?: string }>;
-  };
-  reg.streams[stream] ??= { name: stream };
+  const wtName = path.basename(r.workspaceWorktreeDir());
+  const reg = fs.existsSync(streamsPath)
+    ? (JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+        schemaVersion?: number;
+        streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>;
+        current?: Record<string, string>;
+        defaultBranch?: string;
+      })
+    : { schemaVersion: 3, streams: {}, current: {}, defaultBranch: "main" };
+  reg.schemaVersion = 3;
+  reg.streams ??= {};
+  reg.current ??= {};
+  reg.defaultBranch ??= "main";
+  reg.current[wtName] = "default";
+  reg.streams[stream] ??= { name: stream, createdAt: new Date(0).toISOString() };
   reg.streams[stream].remote = remote;
   reg.streams[stream].remoteBranch = remoteBranch;
   fs.writeFileSync(streamsPath, JSON.stringify(reg));
@@ -290,7 +333,8 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
       gitIn(r, up, ["add", "conf.txt"]);
       gitIn(r, up, ["commit", "-qm", "remote edit"]);
-      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const pushSharedRemote = gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]);
+      assert.equal(pushSharedRemote.status, 0, `git push origin HEAD:shared: ${pushSharedRemote.stderr || pushSharedRemote.stdout}`);
       const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
       // The stream forks from main and diverges on the same line, unbound.
@@ -337,10 +381,12 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE\n");
       gitIn(r, up, ["add", "conf.txt"]);
       gitIn(r, up, ["commit", "-qm", "remote edit"]);
-      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const pushSharedRemote = gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]);
+      assert.equal(pushSharedRemote.status, 0, `git push origin HEAD:shared: ${pushSharedRemote.stderr || pushSharedRemote.stdout}`);
       const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      const streamDefault = await r.runSd(["stream", "default"]);
+      assert.equal(streamDefault.status, 0, `sd stream default: ${streamDefault.stderr || streamDefault.stdout}`);
       writeStreamBinding(r, "default", "origin", "shared");
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `default-stream pull failed: ${pull.stderr || pull.stdout}`);
@@ -364,7 +410,8 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
       fs.writeFileSync(path.join(up, "conf.txt"), "REMOTE2\n");
       gitIn(r, up, ["add", "conf.txt"]);
       gitIn(r, up, ["commit", "-qm", "remote edit 2"]);
-      assert.equal(gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]).status, 0);
+      const pushSharedRemote = gitIn(r, up, ["push", "-q", "origin", "HEAD:shared"]);
+      assert.equal(pushSharedRemote.status, 0, `git push origin HEAD:shared: ${pushSharedRemote.stderr || pushSharedRemote.stdout}`);
       const remoteTip2 = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(r.runGit(["fetch", "-q", "origin"]).status, 0);
       assert.notEqual(remoteTip2, remoteTip, "precondition: the remote moved");
@@ -430,4 +477,66 @@ describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", 
     }
   });
 
+  it("surfaces divergence detail for a bound default stream and repairs it through a pending merge", async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-default-bind-repair-")));
+    try {
+      const { streamTip, remoteTip } = await makeBoundDefaultStreamDivergence(r, tmp);
+
+      const currentTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const preview = await r.runSdRaw(["pull", "-n"]);
+      assert.equal(preview.status, 0, `preview pull must report the bound-stream divergence: ${preview.stderr || preview.stdout}`);
+      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      assert.equal(previewRecord.current, currentTip, "preview reports the current local tip");
+      assert.equal(previewRecord.incoming, remoteTip, "preview reports the incoming remote tip");
+      assert.equal(typeof previewRecord.mergeBase, "string", "preview reports the merge base");
+      assert.notEqual(previewRecord.mergeBase, "", "preview merge base is populated after fetch");
+      assert.equal(previewRecord.ahead, 1, "preview reports the local side as one ahead");
+      assert.equal(previewRecord.behind, 1, "preview reports the incoming side as one behind");
+      assert.equal(previewRecord.bindingRemote, "origin", "preview reports the binding remote");
+      assert.equal(previewRecord.bindingRemoteBranch, "shared", "preview reports the binding branch");
+      assert.equal(previewRecord.worktreeUpdated, false, "preview reports the worktree as unchanged");
+      assert.equal(previewRecord.published, false, "preview reports the stream as unpublished");
+
+      const pull = await r.runSdRaw(["pull"]);
+      assert.equal(pull.status, 0, `the bound default-stream pull must record the pending merge: ${pull.stderr || pull.stdout}`);
+      const pullRecord = (JSON.parse(pull.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      assert.match(JSON.stringify(pullRecord), /conflict|merge|shared/i, "pull surfaces the pending merge state");
+      assert.equal(pullRecord.bindingRemoteBranch, "shared", "pull surfaces the bound remote branch in the merge state");
+
+      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      assert.equal(conflicts.data.filter((c) => c.path === "conf.txt").length, 1, "exactly one conflict is recorded");
+
+      const markered = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
+      assert.match(markered, /STREAM/, "the local side is preserved in the conflict markers");
+      assert.match(markered, /REMOTE/, "the incoming side is preserved in the conflict markers");
+
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
+      assert.equal(
+        resolved.status,
+        0,
+        `resolve by ref must accept the incoming side and clear the conflict: ${resolved.stderr || resolved.stdout}`,
+      );
+      assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "REMOTE\n", "accepting origin/shared writes the incoming bytes");
+      assert.deepEqual(
+        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+        [],
+        "the conflict is cleared after resolve-by-ref",
+      );
+
+      const cont = await r.runSdRaw(["continue"]);
+      assert.equal(cont.status, 0, `continue must finalize the pending merge without raw git: ${cont.stderr || cont.stdout}`);
+
+      const newTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
+      assert.equal(parents.length, 2, "finalize keeps both diverged tips as parents");
+      assert.ok(parents.includes(streamTip), "the local stream tip remains a parent");
+      assert.ok(parents.includes(remoteTip), "the incoming remote tip remains a parent");
+    } finally {
+      r.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+ 
 });

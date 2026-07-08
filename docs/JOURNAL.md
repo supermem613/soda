@@ -19,6 +19,12 @@ Each captured command writes a begin and end record. The journal stores:
 - timestamps, exit status, and a capped preview of stdout/stderr
 - recovery metadata for snapshot-backed undo/redo
 
+`sd journal <event-id>` derives event detail from the command's JSON output
+preview. If a command refuses to act, the command record should emit structured
+cause fields such as a stable `reason`, current and incoming commit IDs, and the
+comparison inputs that drove the refusal. Add those fields at the command output
+site so the journal captures the same forensic evidence automatically.
+
 A journal event is the authoritative event ID used for strict undo/redo. The
 event ID is stable and unambiguous for a captured operation; undo/redo must name
 the event exactly.
