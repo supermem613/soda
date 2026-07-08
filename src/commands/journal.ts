@@ -35,6 +35,7 @@ type JournalOperation = {
   exitCode: number | null;
   durationMs: number | null;
   errorMessage?: string;
+  error?: JournalEndRecord["error"];
   recovery?: JournalBeginRecord["recovery"] | JournalEndRecord["recovery"];
   undoable: boolean;
   undoReason?: string;
@@ -193,6 +194,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     exitCode: end?.exitCode ?? null,
     durationMs: end?.durationMs ?? null,
     errorMessage: end?.errorMessage,
+    error: end?.error,
     recovery: end?.recovery ?? begin?.recovery,
     undoable,
     undoReason,

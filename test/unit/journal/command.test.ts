@@ -139,6 +139,49 @@ describe("journal undo command helpers", () => {
     });
   });
 
+  it("surfaces error diagnostics in operation detail", async () => {
+    await withWorkspaceDir(async (workspaceDir) => {
+      const dir = journalDir(workspaceDir);
+      appendRecord(dir, {
+        v: JOURNAL_SCHEMA_VERSION,
+        type: "begin",
+        eventId: "evt-lock",
+        ts: "2026-01-01T00:00:01.000Z",
+        command: "sync",
+        argv: ["sync"],
+        cwd: workspaceDir,
+        worktree: "wt-1",
+        pid: 1,
+      });
+      appendRecord(dir, {
+        v: JOURNAL_SCHEMA_VERSION,
+        type: "end",
+        eventId: "evt-lock",
+        ts: "2026-01-01T00:00:02.000Z",
+        status: "error",
+        exitCode: 2,
+        durationMs: 1000,
+        errorMessage: "Unable to update lock within the stale threshold",
+        error: {
+          name: "Error",
+          code: "ECOMPROMISED",
+          stack: [
+            "Error: Unable to update lock within the stale threshold",
+            "    at C:\\Users\\marcusm\\repos\\soda\\node_modules\\proper-lockfile\\lib\\lockfile.js:136:25",
+          ].join("\n"),
+        },
+      } as JournalEndRecord);
+
+      const detailResult = await runJournal(globalsFor(workspaceDir), "evt-lock", {});
+      const detailPayload = detailResult.data as {
+        operation: { error?: { name?: string; code?: string; stack?: string } } | null;
+      };
+      assert.equal(detailPayload.operation?.error?.name, "Error");
+      assert.equal(detailPayload.operation?.error?.code, "ECOMPROMISED");
+      assert.match(detailPayload.operation?.error?.stack ?? "", /proper-lockfile\\lib\\lockfile\.js:136:25/);
+    });
+  });
+
   it("exports and imports journal archives", async () => {
     await withWorkspaceDir(async (workspaceDir) => {
       writeJournalOperation(workspaceDir, "evt-1", "submit", "ok", true);
