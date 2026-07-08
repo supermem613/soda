@@ -41,10 +41,16 @@ Field rules:
 - `data` — the payload, present only on success. One of the three shapes in §5.
 - `error` / `hint` — present only on error. `error` is the user-facing message,
   `hint` the next-step suggestion. Both are strings.
+- `missingParameter` / `schema` / `help` — optional usage-error fields that may
+  appear on invalid-usage envelopes to describe the missing arg or point a caller
+  at the relevant schema/help surface. These are not part of the base success
+  envelope and are only used on error envelopes.
 
-The envelope key set is **frozen**. Do not add top-level fields. A future
-cross-cutting field (warnings, etc.) goes in a new `meta` object, not as a loose
-sibling — and that itself is a `schemaVersion` bump.
+The base envelope key set is **frozen**. Do not add top-level fields outside the
+base success/error shape; usage-error subtypes may add the optional
+`missingParameter` / `schema` / `help` fields above. A future cross-cutting
+field (warnings, etc.) goes in a new `meta` object, not as a loose sibling — and
+that itself is a `schemaVersion` bump.
 
 ## 2. One chokepoint, no exceptions
 

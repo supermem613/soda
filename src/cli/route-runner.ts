@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { fs } from "../platform/hostFs.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { formatRawError } from "../formatters/index.js";
+import { formatRawError, type StructuredErrorEnvelopeDetails } from "../formatters/index.js";
 import { productionHost, ExitSignal } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
@@ -47,6 +47,37 @@ function isHelpRequest(args: readonly string[]): boolean {
   return false;
 }
 
+function resolveRouteCommandName(remaining: readonly string[]): string | undefined {
+  for (const arg of remaining) {
+    if (arg === "--") {
+      break;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
+}
+
+function extractMissingParameter(message: string): string | undefined {
+  const match = message.match(/missing (?:required )?(?:argument|option) ['"]?([^'"]+)['"]?/i);
+  return match?.[1];
+}
+
+function buildUsageErrorDetails(remaining: readonly string[], message: string): StructuredErrorEnvelopeDetails {
+  const details: StructuredErrorEnvelopeDetails = {};
+  const missingParameter = extractMissingParameter(message);
+  if (missingParameter) {
+    details.missingParameter = missingParameter;
+  }
+  const commandName = resolveRouteCommandName(remaining);
+  if (commandName) {
+    details.schema = `sd schema ${commandName}`;
+  }
+  return details;
+}
+
 export async function parseRouteProgram(program: Command, remaining: string[], globals: SdGlobalOpts): Promise<void> {
   const host = globals.host ?? productionHost;
   const helpRequest = isHelpRequest(remaining);
@@ -81,7 +112,15 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      host.out(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
+      const commandName = resolveRouteCommandName(remaining);
+      host.out(
+        formatRawError(
+          commandName ?? "sd",
+          `soda: ${message}`,
+          "Run 'sd help' for usage.",
+          buildUsageErrorDetails(remaining, message),
+        ),
+      );
       host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     const msg = err instanceof Error ? err.message : String(err);

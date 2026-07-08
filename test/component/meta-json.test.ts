@@ -57,4 +57,40 @@ describe("meta commands are JSON-only", () => {
       r.destroy();
     }
   });
+
+  it("sd assign and sd status --bogus emit JSON error envelopes on stdout without stderr", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
+    try {
+      const assign = await r.runSdRaw(["assign"]);
+      assert.notEqual(assign.status, 0, "assign should fail");
+      const parsedAssign = JSON.parse(assign.stdout) as { ok: boolean; command: string; schema?: string; help?: string; };
+      assert.equal(parsedAssign.ok, false);
+      assert.equal(parsedAssign.command, "assign");
+      assert.equal(assign.stderr, "", "assign errors are JSON on stdout, not text on stderr");
+      const assignPointer = parsedAssign.schema ?? parsedAssign.help ?? "";
+      assert.match(assignPointer, /schema|help/i);
+
+      const status = await r.runSdRaw(["status", "--bogus"]);
+      assert.notEqual(status.status, 0, "status should fail");
+      const parsedStatus = JSON.parse(status.stdout) as { ok: boolean; command: string; schema?: string; help?: string; };
+      assert.equal(parsedStatus.ok, false);
+      assert.equal(parsedStatus.command, "status");
+      assert.equal(status.stderr, "", "status parse errors are JSON on stdout, not text on stderr");
+      const statusPointer = parsedStatus.schema ?? parsedStatus.help ?? "";
+      assert.match(statusPointer, /schema|help/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd --version stays a text exception", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
+    try {
+      const res = await r.runSdRaw(["--version"]);
+      assert.equal(res.status, 0, "--version should succeed");
+      assert.match(res.stdout + res.stderr, /sd v/i, "version output is human text");
+    } finally {
+      r.destroy();
+    }
+  });
 });

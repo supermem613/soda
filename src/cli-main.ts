@@ -3,7 +3,7 @@ import { fs } from "./platform/hostFs.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
-import { formatRawError } from "./formatters/index.js";
+import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp } from "./cli/help-format.js";
 import { renderSidequestHelp } from "./cli/sidequest-help.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
@@ -52,6 +52,41 @@ function isHelpRequest(args: readonly string[]): boolean {
     }
   }
   return false;
+}
+
+function resolveMainCommandName(remaining: readonly string[]): string | undefined {
+  for (const arg of remaining) {
+    if (arg === "--") {
+      break;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
+}
+
+function extractMissingParameter(message: string): string | undefined {
+  const match = message.match(/missing (?:required )?(?:argument|option) ['"]?([^'"]+)['"]?/i);
+  return match?.[1];
+}
+
+function buildUsageErrorDetails(remaining: readonly string[], message: string): StructuredErrorEnvelopeDetails {
+  const details: StructuredErrorEnvelopeDetails = {};
+  const missingParameter = extractMissingParameter(message);
+  if (missingParameter) {
+    details.missingParameter = missingParameter;
+  }
+  const commandName = resolveMainCommandName(remaining);
+  if (commandName) {
+    details.schema = `sd schema ${commandName}`;
+  }
+  return details;
+}
+
+function isVersionRequest(args: readonly string[]): boolean {
+  return args.includes("--version") || args.includes("-V");
 }
 
 export function buildProgram(globals: SdGlobalOpts): Command {
@@ -594,6 +629,11 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
   const host = globals.host ?? productionHost;
   const program = buildProgram(globals);
 
+  if (isVersionRequest(remaining)) {
+    host.out(`sd v${VERSION}\n`);
+    host.exit(0);
+  }
+
   if (remaining.length === 0) {
   // Bare `sd` with no command prints the usage screen, which is the documented
   // text exemption (same class as `--help`). It exits non-zero because SD treats
@@ -643,7 +683,14 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     }
     if (isCommanderError) {
       const message = (e.message ?? String(err)).replace(/^error:\s*/i, "").trim();
-      host.out(formatRawError("sd", `soda: ${message}`, "Run 'sd help' for usage."));
+      host.out(
+        formatRawError(
+          resolveMainCommandName(remaining) ?? "sd",
+          `soda: ${message}`,
+          "Run 'sd help' for usage.",
+          buildUsageErrorDetails(remaining, message),
+        ),
+      );
       host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.
