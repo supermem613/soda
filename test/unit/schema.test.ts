@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { buildSchema } from "../../src/registry.js";
+import { buildSchema, type CommandSpec } from "../../src/registry.js";
 
 const REQUIRED_PATHS: string[] = [
   "doctor",
@@ -100,6 +100,22 @@ describe("schema", () => {
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("branch"), false);
     assert.equal(seen.has("switch"), false);
+  });
+
+  it("exposes sidequest help metadata for help parity", () => {
+    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
+    assert.ok(sidequest, "sidequest command missing from schema");
+    const examples = Array.isArray(sidequest.examples) ? sidequest.examples : [];
+    const pitfalls = Array.isArray(sidequest.pitfalls) ? sidequest.pitfalls : [];
+    const criticalCases = Array.isArray(sidequest.criticalCases) ? sidequest.criticalCases : [];
+    const seeAlso = Array.isArray(sidequest.seeAlso) ? sidequest.seeAlso : [];
+    const exitCodes = Array.isArray(sidequest.exitCodes) ? sidequest.exitCodes : [];
+    assert.ok(examples.length > 0, "sidequest schema should expose examples");
+    assert.ok(pitfalls.length > 0, "sidequest schema should expose pitfalls");
+    assert.ok(criticalCases.length > 0, "sidequest schema should expose critical cases");
+    assert.ok(seeAlso.length > 0, "sidequest schema should expose see-also links");
+    assert.ok(exitCodes.length > 0, "sidequest schema should expose exit-code metadata");
   });
 
   it("documents the sidequest start sparse-worktree flag", () => {

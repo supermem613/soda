@@ -1,7 +1,15 @@
-Usage: sd redo [options] <eventId>
+Usage:
+  sd redo
 
-Redo a specific operation undone by sd undo by event ID
+Description
+Redo a specific operation undone by sd undo by event ID.
 
-Options:
-  --dry-run   preview the targeted redo event without restoring state
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+- --dry-run: Preview the targeted redo event without restoring state.
+
+Examples
+- sd redo evt-123
+- sd redo evt-123 --dry-run

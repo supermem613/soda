@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
-import { formatTopLevelHelp } from "./cli/help-format.js";
-import { renderSidequestHelp } from "./cli/sidequest-help.js";
+import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
@@ -13,6 +12,14 @@ const VERSION = (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: stri
 
 type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
+
+function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {
+  const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
+  return {
+    columns: host?.columns ?? process.stderr.columns,
+    isTTY: host?.isTTY ?? process.stderr.isTTY === true,
+  };
+}
 
 function extractCommandOpts(args: unknown[]): Record<string, unknown> {
   const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
@@ -187,13 +194,14 @@ export function buildProgram(globals: SdGlobalOpts): Command {
         schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
-  program
+  const updateCmd = program
     .command("update")
     .description("Self-update: git pull, npm install, and rebuild sd")
     .action(lazyAction(async () => {
       const { updateCommand } = await import("./commands/update.js");
       return () => updateCommand();
     }));
+  updateCmd.helpInformation = () => renderCommandHelp("update", resolveHelpOutput(globals));
 
   // Opened-files surface. Files are opened automatically by auto-discovery
   // (any working-tree change is sunk into the default changelist); there are no
@@ -400,13 +408,14 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   // Git-wrapper daily loop. These let sd be a full git wrapper for routine
   // navigation so you never drop to raw `git`. Raw `git` stays available as the
   // explicit bypass for advanced operations (merge/rebase/cherry-pick/remote).
-  program
+  const statusCmd = program
     .command("status")
     .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
     .action(lazyAction(async () => {
       const { registerStatus } = await import("./commands/status.js");
       return registerStatus(globals) as CommandAction;
     }));
+  statusCmd.helpInformation = () => renderCommandHelp("status", resolveHelpOutput(globals));
   program
     .command("config [op] [args...]")
     .description("Get, set, list, import, and manage repo-default soda configuration")
@@ -618,7 +627,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerSidequest } = await import("./commands/sidequest.js");
       return registerSidequest(globals) as CommandAction;
     }));
-  sidequestCmd.helpInformation = () => renderSidequestHelp();
+  sidequestCmd.helpInformation = () => renderCommandHelp("sidequest", resolveHelpOutput(globals));
 
   program.helpInformation = () => formatTopLevelHelp(program);
 

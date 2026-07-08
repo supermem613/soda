@@ -1,7 +1,15 @@
-Usage: sd history [options]
+Usage:
+  sd history
 
-Consolidated code history: your streams and a bounded submitted tail
+Description
+Consolidated code history: streams plus a bounded submitted tail.
 
-Options:
-  -m <count>  max number of submitted changes to include
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+- -m: Max submitted changes.
+
+Examples
+- sd history
+- sd history -m 10

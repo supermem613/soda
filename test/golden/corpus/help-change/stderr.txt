@@ -1,12 +1,21 @@
-Usage: sd change [options] [cl]
+Usage:
+  sd change
 
-Create, delete, or protect/unprotect a named pending changelist
+Description
+Create, delete, or protect/unprotect a named pending CL.
 
-Options:
-  -d <cl>                 delete the specified pending changelist
-  --block-submit <cl>     mark the specified pending changelist as protected
-                          from submit
-  --allow-submit <cl>     remove submit protection from the specified pending
-                          changelist
-  -m, --message <reason>  optional reason to record when blocking submit
-  -h, --help              display help for command
+Arguments
+None.
+
+Flags
+- -d: Delete CL.
+- --block-submit: Mark a pending CL as protected from submit.
+- --allow-submit: Remove submit protection from a pending CL.
+- -m: Optional reason for submit protection.
+- --message: Optional reason for submit protection.
+
+Examples
+- sd change fix-auth (create named CL)
+- sd change -d 1234.5 (delete CL)
+- sd change --block-submit fix-auth -m 'wip'
+- sd change --allow-submit fix-auth

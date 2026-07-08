@@ -47,6 +47,22 @@ describe("help", () => {
     }
   });
 
+  it("uses restrained color only for headings and command names when stderr is a TTY", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      const out = await withStderrTty(true, () => r.runSd(["help", "update"]));
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      assert.equal(out.stdout, "");
+      assert.match(out.stderr, /Usage:/);
+      assert.ok(out.stderr.includes(`${ESC}[1m${ESC}[36mUsage:${ESC}[0m`));
+      assert.ok(out.stderr.includes(`${ESC}[1m${ESC}[33mupdate${ESC}[0m`));
+      assert.equal(out.stderr.includes(`${ESC}[33m    Self-update: git pull, npm install, and rebuild sd`), false);
+      assert.equal(out.stderr.includes(`${ESC}[36m    Self-update: git pull, npm install, and rebuild sd`), false);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("reports unknown help topics as operational errors", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {

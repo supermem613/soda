@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { buildProgram } from "../../src/cli-main.js";
+import { renderCommandHelp } from "../../src/cli/help-format.js";
+import { buildSchema, type CommandSpec } from "../../src/registry.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -65,5 +67,73 @@ describe("top-level help formatting", () => {
     assert.ok(help.includes(`${ESC}[1m${ESC}[33m- chunks [options] [file]`));
     assert.ok(help.includes(`- chunks [options] [file]${ESC}[0m  `));
     assert.equal(help.includes(`${ESC}[33m    List the per-chunk ownership`), false);
+  });
+});
+
+describe("registry-generated rich help", () => {
+  it("renders sidequest and status help sections from registry metadata", () => {
+    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
+    const status = schema.commands.find((command) => command.path.join(" ") === "status");
+    assert.ok(sidequest, "sidequest command missing from schema");
+    assert.ok(status, "status command missing from schema");
+
+    const sidequestExamples = Array.isArray(sidequest.examples) ? sidequest.examples : [];
+    const sidequestPitfalls = Array.isArray(sidequest.pitfalls) ? sidequest.pitfalls : [];
+    const sidequestCriticalCases = Array.isArray(sidequest.criticalCases) ? sidequest.criticalCases : [];
+    const sidequestSeeAlso = Array.isArray(sidequest.seeAlso) ? sidequest.seeAlso : [];
+    const sidequestExitCodes = Array.isArray(sidequest.exitCodes) ? sidequest.exitCodes : [];
+    assert.ok(sidequestExamples.length > 0, "sidequest schema should expose examples");
+    assert.ok(sidequestPitfalls.length > 0, "sidequest schema should expose pitfalls");
+    assert.ok(sidequestCriticalCases.length > 0, "sidequest schema should expose critical cases");
+    assert.ok(sidequestSeeAlso.length > 0, "sidequest schema should expose see-also links");
+    assert.ok(sidequestExitCodes.length > 0, "sidequest schema should expose exit-code metadata");
+
+    const statusExamples = Array.isArray(status.examples) ? status.examples : [];
+    const statusSeeAlso = Array.isArray(status.seeAlso) ? status.seeAlso : [];
+    assert.ok(statusExamples.length > 0, "status schema should expose examples");
+    assert.ok(statusSeeAlso.length > 0, "status schema should expose see-also links");
+
+    const sidequestHelp = renderCommandHelp("sidequest", { isTTY: false });
+    assert.match(sidequestHelp, /Description/);
+    assert.match(sidequestHelp, /Arguments/);
+    assert.match(sidequestHelp, /Flags/);
+    assert.match(sidequestHelp, /--sparse <paths\.\.\.>/);
+    assert.match(sidequestHelp, /Exit codes/);
+    assert.match(sidequestHelp, /Examples/);
+    assert.match(sidequestHelp, /Critical cases/);
+    assert.match(sidequestHelp, /Pitfalls/);
+    assert.match(sidequestHelp, /See also/);
+    for (const example of sidequestExamples.slice(0, 3)) {
+      assert.ok(sidequestHelp.includes(example), `sidequest help should render example ${example}`);
+    }
+    for (const pitfall of sidequestPitfalls.slice(0, 1)) {
+      assert.ok(sidequestHelp.includes(pitfall), `sidequest help should render pitfall ${pitfall}`);
+    }
+    for (const criticalCase of sidequestCriticalCases.slice(0, 1)) {
+      assert.ok(sidequestHelp.includes(criticalCase), `sidequest help should render critical case ${criticalCase}`);
+    }
+    for (const link of sidequestSeeAlso.slice(0, 2)) {
+      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      assert.ok(label, "sidequest help should have a see-also label");
+      assert.ok(sidequestHelp.includes(label), `sidequest help should render see-also link ${label}`);
+    }
+    for (const exitCode of sidequestExitCodes.slice(0, 1)) {
+      const token = typeof exitCode === "string" ? exitCode : (exitCode.summary ?? `${exitCode.code ?? ""}`);
+      assert.ok(token, "sidequest help should have exit-code metadata");
+      assert.ok(sidequestHelp.includes(token), `sidequest help should render exit code metadata ${token}`);
+    }
+
+    const statusHelp = renderCommandHelp("status", { isTTY: false });
+    assert.match(statusHelp, /Examples/);
+    assert.match(statusHelp, /See also/);
+    for (const example of statusExamples.slice(0, 2)) {
+      assert.ok(statusHelp.includes(example), `status help should render example ${example}`);
+    }
+    for (const link of statusSeeAlso.slice(0, 2)) {
+      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      assert.ok(label, "status help should have a see-also label");
+      assert.ok(statusHelp.includes(label), `status help should render see-also link ${label}`);
+    }
   });
 });

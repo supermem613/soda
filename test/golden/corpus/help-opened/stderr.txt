@@ -1,8 +1,16 @@
-Usage: sd opened [options]
+Usage:
+  sd opened
 
-List opened files grouped by pending changelist
+Description
+List opened files grouped by pending changelist.
 
-Options:
-  -c <cl>     filter by changelist
-  -a          list all changelists
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+- -c: Filter CL.
+- -a: All CLs.
+
+Examples
+- sd opened
+- sd opened -c fix-auth

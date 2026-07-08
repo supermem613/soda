@@ -1,6 +1,15 @@
-Usage: sd labels [options] [pattern]
+Usage:
+  sd labels
 
-List labels (git tags) matching optional substring pattern
+Description
+List labels (git tags).
 
-Options:
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+None.
+
+Examples
+- sd labels
+- sd labels release-*

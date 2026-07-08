@@ -1,7 +1,15 @@
-Usage: sd undo [options] <eventId>
+Usage:
+  sd undo
 
-Undo a specific undoable sd operation in this workspace by event ID
+Description
+Undo a specific undoable sd operation in this workspace by event ID.
 
-Options:
-  --dry-run   preview the targeted undo event without restoring state
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+- --dry-run: Preview the targeted undo event without restoring state.
+
+Examples
+- sd undo evt-123
+- sd undo evt-123 --dry-run

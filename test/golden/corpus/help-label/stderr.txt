@@ -1,8 +1,17 @@
-Usage: sd label [options] <name>
+Usage:
+  sd label
 
-Create, annotate, or delete a label (git tag)
+Description
+Create or delete a label (git tag).
 
-Options:
-  -o          delete the label instead of creating
-  -t <msg>    create an annotated label with this message
-  -h, --help  display help for command
+Arguments
+None.
+
+Flags
+- -o: Delete label.
+- -t: Annotated message.
+
+Examples
+- sd label release-2024-q1
+- sd label -t 'GA' release-2024-q1
+- sd label -o release-2024-q1

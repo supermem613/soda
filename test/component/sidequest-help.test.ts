@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 
 const VERBS = ["start", "list", "finish", "refresh", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
@@ -42,6 +43,35 @@ describe("sd sidequest — help and bare behavior", () => {
       assert.equal(help.status, 0);
       assert.equal(help.stdout, "", "status help should be emitted on stderr");
       assert.match(help.stderr, /sd status/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd help status renders registry examples and see-also links", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+      const status = schema.commands.find((command) => command.path.join(" ") === "status");
+      assert.ok(status, "status command missing from schema");
+      const examples = Array.isArray(status.examples) ? status.examples : [];
+      const seeAlso = Array.isArray(status.seeAlso) ? status.seeAlso : [];
+      assert.ok(examples.length > 0, "status schema should expose examples");
+      assert.ok(seeAlso.length > 0, "status schema should expose see-also links");
+
+      const help = await r.runSd(["help", "status"]);
+      assert.equal(help.status, 0, help.stderr || help.stdout);
+      assert.equal(help.stdout, "", "status help should be emitted on stderr");
+      assert.match(help.stderr, /Examples/);
+      assert.match(help.stderr, /See also/);
+      for (const example of examples.slice(0, 2)) {
+        assert.ok(help.stderr.includes(example), `status help should render example ${example}`);
+      }
+      for (const link of seeAlso.slice(0, 2)) {
+        const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+        assert.ok(label, "status schema should expose a see-also label");
+        assert.ok(help.stderr.includes(label), `status help should render see-also link ${label}`);
+      }
     } finally {
       r.destroy();
     }

@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { COMMAND_ROUTES, type CliRoute } from "./dispatch.js";
+import { commandSpecs, type CommandSpec, type HelpArgumentSpec, type HelpExitCodeSpec, type HelpExampleSpec, type HelpSeeAlsoSpec } from "../registry.js";
 
 const DEFAULT_HELP_WIDTH = 100;
 const MIN_HELP_WIDTH = 80;
@@ -22,7 +23,7 @@ interface HelpLayout {
   columns: number;
 }
 
-interface OutputShape {
+export interface HelpOutputShape {
   columns?: number;
   isTTY?: boolean;
 }
@@ -50,23 +51,23 @@ const ANSI = {
   yellow: "\u001b[33m",
 };
 
-function shouldStyleHelp(output: OutputShape): boolean {
+function shouldStyleHelp(output: HelpOutputShape): boolean {
   return output.isTTY === true;
 }
 
-function style(text: string, open: string, output: OutputShape): string {
+function style(text: string, open: string, output: HelpOutputShape): string {
   return shouldStyleHelp(output) ? `${open}${text}${ANSI.reset}` : text;
 }
 
-function styleSection(text: string, output: OutputShape): string {
+function styleSection(text: string, output: HelpOutputShape): string {
   return style(text, `${ANSI.bold}${ANSI.cyan}`, output);
 }
 
-function styleCommand(text: string, output: OutputShape): string {
+function styleCommand(text: string, output: HelpOutputShape): string {
   return style(text, `${ANSI.bold}${ANSI.yellow}`, output);
 }
 
-function helpLayout(output: OutputShape): HelpLayout {
+function helpLayout(output: HelpOutputShape): HelpLayout {
   const columns = output.columns;
   if (typeof columns === "number" && Number.isFinite(columns)) {
     const width = Math.max(MIN_HELP_WIDTH, Math.floor(columns));
@@ -117,7 +118,7 @@ function padLine(line: string, width: number): string {
   return line.length >= width ? line : line.padEnd(width);
 }
 
-function formatSectionTitle(title: string, output: OutputShape): string {
+function formatSectionTitle(title: string, output: HelpOutputShape): string {
   return styleSection(`== ${title} ==`, output);
 }
 
@@ -134,14 +135,14 @@ function commandCard(command: HelpCommand, width: number): CommandLine[] {
   ];
 }
 
-function renderCellLine(line: CommandLine, width: number, output: OutputShape): string {
+function renderCellLine(line: CommandLine, width: number, output: HelpOutputShape): string {
   if (line.kind === "command") {
     return `${styleCommand(line.text, output)}${" ".repeat(Math.max(0, width - line.text.length))}`;
   }
   return padLine(line.text, width);
 }
 
-function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: OutputShape): string[] {
+function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: HelpOutputShape): string[] {
   const columns = Math.min(layout.columns, commands.length);
   const width = layout.width;
   const cellWidth = Math.floor((width - 2 - COLUMN_GAP.length * (columns - 1)) / columns);
@@ -173,13 +174,131 @@ function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: Output
   return lines;
 }
 
-export function formatTopLevelHelp(program: Command, output: OutputShape = process.stderr): string {
-  const layout = helpLayout(output);
+function findCommandSpec(commandName: string): CommandSpec | undefined {
+  return commandSpecs.find((spec) => spec.path.join(" ") === commandName);
+}
+
+function resolveCommandSummary(command: Command, spec?: CommandSpec): string {
+  return spec?.description ?? spec?.summary ?? command.description();
+}
+
+function formatArgument(argument: HelpArgumentSpec): string {
+  return `- ${argument.name}: ${argument.summary}`;
+}
+
+function formatFlag(flag: { name: string; value?: string; summary: string }): string {
+  const usage = flag.value ? `${flag.name} ${flag.value}` : flag.name;
+  return `- ${usage}: ${flag.summary}`;
+}
+
+function formatExample(example: string | HelpExampleSpec): string {
+  if (typeof example === "string") {
+    return `- sd ${example}`;
+  }
+  return `- ${example.label}: sd ${example.command}`;
+}
+
+function formatSeeAlso(link: string | HelpSeeAlsoSpec): string {
+  if (typeof link === "string") {
+    return `- ${link}`;
+  }
+  return `- ${link.label}: ${link.command}`;
+}
+
+function formatExitCode(exitCode: HelpExitCodeSpec): string {
+  return `- ${exitCode.code}: ${exitCode.summary}`;
+}
+
+export function resolveHelpOutputShape(output?: HelpOutputShape): HelpOutputShape {
+  if (output) {
+    return output;
+  }
+  const stderr = process.stderr as HelpOutputShape;
+  return {
+    columns: stderr.columns,
+    isTTY: stderr.isTTY === true,
+  };
+}
+
+export function renderCommandHelp(commandName: string, output?: HelpOutputShape): string {
+  const resolvedOutput = resolveHelpOutputShape(output);
+  const spec = findCommandSpec(commandName);
+  const lines: string[] = [];
+
+  lines.push(styleSection("Usage:", resolvedOutput));
+  lines.push(`  sd ${styleCommand(commandName, resolvedOutput)}`);
+
+  const description = spec?.description ?? spec?.summary;
+  if (description) {
+    lines.push("");
+    lines.push(styleSection("Description", resolvedOutput));
+    lines.push(description);
+  }
+
+  lines.push("");
+  lines.push(styleSection("Arguments", resolvedOutput));
+  const argumentsSpec = spec?.arguments ?? [];
+  if (argumentsSpec.length > 0) {
+    lines.push(...argumentsSpec.map(formatArgument));
+  } else {
+    lines.push("None.");
+  }
+
+  lines.push("");
+  lines.push(styleSection("Flags", resolvedOutput));
+  const flags = spec?.input?.flags ?? [];
+  if (flags.length > 0) {
+    lines.push(...flags.map((flag) => formatFlag({ name: flag.name, value: flag.value, summary: flag.summary })));
+  } else {
+    lines.push("None.");
+  }
+
+  const examples = [...(spec?.labeledExamples ?? []), ...(spec?.examples ?? [])];
+  if (examples.length > 0) {
+    lines.push("");
+    lines.push(styleSection("Examples", resolvedOutput));
+    lines.push(...examples.map(formatExample));
+  }
+
+  const criticalCases = spec?.criticalCases ?? [];
+  if (criticalCases.length > 0) {
+    lines.push("");
+    lines.push(styleSection("Critical cases", resolvedOutput));
+    lines.push(...criticalCases.map((entry) => `- ${entry}`));
+  }
+
+  const pitfalls = spec?.pitfalls ?? [];
+  if (pitfalls.length > 0) {
+    lines.push("");
+    lines.push(styleSection("Pitfalls", resolvedOutput));
+    lines.push(...pitfalls.map((entry) => `- ${entry}`));
+  }
+
+  const seeAlso = spec?.seeAlso ?? [];
+  if (seeAlso.length > 0) {
+    lines.push("");
+    lines.push(styleSection("See also", resolvedOutput));
+    lines.push(...seeAlso.map(formatSeeAlso));
+  }
+
+  const exitCodes = spec?.exitCodes ?? [];
+  if (exitCodes.length > 0) {
+    lines.push("");
+    lines.push(styleSection("Exit codes", resolvedOutput));
+    lines.push(...exitCodes.map(formatExitCode));
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatTopLevelHelp(program: Command, output?: HelpOutputShape): string {
+  const resolvedOutput = resolveHelpOutputShape(output);
+  const layout = helpLayout(resolvedOutput);
   const commands = program.commands
     .map((command) => ({
       name: command.name(),
       usage: commandUsage(command),
-      summary: command.description(),
+      summary: resolveCommandSummary(command, findCommandSpec(command.name())),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const lines = [
@@ -202,7 +321,7 @@ export function formatTopLevelHelp(program: Command, output: OutputShape = proce
       continue;
     }
 
-    lines.push("", `  ${formatSectionTitle(group.title, output)}`, ...commandGrid(groupCommands, layout, output));
+    lines.push("", `  ${formatSectionTitle(group.title, resolvedOutput)}`, ...commandGrid(groupCommands, layout, resolvedOutput));
   }
 
   lines.push("", "Run 'sd help <command>' for details on a command.");
