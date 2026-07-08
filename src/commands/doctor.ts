@@ -17,8 +17,10 @@ import { initializeOrAdopt } from "../workspace/initialize.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
+import { readMeta } from "../workspace/repoMeta.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
+import { firstCommit, originUrl } from "../git/plumbing.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -347,6 +349,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
+    await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
     await checkSidequestIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
@@ -436,6 +439,84 @@ async function checkPerfReports(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     result.hint = "some perf reports could not be removed";
   }
   return result;
+}
+
+async function checkRepoMeta(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "repo-meta", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  let meta = readMeta(workspaceDir);
+  if (!meta && fix) {
+    await initializeOrAdopt(repoRoot, { homeDir: globals.host?.homeDir?.() });
+    meta = readMeta(workspaceDir);
+  }
+
+  const issues: Array<{ name: string; detail: string }> = [];
+  const liveOriginUrl = originUrl(repoRoot);
+  const liveFirstCommitSha = firstCommit(repoRoot);
+
+  if (meta?.repoPath !== repoRoot) {
+    issues.push({
+      name: "repo-meta-path",
+      detail: `repo meta repoPath ${JSON.stringify(meta?.repoPath)} does not match current repo root ${JSON.stringify(repoRoot)}`,
+    });
+  }
+  if (liveOriginUrl !== null && meta?.originUrl !== liveOriginUrl) {
+    issues.push({
+      name: "repo-meta-origin-url",
+      detail: `repo meta originUrl ${JSON.stringify(meta?.originUrl)} does not match live originUrl ${JSON.stringify(liveOriginUrl)}`,
+    });
+  }
+  if (liveFirstCommitSha !== null && meta?.firstCommitSha !== liveFirstCommitSha) {
+    issues.push({
+      name: "repo-meta-first-commit",
+      detail: `repo meta firstCommitSha ${JSON.stringify(meta?.firstCommitSha)} does not match live first commit ${JSON.stringify(liveFirstCommitSha)}`,
+    });
+  }
+
+  if (!fix) {
+    if (issues.length === 0) {
+      return { name: "repo-meta", ok: true, detail: "repo metadata is healthy" };
+    }
+    return {
+      name: "repo-meta",
+      ok: false,
+      detail: `${issues.length} repo metadata issue(s)`,
+      hint: "run `sd doctor --fix` to repair stale repo metadata",
+      records: issues.map((issue) => ({
+        recordType: "issue",
+        name: issue.name,
+        ok: false,
+        detail: issue.detail,
+        action: "run sd doctor --fix",
+        hint: "run `sd doctor --fix` to repair stale repo metadata",
+      })),
+    };
+  }
+
+  if (issues.length === 0) {
+    return { name: "repo-meta", ok: true, detail: "repo metadata is healthy" };
+  }
+
+  await initializeOrAdopt(repoRoot, { homeDir: globals.host?.homeDir?.() });
+  return {
+    name: "repo-meta",
+    ok: true,
+    detail: `${issues.length} repo metadata issue(s) repaired`,
+    records: issues.map((issue) => ({
+      recordType: "fix",
+      name: issue.name,
+      ok: true,
+      detail: `repaired ${issue.name} from stale metadata`,
+      action: "repaired",
+      fixStatus: "repaired",
+    })),
+  };
 }
 
 /**
@@ -662,7 +743,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
 
   // Repair also routes through initializeOrAdopt so a repo that kept its id but
   // lost hooks (or meta) comes back to the same complete workspace, with exactly
-  // one adoption codepath. It is idempotent, so present id and meta are untouched.
+  // one adoption codepath. It is idempotent, so durable identity is preserved.
   await initializeOrAdopt(repoRoot, { homeDir: globals.host?.homeDir?.() });
   const repaired = inspectGitInterlock(repoRoot);
   if (repaired.healthy) {
