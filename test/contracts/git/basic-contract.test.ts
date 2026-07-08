@@ -340,19 +340,19 @@ const phantomStatusCard: GitCardDefinition = {
 };
 
 describe("git contract cards", () => {
-  it("runs git contract cards for merge-commit revert semantics", async () => {
+  it("runs git contract cards for merge-commit revert semantics", { concurrency: true }, async () => {
     const result = await runGitCard(mergeCommitRevertCard);
     assert.equal(result.commands.length, 0, "the merge-revert card should not require extra verification commands");
   });
 
-  it("runs a minimal card on the runner-selected production backend", async () => {
+  it("runs a minimal card on the runner-selected production backend", { concurrency: true }, async () => {
     const result = await runGitCard(minimalCommitCard);
     assert.ok(result.commands.length >= 2, "the card should run at least the card commands");
     assert.equal(result.commands.at(-1)?.status, 0, "the card should complete the commit command");
     assert.ok(result.metadata.gitVersion, "contract cards should capture a git version");
   });
 
-  it("runs a side-effect card and compares committed command output", async () => {
+  it("runs a side-effect card and compares committed command output", { concurrency: true }, async () => {
     const result = await runGitCard(basicSideEffectCard);
     assert.equal(result.commands.length, 6, "the card should run the full card command sequence");
     const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
@@ -369,7 +369,7 @@ describe("git contract cards", () => {
     assert.equal(showCommand.stdout, "hello\n", "the card should show the committed blob content");
   });
 
-  it("runs a same-path conflict card", async () => {
+  it("runs a same-path conflict card", { concurrency: true }, async () => {
     const result = await runGitCard(samePathConflictContinueCard);
     assert.equal(result.commands.length, 2, "the conflict card should run the verification commands");
     const [statusCommand, showCommand] = result.commands;
@@ -379,7 +379,7 @@ describe("git contract cards", () => {
     assert.equal(showCommand.stdout, "resolved\n", "the conflict card should preserve the resolved file content");
   });
 
-  it("runs a tracked-file status card", async () => {
+  it("runs a tracked-file status card", { concurrency: true }, async () => {
     const result = await runGitCard(statusAndDiffCard);
     assert.equal(result.commands.length, 1, "the status card should run the status verification command");
     const [statusCommand] = result.commands;
@@ -387,12 +387,12 @@ describe("git contract cards", () => {
     assert.ok(statusCommand.stdout.includes("hello.txt"), "the status card should report the modified file in status output");
   });
 
-  it("runs a blame-contents card", async () => {
+  it("runs a blame-contents card", { concurrency: true }, async () => {
     const result = await runGitCard(blameContentsCard);
     assert.equal(result.commands.length, 0, "the blame-contents card should run its verification implicitly inside setup");
   });
 
-  it("runs an exec-bit card", async () => {
+  it("runs an exec-bit card", { concurrency: true }, async () => {
     const result = await runGitCard(execBitCard);
     assert.equal(result.commands.length, 1, "the exec-bit card should run the verification command");
     const [lsTreeCommand] = result.commands;
@@ -400,7 +400,7 @@ describe("git contract cards", () => {
     assert.ok(lsTreeCommand.stdout.includes("run.sh"), "the exec-bit card should list the committed script entry");
   });
 
-  it("runs a phantom-status card", async () => {
+  it("runs a phantom-status card", { concurrency: true }, async () => {
     const result = await runGitCard(phantomStatusCard);
     assert.equal(result.commands.length, 1, "the phantom-status card should run the status verification command");
     const [statusCommand] = result.commands;

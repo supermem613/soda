@@ -25,8 +25,9 @@ No case is moved before it has been classified into one of these destinations.
 
 The current coverage model lives in contract cards and MemoryPal scenarios, with
 explicit subprocess contracts for the cases that still need a real subprocess.
-Ordinary MemoryPal tests stay in-process; platform-specific cases remain
-explicit.
+Contract cards should prove the git input and output of specific commands in
+specific circumstances, not reenact full user workflows. Ordinary MemoryPal
+tests stay in-process; platform-specific cases remain explicit.
 
 This coverage split makes no sub-60s performance claim.
 

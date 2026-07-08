@@ -40,6 +40,45 @@ async function seedSparseRepo(prefix: string): Promise<{ root: string; home: str
   return { root, home, env, repoDir, sqRoot };
 }
 
+async function startSparseSidequest(
+  seeded: Awaited<ReturnType<typeof seedSparseRepo>>,
+  name: string,
+  sparsePath: string,
+): Promise<string> {
+  const start = await runSd(["sidequest", "start", name, "--root", seeded.sqRoot, "--sparse", sparsePath], seeded.repoDir, seeded.env);
+  assertOk(start, "sparse sidequest start");
+  const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path;
+  assert.ok(sqPath, `sparse sidequest path missing: ${start.stdout}`);
+  return sqPath;
+}
+
+function assertSparseMaterialized(sqPath: string): void {
+  assert.equal(fs.existsSync(path.join(sqPath, "src", "keep.txt")), true, "requested sparse path is materialized");
+  assert.equal(fs.existsSync(path.join(sqPath, "docs", "skip.txt")), false, "unrelated tracked directory remains out of cone");
+}
+
+function assertCleanSparseStatus(status: InteropResult, label: string): void {
+  assertOk(status, label);
+  const parsed = JSON.parse(status.stdout) as {
+    data: {
+      summary?: {
+        clean?: boolean;
+        deleted?: number;
+        conflicts?: number;
+      };
+      files?: Array<{ path?: string }>;
+    };
+  };
+
+  assert.equal(parsed.data.summary?.clean, true, `expected clean sparse status but got: ${status.stdout}`);
+  assert.equal(parsed.data.summary?.deleted, 0, `expected no deletions but got: ${status.stdout}`);
+  assert.equal(parsed.data.summary?.conflicts, 0, `expected no conflicts but got: ${status.stdout}`);
+  assert.ok(
+    !((parsed.data.files ?? []).some((entry) => entry.path === "docs/skip.txt")),
+    `expected no file entry for out-of-cone tracked file but got: ${status.stdout}`,
+  );
+}
+
 describe("sparse git contracts", () => {
   it("runs sparse worktree operations against real git", async () => {
     const tempRoot = mkTempDir("sd-sparse-worktree-");
@@ -77,93 +116,21 @@ describe("sparse git contracts", () => {
     }
   });
 
-  it("starts sparse sidequests and rejects invalid sparse paths against real git", async () => {
+  it("runs sparse sidequest lifecycle against real git", async () => {
     const seeded = await seedSparseRepo("soda-sq-sparse-");
     try {
-      const start = await runSd(["sidequest", "start", "sparse-demo", "--root", seeded.sqRoot, "--sparse", "src"], seeded.repoDir, seeded.env);
-      assertOk(start, "sparse sidequest start");
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = await startSparseSidequest(seeded, "sparse-lifecycle", "src");
+      assertSparseMaterialized(sqPath);
 
-      assert.equal(fs.existsSync(path.join(sqPath, "src", "keep.txt")), true, "requested sparse path is materialized");
-      assert.equal(fs.existsSync(path.join(sqPath, "docs", "skip.txt")), false, "unrelated tracked directory remains out of cone");
-
-      const list = await runSd(["sidequest", "list"], seeded.repoDir, seeded.env);
-      assertOk(list, "sidequest list");
-      const entries = (JSON.parse(list.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
-      const entry = entries.find((candidate) => candidate.name === "sparse-demo");
+      const listAfterStart = await runSd(["sidequest", "list"], seeded.repoDir, seeded.env);
+      assertOk(listAfterStart, "sidequest list");
+      const entriesAfterStart = (JSON.parse(listAfterStart.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
+      const entry = entriesAfterStart.find((candidate) => candidate.name === "sparse-lifecycle");
       assert.ok(entry, "sparse sidequest is listed");
       assert.equal(entry!.state, "active", "sparse sidequest is listed as active");
-    } finally {
-      fs.rmSync(seeded.root, { recursive: true, force: true });
-      fs.rmSync(seeded.home, { recursive: true, force: true });
-    }
 
-    const invalidSeeded = await seedSparseRepo("soda-sq-sparse-invalid-");
-    try {
-      const invalid = await runSd(
-        ["sidequest", "start", "invalid-sparse-demo", "--root", invalidSeeded.sqRoot, "--sparse", "missing"],
-        invalidSeeded.repoDir,
-        invalidSeeded.env,
-      );
-      assert.notEqual(invalid.status, 0, "invalid sparse sidequest start should fail");
-      assert.match(invalid.stderr || invalid.stdout, /sparse path/i, "invalid sparse path should be rejected before sidequest creation");
-
-      const list = await runSd(["sidequest", "list"], invalidSeeded.repoDir, invalidSeeded.env);
-      assertOk(list, "sidequest list");
-      const entries = (JSON.parse(list.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
-      assert.equal(entries.some((candidate) => candidate.name === "invalid-sparse-demo"), false, "invalid sparse sidequest is not listed");
-      assert.equal(fs.existsSync(path.join(invalidSeeded.sqRoot, "invalid-sparse-demo")), false, "invalid sparse sidequest directory is not created");
-    } finally {
-      fs.rmSync(invalidSeeded.root, { recursive: true, force: true });
-      fs.rmSync(invalidSeeded.home, { recursive: true, force: true });
-    }
-  });
-
-  it("reports clean sparse status without phantom deletions for out-of-cone tracked files", async () => {
-    const seeded = await seedSparseRepo("soda-sq-sparse-status-");
-    try {
-      const start = await runSd(["sidequest", "start", "sparse-status", "--root", seeded.sqRoot, "--sparse", "src"], seeded.repoDir, seeded.env);
-      assertOk(start, "sparse sidequest start");
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-
-      assert.equal(fs.existsSync(path.join(sqPath, "src", "keep.txt")), true, "requested sparse path is materialized");
-      assert.equal(fs.existsSync(path.join(sqPath, "docs", "skip.txt")), false, "unrelated tracked directory remains out of cone");
-
-      const status = await runSd(["status"], sqPath, seeded.env);
-      assertOk(status, "sd status");
-      const parsed = JSON.parse(status.stdout) as {
-        data: {
-          summary: {
-            clean?: boolean;
-            deleted?: number;
-            conflicts?: number;
-          };
-          files?: Array<{ path?: string }>;
-        };
-      };
-
-      assert.equal(parsed.data.summary.clean, true, `expected clean sparse status but got: ${status.stdout}`);
-      assert.equal(parsed.data.summary.deleted, 0, `expected no deletions but got: ${status.stdout}`);
-      assert.equal(parsed.data.summary.conflicts, 0, `expected no conflicts but got: ${status.stdout}`);
-      assert.ok(
-        !((parsed.data.files ?? []).some((entry) => entry.path === "docs/skip.txt")),
-        `expected no file entry for out-of-cone tracked file but got: ${status.stdout}`,
-      );
-    } finally {
-      fs.rmSync(seeded.root, { recursive: true, force: true });
-      fs.rmSync(seeded.home, { recursive: true, force: true });
-    }
-  });
-
-  it("submits a sparse sidequest in-cone edit without reporting out-of-cone tracked files as pending deletes", async () => {
-    const seeded = await seedSparseRepo("soda-sq-sparse-lifecycle-");
-    try {
-      const start = await runSd(["sidequest", "start", "sparse-lifecycle", "--root", seeded.sqRoot, "--sparse", "src"], seeded.repoDir, seeded.env);
-      assertOk(start, "sparse sidequest start");
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-
-      assert.equal(fs.existsSync(path.join(sqPath, "src", "keep.txt")), true, "requested sparse path is materialized");
-      assert.equal(fs.existsSync(path.join(sqPath, "docs", "skip.txt")), false, "unrelated tracked directory remains out of cone");
+      const initialStatus = await runSd(["status"], sqPath, seeded.env);
+      assertCleanSparseStatus(initialStatus, "initial sparse status");
 
       fs.writeFileSync(path.join(sqPath, "src", "keep.txt"), "keep from sparse sidequest\n", "utf8");
 
@@ -178,21 +145,22 @@ describe("sparse git contracts", () => {
         "submitted commit should contain exactly the in-cone edit",
       );
 
-      const status = await runSd(["status"], sqPath, seeded.env);
-      assertOk(status, "sd status");
-      const parsed = JSON.parse(status.stdout) as {
-        data: {
-          summary?: {
-            clean?: boolean;
-            deleted?: number;
-            conflicts?: number;
-          };
-        };
-      };
+      const finalStatus = await runSd(["status"], sqPath, seeded.env);
+      assertCleanSparseStatus(finalStatus, "final sparse status");
 
-      assert.equal(parsed.data.summary?.clean, true, `expected clean status after submit but got: ${status.stdout}`);
-      assert.equal(parsed.data.summary?.deleted, 0, `expected no pending deletions but got: ${status.stdout}`);
-      assert.equal(parsed.data.summary?.conflicts, 0, `expected no conflicts but got: ${status.stdout}`);
+      const invalid = await runSd(
+        ["sidequest", "start", "invalid-sparse-demo", "--root", seeded.sqRoot, "--sparse", "missing"],
+        seeded.repoDir,
+        seeded.env,
+      );
+      assert.notEqual(invalid.status, 0, "invalid sparse sidequest start should fail");
+      assert.match(invalid.stderr || invalid.stdout, /sparse path/i, "invalid sparse path should be rejected before sidequest creation");
+
+      const list = await runSd(["sidequest", "list"], seeded.repoDir, seeded.env);
+      assertOk(list, "sidequest list");
+      const entries = (JSON.parse(list.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
+      assert.equal(entries.some((candidate) => candidate.name === "invalid-sparse-demo"), false, "invalid sparse sidequest is not listed");
+      assert.equal(fs.existsSync(path.join(seeded.sqRoot, "invalid-sparse-demo")), false, "invalid sparse sidequest directory is not created");
     } finally {
       fs.rmSync(seeded.root, { recursive: true, force: true });
       fs.rmSync(seeded.home, { recursive: true, force: true });
