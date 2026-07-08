@@ -3,6 +3,7 @@ import { fs } from "../platform/hostFs.js";
 import { CONFIG_VERSION } from "../config/schema.js";
 import { profileConfigPath, profileDir, profileSidequestsRegistryPath, profileSidequestsRoot, workspaceConfigPath } from "../config/paths.js";
 import { perfTogglePath } from "../dev/perfToggle.js";
+import { vdiffBrowserProfileDir } from "../vdiff/profile.js";
 import { readStreams, inspectStreamsFile } from "./streams.js";
 import {
   carryGuardDir,
@@ -69,8 +70,32 @@ function workspacePerfReportsDir(workspaceDir: string): string {
   return path.join(workspaceDir, "perf");
 }
 
+function profilePerfReportsDir(homeDir?: string): string {
+  return path.join(profileDir(homeDir), "perf");
+}
+
+function workspaceVdiffDir(workspaceDir: string): string {
+  return path.join(workspaceDir, "vdiff");
+}
+
+function workspaceGitInfoExcludePath(repoRoot: string): string {
+  return path.join(repoRoot, ".git", "info", "exclude");
+}
+
 function profileJournalDir(homeDir?: string): string {
   return path.join(profileDir(homeDir), "journal");
+}
+
+function externalArtifactInspection(id: string, detail: string): PersistentStoreInspection {
+  return {
+    storeId: id,
+    status: "absent",
+    path: null,
+    detectedVersion: null,
+    currentVersion: null,
+    schemaField: null,
+    detail,
+  };
 }
 
 function unresolvedInspection(descriptor: Pick<PersistentStoreDescriptor, "id" | "title" | "currentVersion" | "schemaField">): PersistentStoreInspection {
@@ -321,6 +346,40 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     doctorAction: "repair",
     resolvePaths: (ctx) => (ctx.homeDir ? [profileJournalDir(ctx.homeDir)] : []),
   }),
+  opaqueDescriptor({
+    id: "profile-perf-reports",
+    title: "profile perf reports",
+    scope: "profile",
+    pathKind: "directory",
+    matchMode: "prefix",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "derived",
+    classification: "derived-discardable",
+    readPolicy: "opaque",
+    lockDomain: "profile",
+    doctorAction: "prune",
+    resolvePaths: (ctx) => (ctx.homeDir ? [profilePerfReportsDir(ctx.homeDir)] : []),
+  }),
+  opaqueDescriptor({
+    id: "profile-vdiff-browser-profile",
+    title: "vdiff browser profile",
+    scope: "profile",
+    pathKind: "directory",
+    matchMode: "prefix",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "supporting",
+    classification: "durable",
+    readPolicy: "opaque",
+    lockDomain: "profile",
+    doctorAction: "repair",
+    resolvePaths: (ctx) => (ctx.homeDir ? [vdiffBrowserProfileDir(ctx.homeDir)] : []),
+  }),
   versionedJsonDescriptor({
     id: "workspace-config",
     title: "workspace config",
@@ -444,6 +503,23 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     resolvePaths: (ctx) => (ctx.workspaceDir ? [gitInterlockHooksDir(ctx.workspaceDir)] : []),
   }),
   opaqueDescriptor({
+    id: "workspace-git-exclude",
+    title: "managed git exclude metadata",
+    scope: "workspace",
+    pathKind: "plain-file",
+    matchMode: "exact",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "supporting",
+    classification: "durable",
+    readPolicy: "opaque",
+    lockDomain: "git-metadata",
+    doctorAction: "repair",
+    resolvePaths: (ctx) => (ctx.repoRoot ? [workspaceGitInfoExcludePath(ctx.repoRoot)] : []),
+  }),
+  opaqueDescriptor({
     id: "workspace-shelves",
     title: "shelf archives",
     scope: "workspace",
@@ -545,6 +621,65 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     doctorAction: "prune",
     resolvePaths: (ctx) => (ctx.workspaceDir ? [workspacePerfReportsDir(ctx.workspaceDir)] : []),
   }),
+  opaqueDescriptor({
+    id: "workspace-vdiff-server-state",
+    title: "vdiff server state",
+    scope: "workspace",
+    pathKind: "directory",
+    matchMode: "prefix",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "derived",
+    classification: "derived-discardable",
+    readPolicy: "opaque",
+    lockDomain: "workspace",
+    doctorAction: "prune",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [workspaceVdiffDir(ctx.workspaceDir)] : []),
+  }),
+  {
+    id: "workspace-vdiff-diagnostics",
+    title: "vdiff diagnostics",
+    scope: "workspace",
+    pathKind: "json-file",
+    matchMode: "custom",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "derived",
+    classification: "derived-discardable",
+    readPolicy: "opaque",
+    lockDomain: "workspace",
+    doctorAction: "prune",
+    resolvePaths: (ctx) => (ctx.repoRoot ? [ctx.repoRoot] : []),
+    inspect(ctx) {
+      const root = ctx.repoRoot;
+      return {
+        storeId: "workspace-vdiff-diagnostics",
+        status: root ? "unversioned" : "absent",
+        path: root ?? null,
+        detectedVersion: null,
+        currentVersion: null,
+        schemaField: null,
+        detail: root
+          ? "vdiff diagnostics are per-session .sd-vdiff-*.json/.log files under the repo root."
+          : "vdiff diagnostics are not addressable in this context.",
+      };
+    },
+    ownsPath(candidatePath, ctx) {
+      if (!ctx.repoRoot) {
+        return false;
+      }
+      const parent = path.resolve(path.dirname(candidatePath));
+      const root = path.resolve(ctx.repoRoot);
+      if ((process.platform === "win32" ? parent.toLowerCase() !== root.toLowerCase() : parent !== root)) {
+        return false;
+      }
+      return /^\.sd-vdiff-.*\.(json|log)$/.test(path.basename(candidatePath));
+    },
+  },
   versionedJsonDescriptor({
     id: "journal-undo-history",
     title: "undo history",
@@ -733,15 +868,70 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     doctorAction: "manual",
     resolvePaths: () => [],
     inspect() {
-      return {
-        storeId: "external-state-archive",
-        status: "absent",
-        path: null,
-        detectedVersion: null,
-        currentVersion: null,
-        schemaField: null,
-        detail: "state export archives are external artifacts chosen per command invocation.",
-      };
+      return externalArtifactInspection("external-state-archive", "state export archives are external artifacts chosen per command invocation.");
+    },
+    ownsPath: () => false,
+  },
+  {
+    id: "external-journal-archive",
+    title: "journal export archive",
+    scope: "external",
+    pathKind: "external-artifact",
+    matchMode: "custom",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "supporting",
+    classification: "durable",
+    readPolicy: "opaque",
+    lockDomain: "none",
+    doctorAction: "manual",
+    resolvePaths: () => [],
+    inspect() {
+      return externalArtifactInspection("external-journal-archive", "journal export archives are external artifacts chosen per command invocation.");
+    },
+    ownsPath: () => false,
+  },
+  {
+    id: "external-pack-archive",
+    title: "pack archive",
+    scope: "external",
+    pathKind: "external-artifact",
+    matchMode: "custom",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "important",
+    classification: "durable",
+    readPolicy: "opaque",
+    lockDomain: "none",
+    doctorAction: "manual",
+    resolvePaths: () => [],
+    inspect() {
+      return externalArtifactInspection("external-pack-archive", "pack archives are external artifacts chosen per command invocation.");
+    },
+    ownsPath: () => false,
+  },
+  {
+    id: "external-vdiff-html",
+    title: "vdiff HTML artifact",
+    scope: "external",
+    pathKind: "external-artifact",
+    matchMode: "custom",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "derived",
+    classification: "derived-discardable",
+    readPolicy: "opaque",
+    lockDomain: "none",
+    doctorAction: "none",
+    resolvePaths: () => [],
+    inspect() {
+      return externalArtifactInspection("external-vdiff-html", "vdiff HTML output is a user-selected external artifact.");
     },
     ownsPath: () => false,
   },
