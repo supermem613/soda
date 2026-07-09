@@ -45,7 +45,7 @@ async function startSparseSidequest(
   name: string,
   sparsePath: string,
 ): Promise<string> {
-  const start = await runSd(["sidequest", "start", name, "--root", seeded.sqRoot, "--sparse", sparsePath], seeded.repoDir, seeded.env);
+  const start = await runSd(["sidequest", "start", name, "--root", seeded.sqRoot, "--setup", "off", "--sparse", sparsePath], seeded.repoDir, seeded.env);
   assertOk(start, "sparse sidequest start");
   const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path;
   assert.ok(sqPath, `sparse sidequest path missing: ${start.stdout}`);
