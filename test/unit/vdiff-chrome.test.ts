@@ -162,6 +162,15 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /if\(showBlame\)\{[\s\S]*tr\.appendChild\(blameEl\)/, "the blame cell is appended only when blame data is active");
   });
 
+  it("renders human-readable blame details instead of raw commit-only labels", () => {
+    const html = renderVdiffHtml(fileBundle());
+
+    assert.match(html, /record\.author/, "blame rows include the author returned by the server");
+    assert.match(html, /record\.summary/, "blame rows include the commit summary returned by the server");
+    assert.match(html, /record\.date/, "blame rows include the commit date returned by the server");
+    assert.doesNotMatch(html, /makeBlameEntry\('committed',commit\.length>8\?commit\.slice\(0,8\):commit,'Committed '\+commit\)/, "committed blame does not degrade to commit-only text");
+  });
+
   it("ships an aligned single-table split renderer with unique elide groups", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /function buildSplitRow/, "split builds paired rows");

@@ -341,6 +341,8 @@ var displayedFileSig='';
 var blameEnabled=false;
 var blameCache={};
 var blameRequestToken=0;
+var reviewStreamBlameRequestIds={};
+var reviewStreamBlameRequestToken=0;
 var blameToggleEl=document.getElementById('blame-toggle');
 
 function clientPerfEvent(name,payload){
@@ -382,6 +384,8 @@ function setData(nextData,opts){
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
   blameCache={};
+  reviewStreamBlameRequestIds={};
+  reviewStreamBlameRequestToken=0;
   blameRequestToken++;
   // Each setData means the bundle changed, so drop cached file bodies and any
   // in-flight loads; a newer generation supersedes background prefetches so they
@@ -745,16 +749,48 @@ function hydrateReviewStreamSection(f,bodyEl,sectionEl){
     });
 }
 
+function ensureBlameForReviewStreamSection(f,bodyEl,sectionEl){
+  if(!liveBlameUrl||!blameEnabled||!f||activeMergePath||viewMode==='split')return;
+  var currentF=resolveFileRecord(f)||f;
+  var sig=recordBodySig(currentF);
+  var cacheKey=buildBlameCacheKey(currentF,sig);
+  if(blameCache[cacheKey])return;
+  blameCache[cacheKey]={state:'loading',entries:[]};
+  var token=++reviewStreamBlameRequestToken;
+  reviewStreamBlameRequestIds[cacheKey]=token;
+  fetch(liveBlameUrl+'&path='+encodeURIComponent(String(currentF.path||''))+'&cl='+encodeURIComponent(String(currentF.cl||'default')),{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('blame failed');return res.json();})
+    .then(function(payload){
+      if(guardBlameResponse(token,currentF,sig,sectionEl,cacheKey)){
+        blameCache[cacheKey]=normalizeBlamePayload(payload);
+        if(sectionEl&&sectionEl.isConnected&&bodyEl){renderReviewStreamSectionBody(bodyEl,currentF);} 
+      }
+    })
+    .catch(function(){
+      if(guardBlameResponse(token,currentF,sig,sectionEl,cacheKey)){
+        blameCache[cacheKey]={state:'failed',entries:[]};
+        if(sectionEl&&sectionEl.isConnected&&bodyEl){renderReviewStreamSectionBody(bodyEl,currentF);} 
+      }
+    });
+}
+
 function renderReviewStreamSectionBody(bodyEl,f){
   bodyEl.innerHTML='';
   var lang=detectLang(String(f.path||''));
+  var blameData=null;
+  if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){
+    blameData=blameCache[buildBlameCacheKey(f,recordBodySig(f))]||null;
+  }
   if(viewMode==='split'){
     bodyEl.appendChild(renderSplit(f,lang));
   }else{
-    bodyEl.appendChild(renderUnified(f,lang,null));
+    bodyEl.appendChild(renderUnified(f,lang,blameData));
   }
   applyCtxVisibility();
   requestAnimationFrame(updateChangeOverview);
+  if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){
+    ensureBlameForReviewStreamSection(f,bodyEl,bodyEl.closest('.review-stream-file-section'));
+  }
 }
 
 function jumpToReviewStreamFile(f,link){
@@ -1099,8 +1135,14 @@ function buildBlameCacheKey(f,sig){
   return fileKey(f)+'\\0'+String(sig||'')+'\\0'+(viewMode==='split'?'split':'unified');
 }
 
-function guardBlameResponse(token,f,sig){
-  return token===blameRequestToken && !activeMergePath && activeFile && fileKey(activeFile)===fileKey(f) && recordBodySig(f)===sig;
+function guardBlameResponse(token,f,sig,scopeEl,cacheKey){
+  if(activeMergePath||viewMode==='split')return false;
+  if(cacheKey){
+    return !!(scopeEl && scopeEl.isConnected && reviewStreamBlameRequestIds[cacheKey]===token && recordBodySig(f)===sig);
+  }
+  if(token!==blameRequestToken)return false;
+  if(scopeEl){return !!(scopeEl.isConnected && recordBodySig(f)===sig);}
+  return !!(activeFile && fileKey(activeFile)===fileKey(f) && recordBodySig(f)===sig);
 }
 
 function makeBlameEntry(state,label,title){
@@ -1133,7 +1175,28 @@ function normalizeBlameRecord(record,fallbackState){
   if(record.uncommitted===true||record.uncommitted==='true'||record.commitId==='uncommitted'||record.commit==='uncommitted')return makeBlameEntry('uncommitted','uncommitted','Uncommitted change');
   if(record.missingCl===true||record.clMissing===true||record.cl===null||record.cl==='')return makeBlameEntry('missing-cl','missing CL','Missing changelist');
   var commit=String(record.commitId||record.commit||record.sha||record.hash||'');
-  if(commit){return makeBlameEntry('committed',commit.length>8?commit.slice(0,8):commit,'Committed '+commit);}
+  if(commit){
+    var shortCommit=commit.length>8?commit.slice(0,8):commit;
+    var author=String(record.author||'').trim();
+    var summary=String(record.summary||'').trim();
+    var date=String(record.date||'').trim();
+    var label=author||summary||shortCommit;
+    var title='Committed '+commit;
+    if(author){
+      title=author;
+      if(summary)title+=' — '+summary;
+      if(date)title+=' — '+date;
+      title+=' ('+commit+')';
+    }else if(summary){
+      label=summary;
+      title=summary;
+      if(date)title+=' — '+date;
+      title+=' ('+commit+')';
+    }else if(date){
+      title='Committed '+commit+' — '+date;
+    }
+    return makeBlameEntry('committed',label,title);
+  }
   return makeBlameEntry(fallbackState,'unsupported','Blame unavailable');
 }
 
@@ -1837,7 +1900,7 @@ if(blameToggleEl){
     if(!liveBlameUrl)return;
     blameEnabled=!blameEnabled;
     updateBlameToggle();
-    if(activeFile&&!activeMergePath){showFile(activeFile,activeEl);} 
+    if(activeFile&&!activeMergePath){renderReviewStream();}
   });
 }
 
