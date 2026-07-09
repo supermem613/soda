@@ -12,7 +12,7 @@ import { SCHEMA_VERSION } from "../../src/formatters/index.js";
 import { realRunCheck } from "../../src/platform/proc.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.join(HERE, "..", "..");
+const ROOT_DIR = process.cwd();
 const EXT_DIR = path.join(ROOT_DIR, "extensions", "vscode");
 const EXT_SRC = path.join(EXT_DIR, "src", "extension.ts");
 const GENERATED_CORE = path.join(EXT_DIR, "src", "generated", "sodaCore.ts");
