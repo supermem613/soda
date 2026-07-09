@@ -75,10 +75,6 @@ function advanceRemoteBranch(remote: string, branch: string, content: string): s
   }
 }
 
-function deleteRemoteBranch(remote: string, branch: string): void {
-  fs.rmSync(path.join(remote, "refs", "heads", branch), { force: true });
-}
-
 describe("sd sidequest — native worktree lifecycle", () => {
   it("uses configured sidequest.sparse when --sparse is omitted", async () => {
     const r = new TestRepo({
@@ -653,9 +649,13 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(statusRecord.localTip, sourceTip, "status reports the local stream tip");
       assert.equal(statusRecord.remoteTip, sourceTip, "status reports the remote review tip");
       assert.equal(statusRecord.drift, "up-to-date", "status reports no local/remote drift before close");
-      assert.equal(statusRecord.outcome, undefined, "status does not infer review completion");
       assert.equal(statusRecord.pr?.sourceRef, "refs/heads/review", "status surfaces the bound review ref");
       assert.equal(statusRecord.pr?.targetRef, "refs/heads/main", "status surfaces the bound target ref");
+      assert.deepEqual(
+        Object.keys(statusRecord).sort(),
+        ["drift", "localTip", "name", "path", "pr", "prBacked", "remote", "remoteBranch", "remoteTip", "state", "stream"].sort(),
+        "status reports only observable sidequest and review-branch fields",
+      );
 
       const closed = await r.runSd(["sidequest", "close", "pr-review"]);
       assert.equal(closed.status, 0, `close failed: ${closed.stderr || closed.stdout}`);
@@ -670,43 +670,21 @@ describe("sd sidequest — native worktree lifecycle", () => {
           targetRef?: string;
         };
       };
-      assert.equal(closeRecord.status, "closed", "close reports a closed receipt");
-      assert.equal(closeRecord.outcome, "retired", "close records that the published sidequest was retired");
+      assert.equal(closeRecord.status, "retired", "close reports that the published sidequest was retired");
       assert.ok(closeRecord.cleanup === "pruned" || closeRecord.cleanup === "orphaned", "close reports how the sidequest cleanup completed");
-      assert.equal(closeRecord.receipt?.outcome, "retired", "the close receipt records a retired review sidequest");
-      assert.equal(closeRecord.receipt?.verifiedBy, "user-confirmed", "close records that the caller requested retirement");
       assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt carries the last review tip");
       assert.equal(closeRecord.receipt?.targetRef, "refs/heads/main", "receipt records the target ref anchor");
+      assert.deepEqual(
+        Object.keys(closeRecord).sort(),
+        ["cleanup", "name", "reason", "receipt", "status", "stream"].sort(),
+        "close reports one retirement status without a duplicate outcome field",
+      );
+      assert.deepEqual(
+        Object.keys(closeRecord.receipt ?? {}).sort(),
+        ["drift", "pr", "remote", "remoteTip", "sourceRef", "sourceTip", "targetRef"].sort(),
+        "close receipt carries review anchors without fake completion verification",
+      );
       assert.equal(r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/review"]).status, 1, "close prunes the published review stream ref");
-    } finally {
-      r.destroy();
-      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
-    }
-  });
-
-  it("sidequest close --abandoned records an abandoned receipt once the review branch disappears", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
-    const remote = withOrigin(r);
-    try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
-      fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
-      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
-      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      const sourceTip = remoteTip(r, "review");
-      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review"]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-
-      deleteRemoteBranch(remote, "review");
-      const closed = await r.runSd(["sidequest", "close", "pr-review", "--abandoned"]);
-      assert.equal(closed.status, 0, `abandoned close failed: ${closed.stderr || closed.stdout}`);
-      const closeRecord = JSON.parse(closed.stdout).data[0] as {
-        outcome?: string;
-        receipt?: { outcome?: string; verifiedBy?: string; sourceTip?: string };
-      };
-      assert.equal(closeRecord.outcome, "abandoned", "close records an abandoned outcome when the review branch disappears");
-      assert.equal(closeRecord.receipt?.outcome, "abandoned", "the close receipt records the abandoned review");
-      assert.equal(closeRecord.receipt?.verifiedBy, "source-branch-missing", "close records how it verified the abandoned review");
-      assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt preserves the last published review tip");
     } finally {
       r.destroy();
       fs.rmSync(path.dirname(remote), { recursive: true, force: true });

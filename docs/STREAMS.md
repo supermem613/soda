@@ -418,7 +418,6 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 sd sidequest sync pr-review
 sd sidequest status pr-review
 sd sidequest close pr-review
-# or: sd sidequest close pr-review --abandoned
 ```
 
 Key rules:
@@ -427,7 +426,7 @@ Key rules:
 - Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest.
 - `sd sidequest sync` is the only remote verb inside a published sidequest. It adopts inbound review changes first, then publishes the local stream tip.
 - `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.
-- `sd sidequest close` retires the published sidequest after the review is complete; use `--abandoned` only after the remote review branch disappears.
+- `sd sidequest close` retires the published sidequest after the review is complete; use `sd sidequest abandon` if the review is discarded.
 
 ### What is deferred
 

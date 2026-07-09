@@ -82,7 +82,6 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 sd sidequest sync pr-review                 # adopt remote PR changes, then publish your local fixes
 sd sidequest status pr-review               # inspect local tip, remote tip, and drift
 sd sidequest close pr-review                # retire after review completion
-# or: sd sidequest close pr-review --abandoned
 ```
 
 Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest. For a PR-backed sidequest the only remote lifecycle verb inside the worktree is `sd sidequest sync`.

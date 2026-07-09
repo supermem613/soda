@@ -102,7 +102,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         if (verb === "status") {
           return statusSidequest(ctx, name);
         }
-        return closeSidequest(ctx, name, Boolean(cmdOpts.abandoned));
+        return closeSidequest(ctx, name);
       });
     }
     if (verb === "history") {
@@ -134,7 +134,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] [--abandoned] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -1148,7 +1148,7 @@ function classifyPublishedSidequestDrift(localTip: string | null, remoteTip: str
   return "diverged";
 }
 
-async function closeSidequest(ctx: SdContext, name: string | undefined, abandoned: boolean): Promise<StructuredResult> {
+async function closeSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
   const entry = resolveRefreshTarget(ctx, name);
   if (entry.state !== "published") {
     throw new SodaError({
@@ -1161,24 +1161,13 @@ async function closeSidequest(ctx: SdContext, name: string | undefined, abandone
   if (!review.localTip) {
     throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits to close.` });
   }
-  if (abandoned) {
-    if (review.remoteTip !== null) {
-      throw new SodaError({
-        sdMessage: `soda: could not verify abandoned close for sidequest ${entry.name}; review branch ${review.sourceRef} still exists on ${review.remote}.`,
-        hint: `Delete the remote review branch first, or close without '--abandoned' to retire the sidequest after review completion.`,
-      });
-    }
-    return closePublishedSidequest(ctx, entry, review, "abandoned", "source-branch-missing");
-  }
-  return closePublishedSidequest(ctx, entry, review, "retired", "user-confirmed");
+  return closePublishedSidequest(ctx, entry, review);
 }
 
 async function closePublishedSidequest(
   ctx: SdContext,
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
-  outcome: "retired" | "abandoned",
-  verifiedBy: "user-confirmed" | "source-branch-missing",
 ): Promise<StructuredResult> {
   const pruneOutcome = await pruneSidequest(
     entry,
@@ -1193,15 +1182,12 @@ async function closePublishedSidequest(
   }
   const { cleanup, reason } = finishCleanup(pruneOutcome);
   return structured("sidequest", [{
-    status: "closed",
+    status: "retired",
     name: entry.name,
     stream: entry.stream,
-    outcome,
     cleanup,
     reason,
     receipt: {
-      outcome,
-      verifiedBy,
       remote: review.remote,
       sourceRef: review.sourceRef,
       targetRef: review.targetRef,
@@ -1338,7 +1324,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   if (entry.state === "published") {
     throw new SodaError({
       sdMessage: `soda: sidequest ${entry.name} is PR-backed/published and cannot be finished locally.`,
-      hint: `Use 'sd sidequest close ${entry.name}' after the remote review lands, or abandon it explicitly if the review is discarded.`,
+      hint: `Use 'sd sidequest close ${entry.name}' after review completion, or 'sd sidequest abandon ${entry.name}' if the review is discarded.`,
     });
   }
 

@@ -381,13 +381,12 @@ const rawCommandSpecs: RawCommandSpec[] = [
         { name: "--all", type: "boolean", summary: "Finish: fold every sidequest in this repo in one batch." },
         { name: "--dry-run", type: "boolean", summary: "Finish: report the plan without mutating." },
         { name: "--force", type: "boolean", summary: "Finish: skip the configured finish check and record the bypass on the merge commit." },
-        { name: "--abandoned", type: "boolean", summary: "Close: retire a published sidequest after verifying the remote review branch disappeared." },
         { name: "-f", type: "boolean", summary: "Force abandon even if the sidequest has uncommitted work." },
       ],
     },
     output: {
       documented: true,
-      schema: "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot }]; diagnose: [{ name, stream, state, path, worktreeExists, repoRoot, originRef, baseSha, streamTip, originTip, mergeBase, staleBase, originAhead, lastPullEventId, lastPullAt, recommendation }]; recover: [{ status, name, stream, tip, baseSha, path }]; start: [{ name, path, stream, originStream, base, status, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }]; history: [{ mergeCommit, name, base, tip, stream, originStream?, originRef?, reviewCommands }[]]; inspect: [{ mergeCommit, name, base, tip, stream, reviewCommands }]; review: [{ status: 'active'|'published', name, reviewCommands: ['sd diff --stream <name>', 'sd vdiff --stream <name>'] } | { status: 'finished', mergeCommit, name, reviewCommands: ['sd diff -c <mergeCommit>', 'sd vdiff -c <mergeCommit>', 'sd sidequest inspect <mergeCommit>'] }]; finish: [{ status, name, commit, parents, cleanup: 'pruned'|'orphaned'|'finishing', reason: string|null, finishCheck: { bypassed }, receipt: { mergeCommit, parents, reviewCommands: ['sd diff -c <mergeCommit>', 'sd vdiff -c <mergeCommit>', 'sd sidequest inspect <mergeCommit>'] } }] or dry-run [{ status, name, stale, base, tip, finishCheck: { configured, mode, command, cwd }, review: { diffCommand: 'sd diff --stream <name>', vdiffCommand: 'sd vdiff --stream <name>' }, next }]; refresh: [{ status, name, stream }] or [{ status, name, stream, conflicts: [{ path }] }]; sync: [{ status, name, stream, tip? }] or [{ status, name, stream, conflicts: [{ path }] }]; status: [{ name, state, stream, path, prBacked, remote?, remoteBranch?, localTip, remoteTip, drift, pr }]; close: [{ status: 'closed', name, stream, outcome: 'retired'|'abandoned', cleanup: 'pruned'|'orphaned', reason: string|null, receipt: { outcome, verifiedBy, remote, sourceRef, targetRef, sourceTip, remoteTip, drift, pr } }]; abandon: [{ status, name }]; path: [{ name, path, state }]",
+      schema: "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot }]; diagnose: [{ name, stream, state, path, worktreeExists, repoRoot, originRef, baseSha, streamTip, originTip, mergeBase, staleBase, originAhead, lastPullEventId, lastPullAt, recommendation }]; recover: [{ status, name, stream, tip, baseSha, path }]; start: [{ name, path, stream, originStream, base, status, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }]; history: [{ mergeCommit, name, base, tip, stream, originStream?, originRef?, reviewCommands }[]]; inspect: [{ mergeCommit, name, base, tip, stream, reviewCommands }]; review: [{ status: 'active'|'published', name, reviewCommands: ['sd diff --stream <name>', 'sd vdiff --stream <name>'] } | { status: 'finished', mergeCommit, name, reviewCommands: ['sd diff -c <mergeCommit>', 'sd vdiff -c <mergeCommit>', 'sd sidequest inspect <mergeCommit>'] }]; finish: [{ status, name, commit, parents, cleanup: 'pruned'|'orphaned'|'finishing', reason: string|null, finishCheck: { bypassed }, receipt: { mergeCommit, parents, reviewCommands: ['sd diff -c <mergeCommit>', 'sd vdiff -c <mergeCommit>', 'sd sidequest inspect <mergeCommit>'] } }] or dry-run [{ status, name, stale, base, tip, finishCheck: { configured, mode, command, cwd }, review: { diffCommand: 'sd diff --stream <name>', vdiffCommand: 'sd vdiff --stream <name>' }, next }]; refresh: [{ status, name, stream }] or [{ status, name, stream, conflicts: [{ path }] }]; sync: [{ status, name, stream, tip? }] or [{ status, name, stream, conflicts: [{ path }] }]; status: [{ name, state, stream, path, prBacked, remote?, remoteBranch?, localTip, remoteTip, drift, pr }]; close: [{ status: 'retired', name, stream, cleanup: 'pruned'|'orphaned', reason: string|null, receipt: { remote, sourceRef, targetRef, sourceTip, remoteTip, drift, pr } }]; abandon: [{ status, name }]; path: [{ name, path, state }]",
     },
     examples: [
       "sidequest start feature-x",
@@ -395,7 +394,6 @@ const rawCommandSpecs: RawCommandSpec[] = [
       "sidequest start feature-x --sparse src/app.ts src/lib.ts",
       "sidequest status pr-review",
       "sidequest close pr-review",
-      "sidequest close pr-review --abandoned",
       "sidequest",
       "sidequest diagnose feature-x",
       "sidequest recover feature-x --to <sha>",
@@ -426,7 +424,7 @@ const rawCommandSpecs: RawCommandSpec[] = [
     ],
     criticalCases: [
       "A sidequest blocks raw remote pull/push/sync while it is active; PR-backed sidequests use 'sd sidequest sync' instead.",
-      "Published sidequests cannot be finished locally; close them after review completion or with --abandoned after the remote review branch was removed.",
+      "Published sidequests cannot be finished locally; close them after review completion or abandon them if the review was discarded.",
     ],
     pitfalls: [
       "Run sidequest finish with --dry-run before changing local-only sidequest state.",
