@@ -7,6 +7,9 @@ import { listShelves } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { statePath, worktreesRoot } from "../workspace/paths.js";
 import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
+import { readRecords } from "../journal/log.js";
+import { journalDir } from "../journal/paths.js";
+import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 
 export interface RecoveryScanContext {
   repoRoot: string;
@@ -41,7 +44,21 @@ export interface RecoveryArtifacts {
   shelves: Array<{ kind: "shelf"; name: string }>;
   carryJournals: Array<{ kind: "carry-journal"; worktree: string }>;
   staleCheckouts: RecoveryStaleCheckoutMarker[];
+  lockCompromises: RecoveryLockCompromise[];
   count: number;
+}
+
+export interface RecoveryLockCompromise {
+  kind: "journal-lock-compromise";
+  eventId: string;
+  command: string;
+  worktree: string | null;
+  stream?: string;
+  head?: string;
+  message: string;
+  errorName: string;
+  errorCode: string;
+  action: string;
 }
 
 export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifacts {
@@ -71,7 +88,47 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     .filter((wtName) => carryJournalExists(ctx.workspaceDir, wtName))
     .map((wtName) => ({ kind: "carry-journal" as const, worktree: wtName }));
   const staleCheckouts = readStaleCheckoutMarkers(ctx.workspaceDir, ctx.wtName, ctx.staleCheckoutRefresh);
-  return { sidequests, shelves, carryJournals, staleCheckouts, count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length };
+  const lockCompromises = readLockCompromises(ctx.workspaceDir);
+  return {
+    sidequests,
+    shelves,
+    carryJournals,
+    staleCheckouts,
+    lockCompromises,
+    count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length + lockCompromises.length,
+  };
+}
+
+function readLockCompromises(workspaceDir: string): RecoveryLockCompromise[] {
+  const groups = new Map<string, { begin?: JournalBeginRecord; end?: JournalEndRecord }>();
+  for (const record of readRecords(journalDir(workspaceDir), 200)) {
+    const group = groups.get(record.eventId) ?? {};
+    if (record.type === "begin") {
+      group.begin = record;
+    } else if (record.type === "end") {
+      group.end = record;
+    }
+    groups.set(record.eventId, group);
+  }
+  return Array.from(groups.values()).flatMap((group): RecoveryLockCompromise[] => {
+    const { begin, end } = group;
+    if (!end || end.status !== "error" || end.error?.code !== "ECOMPROMISED") {
+      return [];
+    }
+    const recovery = end.recovery ?? begin?.recovery;
+    return [{
+      kind: "journal-lock-compromise",
+      eventId: end.eventId,
+      command: begin?.command ?? "",
+      worktree: begin?.worktree ?? null,
+      stream: recovery?.stream,
+      head: recovery?.head,
+      message: end.errorMessage ?? "Unable to update lock within the stale threshold",
+      errorName: end.error.name,
+      errorCode: end.error.code,
+      action: `inspect with sd journal ${end.eventId}; do not delete .lock while another sd process may be active`,
+    }];
+  });
 }
 
 function listWorktreeNames(workspaceDir: string): string[] {
