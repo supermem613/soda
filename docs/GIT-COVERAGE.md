@@ -208,7 +208,7 @@ the wrapper:
   lines across changelists with `sd chunk`; submit, pack, or revert each alone.
 - **DPK packs** — portable, out-of-branch snapshots of a changelist. Checkpoint
   a step, rewind to it, or ship it to another machine without touching git
-  history. Validated byte-for-byte against real SDPack archives.
+  history. Archive validation is tested against soda's package contract.
 - **Append-only divergence union** — `sd pull` / `sd sync` converge concurrent
   appends to the same file with zero loss, removing the merge friction that
   stalls shared append-only stores.

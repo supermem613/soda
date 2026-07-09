@@ -1,15 +1,15 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { depotToRepoRel, runCommand } from "../runtime.js";
+import { depotToRepoRel, runCommand, runReadCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
 import { pal } from "../git/pal.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { detectFileType } from "../domain/fileType.js";
-import { encodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
-import { writeArchive, type DpkEntry } from "../pack/zip.js";
+import { decodeManifest, encodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
+import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { buildMeta, buildPendingArchive } from "../pack/pending.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
@@ -21,7 +21,7 @@ import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolic
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
- * archive that any soda or SDPack consumer can apply.
+ * archive that soda and other DPK tooling can apply.
  *
  * Scope:
  *  - Pending CL by number, default CL, or submitted CL by number.
@@ -33,11 +33,34 @@ import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolic
  *
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
+type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: unknown };
+
 export function registerPack(globals: SdGlobalOpts) {
-  return async (cl: string | undefined, cmdOpts: { o?: string; fromDiff?: string; [key: string]: unknown }) => {
+  return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
+    const inspectFile = typeof cmdOpts.inspect === "string" ? cmdOpts.inspect : undefined;
+    const verifyFile = typeof cmdOpts.verify === "string" ? cmdOpts.verify : undefined;
+    const inspectMode = inspectFile !== undefined;
+    const verifyMode = verifyFile !== undefined;
+    const modeCount = Number(inspectMode) + Number(verifyMode);
+
+    if (inspectMode || verifyMode) {
+      return runReadCommand("pack", globals, async () => {
+        const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+        const workingDir = invocationWorkingDir(globals);
+        if (modeCount > 1) {
+          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+        }
+        if (cl || cmdOpts.o || fromDiff) {
+          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+        }
+        return await inspectOrVerifyPack(workingDir, inspectFile, verifyFile);
+      });
+    }
+
     return runCommand("pack", globals, async (ctx) => {
       const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
       const workingDir = invocationWorkingDir(globals);
+
       if (fromDiff) {
         const bundlePath = resolveFilesystemArtifactPath(workingDir, fromDiff);
         if (!fs.existsSync(bundlePath)) {
@@ -125,6 +148,119 @@ export function registerPack(globals: SdGlobalOpts) {
       ]);
     });
   };
+}
+
+async function inspectOrVerifyPack(workingDir: string, inspectFile: string | undefined, verifyFile: string | undefined): Promise<StructuredResult> {
+  const inspectMode = inspectFile !== undefined;
+  const target = resolveFilesystemArtifactPath(workingDir, inspectFile ?? verifyFile ?? "");
+  if (!fs.existsSync(target)) {
+    throw new SodaError({ sdMessage: `soda: cannot open ${inspectFile ?? verifyFile}: file not found` });
+  }
+  const archiveEntries = await loadArchive(target, inspectFile ?? verifyFile ?? "");
+  const manifestText = archiveEntries.get("_MANIFEST");
+  if (!manifestText) {
+    throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: missing _MANIFEST` });
+  }
+  let decoded: { meta: unknown; records: PackRecord[] };
+  try {
+    decoded = decodeManifest(manifestText.toString("utf8"));
+  } catch (err) {
+    throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: ${String(err)}` });
+  }
+  validateArchivePayloads(decoded.records, archiveEntries);
+  const summary = inspectMode ? formatInspectSummary(target, decoded, archiveEntries) : formatVerifySummary(target, decoded, archiveEntries);
+  return new StructuredResult("pack", [{
+    kind: inspectMode ? "inspect" : "verify",
+    file: target,
+    summary,
+  }]);
+}
+
+function formatInspectSummary(dpkPath: string, decoded: { meta: unknown; records: PackRecord[] }, archiveEntries: Map<string, Buffer>): string {
+  const identity = describePackageIdentity(decoded.meta);
+  const lines = [
+    `DPK inspect: ${path.basename(dpkPath)}`,
+    `manifest: ${identity}`,
+    `package: ${identity}`,
+    `records: ${decoded.records.length}`,
+    `entries: ${archiveEntries.size}`,
+  ];
+  for (const record of decoded.records) {
+    const pathText = depotToRepoRel(record.depotSpec);
+    const payloadSummary = describePayloadSizes(record, archiveEntries);
+    lines.push(`- ${pathText} action=${record.action} ${payloadSummary}`);
+  }
+  return lines.join("\n");
+}
+
+function formatVerifySummary(dpkPath: string, decoded: { meta: unknown; records: PackRecord[] }, archiveEntries: Map<string, Buffer>): string {
+  const identity = describePackageIdentity(decoded.meta);
+  return [
+    `DPK verify: ${path.basename(dpkPath)}`,
+    `manifest: ${identity}`,
+    `records: ${decoded.records.length}`,
+    `entries: ${archiveEntries.size}`,
+    "status: valid",
+  ].join("\n");
+}
+
+function describePackageIdentity(meta: unknown): string {
+  const source = (meta ?? {}) as Record<string, unknown>;
+  for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
+    const value = source[candidate];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+  }
+  return "manifest";
+}
+
+function describePayloadSizes(record: PackRecord, archiveEntries: Map<string, Buffer>): string {
+  const payloads: string[] = [];
+  const names = facetNames(facetStem(record.seqno, record.depotSpec, record.baseRev));
+  if (record.ocd.charAt(0) === "o") {
+    const size = sizeOf(archiveEntries.get(names.orig));
+    payloads.push(`orig=${size} bytes`);
+  }
+  if (record.ocd.charAt(1) === "c") {
+    const size = sizeOf(archiveEntries.get(names.changed));
+    payloads.push(`changed=${size} bytes`);
+  }
+  return payloads.length > 0 ? `payload sizes: ${payloads.join(", ")}` : "payload sizes: none";
+}
+
+function sizeOf(entry: Buffer | undefined): number {
+  return entry?.length ?? 0;
+}
+
+async function loadArchive(dpkPath: string, label: string): Promise<Map<string, Buffer>> {
+  if (!fs.existsSync(dpkPath)) {
+    throw new SodaError({ sdMessage: `soda: cannot open ${label}: file not found` });
+  }
+  try {
+    const archiveEntries = await readArchive(dpkPath);
+    if (!(archiveEntries instanceof Map)) {
+      throw new Error("archive did not contain entries");
+    }
+    return archiveEntries as Map<string, Buffer>;
+  } catch (err) {
+    throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${label}: ${String(err)}` });
+  }
+}
+
+function validateArchivePayloads(records: PackRecord[], archiveEntries: Map<string, Buffer>): void {
+  for (const record of records) {
+    const names = facetNames(facetStem(record.seqno, record.depotSpec, record.baseRev));
+    if (record.ocd.charAt(0) === "o" && !archiveEntries.has(names.orig)) {
+      throw new SodaError({ sdMessage: `soda: invalid .dpk archive: missing original payload for ${record.depotSpec}` });
+    }
+    if (record.ocd.charAt(1) === "c" && !archiveEntries.has(names.changed)) {
+      throw new SodaError({ sdMessage: `soda: invalid .dpk archive: missing changed payload for ${record.depotSpec}` });
+    }
+    if (record.ocd.charAt(2) === "d" && !archiveEntries.has(names.diff)) {
+      throw new SodaError({ sdMessage: `soda: invalid .dpk archive: missing diff payload for ${record.depotSpec}` });
+    }
+  }
 }
 
 function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, journalEventId: string | undefined): Record<string, string> {

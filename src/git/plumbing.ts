@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { runGitRaw } from "../platform/proc.js";
+import { runGitRaw, runGitRawAsync } from "../platform/proc.js";
 import { localConfigValue } from "./configCache.js";
 
 /**
@@ -36,6 +36,17 @@ export function git(args: string[], opts: GitRunOptions): GitResult {
   const stdin =
     typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
+  return {
+    status: r.status,
+    stdout: r.stdout.toString("utf8"),
+    stderr: r.stderr,
+  };
+}
+
+export async function gitAsync(args: string[], opts: GitRunOptions): Promise<GitResult> {
+  const stdin =
+    typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const r = await runGitRawAsync(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
     status: r.status,
     stdout: r.stdout.toString("utf8"),

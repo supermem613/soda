@@ -1,12 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   hiddenBrowserWindowSpawnOptions,
   hiddenSpawnSyncOptions,
+  runGitRawAsync,
   runSetup,
 } from "../../src/platform/proc.js";
+import { installRunnerGitBackend, testGitBackend } from "../support/testBackend.js";
 
 const procSourcePath = fileURLToPath(new URL("../../src/platform/proc.ts", import.meta.url));
 const procSource = readFileSync(procSourcePath, "utf8");
@@ -58,7 +62,24 @@ describe("platform process seam", () => {
     assert.doesNotMatch(procSource, /if \(activeBackend\)[\s\S]*spawnSync\("git"/);
   });
 
+  it("routes async git calls through the runner-installed async backend", async () => {
+    installRunnerGitBackend("memory");
+    testGitBackend.drainCalls();
+    const repoRoot = mkdtempSync(join(tmpdir(), "soda-async-git-"));
+
+    try {
+      const result = await runGitRawAsync(["init"], { cwd: repoRoot });
+
+      assert.equal(result.status, 0);
+      assert.deepEqual(testGitBackend.drainCalls(), [["init"]]);
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it("routes package-manager setup through the runner-installed backend", () => {
+    installRunnerGitBackend("memory");
+
     const result = runSetup("npm", ["ci"], "/x");
 
     assert.deepEqual(result, { status: 0, stdout: "", stderr: "" });

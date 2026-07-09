@@ -3,6 +3,22 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import {
+  chunkSpec,
+  findChunkAt as findCoreChunkAt,
+  formatBinarySummary,
+  groupChangelists,
+  isChunkDiffRecord,
+  isFileDiffRecord,
+  isMaterializedFileRecord,
+  isSchemaSummary,
+  parseSdEnvelope,
+  sodaActionDecoration,
+  type ChunkDiffRecord,
+  type FileDiffRecord,
+  type MaterializedFileRecord,
+  type SchemaSummary,
+} from "./generated/sodaCore.js";
 
 const MINIMUM_SD_VERSION = "0.5.0";
 const REQUIRED_COMMANDS = [
@@ -14,64 +30,6 @@ const REQUIRED_COMMANDS = [
   "revert",
   "submit",
 ];
-
-interface SdSuccessEnvelope {
-  ok: true;
-  command: string;
-  data: unknown;
-}
-
-interface SdErrorEnvelope {
-  ok: false;
-  command: string;
-  error: string;
-  hint?: string;
-}
-
-interface SchemaSummary {
-  schemaVersion: number;
-  cliVersion: string;
-  commandPaths: string[][];
-}
-
-interface FileDiffRecord {
-  kind: "file";
-  path: string;
-  action: "edit" | "add" | "delete" | string;
-  cl?: string;
-  oldPath: string;
-  newPath: string;
-  format: string;
-  additions: number;
-  deletions: number;
-  diff: string;
-}
-
-interface ChunkDiffRecord {
-  kind: "chunk";
-  path: string;
-  index: number;
-  worktreeStart: number;
-  worktreeLines: number;
-  headStart: number;
-  headLines: number;
-  cl: string;
-}
-
-interface MaterializedFileRecord {
-  path: string;
-  cl: string;
-  action: string;
-  type: string;
-  binary: boolean;
-  schemaVersion: number;
-  base: string | null;
-  post: string | null;
-  baseSize?: number | null;
-  postSize?: number | null;
-  baseSha?: string | null;
-  postSha?: string | null;
-}
 
 interface CapabilityIssue {
   reason: "setup" | "missing" | "malformed" | "skewed";
@@ -127,19 +85,9 @@ class SdClient {
 
   async data(args: string[]): Promise<unknown> {
     const raw = await this.runRaw(args);
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || typeof parsed.ok !== "boolean") {
-      throw new Error(`sd ${args[0] ?? ""} returned a malformed JSON envelope.`);
-    }
+    const parsed = parseSdEnvelope(raw);
     if (!parsed.ok) {
-      if (!isSdErrorEnvelope(parsed)) {
-        throw new Error(`sd ${args[0] ?? ""} returned a malformed error envelope.`);
-      }
-      const error = parsed;
-      throw new Error(error.hint ? `${error.error}\n${error.hint}` : error.error);
-    }
-    if (!isSdSuccessEnvelope(parsed)) {
-      throw new Error(`sd ${args[0] ?? ""} returned a malformed success envelope.`);
+      throw new Error(parsed.hint ? `${parsed.error}\n${parsed.hint}` : parsed.error);
     }
     return parsed.data;
   }
@@ -640,8 +588,7 @@ class SodaRepository implements vscode.Disposable {
       return;
     }
 
-    const end = chunk.worktreeStart + Math.max(chunk.worktreeLines, 1) - 1;
-    const spec = `${filePath}:${chunk.worktreeStart}-${end}`;
+    const spec = chunkSpec(filePath, chunk);
     const args = target ? ["chunk", "-c", target, spec] : ["chunk", "-d", spec];
     try {
       await this.client.data(args);
@@ -764,29 +711,20 @@ class SodaRepository implements vscode.Disposable {
   }
 
   private updateResourceGroups(files: FileDiffRecord[]): void {
-    const grouped = new Map<string, FileDiffRecord[]>();
-    for (const file of files) {
-      const cl = file.cl ?? "default";
-      const current = grouped.get(cl) ?? [];
-      current.push(file);
-      grouped.set(cl, current);
-    }
-
-    for (const [cl, records] of grouped) {
+    const groups = groupChangelists(files);
+    for (const { cl, files: records } of groups) {
       const group = this.groupFor(cl);
-      group.resourceStates = records
-        .sort((left, right) => left.path.localeCompare(right.path))
-        .map((record) => this.toResourceState(record));
+      group.resourceStates = records.map((record) => this.toResourceState(record));
     }
 
     for (const [cl, group] of [...this.groups]) {
-      if (cl !== "default" && !grouped.has(cl)) {
+      if (cl !== "default" && !groups.some((candidate) => candidate.cl === cl)) {
         group.dispose();
         this.groups.delete(cl);
       }
     }
 
-    if (!grouped.has("default")) {
+    if (!groups.some((candidate) => candidate.cl === "default")) {
       this.groupFor("default").resourceStates = [];
     }
     this.sourceControl!.count = files.length;
@@ -801,30 +739,12 @@ class SodaRepository implements vscode.Disposable {
       return [{ kind: "issue", repository: this, issue: this.issue }];
     }
 
-    const grouped = new Map<string, FileDiffRecord[]>();
-    for (const file of this.files) {
-      const cl = file.cl ?? "default";
-      const current = grouped.get(cl) ?? [];
-      current.push(file);
-      grouped.set(cl, current);
-    }
-
-    if (!grouped.has("default")) {
-      grouped.set("default", []);
-    }
-    for (const cl of this.pendingChangelists) {
-      if (!grouped.has(cl)) {
-        grouped.set(cl, []);
-      }
-    }
-
-    return [...grouped]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([cl, files]) => ({
+    return groupChangelists(this.files, this.pendingChangelists)
+      .map(({ cl, files }) => ({
         kind: "changelist",
         repository: this,
         cl,
-        files: files.sort((left, right) => left.path.localeCompare(right.path)),
+        files,
       }));
   }
 
@@ -855,16 +775,7 @@ class SodaRepository implements vscode.Disposable {
     if (!Array.isArray(data)) {
       throw new Error("sd diff returned malformed output.");
     }
-    return data
-      .filter(isChunkDiffRecord)
-      .find((chunk) => {
-        if (chunk.path !== filePath) {
-          return false;
-        }
-        const start = chunk.worktreeStart;
-        const end = chunk.worktreeStart + Math.max(chunk.worktreeLines, 1) - 1;
-        return start <= line && line <= end;
-      });
+    return findCoreChunkAt(data.filter(isChunkDiffRecord), filePath, line);
   }
 
   private groupFor(cl: string): vscode.SourceControlResourceGroup {
@@ -912,6 +823,17 @@ class SodaRepository implements vscode.Disposable {
   }
 }
 
+function extensionVersion(context: vscode.ExtensionContext): string {
+  const packageJson: unknown = context.extension.packageJSON;
+  if (typeof packageJson === "object" && packageJson !== null && "version" in packageJson) {
+    const { version } = packageJson as { version?: unknown };
+    if (typeof version === "string" && version.length > 0) {
+      return version;
+    }
+  }
+  return "unknown";
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel("soda");
   const documents = new SodaDocumentProvider();
@@ -920,7 +842,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const submitView = new SodaSubmitViewProvider(context);
   const folders = vscode.workspace.workspaceFolders ?? [];
 
-  output.appendLine(`soda extension activated. Workspace folders: ${folders.length}.`);
+  output.appendLine(`soda extension ${extensionVersion(context)} activated. Workspace folders: ${folders.length}.`);
 
   context.subscriptions.push(output);
   context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider("soda-materialized", documents));
@@ -1222,39 +1144,6 @@ function findRepositoryRoot(startPath: string): string | undefined {
   }
 }
 
-function sodaActionDecoration(action: string): { label: string; icon: string; color: string; strikeThrough: boolean } {
-  switch (action) {
-    case "add":
-      return {
-        label: "add",
-        icon: "diff-added",
-        color: "gitDecoration.addedResourceForeground",
-        strikeThrough: false,
-      };
-    case "delete":
-      return {
-        label: "remove",
-        icon: "diff-removed",
-        color: "gitDecoration.deletedResourceForeground",
-        strikeThrough: true,
-      };
-    case "edit":
-      return {
-        label: "update",
-        icon: "diff-modified",
-        color: "gitDecoration.modifiedResourceForeground",
-        strikeThrough: false,
-      };
-    default:
-      return {
-        label: action,
-        icon: "diff-modified",
-        color: "gitDecoration.modifiedResourceForeground",
-        strikeThrough: false,
-      };
-  }
-}
-
 function createSdSpawnCommand(executable: string, args: string[]): SdSpawnCommand {
   if (process.platform === "win32" && executable.toLowerCase().endsWith(".cmd")) {
     return {
@@ -1299,33 +1188,6 @@ async function promptDescription(title: string): Promise<string | undefined> {
     validateInput: (text) => text.trim().length === 0 ? "Description is required." : undefined,
   });
   return input?.trim();
-}
-
-function formatBinarySummary(filePath: string, materialized: MaterializedFileRecord): string {
-  return [
-    `soda binary change: ${filePath}`,
-    "",
-    `Changelist: ${materialized.cl}`,
-    `Action: ${materialized.action}`,
-    `Type: ${materialized.type}`,
-    "",
-    "Base:",
-    `  Size: ${formatBinaryValue(materialized.baseSize, "bytes")}`,
-    `  SHA-1: ${formatBinaryValue(materialized.baseSha)}`,
-    "",
-    "Post:",
-    `  Size: ${formatBinaryValue(materialized.postSize, "bytes")}`,
-    `  SHA-1: ${formatBinaryValue(materialized.postSha)}`,
-    "",
-    "Binary file content is not rendered as text. Metadata comes from sd materialize.",
-  ].join("\n");
-}
-
-function formatBinaryValue(value: number | string | null | undefined, suffix = ""): string {
-  if (value === null || value === undefined) {
-    return "not available";
-  }
-  return suffix ? `${value} ${suffix}` : String(value);
 }
 
 function resolveResource(repositoryOrState: SodaRepository | SodaResourceState | FileTreeElement | undefined, record: FileDiffRecord | undefined): { repository: SodaRepository; record: FileDiffRecord } | undefined {
@@ -1389,83 +1251,6 @@ function isSodaResourceState(value: unknown): value is SodaResourceState {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function isSdSuccessEnvelope(value: unknown): value is SdSuccessEnvelope {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return value.ok === true &&
-    typeof value.command === "string" &&
-    Object.prototype.hasOwnProperty.call(value, "data");
-}
-
-function isSdErrorEnvelope(value: unknown): value is SdErrorEnvelope {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return value.ok === false &&
-    typeof value.command === "string" &&
-    typeof value.error === "string" &&
-    (value.hint === undefined || typeof value.hint === "string");
-}
-
-function isSchemaSummary(value: unknown): value is SchemaSummary {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return value.schemaVersion === 2 &&
-    typeof value.cliVersion === "string" &&
-    Array.isArray(value.commandPaths) &&
-    value.commandPaths.every((pathParts) => Array.isArray(pathParts) && pathParts.every((part) => typeof part === "string"));
-}
-
-function isFileDiffRecord(value: unknown): value is FileDiffRecord {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return value.kind === "file" &&
-    typeof value.path === "string" &&
-    typeof value.action === "string" &&
-    typeof value.oldPath === "string" &&
-    typeof value.newPath === "string" &&
-    typeof value.format === "string" &&
-    typeof value.additions === "number" &&
-    typeof value.deletions === "number" &&
-    typeof value.diff === "string" &&
-    (value.cl === undefined || typeof value.cl === "string");
-}
-
-function isChunkDiffRecord(value: unknown): value is ChunkDiffRecord {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return value.kind === "chunk" &&
-    typeof value.path === "string" &&
-    typeof value.index === "number" &&
-    typeof value.worktreeStart === "number" &&
-    typeof value.worktreeLines === "number" &&
-    typeof value.headStart === "number" &&
-    typeof value.headLines === "number" &&
-    typeof value.cl === "string";
-}
-
-function isMaterializedFileRecord(value: unknown): value is MaterializedFileRecord {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return typeof value.path === "string" &&
-    typeof value.cl === "string" &&
-    typeof value.action === "string" &&
-    typeof value.type === "string" &&
-    typeof value.binary === "boolean" &&
-    (value.schemaVersion === 1 || value.schemaVersion === 2) &&
-    (value.base === null || typeof value.base === "string") &&
-    (value.post === null || typeof value.post === "string") &&
-    (value.baseSize === undefined || value.baseSize === null || typeof value.baseSize === "number") &&
-    (value.postSize === undefined || value.postSize === null || typeof value.postSize === "number") &&
-    (value.baseSha === undefined || value.baseSha === null || typeof value.baseSha === "string") &&
-    (value.postSha === undefined || value.postSha === null || typeof value.postSha === "string");
 }
 
 function compareVersions(left: string, right: string): number {

@@ -3,7 +3,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
-import { pushFf, pushForceWithLease, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
+import { pushFfAsync, pushForceWithLeaseAsync, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
 import { productionHost } from "../platform/host.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
@@ -96,7 +96,7 @@ export function registerPush(globals: SdGlobalOpts) {
       });
       try {
         renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
-        const pr = pushFf(remote, ours, target, ctx.repoRoot);
+        const pr = await pushFfAsync(remote, ours, target, ctx.repoRoot);
         if (pr.kind === "retry") {
           throw new SodaError({
             sdMessage: `soda: push to ${remote}/${target} was rejected: the remote has advanced.`,
@@ -262,7 +262,7 @@ export async function publishStream(
       pushed = { kind: "ok", stderr: "" };
     } else if (action === "lease") {
       renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
-      pushed = pushForceWithLease(remote, ours, target, remoteTip as string, ctx.repoRoot);
+      pushed = await pushForceWithLeaseAsync(remote, ours, target, remoteTip as string, ctx.repoRoot);
       if (pushed.kind === "retry") {
         throw new SodaError({
           sdMessage: `soda: ${remote}/${target} moved since you last pushed; the lease refused the force.`,
@@ -271,7 +271,7 @@ export async function publishStream(
       }
     } else {
       renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
-      pushed = pushFf(remote, ours, target, ctx.repoRoot);
+      pushed = await pushFfAsync(remote, ours, target, ctx.repoRoot);
     }
 
     if (pushed.kind === "retry") {

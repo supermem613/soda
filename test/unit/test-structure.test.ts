@@ -31,7 +31,7 @@ function relativeFile(file: string): string {
 function walk(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "test-results") {
+    if (entry.name === "node_modules" || entry.name === "test-results" || entry.name.startsWith(".runner-")) {
       continue;
     }
     const full = path.join(dir, entry.name);

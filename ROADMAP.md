@@ -31,8 +31,7 @@ first-class merge/conflict experience (scenario 2) are now shipped; reaching
 identity, not a tweak.
 
 Everything outside that is git's job: soda does not re-skin git's diff
-renderers, blame, grep, or cross-branch merge, and carries none of the Source
-Depot client/server ceremony it was cloned from.
+renderers, blame, grep, or cross-branch merge, and leaves old client/server ceremony outside the daily loop.
 
 Status legend (commands): ✅ shipped & tested · 🟡 partial · ❌ in-scope backlog
 · 🔮 deferred · ⛔ out of scope. Scenario status: **shipped** · **partial** ·
@@ -248,8 +247,7 @@ correct 2-parent commit; resolution is by ref identity and funnels through one
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | ✅ | DPK archive per CL under `~/.sd/`; never touches git stash. |
 | `sd shelf restore <cl> [-c <cl>]` | ✅ | Reads a shelf back into a pending CL; `stash apply` semantics (shelf retained). |
 
-Pack/apply validated against 5598 real SDPack archives (100% parse rate;
-edit/add/delete round-trip byte-for-byte). See [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md).
+Pack/apply validation centers on soda package behavior: DPK v6 package writes, inspect/verify, and apply round trips for edit/add/delete packages. See [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md).
 
 ### Pillar 2 — JSON-first and introspection
 
@@ -287,13 +285,13 @@ These look like missing features but are deliberate; do not add verbs for them.
 
 | Capability | Notes |
 | --- | --- |
-| DPK read of legacy SD pack variants | Record-format v4/v5; `apple` / `symlink` / `unicode` types; Apple resource-fork side files; RCS keyword expansion; type-change records; normal-diff facet reconstruction. Interop edges for *consuming* real Source Depot archives (~0.5% of real DPKs); soda's own v6 packs round-trip byte-exact without them. `apply` refuses each with a clear error. Revisit only if importing legacy archives becomes a workflow. |
+| DPK package edge cases | Record-format v4/v5, special filesystem types, type-change records, and normal-diff facet reconstruction remain explicit refusal paths. Keep `apply` failures clear and revisit only if real package import workflows require them. |
 
 ---
 
 ## Out of scope by design (⛔)
 
-soda is a thin agent-first layer over git, not a Source Depot emulator. Each row
+soda is a thin agent-first layer over git. Each row
 says what to use instead.
 
 ### Cross-branch merge and integration → use git
@@ -329,7 +327,7 @@ branches' history — stays git's job.
 | `sd reconcile` | ⛔ | soda auto-discovers edits into `default`; no separate verb. |
 | Client view remapping | ⛔ | The DPK `//depot/<rel>` prefix is a frozen serialization convention, not a user path model. |
 
-### Source Depot server ceremony → not in a git wrapper
+### Server ceremony → not in a git wrapper
 
 The git host owns identity, access, issues, and review.
 
@@ -354,4 +352,4 @@ The git host owns identity, access, issues, and review.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Workspace garbage collection (`sd gc`, `--dry-run`, `sd doctor --gc`) | ⛔ | Explicit-only by policy. soda never deletes workspace data opportunistically; pending CLs, shelves, stream tips, and workspace metadata are always preserved. |
-| Byte-exact stdout parity with a real `sd.exe` | ⛔ | soda is JSON-first, asserted on structural shape. DPK archives stay byte-compatible; console text does not. |
+| Byte-exact stdout matching with another CLI | ⛔ | soda is JSON-first, asserted on structural shape. DPK archives are validated by the package contract; console text is not a target. |

@@ -263,12 +263,19 @@ same commit. Known in-repo consumers:
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.branch` summary) | update the field path |
-| `extensions/vscode/src/extension.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | bump the version check; re-run its `tsc` |
+| `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
 | `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
-The VS Code extension's `schemaVersion` pin is guarded by
-`test/component/vscode-extension-build.test.ts`, which also typechecks the
-extension when its toolchain is installed.
+The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
+`extensions/vscode/src/generated/sodaCore.ts` is generated from that source by
+`scripts/sync-vscode-core.mjs`; do not edit it directly. The VS Code binding in
+`extensions/vscode/src/extension.ts` owns only VS Code UI wiring and imports the
+generated adapter.
+
+The extension can be validated without launching VS Code:
+`node test/run.mjs test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts --fail-fast`.
+The component guard checks that the generated adapter is current and that the
+extension package typechecks.
 
 ---
 

@@ -586,6 +586,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
     .option("--from-diff <file>", "pack a captured sd diff JSON output")
+    .option("--inspect <file>", "inspect a .dpk archive")
+    .option("--verify <file>", "verify a .dpk archive")
     .action(lazyAction(async () => {
       const { registerPack } = await import("./commands/pack.js");
       return registerPack(globals) as CommandAction;
@@ -596,6 +598,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Apply a .dpk archive into a new pending changelist")
     .option("-f", "bypass base-revision mismatch and overwrite working files")
     .option("-c <cl>", "apply into existing/named pending CL (default: mint new)")
+    .option("--dry-run", "preview the apply plan without changing the workspace")
+    .option("--explain", "describe the planned apply actions; requires --dry-run")
     .action(lazyAction(async () => {
       const { registerApply } = await import("./commands/apply.js");
       return registerApply(globals) as CommandAction;

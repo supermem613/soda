@@ -83,4 +83,32 @@ describe("apply", () => {
       r.destroy();
     }
   });
+
+  it("apply dry-run explain previews one DPK without creating a changelist", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "packed\n" });
+      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
+      assert.equal(packOut.status, 0, packOut.stderr);
+
+      const revertOut = await r.runSd(["revert", "-a"]);
+      assert.equal(revertOut.status, 0, revertOut.stderr);
+      assert.equal(r.readFile("a.txt"), "base\n");
+
+      const pendingBefore = r.readPending() as PendingState;
+      const previewOut = await r.runSd(["apply", "--dry-run", "--explain", archivePath]);
+      assert.equal(previewOut.status, 0, previewOut.stderr);
+
+      const previewText = `${previewOut.stdout}\n${previewOut.stderr}`;
+      assert.match(previewText, /a\.txt|\/\/depot\/a\.txt/i);
+      assert.match(previewText, /edit|change|changelist|package/i);
+
+      const pendingAfter = r.readPending() as PendingState;
+      assert.deepEqual(pendingAfter, pendingBefore);
+      assert.equal(r.readFile("a.txt"), "base\n");
+    } finally {
+      r.destroy();
+    }
+  });
 });

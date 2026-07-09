@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import {
   git,
+  gitAsync,
   catBlob,
   hashObjectStdin,
   revParse,
@@ -474,6 +475,15 @@ interface PushAttempt {
  */
 export function pushFf(remote: string, sha: string, branch: string, cwd: string): PushAttempt {
   const r = git(["push", remote, `${sha}:refs/heads/${branch}`], { cwd });
+  return classifyPushAttempt(r);
+}
+
+export async function pushFfAsync(remote: string, sha: string, branch: string, cwd: string): Promise<PushAttempt> {
+  const r = await gitAsync(["push", remote, `${sha}:refs/heads/${branch}`], { cwd });
+  return classifyPushAttempt(r);
+}
+
+function classifyPushAttempt(r: { status: number; stderr: string }): PushAttempt {
   if (r.status === 0) {
     return { kind: "ok", stderr: "" };
   }
@@ -505,6 +515,24 @@ export function pushForceWithLease(
     ["push", `--force-with-lease=refs/heads/${branch}:${expectedOld}`, remote, `${sha}:refs/heads/${branch}`],
     { cwd },
   );
+  return classifyLeasePushAttempt(r);
+}
+
+export async function pushForceWithLeaseAsync(
+  remote: string,
+  sha: string,
+  branch: string,
+  expectedOld: string,
+  cwd: string,
+): Promise<PushAttempt> {
+  const r = await gitAsync(
+    ["push", `--force-with-lease=refs/heads/${branch}:${expectedOld}`, remote, `${sha}:refs/heads/${branch}`],
+    { cwd },
+  );
+  return classifyLeasePushAttempt(r);
+}
+
+function classifyLeasePushAttempt(r: { status: number; stderr: string }): PushAttempt {
   if (r.status === 0) {
     return { kind: "ok", stderr: "" };
   }
