@@ -171,23 +171,14 @@ export const mergeCommitRevertCard: GitCardDefinition = {
     assert.equal(initialAdd.status, 0, "the initial file should be staged");
     const initialCommit = ctx.runCommand(["commit", "-m", "base"]);
     assert.equal(initialCommit.status, 0, "the initial commit should succeed");
-    const initialHead = ctx.runCommand(["rev-parse", "HEAD"]);
-    assert.equal(initialHead.status, 0, "the initial commit should be reachable");
-    const initialSha = initialHead.stdout.trim();
 
     ctx.writeFile("base.txt", "feature\n");
     const featureAdd = ctx.runCommand(["add", "base.txt"]);
     assert.equal(featureAdd.status, 0, "the feature change should be staged");
     const featureCommit = ctx.runCommand(["commit", "-m", "feature"]);
     assert.equal(featureCommit.status, 0, "the feature commit should be created");
-    const featureHead = ctx.runCommand(["rev-parse", "HEAD"]);
-    assert.equal(featureHead.status, 0, "the feature commit should be reachable");
-    const featureSha = featureHead.stdout.trim();
 
-    const featureTree = ctx.runCommand(["rev-parse", `${featureSha}^{tree}`]);
-    assert.equal(featureTree.status, 0, "the feature tree should be available");
-
-    const mergeCommit = ctx.runCommand(["commit-tree", featureTree.stdout.trim(), "-p", initialSha, "-p", featureSha, "-m", "merge"]);
+    const mergeCommit = ctx.runCommand(["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-p", "HEAD", "-m", "merge"]);
     assert.equal(mergeCommit.status, 0, "the merge commit should be created");
     const mergeSha = mergeCommit.stdout.trim();
 
