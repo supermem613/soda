@@ -32,6 +32,12 @@ export type JournalUndoRecordMeta = {
   command?: string;
 };
 
+export type JournalErrorMeta = {
+  name: string;
+  code?: string;
+  stack?: string;
+};
+
 type JournalUndoPayload = {
   undo?: JournalUndoRecordMeta;
 };
@@ -59,6 +65,7 @@ export type JournalEndRecord = JournalUndoPayload & {
   exitCode: number | null;
   durationMs: number;
   errorMessage?: string;
+  error?: JournalErrorMeta;
   outputPreview?: string;
   recovery?: JournalRecoveryMeta;
 };

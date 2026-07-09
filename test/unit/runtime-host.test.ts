@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import test from "node:test";
 
 import { runGlobalCommand } from "../../src/runtime.js";
 import { structured } from "../../src/domain/StructuredResult.js";
 import { makeCaptureHost, ExitSignal } from "../../src/platform/host.js";
 import { SodaError } from "../../src/errors.js";
+import { readRecords } from "../../src/journal/log.js";
+import { profileJournalDir } from "../../src/config/paths.js";
 
-async function successOutputRoutesThroughHostOut() {
+test("success output routes through host.out", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
   const cap = makeCaptureHost({ homeDir: home });
@@ -17,16 +20,16 @@ async function successOutputRoutesThroughHostOut() {
 
   assert.match(cap.stdout(), /"command":"demo"/);
   assert.match(cap.stdout(), /"ok":1/);
-}
+});
 
-async function sodaErrorRoutesThroughHostOutAndExit() {
-  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
-  const cwd2 = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
-  const cap2 = makeCaptureHost({ homeDir: home2 });
+test("SodaError routes error envelope through host.out and exits via host.exit", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
+  const cap = makeCaptureHost({ homeDir: home });
 
   let thrown;
   try {
-    await runGlobalCommand("demo", { host: cap2.host, workingDir: cwd2 }, async () => {
+    await runGlobalCommand("demo", { host: cap.host, workingDir: cwd }, async () => {
       throw new SodaError({ sdMessage: "boom" });
     });
   } catch (e) {
@@ -35,34 +38,34 @@ async function sodaErrorRoutesThroughHostOutAndExit() {
 
   assert.ok(thrown instanceof ExitSignal);
   assert.equal(typeof thrown.code, "number");
-  assert.match(cap2.stdout(), /"ok":false/);
-  assert.match(cap2.stdout(), /"error":"boom"/);
-}
+  assert.match(cap.stdout(), /"ok":false/);
+  assert.match(cap.stdout(), /"error":"boom"/);
+});
 
-const cases = [
-  ["success output routes through host.out", successOutputRoutesThroughHostOut],
-  ["SodaError routes error envelope through host.out and exits via host.exit", sodaErrorRoutesThroughHostOutAndExit],
-] as const;
+test("internal errors persist diagnostic details in journal", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
+  const cap = makeCaptureHost({ homeDir: home });
+  const err = new Error("Unable to update lock within the stale threshold") as Error & { code?: string };
+  err.code = "ECOMPROMISED";
+  err.stack = [
+    "Error: Unable to update lock within the stale threshold",
+    "    at C:\\Users\\marcusm\\repos\\soda\\node_modules\\proper-lockfile\\lib\\lockfile.js:136:25",
+  ].join("\n");
 
-let pass = 0;
-let fail = 0;
-for (const [name, fn] of cases) {
   try {
-    await fn();
-    pass += 1;
-    console.log(`ok 1 - ${name}`);
-  } catch (err) {
-    fail += 1;
-    console.log(`not ok 1 - ${name}`);
-    const message = err instanceof Error ? err.stack ?? err.message : String(err);
-    console.log(`  ${message.split("\n")[0]}`);
+    await runGlobalCommand("demo", { host: cap.host, workingDir: cwd }, async () => {
+      throw err;
+    });
+  } catch (e) {
+    assert.ok(e instanceof ExitSignal);
+    assert.equal(e.code, 2);
   }
-}
 
-console.log(`# tests ${cases.length}`);
-console.log(`# pass ${pass}`);
-console.log(`# fail ${fail}`);
-
-if (fail > 0) {
-  process.exitCode = 1;
-}
+  const end = readRecords(profileJournalDir(home)).find((record) => record.type === "end");
+  assert.ok(end?.type === "end");
+  const error = (end as typeof end & { error?: { name?: string; code?: string; stack?: string } }).error;
+  assert.equal(error?.name, "Error");
+  assert.equal(error?.code, "ECOMPROMISED");
+  assert.match(error?.stack ?? "", /proper-lockfile\\lib\\lockfile\.js:136:25/);
+});

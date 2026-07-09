@@ -345,7 +345,7 @@ export const beginBlackboxCapture = beginJournalCapture;
 
 export function writeJournalEnd(
   capture: JournalCapture | null,
-  end: Pick<JournalEndRecord, "status" | "exitCode" | "errorMessage" | "outputPreview">,
+  end: Pick<JournalEndRecord, "status" | "exitCode" | "errorMessage" | "error" | "outputPreview">,
   io?: PlatformHost,
 ): void {
   if (capture === null) {
@@ -364,6 +364,7 @@ export function writeJournalEnd(
       exitCode: end.exitCode,
       durationMs: Date.now() - capture.startedAtMs,
       errorMessage: end.errorMessage,
+      error: end.error,
       outputPreview: end.outputPreview,
       recovery,
       undo: toUndoRecordMeta(outcome ?? capture.undo, capture.command, capture.eventId),
@@ -498,6 +499,7 @@ function handleError(name: string, err: unknown, capture: JournalCapture | null,
       status: "error",
       exitCode: err.exitCode,
       errorMessage: err.message,
+      error: journalErrorMeta(err),
     }, io);
     io.exit(err.exitCode);
     return;
@@ -508,8 +510,21 @@ function handleError(name: string, err: unknown, capture: JournalCapture | null,
     status: "error",
     exitCode: 2,
     errorMessage: msg,
+    error: journalErrorMeta(err),
   }, io);
   io.exit(2);
+}
+
+function journalErrorMeta(err: unknown): JournalEndRecord["error"] | undefined {
+  if (!(err instanceof Error)) {
+    return undefined;
+  }
+  const code = (err as { code?: unknown }).code;
+  return {
+    name: err.name || "Error",
+    code: typeof code === "string" ? code : undefined,
+    stack: err.stack,
+  };
 }
 
 /**
