@@ -314,7 +314,7 @@ export interface MergeTransaction {
 }
 
 export interface PendingState {
-  version: 1;
+  version: 2;
   changelists: Record<string, PendingChangelist>;
   /** Per-file chunk ownership overlay. Absent means every file is whole-file. */
   chunkOwnership?: ChunkOwnership;

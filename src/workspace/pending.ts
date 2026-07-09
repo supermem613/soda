@@ -9,7 +9,7 @@ import { invalidPendingClName } from "../errors.js";
 import type { OpenedFile, PendingChangelist, PendingState, WorkspaceState } from "../domain/types.js";
 
 const EMPTY_PENDING: PendingState = {
-  version: 1,
+  version: 2,
   changelists: {
     [DEFAULT_CL]: {
       description: "<created by soda; use 'sd change' to add description>",

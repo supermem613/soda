@@ -302,7 +302,7 @@ describe("sd doctor stale opened repair", () => {
 
       const oldBlobId = "1111111111111111111111111111111111111111";
       const staleState = {
-        version: 1,
+        version: 2,
         changelists: {
           default: {
             description: "<created by soda; use 'sd change' to add description>",

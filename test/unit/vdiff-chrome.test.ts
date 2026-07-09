@@ -268,7 +268,7 @@ describe("vdiff / lazy file loading", () => {
 
   it("projects pending changelists to lightweight file rows with no content", () => {
     const pending: PendingState = {
-      version: 1,
+      version: 2,
       changelists: {
         default: {
           description: "",

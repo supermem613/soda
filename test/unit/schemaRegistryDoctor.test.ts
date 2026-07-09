@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { runChecks } from "../../src/commands/doctor.js";
 import { assertCurrentPersistentStoreById } from "../../src/workspace/persistentStores.js";
-import { conflictsPath } from "../../src/workspace/paths.js";
+import { conflictsPath, pendingPath } from "../../src/workspace/paths.js";
 import { testGitBackend } from "../support/testBackend.js";
 
 function createFixture() {
@@ -66,6 +66,38 @@ describe("persistent state doctor inspection", () => {
         () => assertCurrentPersistentStoreById("worktree-conflicts", { workspaceDir: fixture.workspaceDir, wtName: "main" }),
         isDoctorFixError,
       );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts chunk-owned pending state as current", async () => {
+    const fixture = createFixture();
+    try {
+      const pendingFile = pendingPath(fixture.workspaceDir, "main");
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(
+        pendingFile,
+        JSON.stringify({
+          version: 2,
+          changelists: {
+            default: {
+              description: "<created by soda; use 'sd change' to add description>",
+              files: [],
+              createdAt: new Date(0).toISOString(),
+              updatedAt: new Date(0).toISOString(),
+            },
+          },
+          chunkOwnership: {},
+        }, null, 2),
+        "utf8",
+      );
+
+      const checks = await runChecks({ workingDir: fixture.repo, host: createHost(fixture.home) }, false);
+      const schemaCheck = checks.find((entry) => entry.name === "persistent-state-schema");
+      assert.ok(schemaCheck, "persistent-state-schema check is present");
+      assert.equal(schemaCheck!.ok, true);
+      assert.equal((schemaCheck!.records ?? []).some((record) => record.issueKind === "worktree-pending"), false);
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }
