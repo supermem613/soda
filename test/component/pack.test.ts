@@ -55,6 +55,38 @@ async function packToTemp(r: TestRepo, cl: string, name = "out.dpk"): Promise<st
   return outPath;
 }
 
+describe("sd pack / inspect and verify", () => {
+  it("pack inspect and verify report a single DPK without mutating workspace", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = path.join(r.cwd, "single.dpk");
+      const packed = await r.runSd(["pack", "default", "-o", dpk]);
+      assert.equal(packed.status, 0, packed.stderr || packed.stdout);
+      assert.ok(fs.existsSync(dpk), `expected ${dpk} to exist`);
+
+      const before = openedFiles(await r.runSd(["opened"]));
+
+      const inspect = await r.runSd(["pack", "--inspect", dpk]);
+      assert.equal(inspect.status, 0, inspect.stderr || inspect.stdout);
+      const inspectText = `${inspect.stdout}\n${inspect.stderr}`.toLowerCase();
+      assert.ok(inspectText.includes("manifest") || inspectText.includes("identity") || inspectText.includes("package"), "inspect output should identify the package manifest");
+      assert.ok(inspectText.includes("a.txt"), "inspect output should include the changed path");
+      assert.match(inspectText, /edit|add|delete/, "inspect output should include the file action");
+      assert.match(inspectText, /byte|size|length|count/, "inspect output should include byte count or equivalent metadata");
+
+      const verify = await r.runSd(["pack", "--verify", dpk]);
+      assert.equal(verify.status, 0, verify.stderr || verify.stdout);
+      const verifyText = `${verify.stdout}\n${verify.stderr}`.toLowerCase();
+      assert.match(verifyText, /\bvalid\b/, "verify output should report the archive as valid");
+
+      assert.deepEqual(openedFiles(await r.runSd(["opened"])), before, "inspect and verify should not mutate workspace state");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("sd pack / basic", () => {
   it("packs a single-file pending edit", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });

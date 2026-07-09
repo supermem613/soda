@@ -10,11 +10,15 @@ None.
 Flags
 - -o: Output .dpk path (default: <cl>.dpk).
 - --from-diff: Pack captured sd diff JSON output.
+- --inspect: Inspect a .dpk archive.
+- --verify: Verify a .dpk archive.
 
 Examples
 - Run: sd pack 1234.5
 - Example 2: sd pack default -o my.dpk
 - Example 3: sd pack --from-diff diff.json -o review.dpk
+- Example 4: sd pack --inspect my.dpk
+- Example 5: sd pack --verify my.dpk
 
 Critical cases
 - Pack a changelist or captured diff into a portable .dpk archive.
