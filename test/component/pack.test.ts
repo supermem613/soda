@@ -25,7 +25,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
-import { readArchive } from "../../src/pack/zip.js";
+import { readArchive, writeArchive } from "../../src/pack/zip.js";
 import { decodeManifest } from "../../src/pack/manifest.js";
 
 type JsonScalar = string | number | boolean;
@@ -81,6 +81,31 @@ describe("sd pack / inspect and verify", () => {
       assert.match(verifyText, /\bvalid\b/, "verify output should report the archive as valid");
 
       assert.deepEqual(openedFiles(await r.runSd(["opened"])), before, "inspect and verify should not mutate workspace state");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("pack verify rejects a package whose manifest advertises a missing diff payload", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "v2\n" });
+      const dpk = await packToTemp(r, "default", "with-missing-diff.dpk");
+      const entries = await readArchive(dpk);
+      const manifest = entries.get("_MANIFEST");
+      assert.ok(manifest, "archive must contain a _MANIFEST entry");
+      const corruptManifest = manifest.toString("utf8").replace(":oc_:", ":ocd:");
+      const corruptPath = path.join(r.cwd, "missing-diff.dpk");
+      await writeArchive(corruptPath, [
+        { name: "_MANIFEST", data: Buffer.from(corruptManifest, "utf8") },
+        ...Array.from(entries.entries())
+          .filter(([name]) => name !== "_MANIFEST")
+          .map(([name, data]) => ({ name, data })),
+      ]);
+
+      const verify = await r.runSd(["pack", "--verify", corruptPath]);
+      assert.notEqual(verify.status, 0, verify.stdout);
+      assert.match(json(verify).error ?? "", /missing diff payload/i);
     } finally {
       r.destroy();
     }

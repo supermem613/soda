@@ -598,6 +598,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Apply a .dpk archive into a new pending changelist")
     .option("-f", "bypass base-revision mismatch and overwrite working files")
     .option("-c <cl>", "apply into existing/named pending CL (default: mint new)")
+    .option("--dry-run", "preview the apply plan without changing the workspace")
+    .option("--explain", "describe the planned apply actions; requires --dry-run")
     .action(lazyAction(async () => {
       const { registerApply } = await import("./commands/apply.js");
       return registerApply(globals) as CommandAction;

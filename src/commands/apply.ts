@@ -36,13 +36,12 @@ import type { SdContext } from "../context.js";
  */
 export function registerApply(globals: SdGlobalOpts) {
   return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string; dryRun?: boolean; explain?: boolean }) => {
-    if (cmdOpts.explain === true && cmdOpts.dryRun !== true) {
-      throw new SodaError({ sdMessage: "soda: --explain requires --dry-run." });
-    }
-
     const dryRun = cmdOpts.dryRun === true;
 
     const applyBody = async (ctx: SdContext) => {
+      if (cmdOpts.explain === true && cmdOpts.dryRun !== true) {
+        throw new SodaError({ sdMessage: "soda: --explain requires --dry-run." });
+      }
       if (!file) {
         throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>] [--dry-run] [--explain]" });
       }

@@ -245,6 +245,9 @@ function validateArchivePayloads(records: PackRecord[], archiveEntries: Map<stri
     if (record.ocd.charAt(1) === "c" && !archiveEntries.has(names.changed)) {
       throw new SodaError({ sdMessage: `soda: invalid .dpk archive: missing changed payload for ${record.depotSpec}` });
     }
+    if (record.ocd.charAt(2) === "d" && !archiveEntries.has(names.diff)) {
+      throw new SodaError({ sdMessage: `soda: invalid .dpk archive: missing diff payload for ${record.depotSpec}` });
+    }
   }
 }
 
