@@ -73,4 +73,59 @@ describe("progress renderer", () => {
     assert.match(output, /3\/6/);
     assert.match(output, /attempt 2/);
   });
+
+  it("redraws active TTY progress so the spinner advances while work is blocked", () => {
+    const chunks: string[] = [];
+    let currentTime = 0;
+    let intervalCallback: (() => void) | undefined;
+    let intervalDelay = 0;
+    let cleared = false;
+    let unrefCalled = false;
+    const err = {
+      write: (chunk: string): boolean => {
+        chunks.push(chunk);
+        return true;
+      },
+    };
+
+    const renderer = createProgressRenderer({
+      err,
+      isTTY: true,
+      columns: 80,
+      spinnerFrames: ["a", "b"],
+      spinnerIntervalMs: 50,
+      now: () => currentTime,
+      setInterval: (callback, ms) => {
+        intervalCallback = callback;
+        intervalDelay = ms;
+        return {
+          unref: () => {
+            unrefCalled = true;
+          },
+        };
+      },
+      clearInterval: () => {
+        cleared = true;
+      },
+    });
+
+    renderer.emit({ command: "push", phase: "push", message: "publishing to origin/main", attempt: 1 });
+
+    assert.equal(intervalDelay, 50);
+    assert.equal(unrefCalled, true);
+    assert.ok(chunks.includes("a sd push publishing to origin/main (attempt 1)"));
+
+    currentTime = 50;
+    assert.ok(intervalCallback);
+    intervalCallback();
+
+    assert.ok(chunks.includes("b sd push publishing to origin/main (attempt 1)"));
+
+    renderer.done();
+    const chunkCountAfterDone = chunks.length;
+    intervalCallback();
+
+    assert.equal(cleared, true);
+    assert.equal(chunks.length, chunkCountAfterDone);
+  });
 });

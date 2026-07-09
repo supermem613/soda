@@ -3,12 +3,16 @@
 // never has to guess. A null backend is an initialization bug that fails loud
 // instead of silently spawning git. MemoryPal binds its own backend for tests.
 import type { GitBackend, ProcResult, ProcRunOpts } from "./proc.js";
-import { realGitRun, realUserGitRun, setGitBackend } from "./proc.js";
+import { realGitRun, realGitRunAsync, realUserGitRun, setGitBackend } from "./proc.js";
 import { readHeadShaRef } from "../git/head.js";
 
 export class RealGitBackend implements GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult {
     return realGitRun(args, opts);
+  }
+
+  runAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
+    return realGitRunAsync(args, opts);
   }
 
   runUserGit(args: string[], opts: ProcRunOpts): ProcResult {
