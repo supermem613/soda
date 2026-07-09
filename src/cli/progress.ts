@@ -17,6 +17,8 @@ export interface ProgressRendererOptions {
   spinnerFrames?: readonly string[];
   spinnerIntervalMs?: number;
   now?: () => number;
+  setInterval?: (callback: () => void, ms: number) => ProgressTimer;
+  clearInterval?: (timer: ProgressTimer) => void;
 }
 
 export interface ProgressRenderer {
@@ -30,6 +32,10 @@ export interface ProgressRenderer {
 const DEFAULT_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const DEFAULT_SPINNER_INTERVAL_MS = 80;
 
+interface ProgressTimer {
+  unref?(): void;
+}
+
 export function createProgressRenderer(options: ProgressRendererOptions = {}): ProgressRenderer {
   const err = options.err ?? process.stderr;
   const isTTY = options.isTTY ?? false;
@@ -37,10 +43,15 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
   const now = options.now ?? (() => Date.now());
   const spinnerFrames = options.spinnerFrames ?? DEFAULT_SPINNER_FRAMES;
   const spinnerIntervalMs = options.spinnerIntervalMs ?? DEFAULT_SPINNER_INTERVAL_MS;
+  const scheduleInterval = options.setInterval ?? ((callback: () => void, ms: number) => setInterval(callback, ms));
+  const cancelInterval =
+    options.clearInterval ?? ((timer: ProgressTimer) => clearInterval(timer as ReturnType<typeof setInterval>));
   const startTime = now();
 
   let lastNonTTYLine: string | undefined;
+  let lastTTYEvent: ProgressEvent | undefined;
   let activeTTYLine = false;
+  let spinnerTimer: ProgressTimer | undefined;
 
   function write(chunk: string): void {
     err.write(chunk);
@@ -77,8 +88,43 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
   }
 
   function getSpinnerFrame(): string {
+    if (spinnerFrames.length === 0) {
+      return "";
+    }
+    if (spinnerIntervalMs <= 0) {
+      return spinnerFrames[0];
+    }
     const frameIndex = Math.floor((now() - startTime) / spinnerIntervalMs) % spinnerFrames.length;
     return spinnerFrames[frameIndex];
+  }
+
+  function renderTTYEvent(event: ProgressEvent): void {
+    const spinner = getSpinnerFrame();
+    const line = truncateLine(formatLine(event, spinner, isTTY));
+
+    activeTTYLine = true;
+    write("\r\x1b[2K");
+    write(line);
+  }
+
+  function stopSpinner(): void {
+    if (spinnerTimer) {
+      cancelInterval(spinnerTimer);
+      spinnerTimer = undefined;
+    }
+    lastTTYEvent = undefined;
+  }
+
+  function startSpinner(): void {
+    if (spinnerTimer || spinnerFrames.length <= 1 || spinnerIntervalMs <= 0) {
+      return;
+    }
+    spinnerTimer = scheduleInterval(() => {
+      if (lastTTYEvent) {
+        renderTTYEvent(lastTTYEvent);
+      }
+    }, spinnerIntervalMs);
+    spinnerTimer.unref?.();
   }
 
   function emit(event: ProgressEvent): void {
@@ -94,12 +140,13 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
       return;
     }
 
-    activeTTYLine = true;
-    write("\r\x1b[2K");
-    write(line);
+    lastTTYEvent = event;
+    renderTTYEvent(event);
+    startSpinner();
   }
 
   function done(): void {
+    stopSpinner();
     if (!activeTTYLine) {
       return;
     }
@@ -108,6 +155,7 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
   }
 
   function clear(): void {
+    stopSpinner();
     if (!activeTTYLine) {
       return;
     }
