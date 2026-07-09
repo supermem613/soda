@@ -24,7 +24,7 @@ workspace when you want to return the checkout to plain Git.
 
 ## 0.7.0 release notes and migration
 
-This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream. Existing `.sd/streams.json`, `conflicts.json`, and `resolution-cache.json` data migrates through `sd doctor --fix`, while normal commands fail loudly on legacy persistent state instead of rewriting it in place.
+This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream. Existing `.sd/streams.json`, `conflicts.json`, `resolution-cache.json`, and readable legacy `pending.json` data migrates through `sd doctor --fix`, while normal commands fail loudly on legacy persistent state instead of rewriting it in place.
 
 ## What makes it different
 
