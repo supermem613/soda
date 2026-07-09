@@ -7,12 +7,18 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SCHEMA_VERSION } from "../../src/formatters/index.js";
 import { realRunCheck } from "../../src/platform/proc.js";
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = process.cwd();
+function sourceRoot(cwd: string): string {
+  const normalized = path.normalize(cwd);
+  if (path.basename(normalized) === "compiled" && path.basename(path.dirname(normalized)) === "test-results") {
+    return path.dirname(path.dirname(normalized));
+  }
+  return normalized;
+}
+
+const ROOT_DIR = sourceRoot(process.cwd());
 const EXT_DIR = path.join(ROOT_DIR, "extensions", "vscode");
 const EXT_SRC = path.join(EXT_DIR, "src", "extension.ts");
 const GENERATED_CORE = path.join(EXT_DIR, "src", "generated", "sodaCore.ts");
