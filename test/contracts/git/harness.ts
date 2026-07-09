@@ -104,10 +104,16 @@ function createRunContext(repoRoot: string, metadata: GitCardMetadata): GitCardR
   };
 }
 
-function captureGitVersion(repoRoot: string): string {
-  const result = requireGitBackend().run(["--version"], { cwd: repoRoot });
+let cachedGitVersion: string | undefined;
+
+function captureGitVersion(): string {
+  if (cachedGitVersion) {
+    return cachedGitVersion;
+  }
+  const result = requireGitBackend().run(["--version"], { cwd: process.cwd() });
   assert.equal(result.status, 0, "git --version should run for contract cards");
-  return result.stdout.toString("utf8").trim();
+  cachedGitVersion = result.stdout.toString("utf8").trim();
+  return cachedGitVersion;
 }
 
 export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunResult> {
@@ -119,7 +125,9 @@ export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunRes
 
     const metadata: GitCardMetadata = {
       platform: process.platform,
-      gitVersion: captureGitVersion(repoRoot),
+      get gitVersion() {
+        return captureGitVersion();
+      },
     };
 
     const ctx = createRunContext(repoRoot, metadata);
