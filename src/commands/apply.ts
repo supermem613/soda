@@ -1,16 +1,18 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { depotToRepoRel, runMutatingCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, runMutatingCommand, runReadCommand, toDepotPath } from "../runtime.js";
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
 import { nextCl } from "../workspace/counter.js";
+import { counterPath } from "../workspace/paths.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
 import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { readArchive } from "../pack/zip.js";
 import { decodeManifest, facetNames, facetStem, ocdPresent, type PackRecord } from "../pack/manifest.js";
 import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
+import type { SdContext } from "../context.js";
 
 /**
  * sd apply <file.dpk> [-f] — unpack a soda or SDPack archive into a
@@ -33,10 +35,16 @@ import { isValidPendingClName, type OpenAction, type OpenedFile, type SdGlobalOp
  * are removed so the workspace reflects reality.
  */
 export function registerApply(globals: SdGlobalOpts) {
-  return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string }) => {
-    return runMutatingCommand("apply", globals, "applying a pack", async (ctx) => {
+  return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string; dryRun?: boolean; explain?: boolean }) => {
+    if (cmdOpts.explain === true && cmdOpts.dryRun !== true) {
+      throw new SodaError({ sdMessage: "soda: --explain requires --dry-run." });
+    }
+
+    const dryRun = cmdOpts.dryRun === true;
+
+    const applyBody = async (ctx: SdContext) => {
       if (!file) {
-        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>]" });
+        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>] [--dry-run] [--explain]" });
       }
       const absPath = path.resolve(ctx.globals.workingDir ?? process.cwd(), file);
       if (!fs.existsSync(absPath)) {
@@ -67,8 +75,33 @@ export function registerApply(globals: SdGlobalOpts) {
       if (targetCl) {
         validateTargetCl(targetCl);
         cl = targetCl;
+      } else if (dryRun) {
+        cl = previewNextCl(ctx.workspaceDir, ctx.meta.clonePrefix);
       } else {
         cl = await nextCl(ctx.workspaceDir, ctx.meta.clonePrefix);
+      }
+
+      if (dryRun) {
+        return new StructuredResult("apply", [
+          {
+            dryRun: true,
+            explain: cmdOpts.explain === true,
+            cl,
+            changelist: cl,
+            fileCount: plan.length,
+            paths: plan.map((s) => depotToRepoRel(s.depot)),
+            plan: plan.map((step) => ({
+              path: depotToRepoRel(step.depot),
+              action: step.action,
+              type: step.type,
+              reason: cmdOpts.explain === true
+                ? `planned ${step.action} ${depotToRepoRel(step.depot)} into ${cl}`
+                : undefined,
+            })),
+            reason: plan.length === 0 ? "no files would be applied" : undefined,
+            provenance: decoded.meta.provenance ?? {},
+          },
+        ]);
       }
 
       const backups = new Map<string, Buffer | null>();
@@ -130,8 +163,28 @@ export function registerApply(globals: SdGlobalOpts) {
           provenance: decoded.meta.provenance ?? {},
         },
       ]);
-    });
+    };
+
+    if (dryRun) {
+      return runReadCommand("apply", globals, applyBody);
+    }
+    return runMutatingCommand("apply", globals, "applying a pack", applyBody);
   };
+}
+
+function previewNextCl(workspaceDir: string, clonePrefix: string): string {
+  const counterFile = counterPath(workspaceDir);
+  let seq = 1;
+  try {
+    const raw = fs.readFileSync(counterFile, "utf8").trim();
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= 1) {
+      seq = n;
+    }
+  } catch {
+    // No counter file yet: default to the first minted CL.
+  }
+  return `${clonePrefix}.${seq}`;
 }
 
 interface ApplyStep {
