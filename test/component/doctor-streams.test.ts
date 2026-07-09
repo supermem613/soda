@@ -42,7 +42,7 @@ function writeStreamsState(repo: TestRepo, content: unknown): void {
 
 function streamsStateFixture(): StreamsFixture {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     streams: {
       default: {
         name: "default",
@@ -114,7 +114,7 @@ describe("sd doctor stream diagnostics", () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       writeStreamsState(repo, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {},
         current: {
           main: "default",
@@ -227,7 +227,7 @@ describe("sd doctor stream diagnostics", () => {
       assert.equal(fixed.status, 0, fixed.stdout);
 
       const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
-      assert.equal(persisted.schemaVersion, 3);
+      assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
       repo.destroy();
@@ -263,7 +263,7 @@ describe("sd doctor stream diagnostics", () => {
       assert.equal(fixed.status, 0, fixed.stdout);
 
       const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
-      assert.equal(persisted.schemaVersion, 3);
+      assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
       repo.destroy();
@@ -291,7 +291,7 @@ describe("sd doctor stream diagnostics", () => {
       assert.equal(fixed.status, 0, fixed.stdout);
 
       const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
-      assert.equal(persisted.schemaVersion, 3);
+      assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
       repo.destroy();
@@ -302,7 +302,7 @@ describe("sd doctor stream diagnostics", () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       writeStreamsState(repo, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           default: { name: "default", createdAt: new Date(0).toISOString() },
           main: { name: "main", createdAt: new Date(0).toISOString(), remoteBranch: "main" },

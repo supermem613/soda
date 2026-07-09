@@ -68,6 +68,15 @@ export function registerStream(globals: SdGlobalOpts) {
         if (binding?.remoteBranch) {
           tags.push({ tag: "remote", value: binding.remote ?? "origin" });
           tags.push({ tag: "remoteBranch", value: binding.remoteBranch });
+          if (binding.pr?.sourceRef) {
+            tags.push({ tag: "prSourceRef", value: binding.pr.sourceRef });
+          }
+          if (binding.pr?.targetRef) {
+            tags.push({ tag: "prTargetRef", value: binding.pr.targetRef });
+          }
+          if (binding.pr?.lastSeenRemoteTip) {
+            tags.push({ tag: "prLastSeenRemoteTip", value: binding.pr.lastSeenRemoteTip });
+          }
         }
         const bound = binding?.remoteBranch ? ` -> ${binding.remote ?? "origin"}/${binding.remoteBranch}` : "";
         rs.addRecord(tags, `${isCurrent ? "* " : "  "}${streamName}${bound}`);

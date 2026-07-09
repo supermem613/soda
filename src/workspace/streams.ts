@@ -5,9 +5,9 @@ import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { Stream, StreamsState } from "../domain/types.js";
+import type { Stream, StreamPrMetadata, StreamsState } from "../domain/types.js";
 
-const STREAMS_SCHEMA_VERSION = 3 as const;
+const STREAMS_SCHEMA_VERSION = 4 as const;
 
 type LegacyStreamsState = Partial<StreamsState> & {
   version?: number;
@@ -160,8 +160,30 @@ function normalizeStringRecord(value: unknown): Record<string, string> {
   return result;
 }
 
+function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
+  const record = asRecord(value);
+  if (!record) {
+    return undefined;
+  }
+  const pr: StreamPrMetadata = {
+    provider: asString(record.provider) ?? undefined,
+    id: asString(record.id) ?? undefined,
+    url: asString(record.url) ?? undefined,
+    targetRef: asString(record.targetRef) ?? undefined,
+    sourceRef: asString(record.sourceRef) ?? undefined,
+    baseTip: asString(record.baseTip) ?? undefined,
+    lastSeenRemoteTip: asString(record.lastSeenRemoteTip) ?? undefined,
+    status: asString(record.status) ?? undefined,
+    completionStrategy: asString(record.completionStrategy) ?? undefined,
+    boundAt: asString(record.boundAt) ?? undefined,
+    updatedAt: asString(record.updatedAt) ?? undefined,
+  };
+  return Object.values(pr).some((field) => field !== undefined) ? pr : undefined;
+}
+
 function normalizeStream(name: string, value: unknown): Stream {
   const record = asRecord(value) ?? {};
+  const pr = normalizePrMetadata(record.pr);
   return {
     name,
     createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
@@ -170,6 +192,7 @@ function normalizeStream(name: string, value: unknown): Stream {
     remote: asString(record.remote) ?? undefined,
     remoteBranch: asString(record.remoteBranch) ?? undefined,
     lastPushedTip: asString(record.lastPushedTip) ?? undefined,
+    ...(pr ? { pr } : {}),
   };
 }
 
@@ -305,7 +328,7 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
     });
     return state;
   }
-  if (loadedSchemaVersion === 1 || loadedSchemaVersion === 2) {
+  if (loadedSchemaVersion >= 1 && loadedSchemaVersion < STREAMS_SCHEMA_VERSION) {
     if (!migrate) {
       throw new SodaError({
         sdMessage: `soda: workspace streams.json uses legacy schema version ${loadedSchemaVersion}.`,
@@ -355,6 +378,30 @@ export async function mutateStreams(
     writeJsonAtomic(streamsPath(workspaceDir), next);
     return next;
   });
+}
+
+export function reviewRef(name: string | null | undefined): string | undefined {
+  if (!name) {
+    return undefined;
+  }
+  return name.startsWith("refs/") ? name : `refs/heads/${name}`;
+}
+
+export function updateStreamPrBinding(
+  stream: Stream,
+  sourceBranch: string,
+  defaultBranch: string | undefined,
+  observedRemoteTip: string | undefined,
+): void {
+  const now = new Date().toISOString();
+  stream.pr = {
+    ...stream.pr,
+    sourceRef: reviewRef(sourceBranch),
+    targetRef: reviewRef(defaultBranch ?? "main"),
+    lastSeenRemoteTip: observedRemoteTip ?? stream.pr?.lastSeenRemoteTip,
+    boundAt: stream.pr?.boundAt ?? now,
+    updatedAt: now,
+  };
 }
 
 export function recordTipHistory(stream: Stream, op: string, newTip: string, oldTip: string | null | undefined = stream.tip): void {

@@ -569,6 +569,19 @@ export function isAncestor(ancestor: string, descendant: string, cwd: string): b
 }
 
 /**
+ * Resolve a remote ref to its current tip without fetching. Returns null when
+ * the ref does not exist on the remote. Fails loudly on transport/config errors.
+ */
+export function remoteRefTip(remote: string, ref: string, cwd: string): string | null {
+  const r = git(["ls-remote", remote, ref], { cwd });
+  if (r.status !== 0) {
+    throw new Error(`git ls-remote ${remote} ${ref} failed: ${r.stderr || r.stdout}`);
+  }
+  const line = r.stdout.trim().split(/\r?\n/).find(Boolean);
+  return line ? (line.split(/\s+/)[0] ?? null) : null;
+}
+
+/**
  * SHA of the first commit on the current branch (root commit). Used as a
  * stable identity for path-move detection.
  */

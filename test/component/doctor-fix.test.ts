@@ -194,7 +194,7 @@ describe("sd doctor health checks", () => {
       const fix = await r.runSd(["doctor", "--fix"]);
       assert.equal(fix.status, 0, fix.stdout);
       const persisted = JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
-      assert.equal(persisted.schemaVersion, 3);
+      assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
       r.destroy();

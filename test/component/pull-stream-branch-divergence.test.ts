@@ -156,8 +156,8 @@ function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteB
         current?: Record<string, string>;
         defaultBranch?: string;
       })
-    : { schemaVersion: 3, streams: {}, current: {}, defaultBranch: "main" };
-  reg.schemaVersion = 3;
+    : { schemaVersion: 4, streams: {}, current: {}, defaultBranch: "main" };
+  reg.schemaVersion = 4;
   reg.streams ??= {};
   reg.current ??= {};
   reg.defaultBranch ??= "main";

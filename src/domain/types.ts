@@ -340,6 +340,20 @@ export interface StaleCheckout {
   to: string;
 }
 
+export interface StreamPrMetadata {
+  provider?: string;
+  id?: string;
+  url?: string;
+  targetRef?: string;
+  sourceRef?: string;
+  baseTip?: string;
+  lastSeenRemoteTip?: string;
+  status?: string;
+  completionStrategy?: string;
+  boundAt?: string;
+  updatedAt?: string;
+}
+
 /** A hidden, named line of work (Phase A: jj-style stream). */
 export interface Stream {
   name: string;
@@ -353,6 +367,8 @@ export interface Stream {
   remoteBranch?: string;
   /** Stream tip soda last published to remoteBranch; the CAS / lease anchor. */
   lastPushedTip?: string;
+  /** Provider-neutral PR/review binding anchored to the stream. */
+  pr?: StreamPrMetadata;
 }
 
 export interface StreamTipHistoryEntry {
@@ -370,7 +386,7 @@ export interface StreamTipHistoryEntry {
  * HEAD to (captured the first time a worktree leaves the default stream).
  */
 export interface StreamsState {
-  schemaVersion: 3;
+  schemaVersion: 4;
   streams: Record<string, Stream>;
   current: Record<string, string>;
   defaultBranch?: string;
@@ -458,7 +474,7 @@ export interface SidequestEntry {
   baseSha: string;
   /** Opaque owner id stored at sidequest start when provided. */
   owner?: string;
-  state: "active" | "finishing" | "orphaned";
+  state: "active" | "published" | "finishing" | "orphaned";
   createdAt: string;
   mergedCommit?: string;
   /**

@@ -30,7 +30,8 @@ function findSidequestRegistryEntry(repoRoot: string, wtName: string, homeDir?: 
 }
 
 export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
-  return findSidequestRegistryEntry(repoRoot, wtName, homeDir, "active");
+  return findSidequestRegistryEntry(repoRoot, wtName, homeDir, "active")
+    ?? findSidequestRegistryEntry(repoRoot, wtName, homeDir, "published");
 }
 
 export function sidequestEntryForWorktree(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {

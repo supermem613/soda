@@ -2,7 +2,7 @@
 //
 // A named stream is a detached HEAD at refs/sd/streams/<name>. Publishing binds
 // the stream to a remote branch and pushes the stream tip there. The binding
-// {remote, remoteBranch, lastPushedTip} is remembered in streams.json schema 3 so a
+// {remote, remoteBranch, lastPushedTip} is remembered in streams.json schema 4 so a
 // later bare `sd push` updates the same branch.
 
 import { describe, it } from "node:test";
@@ -25,7 +25,17 @@ function withOrigin(r: TestRepo): string {
 
 function readStreams(r: TestRepo): {
   schemaVersion?: number;
-  streams: Record<string, { name: string; remote?: string; remoteBranch?: string; lastPushedTip?: string }>;
+  streams: Record<string, {
+    name: string;
+    remote?: string;
+    remoteBranch?: string;
+    lastPushedTip?: string;
+    pr?: {
+      lastSeenRemoteTip?: string;
+      sourceRef?: string;
+      targetRef?: string;
+    };
+  }>;
 } {
   return JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8"));
 }
@@ -100,7 +110,7 @@ it("reads a schemaVersion streams registry without failing", async () => {
       streamsPath,
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           streams: {
             default: { name: "default", createdAt: new Date(0).toISOString() },
             feature: { name: "feature", createdAt: new Date(0).toISOString(), tip: "deadbeef" },
@@ -214,6 +224,57 @@ describe("stream pull (Phase C)", () => {
       assert.equal(res.status, 0, `adopt failed: ${res.stdout}`);
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), fxTip, "review adopted origin/feature-x");
       assert.equal(readStreams(r).streams["review"]?.remoteBranch, "feature-x", "review bound to feature-x");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd pull branch can create and bind a review stream with PR anchors", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      withOrigin(r);
+      await r.runSd(["stream", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "work\n" });
+      await r.runSd(["submit", "-d", "step"]);
+      assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
+      const fxTip = remoteTip(r, "feature-x");
+
+      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "review"]);
+      const res = await r.runSdRaw(["pull", "feature-x"]);
+      assert.equal(res.status, 0, `review bind failed: ${res.stdout}`);
+
+      const streams = readStreams(r);
+      const review = streams.streams["review"];
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), fxTip, "review adopted the remote source tip");
+      assert.equal(review?.remoteBranch, "feature-x", "review bound to the source branch");
+      assert.equal(review?.lastPushedTip, undefined, "adoption preserves push-only lastPushedTip semantics");
+      assert.equal(review?.pr?.lastSeenRemoteTip, fxTip, "review stores the observed remote tip");
+      assert.equal(review?.pr?.sourceRef, "refs/heads/feature-x", "review stores the source ref");
+      assert.equal(review?.pr?.targetRef, "refs/heads/main", "review stores the target ref");
+
+      const streamList = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
+        data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prLastSeenRemoteTip?: string }>;
+      }).data;
+      const streamRecord = streamList.find((entry) => entry.name === "review");
+      assert.equal(streamRecord?.prSourceRef, "refs/heads/feature-x", "stream list surfaces PR source ref");
+      assert.equal(streamRecord?.prTargetRef, "refs/heads/main", "stream list surfaces PR target ref");
+      assert.equal(streamRecord?.prLastSeenRemoteTip, fxTip, "stream list surfaces last seen remote tip");
+
+      const summary = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: { summary: { pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } } };
+      }).data.summary;
+      assert.equal(summary.pr?.sourceRef, "refs/heads/feature-x", "status surfaces PR source ref");
+      assert.equal(summary.pr?.targetRef, "refs/heads/main", "status surfaces PR target ref");
+      assert.equal(summary.pr?.lastSeenRemoteTip, fxTip, "status surfaces the last seen remote tip");
+
+      const history = (JSON.parse((await r.runSdRaw(["history"])).stdout) as {
+        data: { streams: Array<{ name?: string; pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } }> };
+      }).data.streams;
+      const historyRecord = history.find((entry) => entry.name === "review");
+      assert.equal(historyRecord?.pr?.sourceRef, "refs/heads/feature-x", "history surfaces PR source ref");
+      assert.equal(historyRecord?.pr?.targetRef, "refs/heads/main", "history surfaces PR target ref");
+      assert.equal(historyRecord?.pr?.lastSeenRemoteTip, fxTip, "history surfaces the last seen remote tip");
     } finally {
       r.destroy();
     }
@@ -569,16 +630,16 @@ describe("stream publishing (Phase C)", () => {
     }
   });
 
-  it("streams.json is schema 3, legacy files require doctor repair, and unknown versions fail loud", async () => {
+  it("streams.json is schema 4, legacy files require doctor repair, and unknown versions fail loud", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
       await r.runSd(["stream", "feature-x"]);
-      assert.equal(readStreams(r).schemaVersion, 3, "streams.json written at schema version 3");
+      assert.equal(readStreams(r).schemaVersion, 4, "streams.json written at schema version 4");
       assert.equal((await r.runSd(["stream", "default"])).status, 0);
 
       // Hand-write a legacy v1 file. Normal commands must fail until the explicit
-      // doctor repair path migrates it to schema version 3.
+      // doctor repair path migrates it to schema version 4.
       const p = path.join(r.workspaceRepoDir(), "streams.json");
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
       const blocked = await r.runSdRaw(["stream", "mig-x"]);
@@ -587,7 +648,7 @@ describe("stream publishing (Phase C)", () => {
 
       const fixed = await r.runSd(["doctor", "--fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
-      assert.equal(readStreams(r).schemaVersion, 3, "doctor migrated v1 to schema version 3");
+      assert.equal(readStreams(r).schemaVersion, 4, "doctor migrated v1 to schema version 4");
       assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);
 
       // An unknown future version must fail loud on read, not silently reset.

@@ -139,7 +139,7 @@ describe("persistent state registry migrations", () => {
       assert.equal(inspectPersistentStore("workspace-resolution-cache", { workspaceDir }).status, "current");
 
       const migratedStreams = JSON.parse(fs.readFileSync(streamFile, "utf8")) as { schemaVersion: number; streams: Record<string, { tip?: string; remote?: string; remoteBranch?: string }>; current: Record<string, string> };
-      assert.equal(migratedStreams.schemaVersion, 3);
+      assert.equal(migratedStreams.schemaVersion, 4);
       assert.equal(migratedStreams.streams.feature.tip, "deadbeef");
       assert.equal(migratedStreams.streams.feature.remote, "origin");
       assert.equal(migratedStreams.streams.feature.remoteBranch, "main");

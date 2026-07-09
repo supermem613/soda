@@ -44,7 +44,7 @@ describe("workspace stream migrations", () => {
       assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "main" }), isDoctorRepairError);
 
       const state = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
-      assert.equal(state.schemaVersion, 3);
+      assert.equal(state.schemaVersion, 4);
       assert.ok(state.streams[DEFAULT_STREAM]);
       assert.equal(state.streams.feature?.name, "feature");
       assert.deepEqual(state.current, { main: DEFAULT_STREAM });
@@ -69,7 +69,7 @@ describe("workspace stream migrations", () => {
       assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "other" }), isDoctorRepairError);
 
       const state = readStreams(fixture.workspaceDir, { wtName: "other", migrate: true });
-      assert.equal(state.schemaVersion, 3);
+      assert.equal(state.schemaVersion, 4);
       assert.equal(state.current.main, DEFAULT_STREAM);
       assert.equal(state.current.feature, "feature");
       assert.equal(state.current.other, DEFAULT_STREAM);
@@ -132,9 +132,40 @@ describe("workspace stream migrations", () => {
       assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "main" }), isDoctorRepairError);
 
       const state = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
-      assert.equal(state.schemaVersion, 3);
+      assert.equal(state.schemaVersion, 4);
       assert.equal("version" in state, false);
       assert.equal(state.current.main, DEFAULT_STREAM);
+    } finally {
+      cleanup(fixture.root);
+    }
+  });
+
+
+  it("migrates schema 3 stream bindings to schema 4 without pr metadata loss", () => {
+    const fixture = makeWorkspaceFixture();
+    try {
+      writeStreamsState(fixture.workspaceDir, {
+        schemaVersion: 3,
+        streams: {
+          [DEFAULT_STREAM]: {
+            name: DEFAULT_STREAM,
+            createdAt: "2024-01-01T00:00:00.000Z",
+            remote: "origin",
+            remoteBranch: "main",
+            lastPushedTip: "deadbeef",
+          },
+        },
+        current: { main: DEFAULT_STREAM },
+      });
+
+      assert.throws(() => readStreams(fixture.workspaceDir, { wtName: "main" }), isDoctorRepairError);
+
+      const state = readStreams(fixture.workspaceDir, { wtName: "main", migrate: true });
+      assert.equal(state.schemaVersion, 4);
+      assert.equal(state.streams[DEFAULT_STREAM]?.remote, "origin");
+      assert.equal(state.streams[DEFAULT_STREAM]?.remoteBranch, "main");
+      assert.equal(state.streams[DEFAULT_STREAM]?.lastPushedTip, "deadbeef");
+      assert.equal("pr" in state.streams[DEFAULT_STREAM]!, false);
     } finally {
       cleanup(fixture.root);
     }

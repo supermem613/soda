@@ -17,6 +17,12 @@ interface StreamBindingState {
   branch?: string;
   remote?: string;
   remoteBranch?: string;
+  lastPushedTip?: string;
+  pr?: {
+    sourceRef?: string;
+    targetRef?: string;
+    lastSeenRemoteTip?: string;
+  };
 }
 
 interface HistoryStream {
@@ -25,6 +31,11 @@ interface HistoryStream {
   ahead: number;
   remote?: string;
   remoteBranch?: string;
+  pr?: {
+    sourceRef?: string;
+    targetRef?: string;
+    lastSeenRemoteTip?: string;
+  };
   commits: HistoryCommit[];
 }
 
@@ -86,6 +97,13 @@ export function registerHistory(globals: SdGlobalOpts) {
         if (binding?.remoteBranch) {
           stream.remote = binding.remote ?? "origin";
           stream.remoteBranch = binding.remoteBranch;
+          if (binding.pr) {
+            stream.pr = {
+              sourceRef: binding.pr.sourceRef,
+              targetRef: binding.pr.targetRef,
+              lastSeenRemoteTip: binding.pr.lastSeenRemoteTip,
+            };
+          }
         }
         streams.push(stream);
       }
