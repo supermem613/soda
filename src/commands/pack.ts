@@ -21,7 +21,7 @@ import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolic
 
 /**
  * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
- * archive that any soda or SDPack consumer can apply.
+ * archive that soda and other DPK tooling can apply.
  *
  * Scope:
  *  - Pending CL by number, default CL, or submitted CL by number.

@@ -39,7 +39,7 @@ Field definitions:
 
 - `seqno` — zero-padded 2-digit decimal. Identifies the file within the pack; matches the filename prefix of the facet entries in the zip.
 - `action` — one of `edit`, `add`, `delete`, `branch`, `integrate`. soda writes only `edit`, `add`, `delete` and rejects `branch` / `integrate` on apply with a clear error.
-- `type` — one of `text`, `binary`. soda writes only these; other variants seen in older packs are rejected on read.
+- `type` — one of `text`, `binary`. soda writes only these; other variants seen in older packs are rejected when applied.
 - `ocd` — three characters, one per facet (orig, changed, diff).
 - `depotspec` — server-side depot path, e.g. `//depot/path/to/file.txt`.
 - `base` — base revision number as a positive integer (text), or `0` for adds.
