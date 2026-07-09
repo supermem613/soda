@@ -38,7 +38,7 @@ describe("stream identity", () => {
       writeHead(repoRoot, "ref: refs/heads/main\n");
       writeBranchRef(repoRoot, "refs/heads/main", "1111111111111111111111111111111111111111");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
         },
@@ -65,7 +65,7 @@ describe("stream identity", () => {
       writeHead(repoRoot, "ref: refs/heads/feature\n");
       writeBranchRef(repoRoot, "refs/heads/feature", "2222222222222222222222222222222222222222");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
           feature: { name: "feature", createdAt: "2024-01-01T00:00:00.000Z" },
@@ -92,7 +92,7 @@ describe("stream identity", () => {
       writeHead(repoRoot, "ref: refs/heads/main\n");
       writeBranchRef(repoRoot, "refs/heads/main", "3333333333333333333333333333333333333333");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
         },
@@ -114,7 +114,7 @@ describe("stream identity", () => {
       writeHead(repoRoot, "ref: refs/heads/main\n");
       writeBranchRef(repoRoot, "refs/heads/main", "4444444444444444444444444444444444444444");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {},
         current: { main: DEFAULT_STREAM },
       });
@@ -133,7 +133,7 @@ describe("stream identity", () => {
     try {
       writeHead(repoRoot, "0123456789012345678901234567890123456789\n");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
         },
@@ -155,7 +155,7 @@ describe("stream identity", () => {
       writeHead(repoRoot, "ref: refs/heads/feature\n");
       writeBranchRef(repoRoot, "refs/heads/feature", "5555555555555555555555555555555555555555");
       writeStreamsState(repoRoot, {
-        schemaVersion: 3,
+        schemaVersion: 4,
         streams: {
           [DEFAULT_STREAM]: { name: DEFAULT_STREAM, createdAt: "2024-01-01T00:00:00.000Z" },
         },

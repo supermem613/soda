@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 
-const VERBS = ["start", "list", "finish", "refresh", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
+const VERBS = ["start", "list", "finish", "refresh", "sync", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
 describe("sd sidequest — help and bare behavior", () => {
   it("sd sidequest --help emits human help on stderr and no stdout", async () => {
@@ -31,6 +31,8 @@ describe("sd sidequest — help and bare behavior", () => {
       assert.ok(help.stderr.includes("sd sidequest inspect"), "help lists inspect");
       assert.ok(help.stderr.includes("sd sidequest history"), "help lists history");
       assert.ok(help.stderr.includes("sd sidequest review"), "help lists review");
+      assert.ok(help.stderr.includes("sd sidequest status"), "help lists status");
+      assert.ok(help.stderr.includes("sd sidequest close"), "help lists close");
     } finally {
       r.destroy();
     }

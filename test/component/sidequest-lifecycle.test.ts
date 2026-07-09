@@ -18,10 +18,17 @@ function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
 }
 
-function readSidequestRegistryEntry(r: TestRepo, name: string): { baseSha: string; stream: string; originRef: string; path: string } {
+function readSidequestRegistryEntry(r: TestRepo, name: string): {
+  baseSha: string;
+  stream: string;
+  originRef: string;
+  originStream: string;
+  path: string;
+  state: string;
+} {
   const p = path.join(r.home, ".sd", "sidequests.json");
   const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
-    sidequests: Record<string, { baseSha: string; stream: string; originRef: string; path: string }>;
+    sidequests: Record<string, { baseSha: string; stream: string; originRef: string; originStream: string; path: string; state: string }>;
   };
   return registry.sidequests[name];
 }
@@ -33,6 +40,49 @@ function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<
   };
   registry.sidequests[name] = { ...registry.sidequests[name], ...patch };
   fs.writeFileSync(p, JSON.stringify(registry, null, 2) + "\n");
+}
+
+function withOrigin(r: TestRepo): string {
+  const remote = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-remote-"))) + path.sep + "remote.git";
+  fs.mkdirSync(remote, { recursive: true });
+  fs.writeFileSync(path.join(remote, "HEAD"), "ref: refs/heads/main\n");
+  assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
+  assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0, "seed push failed");
+  return remote;
+}
+
+function remoteTip(r: TestRepo, branch: string): string {
+  const ls = r.runGit(["ls-remote", "origin", branch]).stdout.trim();
+  return ls.split(/\s+/)[0] ?? "";
+}
+
+function advanceRemoteBranch(remote: string, branch: string, content: string): string {
+  const other = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+  try {
+    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
+    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
+    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
+    fs.writeFileSync(path.join(other.cwd, "app.txt"), content);
+    assert.equal(other.runGit(["add", "app.txt"]).status, 0);
+    assert.equal(other.runGit(["commit", "-q", "-m", "remote update"]).status, 0);
+    assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
+    return other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  } finally {
+    other.destroy();
+  }
+}
+
+function setRemoteBranchTip(remote: string, branch: string, tip: string): void {
+  const refPath = path.join(remote, "refs", "heads", branch);
+  fs.mkdirSync(path.dirname(refPath), { recursive: true });
+  fs.writeFileSync(refPath, `${tip}\n`, "utf8");
+}
+
+function deleteRemoteBranch(remote: string, branch: string): void {
+  fs.rmSync(path.join(remote, "refs", "heads", branch), { force: true });
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {
@@ -123,7 +173,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         p,
         JSON.stringify(
           {
-            schemaVersion: 3,
+            schemaVersion: 4,
             streams: {
               default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
             },
@@ -425,6 +475,256 @@ describe("sd sidequest — native worktree lifecycle", () => {
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+
+  it("sidequest start from stream inherits PR binding and refuses finish", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remoteRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-remote-")));
+    const remote = path.join(remoteRoot, "remote.git");
+    try {
+      fs.mkdirSync(remote, { recursive: true });
+      fs.writeFileSync(path.join(remote, "HEAD"), "ref: refs/heads/main\n");
+      assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
+      assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0, "seed push failed");
+
+      await r.runSd(["stream", "review"]);
+      await r.open("edit", ["app.txt"], { content: "review work\n" });
+      await r.runSd(["submit", "-d", "review step"]);
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      const reviewTip = r.runGit(["rev-parse", "refs/sd/streams/review"]).stdout.trim();
+      await r.runSd(["stream", "default"]);
+
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const entry = readSidequestRegistryEntry(r, "pr-review");
+      assert.equal(entry.stream, "review", "the sidequest reuses the bound review stream");
+      assert.equal(entry.state, "published", "the sidequest enters published state");
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/pr-review"]).status,
+        0,
+        "start --from-stream does not mint an unbound child stream",
+      );
+
+      const sqStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(sqStatus.status, 0, `status inside published sidequest failed: ${sqStatus.stderr || sqStatus.stdout}`);
+      const summary = (JSON.parse(sqStatus.stdout) as { data: { summary: { stream?: string; remoteBranch?: string; pr?: { sourceRef?: string } } } }).data.summary;
+      assert.equal(summary.stream, "review", "the sidequest worktree stays on the review stream");
+      assert.equal(summary.remoteBranch, "review", "the inherited stream binding is visible inside the sidequest");
+      assert.equal(summary.pr?.sourceRef, "refs/heads/review", "the inherited PR anchors remain attached to the stream");
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), reviewTip, "the sidequest checks out the inherited stream tip");
+
+      const finish = await r.runSd(["sidequest", "finish", "pr-review"]);
+      assert.notEqual(finish.status, 0, "finish is refused for a PR-backed sidequest");
+      assert.match(JSON.parse(finish.stdout).error, /published|pr-backed|close/i, "the refusal points at the PR-backed lifecycle");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(remoteRoot, { recursive: true, force: true });
+    }
+  });
+
+
+  it("sidequest sync adopts remote PR changes before lease pushing local fixes", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      await r.runSd(["stream", "review"]);
+      await r.open("edit", ["app.txt"], { content: "review base\n" });
+      await r.runSd(["submit", "-d", "review base"]);
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      await r.runSd(["stream", "default"]);
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const adoptedTip = advanceRemoteBranch(remote, "review", "REMOTE 1\n");
+      const adopt = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(adopt.status, 0, `sidequest sync failed: ${adopt.stderr || adopt.stdout}`);
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), adoptedTip, "sync adopts the advanced remote tip first");
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL 2\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix"])).status, 0, "submit local fix in sidequest");
+      const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const pushed = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(pushed.status, 0, `pushing sidequest sync failed: ${pushed.stderr || pushed.stdout}`);
+      assert.equal(remoteTip(r, "review"), localTip, "sync pushes the local fix after adoption");
+      const streams = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+        streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
+      };
+      assert.equal(streams.streams.review?.lastPushedTip, localTip, "sync advances lastPushedTip after push");
+      assert.equal(streams.streams.review?.pr?.lastSeenRemoteTip, localTip, "sync advances lastSeenRemoteTip after push");
+
+      const adoptedAgain = advanceRemoteBranch(remote, "review", "REMOTE 3\n");
+      const adoptAgain = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(adoptAgain.status, 0, `follow-up adopt sync failed: ${adoptAgain.stderr || adoptAgain.stdout}`);
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), adoptedAgain, "sync re-adopts remote movement before the next local fix");
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL 4\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix 2"])).status, 0, "submit second local fix in sidequest");
+      const blockedPush = await r.runSdIn(sqPath, ["push"]);
+      assert.notEqual(blockedPush.status, 0, "raw push stays blocked in a published sidequest");
+      assert.match(JSON.parse(blockedPush.stdout).error, /sidequest/i, "the raw push refusal still points at the sidequest guard");
+
+      const syncAgain = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(syncAgain.status, 0, `follow-up sidequest sync failed: ${syncAgain.stderr || syncAgain.stdout}`);
+      const afterFollowUp = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+        streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
+      };
+      const finalTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(remoteTip(r, "review"), finalTip, "sync lands the later local fix after re-adopting remote state");
+      assert.equal(afterFollowUp.streams.review?.lastPushedTip, finalTip, "sync refreshes lastPushedTip on the follow-up push");
+      assert.equal(afterFollowUp.streams.review?.pr?.lastSeenRemoteTip, finalTip, "sync refreshes lastSeenRemoteTip on the follow-up push");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("sidequest sync records inbound conflicts and does not push", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      await r.runSd(["stream", "review"]);
+      await r.open("edit", ["app.txt"], { content: "review base\n" });
+      await r.runSd(["submit", "-d", "review base"]);
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      await r.runSd(["stream", "default"]);
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const remoteAdvanced = advanceRemoteBranch(remote, "review", "REMOTE CONFLICT\n");
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL CONFLICT\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local conflict"])).status, 0, "submit local conflict in sidequest");
+
+      const sync = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(sync.status, 0, `conflicted sidequest sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
+      const syncData = JSON.parse(sync.stdout) as { data: Array<{ status?: string; conflicts?: Array<{ path?: string }> }> };
+      assert.equal(syncData.data[0]?.status, "conflicted", "sync reports conflicted when inbound review changes collide");
+      assert.equal(syncData.data[0]?.conflicts?.[0]?.path, "app.txt", "sync names the conflicted path");
+      assert.equal(remoteTip(r, "review"), remoteAdvanced, "no push occurs while inbound conflicts are unresolved");
+      const conflicts = JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      assert.equal(conflicts.data[0]?.path, "app.txt", "the sidequest carries the inbound conflict state");
+
+      assert.equal((await r.runSdIn(sqPath, ["resolve", "app.txt", "--accept", "review"])).status, 0, "resolve keeps the local side");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "merge review"])).status, 0, "submit finalizes the conflict merge");
+      const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const resumed = await r.runSd(["sidequest", "sync", "pr-review"]);
+      assert.equal(resumed.status, 0, `resumed sidequest sync failed: ${resumed.stderr || resumed.stdout}`);
+      assert.equal(remoteTip(r, "review"), mergedTip, "re-running sync after resolution completes the push half");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("sidequest close records landed receipt and refuses unverifiable close", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
+      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+
+      const sourceTip = remoteTip(r, "review");
+      const mainTip = remoteTip(r, "main");
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+
+      const sidequestStatus = await r.runSd(["sidequest", "status", "pr-review"]);
+      assert.equal(sidequestStatus.status, 0, `sidequest status failed: ${sidequestStatus.stderr || sidequestStatus.stdout}`);
+      const statusRecord = JSON.parse(sidequestStatus.stdout).data[0] as {
+        state?: string;
+        prBacked?: boolean;
+        localTip?: string;
+        remoteTip?: string;
+        targetTip?: string;
+        drift?: string;
+        pr?: { sourceRef?: string; targetRef?: string };
+      };
+      assert.equal(statusRecord.state, "published", "status reports the published lifecycle state");
+      assert.equal(statusRecord.prBacked, true, "status reports that the sidequest is PR-backed");
+      assert.equal(statusRecord.localTip, sourceTip, "status reports the local stream tip");
+      assert.equal(statusRecord.remoteTip, sourceTip, "status reports the remote review tip");
+      assert.equal(statusRecord.targetTip, mainTip, "status reports the remote target tip");
+      assert.equal(statusRecord.drift, "up-to-date", "status reports no local/remote drift before close");
+      assert.equal(statusRecord.pr?.sourceRef, "refs/heads/review", "status surfaces the bound review ref");
+      assert.equal(statusRecord.pr?.targetRef, "refs/heads/main", "status surfaces the bound target ref");
+
+      const refused = await r.runSd(["sidequest", "close", "pr-review"]);
+      assert.notEqual(refused.status, 0, "close refuses while the review is still open and unverifiable");
+      assert.match(JSON.parse(refused.stdout).error, /verify|landed|target/i, "the refusal explains that close could not verify a landed review");
+      assert.equal(readSidequestRegistryEntry(r, "pr-review").state, "published", "refused close leaves the sidequest published");
+
+      setRemoteBranchTip(remote, "main", sourceTip);
+      const closed = await r.runSd(["sidequest", "close", "pr-review"]);
+      assert.equal(closed.status, 0, `close failed: ${closed.stderr || closed.stdout}`);
+      const closeRecord = JSON.parse(closed.stdout).data[0] as {
+        status?: string;
+        outcome?: string;
+        cleanup?: string;
+        receipt?: {
+          outcome?: string;
+          verifiedBy?: string;
+          sourceTip?: string;
+          targetTip?: string;
+          targetRef?: string;
+        };
+      };
+      assert.equal(closeRecord.status, "closed", "close reports a closed receipt");
+      assert.equal(closeRecord.outcome, "landed", "close records a landed outcome once the target contains the review tip");
+      assert.ok(closeRecord.cleanup === "pruned" || closeRecord.cleanup === "orphaned", "close reports how the sidequest cleanup completed");
+      assert.equal(closeRecord.receipt?.outcome, "landed", "the close receipt records a landed review");
+      assert.equal(closeRecord.receipt?.verifiedBy, "ancestor", "close records that plain ancestry proved the review landed");
+      assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt carries the landed review tip");
+      assert.equal(closeRecord.receipt?.targetTip, sourceTip, "receipt carries the target tip that proved the landing");
+      assert.equal(closeRecord.receipt?.targetRef, "refs/heads/main", "receipt records the landed target ref");
+      assert.equal(r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/review"]).status, 1, "close prunes the published review stream ref");
+    } finally {
+      r.destroy();
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("sidequest close --abandoned records an abandoned receipt once the review branch disappears", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
+      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      const sourceTip = remoteTip(r, "review");
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+
+      deleteRemoteBranch(remote, "review");
+      const closed = await r.runSd(["sidequest", "close", "pr-review", "--abandoned"]);
+      assert.equal(closed.status, 0, `abandoned close failed: ${closed.stderr || closed.stdout}`);
+      const closeRecord = JSON.parse(closed.stdout).data[0] as {
+        outcome?: string;
+        receipt?: { outcome?: string; verifiedBy?: string; sourceTip?: string };
+      };
+      assert.equal(closeRecord.outcome, "abandoned", "close records an abandoned outcome when the review branch disappears");
+      assert.equal(closeRecord.receipt?.outcome, "abandoned", "the close receipt records the abandoned review");
+      assert.equal(closeRecord.receipt?.verifiedBy, "source-branch-missing", "close records how it verified the abandoned review");
+      assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt preserves the last published review tip");
+    } finally {
+      r.destroy();
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
     }
   });
 

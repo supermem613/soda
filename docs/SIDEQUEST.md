@@ -26,6 +26,36 @@ and the sidequest's workspace state. Nothing touches a remote.
 
 ---
 
+## PR-backed sidequests ✅
+
+A sidequest can also inherit an already-bound review stream instead of forking a new local-only child stream:
+
+```bash
+sd stream review
+sd pull teammate-review-branch
+sd sidequest start pr-review --from-stream review
+```
+
+That changes the lifecycle contract:
+
+- the sidequest reuses the bound stream instead of creating a new child `refs/sd/streams/<sidequest-name>` line,
+- raw `sd push`, `sd pull`, and `sd sync` still stay blocked inside the sidequest,
+- `sd sidequest sync` is the only in-sidequest remote verb: adopt remote review changes first, then publish your local fixes,
+- `sd sidequest status <name>` reports the local tip, remote review tip, target tip, drift, and bound PR anchors,
+- `sd sidequest finish` is refused for published sidequests,
+- `sd sidequest close <name>` retires the sidequest only after the review is verified as landed, or with `--abandoned` only after the remote review branch is gone.
+
+```bash
+sd sidequest sync pr-review
+sd sidequest status pr-review
+sd sidequest close pr-review
+# or: sd sidequest close pr-review --abandoned
+```
+
+The stream remains the remote-facing identity. The sidequest remains a disposable worktree over that stream.
+
+---
+
 ## Why sidequests exist (and why "sidequest", not "workspace")
 
 soda is built for coding agents. The cleanest agent loop is: spin up an isolated

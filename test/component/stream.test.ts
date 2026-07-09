@@ -44,7 +44,7 @@ describe("stream / list", () => {
         p,
         JSON.stringify(
           {
-            schemaVersion: 3,
+            schemaVersion: 4,
             streams: {
               default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
             },
@@ -267,7 +267,7 @@ describe("stream / status awareness", () => {
         p,
         JSON.stringify(
           {
-            schemaVersion: 3,
+            schemaVersion: 4,
             version: 2,
             streams: {
               default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },

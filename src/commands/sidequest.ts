@@ -4,10 +4,10 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
-import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite } from "../git/plumbing.js";
+import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite, remoteRefTip, isLandedByPatchEquivalence } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
-import { readStreams, currentStream, mutateStreams, recordTipHistory } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, recordTipHistory, reviewRef } from "../workspace/streams.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
@@ -19,8 +19,9 @@ import { mutateState } from "../workspace/pending.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
-import { recordMerge } from "./reconcileShared.js";
+import { recordMerge, runReconcile } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
+import { publishStream } from "./push.js";
 import { mergeCommits } from "../merge/mergeCommits.js";
 import { updateRefCas } from "../git/refs.js";
 import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
@@ -61,7 +62,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
     name: string | undefined,
-    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[] },
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; abandoned?: boolean },
   ) => {
     const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
@@ -82,17 +83,26 @@ export function registerSidequest(globals: SdGlobalOpts) {
       );
       io.exit(1);
     }
-    if (verb === "start" || verb === "finish" || verb === "refresh") {
+    if (verb === "start" || verb === "finish" || verb === "refresh" || verb === "sync" || verb === "status" || verb === "close") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
         }
-        return refreshSidequest(ctx, name);
+        if (verb === "refresh") {
+          return refreshSidequest(ctx, name);
+        }
+        if (verb === "sync") {
+          return syncSidequest(ctx, name);
+        }
+        if (verb === "status") {
+          return statusSidequest(ctx, name);
+        }
+        return closeSidequest(ctx, name, Boolean(cmdOpts.abandoned));
       });
     }
     if (verb === "history") {
@@ -124,7 +134,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] [--abandoned] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
           });
       }
     });
@@ -285,6 +295,7 @@ async function startSidequest(
   setupOpt?: string,
   owner?: string,
   sparseOpt?: string[],
+  fromStreamOpt?: string,
 ): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
@@ -304,7 +315,7 @@ async function startSidequest(
       }
     });
   }
-  if (streams.streams[name]) {
+  if (!fromStreamOpt && streams.streams[name]) {
     throw new SodaError({
       sdMessage: `soda: a stream named ${name} already exists.`,
       hint: "Choose a different sidequest name.",
@@ -322,15 +333,41 @@ async function startSidequest(
   if (!head.sha) {
     throw new SodaError({ sdMessage: "soda: cannot start a sidequest on an unborn HEAD." });
   }
-  const baseSha = head.sha;
-  const originStream = currentStream(streams, ctx.wtName);
-  // The ref the origin line is measured against for drift and folded back into.
-  // On the default stream that is the attached branch; on a named stream it is
-  // the stream ref.
-  const originRef =
-    originStream === DEFAULT_STREAM
-      ? head.ref ?? `refs/sd/streams/${originStream}`
-      : `refs/sd/streams/${originStream}`;
+  let baseSha = head.sha;
+  const currentOriginStream = currentStream(streams, ctx.wtName);
+  let sidequestStream = name;
+  let originStream = currentOriginStream;
+  let originRef =
+    currentOriginStream === DEFAULT_STREAM
+      ? head.ref ?? `refs/sd/streams/${currentOriginStream}`
+      : `refs/sd/streams/${currentOriginStream}`;
+  let sidequestState: SidequestEntry["state"] = "active";
+  let sidequestRef = `refs/sd/streams/${name}`;
+  if (fromStreamOpt) {
+    const inherited = streams.streams[fromStreamOpt];
+    if (!inherited) {
+      throw new SodaError({
+        sdMessage: `soda: no such stream ${fromStreamOpt}.`,
+        hint: "Run 'sd stream' to list streams.",
+      });
+    }
+    if (!inherited.remoteBranch || !inherited.pr?.sourceRef) {
+      throw new SodaError({
+        sdMessage: `soda: stream ${fromStreamOpt} is not PR-backed.`,
+        hint: "Publish or adopt the review stream first, then start the sidequest from it.",
+      });
+    }
+    const inheritedTip = revParse(`refs/sd/streams/${fromStreamOpt}`, ctx.repoRoot);
+    if (!inheritedTip) {
+      throw new SodaError({ sdMessage: `soda: stream ${fromStreamOpt} has no commits.` });
+    }
+    baseSha = inheritedTip;
+    sidequestStream = fromStreamOpt;
+    originStream = fromStreamOpt;
+    originRef = `refs/sd/streams/${fromStreamOpt}`;
+    sidequestState = "published";
+    sidequestRef = `refs/sd/streams/${fromStreamOpt}`;
+  }
 
   const sparsePaths = resolveSparsePaths(ctx, sparseOpt);
   validateSparsePaths(ctx.repoRoot, sparsePaths);
@@ -350,31 +387,40 @@ async function startSidequest(
   }
   fs.mkdirSync(root, { recursive: true });
 
-  // Mint the stream ref at the fork point WITHOUT switching the origin worktree.
-  const mk = pal.refs.updateRef(`refs/sd/streams/${name}`, baseSha, ctx.repoRoot);
-  if (mk.status !== 0) {
-    throw new SodaError({ sdMessage: `soda: failed to create sidequest stream ref: ${mk.stderr.trim()}` });
+  // Ordinary sidequests fork a child stream at the fork point; `--from-stream`
+  // reuses the inherited bound stream instead.
+  if (!fromStreamOpt) {
+    const mk = pal.refs.updateRef(sidequestRef, baseSha, ctx.repoRoot);
+    if (mk.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: failed to create sidequest stream ref: ${mk.stderr.trim()}` });
+    }
   }
 
   const sparse = Boolean(sparsePaths && sparsePaths.length > 0);
   const add = sparse
-    ? pal.worktree.addNoCheckout(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot)
-    : pal.worktree.addDetach(sqPath, `refs/sd/streams/${name}`, ctx.repoRoot);
+    ? pal.worktree.addNoCheckout(sqPath, sidequestRef, ctx.repoRoot)
+    : pal.worktree.addDetach(sqPath, sidequestRef, ctx.repoRoot);
   if (add.status !== 0) {
-    pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+    if (!fromStreamOpt) {
+      pal.refs.deleteRef(sidequestRef, ctx.repoRoot, baseSha);
+    }
     throw new SodaError({ sdMessage: `soda: failed to add sidequest worktree: ${add.stderr.trim()}` });
   }
   if (sparse) {
     const init = pal.worktree.sparseCheckoutInitCone(sqPath);
     if (init.status !== 0) {
       pal.worktree.removeForce(sqPath, ctx.repoRoot);
-      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      if (!fromStreamOpt) {
+        pal.refs.deleteRef(sidequestRef, ctx.repoRoot, baseSha);
+      }
       throw new SodaError({ sdMessage: `soda: failed to initialize sparse checkout in sidequest worktree: ${init.stderr.trim()}` });
     }
     const set = pal.worktree.sparseCheckoutSet(sparsePaths!, sqPath);
     if (set.status !== 0) {
       pal.worktree.removeForce(sqPath, ctx.repoRoot);
-      pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot, baseSha);
+      if (!fromStreamOpt) {
+        pal.refs.deleteRef(sidequestRef, ctx.repoRoot, baseSha);
+      }
       throw new SodaError({ sdMessage: `soda: failed to set sparse checkout paths for sidequest worktree: ${set.stderr.trim()}` });
     }
   }
@@ -382,12 +428,12 @@ async function startSidequest(
   const createdAt = new Date().toISOString();
 
   await mutateStreams(ctx.workspaceDir, (s) => {
-    if (!s.streams[name]) {
+    if (!fromStreamOpt && !s.streams[name]) {
       s.streams[name] = { name, createdAt, tip: baseSha };
       recordTipHistory(s.streams[name], "sidequest-start", baseSha, null);
     }
-    // Pin the sidequest worktree onto its stream so sd run inside it is on <name>.
-    s.current[wtName] = name;
+    // Pin the sidequest worktree onto its stream so sd run inside it is on the inherited line.
+    s.current[wtName] = sidequestStream;
   });
   const entry: SidequestEntry = {
     name,
@@ -396,12 +442,12 @@ async function startSidequest(
     originWtName: ctx.wtName,
     repoRoot: mainRepoRootOf(ctx.repoRoot),
     repoIdentity: repoIdentity(mainRepoRootOf(ctx.repoRoot)),
-    stream: name,
+    stream: sidequestStream,
     originStream,
     originRef,
     baseSha,
     ...(owner !== undefined ? { owner } : {}),
-    state: "active",
+    state: sidequestState,
     createdAt,
   };
   // Re-check global uniqueness UNDER THE LOCK, not just at the early read above:
@@ -418,10 +464,14 @@ async function startSidequest(
   });
   if (lostRace) {
     pal.worktree.removeForce(sqPath, ctx.repoRoot);
-    pal.refs.deleteRef(`refs/sd/streams/${name}`, ctx.repoRoot);
+    if (!fromStreamOpt) {
+      pal.refs.deleteRef(sidequestRef, ctx.repoRoot);
+    }
     await mutateStreams(ctx.workspaceDir, (s) => {
       delete s.current[wtName];
-      delete s.streams[name];
+      if (!fromStreamOpt) {
+        delete s.streams[name];
+      }
     });
     throw new SodaError({
       sdMessage: `soda: a sidequest named ${name} already exists.`,
@@ -446,7 +496,7 @@ async function startSidequest(
     [
       { tag: "name", value: name },
       { tag: "path", value: sqPath },
-      { tag: "stream", value: name },
+      { tag: "stream", value: sidequestStream },
       { tag: "originStream", value: originStream },
       { tag: "owner", value: owner ?? null },
       { tag: "base", value: baseSha },
@@ -655,10 +705,10 @@ function reviewSidequest(ctx: SdContext, target: string | undefined): Structured
   const here = mainRepoRootOf(ctx.repoRoot);
   const hereIdentity = repoIdentity(here);
   const entry = Object.values(readGlobalSidequests(ctx.homeDir).sidequests).find(
-    (candidate) => belongsToRepo(candidate, hereIdentity) && candidate.name === normalized && candidate.state === "active",
+    (candidate) => belongsToRepo(candidate, hereIdentity) && candidate.name === normalized && (candidate.state === "active" || candidate.state === "published"),
   );
   if (entry) {
-    return structured("sidequest", [{ status: "active", name: entry.name, reviewCommands: reviewCommandsForStream(entry.name) }]);
+    return structured("sidequest", [{ status: entry.state, name: entry.name, reviewCommands: reviewCommandsForStream(entry.stream) }]);
   }
   const hit = resolveFinishedSidequestRecord(ctx.repoRoot, normalized);
   if (!hit) {
@@ -963,6 +1013,261 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
   return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
 }
 
+async function syncSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
+  const entry = resolveRefreshTarget(ctx, name);
+  if (entry.state !== "published") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} is not PR-backed/published.`,
+      hint: "Start it from a published review stream with '--from-stream', or use 'sd sidequest refresh' for local-only sidequests.",
+    });
+  }
+  await assertSidequestClean(entry, "sync");
+  const sqCtx = sidequestContext(ctx, entry);
+  await runReconcile(sqCtx, {
+    publish: false,
+    force: false,
+    preview: false,
+    label: "pull",
+    allowSidequestNamedStream: true,
+  });
+  const conflicts = readConflicts(sqCtx.workspaceDir, sqCtx.wtName).conflicts;
+  if (conflicts.length > 0) {
+    return structured("sidequest", [{
+      status: "conflicted",
+      name: entry.name,
+      stream: entry.stream,
+      conflicts: conflicts.map((conflict) => ({ path: conflict.path })),
+    }]);
+  }
+  if (mergeTransactionExists(sqCtx.workspaceDir, sqCtx.wtName)) {
+    return structured("sidequest", [{ status: "merged", name: entry.name, stream: entry.stream }]);
+  }
+  await publishStream(sqCtx, entry.stream, undefined, {});
+  const tip = revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot) ?? revParse("HEAD", entry.path);
+  return structured("sidequest", [{ status: "synced", name: entry.name, stream: entry.stream, tip }]);
+}
+
+type PublishedSidequestDrift = "up-to-date" | "local-ahead" | "remote-ahead" | "diverged" | "review-missing" | "unknown";
+type LandingVerification = "ancestor" | "patch-equivalent";
+
+interface PublishedSidequestReviewState {
+  remote: string;
+  remoteBranch: string | null;
+  sourceRef: string;
+  targetRef: string;
+  localTip: string | null;
+  remoteTip: string | null;
+  targetTip: string | null;
+  drift: PublishedSidequestDrift;
+  landed: boolean;
+  verifiedBy: LandingVerification | null;
+  pr: Record<string, unknown> | null;
+}
+
+function statusSidequest(ctx: SdContext, name: string | undefined): StructuredResult {
+  const entry = resolveRefreshTarget(ctx, name);
+  return structured("sidequest", [inspectSidequestStatus(entry)]);
+}
+
+function inspectSidequestStatus(entry: SidequestEntry): Record<string, unknown> {
+  const localTip = safeStreamTip(entry);
+  if (entry.state !== "published") {
+    return {
+      name: entry.name,
+      state: entry.state,
+      stream: entry.stream,
+      path: entry.path,
+      prBacked: false,
+      localTip,
+      remoteTip: null,
+      targetTip: null,
+      drift: "local-only",
+      pr: null,
+    };
+  }
+  const review = resolvePublishedSidequestReview(entry);
+  return {
+    name: entry.name,
+    state: entry.state,
+    stream: entry.stream,
+    path: entry.path,
+    prBacked: true,
+    remote: review.remote,
+    remoteBranch: review.remoteBranch,
+    localTip: review.localTip,
+    remoteTip: review.remoteTip,
+    targetTip: review.targetTip,
+    drift: review.drift,
+    landed: review.landed,
+    verifiedBy: review.verifiedBy,
+    pr: review.pr,
+  };
+}
+
+function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequestReviewState {
+  const workspaceDir = repoWorkspaceDir(entry.repoRoot);
+  const streams = readStreams(workspaceDir);
+  const stream = streams.streams[entry.stream];
+  if (!stream) {
+    throw new SodaError({
+      sdMessage: `soda: could not find stream ${entry.stream} for sidequest ${entry.name}.`,
+      hint: "Run 'sd sidequest diagnose' to inspect sidequest state.",
+    });
+  }
+  const remote = stream.remote ?? "origin";
+  const sourceRef = stream.pr?.sourceRef ?? reviewRef(stream.remoteBranch);
+  const targetRef = stream.pr?.targetRef ?? reviewRef(streams.defaultBranch ?? "main");
+  if (!sourceRef || !targetRef) {
+    throw new SodaError({
+      sdMessage: `soda: stream ${entry.stream} is missing PR anchors needed to inspect or close sidequest ${entry.name}.`,
+      hint: `Run 'sd sidequest sync ${entry.name}' to refresh the review metadata, then try again.`,
+    });
+  }
+  const localTip = safeStreamTip(entry);
+  const remoteTip = remoteRefTip(remote, sourceRef, entry.repoRoot);
+  const targetTip = remoteRefTip(remote, targetRef, entry.repoRoot);
+  const landing = detectPublishedReviewLanding(localTip, targetTip, entry.repoRoot);
+  return {
+    remote,
+    remoteBranch: stream.remoteBranch ?? null,
+    sourceRef,
+    targetRef,
+    localTip,
+    remoteTip,
+    targetTip,
+    drift: classifyPublishedSidequestDrift(localTip, remoteTip, entry.repoRoot),
+    landed: landing.landed,
+    verifiedBy: landing.verifiedBy,
+    pr: stream.pr ? { ...stream.pr } as Record<string, unknown> : null,
+  };
+}
+
+function classifyPublishedSidequestDrift(localTip: string | null, remoteTip: string | null, repoRoot: string): PublishedSidequestDrift {
+  if (!localTip) {
+    return "unknown";
+  }
+  if (!remoteTip) {
+    return "review-missing";
+  }
+  if (remoteTip === localTip) {
+    return "up-to-date";
+  }
+  if (isAncestor(remoteTip, localTip, repoRoot)) {
+    return "local-ahead";
+  }
+  if (isAncestor(localTip, remoteTip, repoRoot)) {
+    return "remote-ahead";
+  }
+  return "diverged";
+}
+
+function detectPublishedReviewLanding(
+  localTip: string | null,
+  targetTip: string | null,
+  repoRoot: string,
+): { landed: boolean; verifiedBy: LandingVerification | null } {
+  if (!localTip || !targetTip) {
+    return { landed: false, verifiedBy: null };
+  }
+  if (localTip === targetTip || isAncestor(localTip, targetTip, repoRoot)) {
+    return { landed: true, verifiedBy: "ancestor" };
+  }
+  if (isLandedByPatchEquivalence(targetTip, localTip, repoRoot)) {
+    return { landed: true, verifiedBy: "patch-equivalent" };
+  }
+  return { landed: false, verifiedBy: null };
+}
+
+async function closeSidequest(ctx: SdContext, name: string | undefined, abandoned: boolean): Promise<StructuredResult> {
+  const entry = resolveRefreshTarget(ctx, name);
+  if (entry.state !== "published") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} is not PR-backed/published.`,
+      hint: "Only sidequests started from a published review stream can be closed.",
+    });
+  }
+  await assertSidequestClean(entry, "close");
+  const review = resolvePublishedSidequestReview(entry);
+  if (!review.localTip) {
+    throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits to close.` });
+  }
+  if (review.remoteTip !== null && review.drift !== "up-to-date") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} is out of sync with the remote review branch (${review.drift}).`,
+      hint: `Run 'sd sidequest sync ${entry.name}' before closing it.`,
+    });
+  }
+  if (!review.targetTip) {
+    throw new SodaError({
+      sdMessage: `soda: could not verify close for sidequest ${entry.name} because target ref ${review.targetRef} is missing on ${review.remote}.`,
+      hint: "Restore the target ref or fetch the remote state before closing the sidequest.",
+    });
+  }
+  if (abandoned) {
+    if (review.remoteTip !== null) {
+      throw new SodaError({
+        sdMessage: `soda: could not verify abandoned close for sidequest ${entry.name}; review branch ${review.sourceRef} still exists on ${review.remote}.`,
+        hint: `Delete the remote review branch first, or close without '--abandoned' after the review lands.`,
+      });
+    }
+    if (review.landed) {
+      throw new SodaError({
+        sdMessage: `soda: sidequest ${entry.name} already appears landed in ${review.targetRef}.`,
+        hint: `Run 'sd sidequest close ${entry.name}' without '--abandoned'.`,
+      });
+    }
+    return closePublishedSidequest(ctx, entry, review, "abandoned", "source-branch-missing");
+  }
+  if (!review.landed) {
+    throw new SodaError({
+      sdMessage: `soda: could not verify that sidequest ${entry.name} landed in ${review.targetRef}.`,
+      hint: `Run 'sd sidequest sync ${entry.name}' if the review branch moved, or use '--abandoned' only after the remote review branch is removed.`,
+    });
+  }
+  return closePublishedSidequest(ctx, entry, review, "landed", review.verifiedBy ?? "ancestor");
+}
+
+async function closePublishedSidequest(
+  ctx: SdContext,
+  entry: SidequestEntry,
+  review: PublishedSidequestReviewState,
+  outcome: "landed" | "abandoned",
+  verifiedBy: LandingVerification | "source-branch-missing",
+): Promise<StructuredResult> {
+  const pruneOutcome = await pruneSidequest(
+    entry,
+    { leaseTip: review.localTip, mergedCommit: null, ...(ctx.wtName === entry.wtName ? { worktree: "hollow" as const } : {}) },
+    ctx.homeDir,
+  );
+  if (pruneOutcome === "leaseFailed") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} advanced during close.`,
+      hint: `Run 'sd sidequest status ${entry.name}' and retry the close once the review state is stable.`,
+    });
+  }
+  const { cleanup, reason } = finishCleanup(pruneOutcome);
+  return structured("sidequest", [{
+    status: "closed",
+    name: entry.name,
+    stream: entry.stream,
+    outcome,
+    cleanup,
+    reason,
+    receipt: {
+      outcome,
+      verifiedBy,
+      remote: review.remote,
+      sourceRef: review.sourceRef,
+      targetRef: review.targetRef,
+      sourceTip: review.localTip,
+      remoteTip: review.remoteTip,
+      targetTip: review.targetTip,
+      drift: review.drift,
+      pr: review.pr,
+    },
+  }]);
+}
+
 /** Resolve the sidequest a nameless `finish` targets: the lone one for this worktree. */
 function resolveFinishTarget(ctx: SdContext, name: string | undefined): SidequestEntry {
   const registry = readGlobalSidequests(ctx.homeDir);
@@ -1082,6 +1387,13 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
     throw new SodaError({
       sdMessage: `soda: 'sd sidequest finish ${entry.name}' must run from the origin worktree or from inside the sidequest.`,
       hint: "Finish it from its origin worktree, or from inside the sidequest itself.",
+    });
+  }
+
+  if (entry.state === "published") {
+    throw new SodaError({
+      sdMessage: `soda: sidequest ${entry.name} is PR-backed/published and cannot be finished locally.`,
+      hint: `Use 'sd sidequest close ${entry.name}' after the remote review lands, or abandon it explicitly if the review is discarded.`,
     });
   }
 

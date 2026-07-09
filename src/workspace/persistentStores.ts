@@ -35,7 +35,7 @@ import {
   inspectVersionedJsonFile,
 } from "./schemaRegistry.js";
 
-const STREAMS_SCHEMA_VERSION = 3;
+const STREAMS_SCHEMA_VERSION = 4;
 const CONFLICTS_VERSION = 3;
 const RESOLUTION_CACHE_VERSION = 2;
 const PENDING_VERSION = 1;

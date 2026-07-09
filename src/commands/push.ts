@@ -6,7 +6,7 @@ import { readHeadDirect } from "../git/head.js";
 import { pushFf, pushForceWithLease, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
 import { productionHost } from "../platform/host.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
-import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -112,6 +112,7 @@ export function registerPush(globals: SdGlobalOpts) {
           st.remote = remote;
           st.remoteBranch = target;
           st.lastPushedTip = ours;
+          updateStreamPrBinding(st, target, s.defaultBranch, ours);
           s.streams[DEFAULT_STREAM] = st;
         });
 
@@ -141,7 +142,7 @@ export function registerPush(globals: SdGlobalOpts) {
  * creates the branch or fast-forwards, and refuses a diverged branch by pointing
  * at `sd pull` to adopt/integrate first.
  */
-async function publishStream(
+export async function publishStream(
   ctx: SdContext,
   stream: string,
   branchArg: string | undefined,
@@ -288,6 +289,7 @@ async function publishStream(
       st.remote = remote;
       st.remoteBranch = target;
       st.lastPushedTip = ours;
+      updateStreamPrBinding(st, target, s.defaultBranch, ours);
       s.streams[stream] = st;
     });
 

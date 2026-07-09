@@ -558,6 +558,36 @@ export function isAncestor(ancestor: string, descendant: string, cwd: string): b
 }
 
 /**
+ * Resolve a remote ref to its current tip without fetching. Returns null when
+ * the ref does not exist on the remote. Fails loudly on transport/config errors.
+ */
+export function remoteRefTip(remote: string, ref: string, cwd: string): string | null {
+  const r = git(["ls-remote", remote, ref], { cwd });
+  if (r.status !== 0) {
+    throw new Error(`git ls-remote ${remote} ${ref} failed: ${r.stderr || r.stdout}`);
+  }
+  const line = r.stdout.trim().split(/\r?\n/).find(Boolean);
+  return line ? (line.split(/\s+/)[0] ?? null) : null;
+}
+
+/**
+ * Detect whether the commits reachable from `head` are already represented in
+ * `upstream` by patch equivalence, even when the source tip is not an ancestor
+ * (for example after a squash or rebase landing). Uses `git cherry`.
+ */
+export function isLandedByPatchEquivalence(upstream: string, head: string, cwd: string): boolean {
+  const r = git(["cherry", upstream, head], { cwd });
+  if (r.status !== 0) {
+    if (/unsupported git subcommand\s+'cherry'/i.test(r.stderr)) {
+      return false;
+    }
+    throw new Error(`git cherry ${upstream} ${head} failed: ${r.stderr || r.stdout}`);
+  }
+  const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+  return lines.every((line) => line.startsWith("- "));
+}
+
+/**
  * SHA of the first commit on the current branch (root commit). Used as a
  * stable identity for path-move detection.
  */

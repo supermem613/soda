@@ -69,6 +69,24 @@ sd history                 # smartlog: streams + their stacks
 
 See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 
+### PR-backed sidequests
+
+A bound stream can stay remote-facing while the actual work happens in an isolated sidequest worktree. The stream owns the remote branch and PR anchors; the sidequest owns the disposable checkout.
+
+```bash
+sd stream review
+sd pull teammate-review-branch              # adopt + bind the review branch
+sd sidequest start pr-review --from-stream review
+cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
+# ...edit, sd submit...
+sd sidequest sync pr-review                 # adopt remote PR changes, then publish your local fixes
+sd sidequest status pr-review               # inspect local tip, remote tip, target tip, and drift
+sd sidequest close pr-review                # after the host lands the review
+# or: sd sidequest close pr-review --abandoned
+```
+
+Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest. For a PR-backed sidequest the only remote lifecycle verb inside the worktree is `sd sidequest sync`.
+
 ### Conflicts are first-class
 
 On a stream, `sd pull` **rebases** your work onto the advanced base and **never

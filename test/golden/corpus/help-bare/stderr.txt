@@ -133,8 +133,9 @@ Commands:
 
   == Sidequests ==
   - sidequest [options] [op] [name]
-    Manage sidequests: disposable local worktrees bound one-to-one to a stream. Remote
-    pull/push/sync are blocked while a sidequest is active.
+    Manage sidequests: disposable local worktrees bound one-to-one to a stream. Raw remote
+    pull/push/sync stay blocked while a sidequest is active; PR-backed sidequests use 'sd
+    sidequest sync', 'sd sidequest status', and 'sd sidequest close'.
 
   == Setup and help ==
   - config [options] [op] [args...]

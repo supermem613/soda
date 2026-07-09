@@ -7,7 +7,7 @@ Scenario 4 (stream → PR).
 
 Status is marked inline: ✅ shipped today · 🎯 planned (designed, not built).
 
-> 0.7.0 release note: this release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 3`.
+> 0.7.0 release note: this release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 4`.
 
 ---
 
@@ -193,8 +193,7 @@ change **where submitted commits go** and **how you move between lines of work.*
 A named stream is local-only until you publish it. Publishing **binds** the
 stream to a remote branch and remembers that binding, so later push/pull are
 seamless and **dynamic** — you can change the target by re-issuing the command.
-(Opening and iterating a **PR** on top of the bound branch is the remaining
-Phase C work; the binding, push, and pull below are shipped.)
+A bound stream now also records provider-neutral PR anchors (`sourceRef`, `targetRef`, and the last seen remote review tip), so a sidequest can inherit the review stream without duplicating remote metadata.
 
 soda never invents a branch name. The remote branch is **whatever you type**,
 and it is independent of the local stream name.
@@ -405,6 +404,30 @@ flowchart TD
   L -->|"yes"| FWL["push --force-with-lease (safe rewrite)"]
   L -->|"no: remote moved (e.g. a tag)"| PF["lease fails -> run sd pull first"]
 ```
+
+### PR-backed sidequest loop ✅
+
+A bound stream is the remote-facing review identity. A published sidequest is the disposable worktree over that bound stream:
+
+```bash
+sd stream review
+sd pull teammate-work
+sd sidequest start pr-review --from-stream review
+cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
+# ...edit, sd submit...
+sd sidequest sync pr-review
+sd sidequest status pr-review
+sd sidequest close pr-review
+# or: sd sidequest close pr-review --abandoned
+```
+
+Key rules:
+
+- `sd sidequest start --from-stream <stream>` reuses the already-bound stream; it does not create a child review stream.
+- Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest.
+- `sd sidequest sync` is the only remote verb inside a published sidequest. It adopts inbound review changes first, then publishes the local stream tip.
+- `sd sidequest status` reports the local review tip, remote review tip, target tip, drift, and the bound PR anchors.
+- `sd sidequest close` retires the sidequest only after the review is verified as landed, or with `--abandoned` only after the remote review branch disappears.
 
 ### What is deferred
 

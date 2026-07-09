@@ -8,7 +8,7 @@ import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { mutateState, readPending } from "../workspace/pending.js";
-import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -67,6 +67,7 @@ export interface ReconcileRunOpts {
   /** `sd pull <branch>`: the remote branch to adopt/integrate + bind a stream to. */
   streamBranch?: string;
   onProgress?: (event: ProgressEvent) => void;
+  allowSidequestNamedStream?: boolean;
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
@@ -82,7 +83,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const streams = readStreams(ctx.workspaceDir);
   const stream = currentStream(streams, ctx.wtName);
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
-  if (sidequest && stream !== DEFAULT_STREAM) {
+  if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream) {
     throw new SodaError({
       sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,
       hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
@@ -482,6 +483,7 @@ async function reconcileDefaultStreamBinding(
       const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
       st.remote = remote;
       st.remoteBranch = target;
+      updateStreamPrBinding(st, target, s.defaultBranch, ours);
       s.streams[DEFAULT_STREAM] = st;
     });
     return defaultStreamBindingRecord(
@@ -507,6 +509,7 @@ async function reconcileDefaultStreamBinding(
       const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
       st.remote = remote;
       st.remoteBranch = target;
+      updateStreamPrBinding(st, target, s.defaultBranch, ours);
       s.streams[DEFAULT_STREAM] = st;
     });
     return defaultStreamBindingRecord(
@@ -542,6 +545,7 @@ async function reconcileDefaultStreamBinding(
     const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
     st.remote = remote;
     st.remoteBranch = target;
+    updateStreamPrBinding(st, target, s.defaultBranch, theirs);
     s.streams[DEFAULT_STREAM] = st;
   });
   await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
@@ -579,6 +583,7 @@ async function publishDefaultStreamBinding(ctx: SdContext, remote: string, targe
     st.remote = remote;
     st.remoteBranch = target;
     st.lastPushedTip = ours;
+    updateStreamPrBinding(st, target, s.defaultBranch, ours);
     s.streams[DEFAULT_STREAM] = st;
   });
   return true;
@@ -728,6 +733,7 @@ async function integrateStreamBranch(
     const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
     st.remote = remote;
     st.remoteBranch = target;
+    updateStreamPrBinding(st, target, s.defaultBranch, theirs);
     if (action === "fast-forward") {
       st.tip = theirs;
     }
@@ -1012,6 +1018,7 @@ async function recordBranchDivergence(
     const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
     st.remote = remote;
     st.remoteBranch = target;
+    updateStreamPrBinding(st, target, s.defaultBranch, theirs);
     s.streams[stream] = st;
   });
 

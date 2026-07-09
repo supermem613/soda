@@ -68,6 +68,11 @@ interface StreamBindingState {
   branch?: string;
   remote?: string;
   remoteBranch?: string;
+  pr?: {
+    sourceRef?: string;
+    targetRef?: string;
+    lastSeenRemoteTip?: string;
+  };
 }
 
 interface StatusStreamIdentity {
@@ -180,12 +185,18 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     .map(([cl]) => cl)
     .sort((left, right) => left.localeCompare(right));
   const upstream = binding?.remoteBranch ? `${binding.remote ?? "origin"}/${binding.remoteBranch}` : gitState.upstream;
+  const prView = binding?.pr
+    ? { sourceRef: binding.pr.sourceRef ?? "", targetRef: binding.pr.targetRef ?? "", lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "" }
+    : undefined;
   const sodaStateToken = hashJson({
     pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
     shelves,
     stream,
     remoteBranch: binding?.remoteBranch ?? "",
+    prSourceRef: binding?.pr?.sourceRef ?? "",
+    prTargetRef: binding?.pr?.targetRef ?? "",
+    prLastSeenRemoteTip: binding?.pr?.lastSeenRemoteTip ?? "",
     blockedSubmit,
   });
   const snapshotToken = hashJson({
@@ -204,6 +215,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     streamIdentity: identity.identity,
     attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
+    ...(prView ? { pr: prView } : {}),
     head: head.sha ?? "",
     upstream,
     remoteUrl: url,
