@@ -154,7 +154,7 @@ function stripAnsi(value: string): string {
 function listTestSources(dir: string): string[] {
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "test-results") {
+    if (entry.name === "node_modules" || entry.name === "test-results" || entry.name.startsWith(".runner-")) {
       continue;
     }
     const abs = path.join(dir, entry.name);
@@ -174,6 +174,22 @@ describe("test runner", () => {
 
     assert.equal(run.status, 0, run.stderr || run.stdout);
     assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
+  });
+
+  it("does not route temporary runner fixtures through synthetic source discovery", () => {
+    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-discovery-${process.pid}`);
+    const testFile = path.join(testDir, "temporary.test.ts");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(testFile, "");
+
+    try {
+      const sources = listTestSources(path.join(REPO_ROOT, "test"));
+
+      assert.equal(sources.includes(testFile), false);
+      assert.ok(sources.some((file) => file.endsWith(path.join("test", "unit", "test-runner.test.ts"))));
+    } finally {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    }
   });
 
   it("runs every file in a worker with in-file node:test concurrency disabled", async () => {

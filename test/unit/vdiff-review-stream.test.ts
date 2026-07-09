@@ -47,6 +47,20 @@ describe("vdiff review stream planning", () => {
     assert.doesNotMatch(html, /Loading later files in background/);
   });
 
+  it("keeps sidebar file jumps on the existing review stream DOM", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(html, /function updateActiveReviewStreamSelection\(\)/);
+    assert.match(html, /jumpToReviewStreamFile\(f,el\);/);
+    assert.match(html, /function jumpToReviewStreamFile\(f,link\)\{[\s\S]*updateActiveReviewStreamSelection\(\);[\s\S]*if\(!section\)\{[\s\S]*renderReviewStream\(\);/);
+  });
+
   it("exposes filename/path-context/stats helpers for review stream rows", () => {
     const file: VdiffRecord = {
       kind: "file",

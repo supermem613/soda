@@ -69,6 +69,7 @@ interface DetachedVdiffReadyChannel {
  */
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
+  runAsync?(args: string[], opts: ProcRunOpts): Promise<ProcResult>;
   runUserGit?(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
   hasRepo?(repoRoot: string): boolean;
@@ -225,6 +226,40 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
   };
 }
 
+/** Run git as a real subprocess without blocking the Node event loop. */
+export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...trustedGitPrefix(), ...args], {
+      cwd: opts.cwd,
+      env: opts.env,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({
+        status: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+    if (opts.stdin) {
+      child.stdin.end(opts.stdin);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
 /** Run git as a user would, without sd's trusted hook bypass. Contract tests use this for hook behavior. */
 export function realUserGitRun(args: string[], opts: ProcRunOpts): ProcResult {
   const r = spawnSync("git", args, hiddenSpawnSyncOptions({
@@ -258,6 +293,30 @@ export function runGitRaw(args: string[], opts: ProcRunOpts): ProcResult {
   let result: ProcResult | undefined;
   try {
     result = exec();
+    return result;
+  } finally {
+    perf.endSpan("git:" + verb, { exitCode: result ? result.status : undefined });
+  }
+}
+
+/** Run git through the active backend without blocking the Node event loop when supported. */
+export async function runGitRawAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
+  const exec = (): Promise<ProcResult> => {
+    const backend = requireGitBackend();
+    return backend.runAsync ? backend.runAsync(args, opts) : Promise.resolve(backend.run(args, opts));
+  };
+
+  const perf = getActivePerf();
+  if (!perf) {
+    return exec();
+  }
+  const verb = gitVerb(args);
+  const seq = gitCallSeq++;
+  const pathCount = args.filter((a) => !a.startsWith("-")).length;
+  perf.startSpan("git:" + verb, { seq, argv: args, pathCount });
+  let result: ProcResult | undefined;
+  try {
+    result = await exec();
     return result;
   } finally {
     perf.endSpan("git:" + verb, { exitCode: result ? result.status : undefined });
