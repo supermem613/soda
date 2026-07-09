@@ -26,7 +26,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
     .option("--from-stream <stream>", "start: create the sidequest worktree from an existing bound stream instead of forking a new child stream")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
-    .option("--abandoned", "close: retire a published sidequest only after verifying the remote review branch disappeared without landing")
+    .option("--abandoned", "close: retire a published sidequest after verifying the remote review branch disappeared")
     .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
     .option("--all", "finish: fold every sidequest in this repo")
     .option("--sparse <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse")

@@ -41,9 +41,9 @@ That changes the lifecycle contract:
 - the sidequest reuses the bound stream instead of creating a new child `refs/sd/streams/<sidequest-name>` line,
 - raw `sd push`, `sd pull`, and `sd sync` still stay blocked inside the sidequest,
 - `sd sidequest sync` is the only in-sidequest remote verb: adopt remote review changes first, then publish your local fixes,
-- `sd sidequest status <name>` reports the local tip, remote review tip, target tip, drift, and bound PR anchors,
+- `sd sidequest status <name>` reports the local tip, remote review tip, drift, and bound PR anchors,
 - `sd sidequest finish` is refused for published sidequests,
-- `sd sidequest close <name>` retires the sidequest only after the review is verified as landed, or with `--abandoned` only after the remote review branch is gone.
+- `sd sidequest close <name>` retires the published sidequest after the review is complete; use `--abandoned` only after the remote review branch is gone.
 
 ```bash
 sd sidequest sync pr-review

@@ -75,12 +75,6 @@ function advanceRemoteBranch(remote: string, branch: string, content: string): s
   }
 }
 
-function setRemoteBranchTip(remote: string, branch: string, tip: string): void {
-  const refPath = path.join(remote, "refs", "heads", branch);
-  fs.mkdirSync(path.dirname(refPath), { recursive: true });
-  fs.writeFileSync(refPath, `${tip}\n`, "utf8");
-}
-
 function deleteRemoteBranch(remote: string, branch: string): void {
   fs.rmSync(path.join(remote, "refs", "heads", branch), { force: true });
 }
@@ -630,7 +624,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("sidequest close records landed receipt and refuses unverifiable close", async () => {
+  it("sidequest status reports observable review state and close retires a published sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const remote = withOrigin(r);
     try {
@@ -640,7 +634,6 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
 
       const sourceTip = remoteTip(r, "review");
-      const mainTip = remoteTip(r, "main");
       const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 
@@ -651,25 +644,19 @@ describe("sd sidequest — native worktree lifecycle", () => {
         prBacked?: boolean;
         localTip?: string;
         remoteTip?: string;
-        targetTip?: string;
         drift?: string;
+        outcome?: string;
         pr?: { sourceRef?: string; targetRef?: string };
       };
       assert.equal(statusRecord.state, "published", "status reports the published lifecycle state");
       assert.equal(statusRecord.prBacked, true, "status reports that the sidequest is PR-backed");
       assert.equal(statusRecord.localTip, sourceTip, "status reports the local stream tip");
       assert.equal(statusRecord.remoteTip, sourceTip, "status reports the remote review tip");
-      assert.equal(statusRecord.targetTip, mainTip, "status reports the remote target tip");
       assert.equal(statusRecord.drift, "up-to-date", "status reports no local/remote drift before close");
+      assert.equal(statusRecord.outcome, undefined, "status does not infer review completion");
       assert.equal(statusRecord.pr?.sourceRef, "refs/heads/review", "status surfaces the bound review ref");
       assert.equal(statusRecord.pr?.targetRef, "refs/heads/main", "status surfaces the bound target ref");
 
-      const refused = await r.runSd(["sidequest", "close", "pr-review"]);
-      assert.notEqual(refused.status, 0, "close refuses while the review is still open and unverifiable");
-      assert.match(JSON.parse(refused.stdout).error, /verify|landed|target/i, "the refusal explains that close could not verify a landed review");
-      assert.equal(readSidequestRegistryEntry(r, "pr-review").state, "published", "refused close leaves the sidequest published");
-
-      setRemoteBranchTip(remote, "main", sourceTip);
       const closed = await r.runSd(["sidequest", "close", "pr-review"]);
       assert.equal(closed.status, 0, `close failed: ${closed.stderr || closed.stdout}`);
       const closeRecord = JSON.parse(closed.stdout).data[0] as {
@@ -680,18 +667,16 @@ describe("sd sidequest — native worktree lifecycle", () => {
           outcome?: string;
           verifiedBy?: string;
           sourceTip?: string;
-          targetTip?: string;
           targetRef?: string;
         };
       };
       assert.equal(closeRecord.status, "closed", "close reports a closed receipt");
-      assert.equal(closeRecord.outcome, "landed", "close records a landed outcome once the target contains the review tip");
+      assert.equal(closeRecord.outcome, "retired", "close records that the published sidequest was retired");
       assert.ok(closeRecord.cleanup === "pruned" || closeRecord.cleanup === "orphaned", "close reports how the sidequest cleanup completed");
-      assert.equal(closeRecord.receipt?.outcome, "landed", "the close receipt records a landed review");
-      assert.equal(closeRecord.receipt?.verifiedBy, "ancestor", "close records that plain ancestry proved the review landed");
-      assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt carries the landed review tip");
-      assert.equal(closeRecord.receipt?.targetTip, sourceTip, "receipt carries the target tip that proved the landing");
-      assert.equal(closeRecord.receipt?.targetRef, "refs/heads/main", "receipt records the landed target ref");
+      assert.equal(closeRecord.receipt?.outcome, "retired", "the close receipt records a retired review sidequest");
+      assert.equal(closeRecord.receipt?.verifiedBy, "user-confirmed", "close records that the caller requested retirement");
+      assert.equal(closeRecord.receipt?.sourceTip, sourceTip, "receipt carries the last review tip");
+      assert.equal(closeRecord.receipt?.targetRef, "refs/heads/main", "receipt records the target ref anchor");
       assert.equal(r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/review"]).status, 1, "close prunes the published review stream ref");
     } finally {
       r.destroy();

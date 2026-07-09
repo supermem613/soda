@@ -426,8 +426,8 @@ Key rules:
 - `sd sidequest start --from-stream <stream>` reuses the already-bound stream; it does not create a child review stream.
 - Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest.
 - `sd sidequest sync` is the only remote verb inside a published sidequest. It adopts inbound review changes first, then publishes the local stream tip.
-- `sd sidequest status` reports the local review tip, remote review tip, target tip, drift, and the bound PR anchors.
-- `sd sidequest close` retires the sidequest only after the review is verified as landed, or with `--abandoned` only after the remote review branch disappears.
+- `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.
+- `sd sidequest close` retires the published sidequest after the review is complete; use `--abandoned` only after the remote review branch disappears.
 
 ### What is deferred
 

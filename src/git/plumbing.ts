@@ -571,23 +571,6 @@ export function remoteRefTip(remote: string, ref: string, cwd: string): string |
 }
 
 /**
- * Detect whether the commits reachable from `head` are already represented in
- * `upstream` by patch equivalence, even when the source tip is not an ancestor
- * (for example after a squash or rebase landing). Uses `git cherry`.
- */
-export function isLandedByPatchEquivalence(upstream: string, head: string, cwd: string): boolean {
-  const r = git(["cherry", upstream, head], { cwd });
-  if (r.status !== 0) {
-    if (/unsupported git subcommand\s+'cherry'/i.test(r.stderr)) {
-      return false;
-    }
-    throw new Error(`git cherry ${upstream} ${head} failed: ${r.stderr || r.stdout}`);
-  }
-  const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
-  return lines.every((line) => line.startsWith("- "));
-}
-
-/**
  * SHA of the first commit on the current branch (root commit). Used as a
  * stable identity for path-move detection.
  */

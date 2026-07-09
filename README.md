@@ -80,8 +80,8 @@ sd sidequest start pr-review --from-stream review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
 sd sidequest sync pr-review                 # adopt remote PR changes, then publish your local fixes
-sd sidequest status pr-review               # inspect local tip, remote tip, target tip, and drift
-sd sidequest close pr-review                # after the host lands the review
+sd sidequest status pr-review               # inspect local tip, remote tip, and drift
+sd sidequest close pr-review                # retire after review completion
 # or: sd sidequest close pr-review --abandoned
 ```
 

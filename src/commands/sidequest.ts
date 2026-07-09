@@ -4,7 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
-import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite, remoteRefTip, isLandedByPatchEquivalence } from "../git/plumbing.js";
+import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite, remoteRefTip } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory, reviewRef } from "../workspace/streams.js";
@@ -1048,7 +1048,6 @@ async function syncSidequest(ctx: SdContext, name: string | undefined): Promise<
 }
 
 type PublishedSidequestDrift = "up-to-date" | "local-ahead" | "remote-ahead" | "diverged" | "review-missing" | "unknown";
-type LandingVerification = "ancestor" | "patch-equivalent";
 
 interface PublishedSidequestReviewState {
   remote: string;
@@ -1057,10 +1056,7 @@ interface PublishedSidequestReviewState {
   targetRef: string;
   localTip: string | null;
   remoteTip: string | null;
-  targetTip: string | null;
   drift: PublishedSidequestDrift;
-  landed: boolean;
-  verifiedBy: LandingVerification | null;
   pr: Record<string, unknown> | null;
 }
 
@@ -1080,7 +1076,6 @@ function inspectSidequestStatus(entry: SidequestEntry): Record<string, unknown> 
       prBacked: false,
       localTip,
       remoteTip: null,
-      targetTip: null,
       drift: "local-only",
       pr: null,
     };
@@ -1096,10 +1091,7 @@ function inspectSidequestStatus(entry: SidequestEntry): Record<string, unknown> 
     remoteBranch: review.remoteBranch,
     localTip: review.localTip,
     remoteTip: review.remoteTip,
-    targetTip: review.targetTip,
     drift: review.drift,
-    landed: review.landed,
-    verifiedBy: review.verifiedBy,
     pr: review.pr,
   };
 }
@@ -1125,8 +1117,6 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
   }
   const localTip = safeStreamTip(entry);
   const remoteTip = remoteRefTip(remote, sourceRef, entry.repoRoot);
-  const targetTip = remoteRefTip(remote, targetRef, entry.repoRoot);
-  const landing = detectPublishedReviewLanding(localTip, targetTip, entry.repoRoot);
   return {
     remote,
     remoteBranch: stream.remoteBranch ?? null,
@@ -1134,10 +1124,7 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
     targetRef,
     localTip,
     remoteTip,
-    targetTip,
     drift: classifyPublishedSidequestDrift(localTip, remoteTip, entry.repoRoot),
-    landed: landing.landed,
-    verifiedBy: landing.verifiedBy,
     pr: stream.pr ? { ...stream.pr } as Record<string, unknown> : null,
   };
 }
@@ -1161,23 +1148,6 @@ function classifyPublishedSidequestDrift(localTip: string | null, remoteTip: str
   return "diverged";
 }
 
-function detectPublishedReviewLanding(
-  localTip: string | null,
-  targetTip: string | null,
-  repoRoot: string,
-): { landed: boolean; verifiedBy: LandingVerification | null } {
-  if (!localTip || !targetTip) {
-    return { landed: false, verifiedBy: null };
-  }
-  if (localTip === targetTip || isAncestor(localTip, targetTip, repoRoot)) {
-    return { landed: true, verifiedBy: "ancestor" };
-  }
-  if (isLandedByPatchEquivalence(targetTip, localTip, repoRoot)) {
-    return { landed: true, verifiedBy: "patch-equivalent" };
-  }
-  return { landed: false, verifiedBy: null };
-}
-
 async function closeSidequest(ctx: SdContext, name: string | undefined, abandoned: boolean): Promise<StructuredResult> {
   const entry = resolveRefreshTarget(ctx, name);
   if (entry.state !== "published") {
@@ -1191,48 +1161,24 @@ async function closeSidequest(ctx: SdContext, name: string | undefined, abandone
   if (!review.localTip) {
     throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits to close.` });
   }
-  if (review.remoteTip !== null && review.drift !== "up-to-date") {
-    throw new SodaError({
-      sdMessage: `soda: sidequest ${entry.name} is out of sync with the remote review branch (${review.drift}).`,
-      hint: `Run 'sd sidequest sync ${entry.name}' before closing it.`,
-    });
-  }
-  if (!review.targetTip) {
-    throw new SodaError({
-      sdMessage: `soda: could not verify close for sidequest ${entry.name} because target ref ${review.targetRef} is missing on ${review.remote}.`,
-      hint: "Restore the target ref or fetch the remote state before closing the sidequest.",
-    });
-  }
   if (abandoned) {
     if (review.remoteTip !== null) {
       throw new SodaError({
         sdMessage: `soda: could not verify abandoned close for sidequest ${entry.name}; review branch ${review.sourceRef} still exists on ${review.remote}.`,
-        hint: `Delete the remote review branch first, or close without '--abandoned' after the review lands.`,
-      });
-    }
-    if (review.landed) {
-      throw new SodaError({
-        sdMessage: `soda: sidequest ${entry.name} already appears landed in ${review.targetRef}.`,
-        hint: `Run 'sd sidequest close ${entry.name}' without '--abandoned'.`,
+        hint: `Delete the remote review branch first, or close without '--abandoned' to retire the sidequest after review completion.`,
       });
     }
     return closePublishedSidequest(ctx, entry, review, "abandoned", "source-branch-missing");
   }
-  if (!review.landed) {
-    throw new SodaError({
-      sdMessage: `soda: could not verify that sidequest ${entry.name} landed in ${review.targetRef}.`,
-      hint: `Run 'sd sidequest sync ${entry.name}' if the review branch moved, or use '--abandoned' only after the remote review branch is removed.`,
-    });
-  }
-  return closePublishedSidequest(ctx, entry, review, "landed", review.verifiedBy ?? "ancestor");
+  return closePublishedSidequest(ctx, entry, review, "retired", "user-confirmed");
 }
 
 async function closePublishedSidequest(
   ctx: SdContext,
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
-  outcome: "landed" | "abandoned",
-  verifiedBy: LandingVerification | "source-branch-missing",
+  outcome: "retired" | "abandoned",
+  verifiedBy: "user-confirmed" | "source-branch-missing",
 ): Promise<StructuredResult> {
   const pruneOutcome = await pruneSidequest(
     entry,
@@ -1261,7 +1207,6 @@ async function closePublishedSidequest(
       targetRef: review.targetRef,
       sourceTip: review.localTip,
       remoteTip: review.remoteTip,
-      targetTip: review.targetTip,
       drift: review.drift,
       pr: review.pr,
     },
@@ -2117,7 +2062,7 @@ function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: 
     `Sidequest-Origin-Ref: ${entry.originRef}`,
   ];
   // Durable audit: a --force fold records the skipped gate on the merge commit
-  // itself, so history shows a sidequest landed without passing its check.
+  // itself, so history shows a sidequest finish without passing its check.
   if (checkBypassed) {
     lines.push("Sidequest-Finish-Check: bypassed via --force");
   }
