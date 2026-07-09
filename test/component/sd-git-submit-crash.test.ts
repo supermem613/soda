@@ -37,7 +37,7 @@ function commitWorktreeFile(r: TestRepo, rel: string, message: string): void {
 
 function movePendingEntryToCl(r: TestRepo, targetCl: string, rel: string): void {
   const pending = r.readPending() as {
-    version: 1;
+    version: 2;
     changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>;
     chunkOwnership?: Record<string, unknown[]>;
   };

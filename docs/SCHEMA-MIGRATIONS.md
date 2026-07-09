@@ -71,6 +71,12 @@ Plain `sd doctor` reports these stores when they are legacy, future, mixed, or
 unreadable. `sd doctor --fix` migrates only the legacy and mixed cases that have
 a descriptor migrator. Unreadable state remains unresolved for manual repair.
 
+## Current non-migrating schema contracts
+
+| Store | Current marker | Policy |
+| --- | --- | --- |
+| `worktree-pending` | `version: 2` | Pending changelists may carry the optional `chunkOwnership` overlay. Doctor treats version 2 as current, reports future versions as requiring a newer soda, and does not automatically migrate this user-owned state. |
+
 ## Explicit non-migration policies
 
 Not every persisted surface should have an automatic migrator.

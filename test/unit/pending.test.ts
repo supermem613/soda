@@ -18,13 +18,13 @@ describe("workspace/pending", () => {
   });
 
   it("findOpenedFile returns null when not opened", () => {
-    const state: PendingState = { version: 1, changelists: {} };
+    const state: PendingState = { version: 2, changelists: {} };
     assert.equal(findOpenedFile(state, "/a/b.ts"), null);
   });
 
   it("findOpenedFile returns cl+file when opened", () => {
     const state: PendingState = {
-      version: 1,
+      version: 2,
       changelists: {
         default: {
           description: "",
@@ -42,7 +42,7 @@ describe("workspace/pending", () => {
   });
 
   it("ensureChangelist creates if missing", () => {
-    const state: PendingState = { version: 1, changelists: {} };
+    const state: PendingState = { version: 2, changelists: {} };
     const ch = ensureChangelist(state, "1234.5");
     assert.equal(state.changelists["1234.5"], ch);
     assert.deepEqual(ch.files, []);
@@ -50,7 +50,7 @@ describe("workspace/pending", () => {
 
   it("ensureChangelist returns existing if present", () => {
     const existing = { description: "x", files: [], createdAt: "", updatedAt: "" };
-    const state: PendingState = { version: 1, changelists: { "1234.5": existing } };
+    const state: PendingState = { version: 2, changelists: { "1234.5": existing } };
     const ch = ensureChangelist(state, "1234.5");
     assert.equal(ch, existing);
   });
