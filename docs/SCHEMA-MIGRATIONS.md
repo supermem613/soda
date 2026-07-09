@@ -63,7 +63,7 @@ The current automatic migrations are:
 
 | Store | Legacy marker | Current marker | Doctor action |
 | --- | --- | --- | --- |
-| `workspace-streams` | `version: 1` or `version: 2` | `schemaVersion: 3` | `sd doctor --fix` rewrites legacy stream state through the streams migrator. |
+| `workspace-streams` | `version: 1` or `version: 2` | `schemaVersion: 4` | `sd doctor --fix` rewrites legacy stream state through the streams migrator. |
 | `worktree-conflicts` | `version: 1` or `version: 2` | `version: 3` | `sd doctor --fix` preserves records and stamps the current conflict schema. |
 | `workspace-resolution-cache` | `version: 1` bare hash keys | `version: 2` namespaced keys | `sd doctor --fix` rewrites bare keys to `file:<hash>`. |
 
@@ -102,6 +102,10 @@ Not every persisted surface should have an automatic migrator.
 - `.git/info/exclude` is managed git metadata. It is registered because soda
   appends `/.sd/`, but repair is handled by the existing doctor git interlock
   checks.
+- Lock files, proper-lockfile sidecars, and atomic temp or backup artifacts are
+  coordination state used by writers. They are not durable user workflow state,
+  so doctor does not treat them as migratable stores and normal commands should
+  not depend on their contents beyond the lock protocol.
 
 ## Version skew policy
 

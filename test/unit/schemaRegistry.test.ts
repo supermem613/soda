@@ -30,16 +30,25 @@ describe("persistent state registry", () => {
       "profile-sidequest-root",
       "profile-journal",
       "profile-perf-reports",
+      "profile-root-lock",
+      "profile-root-lock-manager",
+      "profile-sidequests-registry-temp",
       "profile-vdiff-browser-profile",
       "workspace-config",
       "workspace-meta",
       "workspace-repo-identity",
       "workspace-counter",
       "workspace-streams",
+      "workspace-streams-temp",
       "workspace-resolution-cache",
       "workspace-git-hooks",
       "workspace-git-exclude",
+      "workspace-root-lock",
+      "workspace-root-lock-manager",
       "workspace-shelves",
+      "workspace-shelves-lock",
+      "workspace-shelves-lock-manager",
+      "workspace-shelf-temp",
       "workspace-journal",
       "workspace-worktrees-root",
       "workspace-legacy-sidequests-marker",
@@ -50,13 +59,18 @@ describe("persistent state registry", () => {
       "journal-undo-history",
       "journal-undo-snapshots",
       "worktree-pending",
+      "worktree-pending-temp",
       "worktree-state-cache",
       "worktree-conflicts",
       "worktree-merge-transaction",
       "worktree-carry-journal",
       "worktree-carry-guard",
       "worktree-submit-atomic",
+      "worktree-lock",
+      "worktree-lock-manager",
       "worktree-scratch-index",
+      "worktree-scratch-index-lock",
+      "worktree-scratch-index-temp",
       "external-state-archive",
       "external-journal-archive",
       "external-pack-archive",
@@ -80,5 +94,45 @@ describe("persistent state registry", () => {
     for (const [expectedId, candidatePath] of pathCases) {
       assert.equal(findPersistentStoreDescriptorForPath(candidatePath, ctx)?.id, expectedId, candidatePath);
     }
+  });
+
+  it("models lock and atomic residue artifacts explicitly", () => {
+    const repoRoot = "C:\\repo";
+    const workspaceDir = path.join(repoRoot, ".sd");
+    const homeDir = "C:\\Users\\marcusm";
+    const ctx = { repoRoot, workspaceDir, wtName: "main", homeDir };
+
+    const pathCases: Array<[string, string]> = [
+      ["profile-root-lock", path.join(homeDir, ".sd", ".lock")],
+      ["profile-root-lock-manager", path.join(homeDir, ".sd", ".lock.lock")],
+      ["profile-sidequests-registry-temp", path.join(homeDir, ".sd", "sidequests.json.tmp.123.456")],
+      ["workspace-root-lock", path.join(workspaceDir, ".lock")],
+      ["workspace-root-lock-manager", path.join(workspaceDir, ".lock.lock")],
+      ["workspace-streams-temp", path.join(workspaceDir, "streams.json.tmp.123.456")],
+      ["worktree-lock", path.join(workspaceDir, "worktrees", ctx.wtName, ".lock")],
+      ["worktree-lock-manager", path.join(workspaceDir, "worktrees", ctx.wtName, ".lock.lock")],
+      ["worktree-scratch-index-lock", path.join(workspaceDir, "worktrees", ctx.wtName, "scratch.idx.lock")],
+      ["worktree-pending-temp", path.join(workspaceDir, "worktrees", ctx.wtName, "pending.json.tmp.123.456")],
+      ["worktree-scratch-index-temp", path.join(workspaceDir, "worktrees", ctx.wtName, "scratch.idx.tmp.123.456")],
+      ["workspace-shelves-lock", path.join(workspaceDir, "shelves", ".lock")],
+      ["workspace-shelves-lock-manager", path.join(workspaceDir, "shelves", ".lock.lock")],
+      ["workspace-shelf-temp", path.join(workspaceDir, "shelves", "default.dpk.123.tmp")],
+    ];
+
+    for (const [expectedId, candidatePath] of pathCases) {
+      assert.equal(
+        findPersistentStoreDescriptorForPath(candidatePath, ctx)?.id,
+        expectedId,
+        candidatePath,
+      );
+    }
+  });
+
+  it("persistent store audit is clean", async () => {
+    const repoRoot = path.resolve(process.cwd());
+    const { auditPersistentStores } = await import("../../scripts/audit-persistent-stores.mjs");
+    const payload = await auditPersistentStores({ repoRoot });
+
+    assert.equal(payload.ok, true, JSON.stringify(payload));
   });
 });

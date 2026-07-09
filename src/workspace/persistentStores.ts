@@ -24,10 +24,14 @@ import {
 } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
 import {
+  type PersistentStoreClassification,
   type PersistentStoreContext,
   type PersistentStoreDescriptor,
+  type PersistentStoreDoctorAction,
   type PersistentStoreInspection,
   type PersistentStoreMigrationResult,
+  type PersistentStorePathKind,
+  type PersistentStoreScope,
   assertCurrentPersistentStore,
   assertRegisteredPersistentWriteTarget,
   findPersistentStoreForPath,
@@ -84,6 +88,64 @@ function workspaceGitInfoExcludePath(repoRoot: string): string {
 
 function profileJournalDir(homeDir?: string): string {
   return path.join(profileDir(homeDir), "journal");
+}
+
+function normalizeComparablePath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function ownsExactPath(candidatePath: string, expectedPath: string): boolean {
+  return normalizeComparablePath(candidatePath) === normalizeComparablePath(expectedPath);
+}
+
+function ownsAtomicTempFile(candidatePath: string, storePath: string): boolean {
+  const expectedDir = normalizeComparablePath(path.dirname(storePath));
+  if (normalizeComparablePath(path.dirname(candidatePath)) !== expectedDir) {
+    return false;
+  }
+  const basename = path.basename(storePath);
+  const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escapedBasename}\\.tmp\\.\\d+\\.\\d+$`).test(path.basename(candidatePath));
+}
+
+function ownsShelfTempArchive(candidatePath: string, shelvesDir: string): boolean {
+  const expectedDir = normalizeComparablePath(shelvesDir);
+  if (normalizeComparablePath(path.dirname(candidatePath)) !== expectedDir) {
+    return false;
+  }
+  return /^[^/\\]+\.dpk\..+\.(tmp|bak)$/.test(path.basename(candidatePath));
+}
+
+function customOpaqueDescriptor(args: {
+  id: string;
+  title: string;
+  scope: PersistentStoreScope;
+  pathKind: PersistentStorePathKind;
+  lockDomain: string;
+  resolvePaths: (ctx: PersistentStoreContext) => string[];
+  ownsPath: (candidatePath: string, ctx: PersistentStoreContext) => boolean;
+  classification?: PersistentStoreClassification;
+  doctorAction?: PersistentStoreDoctorAction;
+}): PersistentStoreDescriptor {
+  return opaqueDescriptor({
+    id: args.id,
+    title: args.title,
+    scope: args.scope,
+    pathKind: args.pathKind,
+    matchMode: "custom",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "supporting",
+    classification: args.classification ?? "ephemeral",
+    readPolicy: "opaque",
+    lockDomain: args.lockDomain,
+    doctorAction: args.doctorAction ?? "manual",
+    resolvePaths: args.resolvePaths,
+    ownsPath: args.ownsPath,
+  });
 }
 
 function externalArtifactInspection(id: string, detail: string): PersistentStoreInspection {
@@ -380,6 +442,39 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     doctorAction: "repair",
     resolvePaths: (ctx) => (ctx.homeDir ? [vdiffBrowserProfileDir(ctx.homeDir)] : []),
   }),
+  customOpaqueDescriptor({
+    id: "profile-root-lock",
+    title: "profile root lock",
+    scope: "profile",
+    pathKind: "plain-file",
+    lockDomain: "profile",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.homeDir ? [path.join(profileDir(ctx.homeDir), ".lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.homeDir ? ownsExactPath(candidatePath, path.join(profileDir(ctx.homeDir), ".lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "profile-root-lock-manager",
+    title: "profile root lock manager",
+    scope: "profile",
+    pathKind: "plain-file",
+    lockDomain: "profile",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.homeDir ? [path.join(profileDir(ctx.homeDir), ".lock.lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.homeDir ? ownsExactPath(candidatePath, path.join(profileDir(ctx.homeDir), ".lock.lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "profile-sidequests-registry-temp",
+    title: "profile sidequests registry temp",
+    scope: "profile",
+    pathKind: "json-file",
+    lockDomain: "profile",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.homeDir ? [path.join(path.dirname(profileSidequestsRegistryPath(ctx.homeDir)), "sidequests.json.tmp.0.0")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.homeDir ? ownsAtomicTempFile(candidatePath, profileSidequestsRegistryPath(ctx.homeDir)) : false),
+  }),
   versionedJsonDescriptor({
     id: "workspace-config",
     title: "workspace config",
@@ -518,6 +613,72 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     lockDomain: "git-metadata",
     doctorAction: "repair",
     resolvePaths: (ctx) => (ctx.repoRoot ? [workspaceGitInfoExcludePath(ctx.repoRoot)] : []),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-root-lock",
+    title: "workspace root lock",
+    scope: "workspace",
+    pathKind: "plain-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(ctx.workspaceDir, ".lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, ".lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-root-lock-manager",
+    title: "workspace root lock manager",
+    scope: "workspace",
+    pathKind: "plain-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(ctx.workspaceDir, ".lock.lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, ".lock.lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-streams-temp",
+    title: "workspace streams temp",
+    scope: "workspace",
+    pathKind: "json-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(path.dirname(streamsPath(ctx.workspaceDir)), "streams.json.tmp.0.0")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsAtomicTempFile(candidatePath, streamsPath(ctx.workspaceDir)) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-shelves-lock",
+    title: "workspace shelves lock",
+    scope: "workspace",
+    pathKind: "plain-file",
+    lockDomain: "shelves",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(shelvesRoot(ctx.workspaceDir), ".lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsExactPath(candidatePath, path.join(shelvesRoot(ctx.workspaceDir), ".lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-shelves-lock-manager",
+    title: "workspace shelves lock manager",
+    scope: "workspace",
+    pathKind: "plain-file",
+    lockDomain: "shelves",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(shelvesRoot(ctx.workspaceDir), ".lock.lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsExactPath(candidatePath, path.join(shelvesRoot(ctx.workspaceDir), ".lock.lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-shelf-temp",
+    title: "workspace shelf temp",
+    scope: "workspace",
+    pathKind: "archive",
+    lockDomain: "shelves",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(shelvesRoot(ctx.workspaceDir), "default.dpk.0.tmp")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsShelfTempArchive(candidatePath, shelvesRoot(ctx.workspaceDir)) : false),
   }),
   opaqueDescriptor({
     id: "workspace-shelves",
@@ -833,6 +994,61 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     lockDomain: "worktree",
     doctorAction: "none",
     resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [submitAtomicDir(ctx.workspaceDir, ctx.wtName)] : []),
+  }),
+  customOpaqueDescriptor({
+    id: "worktree-lock",
+    title: "worktree lock",
+    scope: "worktree",
+    pathKind: "plain-file",
+    lockDomain: "worktree",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [path.join(ctx.workspaceDir, "worktrees", ctx.wtName, ".lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir && ctx.wtName ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, "worktrees", ctx.wtName, ".lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "worktree-lock-manager",
+    title: "worktree lock manager",
+    scope: "worktree",
+    pathKind: "plain-file",
+    lockDomain: "worktree",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [path.join(ctx.workspaceDir, "worktrees", ctx.wtName, ".lock.lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir && ctx.wtName ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, "worktrees", ctx.wtName, ".lock.lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "worktree-scratch-index-lock",
+    title: "worktree scratch index lock",
+    scope: "worktree",
+    pathKind: "plain-file",
+    lockDomain: "worktree",
+    classification: "ephemeral",
+    doctorAction: "none",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [path.join(ctx.workspaceDir, "worktrees", ctx.wtName, "scratch.idx.lock")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir && ctx.wtName ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, "worktrees", ctx.wtName, "scratch.idx.lock")) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "worktree-pending-temp",
+    title: "worktree pending temp",
+    scope: "worktree",
+    pathKind: "json-file",
+    lockDomain: "worktree",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [path.join(ctx.workspaceDir, "worktrees", ctx.wtName, "pending.json.tmp.0.0")] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir && ctx.wtName ? ownsAtomicTempFile(candidatePath, pendingPath(ctx.workspaceDir, ctx.wtName)) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "worktree-scratch-index-temp",
+    title: "worktree scratch index temp",
+    scope: "worktree",
+    pathKind: "plain-file",
+    lockDomain: "worktree",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [path.join(path.dirname(scratchIndexPath(ctx.workspaceDir, ctx.wtName)), `${path.basename(scratchIndexPath(ctx.workspaceDir, ctx.wtName))}.tmp.0.0`)] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir && ctx.wtName ? ownsAtomicTempFile(candidatePath, scratchIndexPath(ctx.workspaceDir, ctx.wtName)) : false),
   }),
   opaqueDescriptor({
     id: "worktree-scratch-index",

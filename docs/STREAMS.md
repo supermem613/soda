@@ -91,7 +91,7 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
   attached branch, so the two never converge. `sd doctor` reports this as
   `named-stream-attached-head`, and `sd doctor --fix` rebinds the worktree to the
   `default` stream on the attached branch.
-- **Storage.** `.sd/streams.json` uses `schemaVersion: 3` and stores the current
+- **Storage.** `.sd/streams.json` uses `schemaVersion: 4` and stores the current
   stream plus the explicit current bindings for the default stream and any bound
   streams. The refs are the source of truth for commits; `streams.json` caches
   each tip.
