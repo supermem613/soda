@@ -767,8 +767,12 @@ function jumpToReviewStreamFile(f,link){
   expandedContextGroups={};
   updateEditLock();
   document.getElementById('pane-info').textContent=String(f.path||'');
-  renderReviewStream();
+  updateActiveReviewStreamSelection();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  if(!section){
+    renderReviewStream();
+    section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
+  }
   if(section)scrollReviewStreamTo(section,'start');
 }
 
@@ -844,6 +848,21 @@ function findFileLink(f){
     if(nodes[i].getAttribute('data-review-stream-file-path')===String(f.path)&&nodes[i].getAttribute('data-review-stream-file-cl')===String(f.cl||'default'))return nodes[i];
   }
   return null;
+}
+
+function updateActiveReviewStreamSelection(){
+  var activeKey=activeFile?fileKey(activeFile):'';
+  var fileNodes=clFilesEl.querySelectorAll('.cl-file');
+  for(var i=0;i<fileNodes.length;i++){
+    var file=fileFromElement(fileNodes[i]);
+    if(file&&fileKey(file)===activeKey)fileNodes[i].classList.add('active');
+    else fileNodes[i].classList.remove('active');
+  }
+  var sections=document.querySelectorAll('.review-stream-file-section');
+  for(var j=0;j<sections.length;j++){
+    if(activeKey&&sections[j].getAttribute('data-review-stream-file-key')===activeKey)sections[j].classList.add('active-file');
+    else sections[j].classList.remove('active-file');
+  }
 }
 
 function showFile(f,link){
