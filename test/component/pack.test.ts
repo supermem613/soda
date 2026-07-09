@@ -65,7 +65,9 @@ describe("sd pack / inspect and verify", () => {
       assert.equal(packed.status, 0, packed.stderr || packed.stdout);
       assert.ok(fs.existsSync(dpk), `expected ${dpk} to exist`);
 
-      const before = openedFiles(await r.runSd(["opened"]));
+      await r.runSd(["opened"]);
+      const pendingBeforePreview = r.readPending();
+      r.writeFile("unrelated.txt", "drift\n");
 
       const inspect = await r.runSd(["pack", "--inspect", dpk]);
       assert.equal(inspect.status, 0, inspect.stderr || inspect.stdout);
@@ -80,7 +82,7 @@ describe("sd pack / inspect and verify", () => {
       const verifyText = `${verify.stdout}\n${verify.stderr}`.toLowerCase();
       assert.match(verifyText, /\bvalid\b/, "verify output should report the archive as valid");
 
-      assert.deepEqual(openedFiles(await r.runSd(["opened"])), before, "inspect and verify should not mutate workspace state");
+      assert.deepEqual(r.readPending(), pendingBeforePreview, "inspect and verify should not auto-discover unrelated workspace drift");
     } finally {
       r.destroy();
     }

@@ -1,7 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { depotToRepoRel, runCommand } from "../runtime.js";
+import { depotToRepoRel, runCommand, runReadCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readPending } from "../workspace/pending.js";
 import { withLock } from "../workspace/locks.js";
@@ -37,43 +37,29 @@ type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
+    const inspectFile = typeof cmdOpts.inspect === "string" ? cmdOpts.inspect : undefined;
+    const verifyFile = typeof cmdOpts.verify === "string" ? cmdOpts.verify : undefined;
+    const inspectMode = inspectFile !== undefined;
+    const verifyMode = verifyFile !== undefined;
+    const modeCount = Number(inspectMode) + Number(verifyMode);
+
+    if (inspectMode || verifyMode) {
+      return runReadCommand("pack", globals, async () => {
+        const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+        const workingDir = invocationWorkingDir(globals);
+        if (modeCount > 1) {
+          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+        }
+        if (cl || cmdOpts.o || fromDiff) {
+          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+        }
+        return await inspectOrVerifyPack(workingDir, inspectFile, verifyFile);
+      });
+    }
+
     return runCommand("pack", globals, async (ctx) => {
       const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
-      const inspectFile = typeof cmdOpts.inspect === "string" ? cmdOpts.inspect : undefined;
-      const verifyFile = typeof cmdOpts.verify === "string" ? cmdOpts.verify : undefined;
       const workingDir = invocationWorkingDir(globals);
-      const inspectMode = inspectFile !== undefined;
-      const verifyMode = verifyFile !== undefined;
-      const modeCount = Number(inspectMode) + Number(verifyMode);
-
-      if (modeCount > 1) {
-        throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
-      }
-
-      if ((inspectMode || verifyMode) && (cl || cmdOpts.o || fromDiff)) {
-        throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
-      }
-
-      if (inspectMode || verifyMode) {
-        const target = resolveFilesystemArtifactPath(workingDir, inspectFile ?? verifyFile ?? "");
-        if (!fs.existsSync(target)) {
-          throw new SodaError({ sdMessage: `soda: cannot open ${inspectFile ?? verifyFile}: file not found` });
-        }
-        const archiveEntries = await loadArchive(target, inspectFile ?? verifyFile ?? "");
-        const manifestText = archiveEntries.get("_MANIFEST");
-        if (!manifestText) {
-          throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: missing _MANIFEST` });
-        }
-        let decoded: { meta: unknown; records: PackRecord[] };
-        try {
-          decoded = decodeManifest(manifestText.toString("utf8"));
-        } catch (err) {
-          throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: ${String(err)}` });
-        }
-        validateArchivePayloads(decoded.records, archiveEntries);
-        const summary = inspectMode ? formatInspectSummary(target, decoded, archiveEntries) : formatVerifySummary(target, decoded, archiveEntries);
-        return new StructuredResult("pack", [{ kind: inspectMode ? "inspect" : "verify", file: target, summary }]);
-      }
 
       if (fromDiff) {
         const bundlePath = resolveFilesystemArtifactPath(workingDir, fromDiff);
@@ -162,6 +148,32 @@ export function registerPack(globals: SdGlobalOpts) {
       ]);
     });
   };
+}
+
+async function inspectOrVerifyPack(workingDir: string, inspectFile: string | undefined, verifyFile: string | undefined): Promise<StructuredResult> {
+  const inspectMode = inspectFile !== undefined;
+  const target = resolveFilesystemArtifactPath(workingDir, inspectFile ?? verifyFile ?? "");
+  if (!fs.existsSync(target)) {
+    throw new SodaError({ sdMessage: `soda: cannot open ${inspectFile ?? verifyFile}: file not found` });
+  }
+  const archiveEntries = await loadArchive(target, inspectFile ?? verifyFile ?? "");
+  const manifestText = archiveEntries.get("_MANIFEST");
+  if (!manifestText) {
+    throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: missing _MANIFEST` });
+  }
+  let decoded: { meta: unknown; records: PackRecord[] };
+  try {
+    decoded = decodeManifest(manifestText.toString("utf8"));
+  } catch (err) {
+    throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: ${String(err)}` });
+  }
+  validateArchivePayloads(decoded.records, archiveEntries);
+  const summary = inspectMode ? formatInspectSummary(target, decoded, archiveEntries) : formatVerifySummary(target, decoded, archiveEntries);
+  return new StructuredResult("pack", [{
+    kind: inspectMode ? "inspect" : "verify",
+    file: target,
+    summary,
+  }]);
 }
 
 function formatInspectSummary(dpkPath: string, decoded: { meta: unknown; records: PackRecord[] }, archiveEntries: Map<string, Buffer>): string {
