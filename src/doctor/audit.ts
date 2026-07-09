@@ -1,10 +1,12 @@
 import { fs } from "../platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
-import { profileBlackboxDir, profileDir, profileSidequestsRoot } from "../config/paths.js";
+import { profileDir } from "../config/paths.js";
 import { worktreeListPorcelain } from "../git/ops.js";
-import { findRepoRoot, gitInterlockHooksDir, repoWorkspaceDir, shelvesRoot, worktreesRoot } from "../workspace/paths.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
+import { listPersistentStoreDescriptors } from "../workspace/persistentStores.js";
+import type { PersistentStoreContext } from "../workspace/schemaRegistry.js";
 import type { SidequestEntry } from "../domain/types.js";
 
 export interface AuditIssue {
@@ -51,6 +53,52 @@ function sortIssues(issues: AuditIssue[]): AuditIssue[] {
   });
 }
 
+function collectStructuralCanonicalDirs(root: string, ctx: PersistentStoreContext, scope: "profile" | "workspace"): string[] {
+  const targetRoot = path.resolve(root);
+  const basenames = new Set<string>();
+  for (const descriptor of listPersistentStoreDescriptors()) {
+    if (descriptor.scope !== scope) {
+      continue;
+    }
+    for (const candidatePath of descriptor.resolvePaths(ctx)) {
+      if (!candidatePath) {
+        continue;
+      }
+      const resolvedPath = path.resolve(candidatePath);
+      const relativePath = path.relative(targetRoot, resolvedPath);
+      if (!relativePath || relativePath === "." || relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+        continue;
+      }
+      const [topLevelDir] = relativePath.split(path.sep);
+      if (topLevelDir && topLevelDir !== ".") {
+        basenames.add(topLevelDir);
+      }
+    }
+  }
+  return [...basenames].sort();
+}
+
+export function profileStructuralCanonicalDirs(homeDir?: string): readonly string[] {
+  const resolvedHomeDir = homeDir ?? os.homedir();
+  const ctx: PersistentStoreContext = {
+    workspaceDir: "/tmp/workspace",
+    repoRoot: "/tmp/repo",
+    homeDir: resolvedHomeDir,
+  };
+  return collectStructuralCanonicalDirs(profileDir(resolvedHomeDir), ctx, "profile");
+}
+
+export function repoStructuralCanonicalDirs(workspaceDir: string, repoRoot?: string, homeDir?: string): readonly string[] {
+  const resolvedWorkspaceDir = path.resolve(workspaceDir);
+  const resolvedRepoRoot = repoRoot ? path.resolve(repoRoot) : resolvedWorkspaceDir;
+  const ctx: PersistentStoreContext = {
+    workspaceDir: resolvedWorkspaceDir,
+    repoRoot: resolvedRepoRoot,
+    homeDir: homeDir ?? os.homedir(),
+  };
+  return collectStructuralCanonicalDirs(resolvedWorkspaceDir, ctx, "workspace");
+}
+
 function describeStructuralIssue(absPath: string, direntName: string, childNames: string[]): { detail: string; safeToFix: boolean } {
   const hasContent = childNames.length > 0;
   const isLegacyBlackbox = direntName === "blackbox";
@@ -70,7 +118,7 @@ function describeStructuralIssue(absPath: string, direntName: string, childNames
   };
 }
 
-function collectStructuralIssues(root: string, canonicalDirs: string[]): AuditIssue[] {
+function collectStructuralIssues(root: string, canonicalDirs: readonly string[]): AuditIssue[] {
   if (!fs.existsSync(root)) {
     return [];
   }
@@ -176,7 +224,7 @@ function readGitWorktreePaths(repoRoot: string): Set<string> {
 export function auditProfileSd(homeDir?: string): ProfileSdAudit {
   const root = profileDir(homeDir ?? os.homedir());
   const available = fs.existsSync(root) && fs.statSync(root).isDirectory();
-  const canonicalDirs = [path.basename(profileSidequestsRoot(homeDir)), path.basename(profileBlackboxDir(homeDir)), "vdiff"];
+  const canonicalDirs = profileStructuralCanonicalDirs(homeDir);
   return {
     root,
     available,
@@ -201,17 +249,7 @@ export function auditRepoSd(repoRoot?: string): RepoSdAudit {
   } catch {
     return { root: null, available: false, issues: [] };
   }
-  const canonicalDirs = [
-    path.basename(worktreesRoot(workspaceDir)),
-    path.basename(shelvesRoot(workspaceDir)),
-    path.basename(gitInterlockHooksDir(workspaceDir)),
-    // Perf report output (`--perf`, `sd dev perf`) and the sticky dev-toggle
-    // marker are first-class soda workspace state, not stray directories. Doctor
-    // must not flag or delete them; the perf-reports check owns their retention.
-    "perf",
-    "dev",
-    "vdiff",
-  ];
+  const canonicalDirs = repoStructuralCanonicalDirs(workspaceDir, resolvedRepoRoot);
   return {
     root: workspaceDir,
     available: true,
