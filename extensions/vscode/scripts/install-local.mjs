@@ -10,7 +10,7 @@ const packageName = `${manifest.name}-${manifest.version}.vsix`;
 const packagePath = path.join(extensionRoot, "dist", packageName);
 const codeCommand = readCodeCommand(process.argv.slice(2));
 
-run(process.execPath, [path.join(extensionRoot, "node_modules", "typescript", "bin", "tsc"), "-p", "./"]);
+runNpm(["--no-update-notifier", "run", "compile"]);
 run(process.execPath, [path.join(extensionRoot, "node_modules", "@vscode", "vsce", "vsce"), "package", "--out", packagePath, "--allow-missing-repository"]);
 runCode(codeCommand, ["--install-extension", packagePath, "--force"]);
 
@@ -34,6 +34,14 @@ function runCode(command, args) {
     return;
   }
   run("cmd.exe", ["/d", "/s", "/c", `call ${commandLine([command, ...args])}`]);
+}
+
+function runNpm(args) {
+  if (process.platform !== "win32") {
+    run("npm", args);
+    return;
+  }
+  run("cmd.exe", ["/d", "/s", "/c", `call ${commandLine(["npm", ...args])}`]);
 }
 
 function commandLine(args) {
