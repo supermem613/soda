@@ -120,7 +120,7 @@ inventory in the test and this table in the same change.
 - When you bump it, update every lockstep consumer (§11) and the catalog (§9).
 
 Workspace stream state is separate from the output envelope. `.sd/streams.json`
-uses `schemaVersion: 3` and records the current stream plus the explicit current
+uses `schemaVersion: 4` and records the current stream plus the explicit current
 bindings for the default stream and any other bound streams.
 
 ## 5. The three `data` shapes
