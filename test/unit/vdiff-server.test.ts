@@ -270,6 +270,16 @@ describe("vdiff server lifecycle", () => {
     assert.equal(selectBlameContent(record, "worktree"), "after");
   });
 
+  it("keeps lazy blame available for stream preview workers", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+
+    assert.match(
+      source,
+      /const getBlame = committedPreviewMode\s*\?\s*undefined\s*:\s*async/,
+      "stream previews provide /blame from their lazily loaded target-side file content",
+    );
+  });
+
   it("treats worker readiness timeout as a failure result that never claims the window opened", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 

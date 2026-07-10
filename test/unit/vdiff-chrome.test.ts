@@ -125,6 +125,9 @@ describe("vdiff / toolbar controls", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="refresh-data" class="icon-btn"/, "refresh is an icon button");
     assert.match(html, /<svg/, "the refresh icon ships an svg");
+    assert.match(html, /\.icon-btn\.spinning\{[^}]*background:#da3633/, "the spinning refresh button has a red background");
+    assert.match(html, /refreshBtn\.disabled=busy/, "the refresh button is disabled for the full busy interval");
+    assert.match(html, /refreshBtn\.setAttribute\('aria-busy',busy\?'true':'false'\)/, "the refresh button exposes its busy state");
     assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
   });
 
@@ -172,10 +175,38 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /function buildBlameCacheKey/, "blame results are cached by signature");
     assert.match(html, /function mapBlameRowsToDiffRows/, "blame payload rows are mapped to diff rows per line");
     assert.match(html, /row\.newLine!=null&&row\.newLine!==''/, "added and context rows are keyed by target line numbers");
-    assert.match(html, /old-side/, "deleted rows use an explicit old-side placeholder");
+    assert.match(html, /row\.oldLine/, "deleted rows are keyed by old-side line numbers");
+    assert.match(html, /blameData\.old/, "deleted rows use blame loaded from old content");
+    assert.match(html, /blameData\.target/, "added and context rows use target-side blame");
+    assert.match(html, /encodeURIComponent\(side\)/, "blame requests explicitly select their old or target side");
+    assert.match(html, /function needsOldSideBlame/, "the client detects whether a file has deleted rows");
+    assert.match(html, /return needsOld\?ensureBlameSideForFile\(f,'old',token\):Promise\.resolve\(\)/, "active-file rendering skips old-side requests when no rows were deleted");
+    assert.doesNotMatch(html, /Deleted line \(old-side blame unavailable\)/, "deleted rows no longer use the old-side placeholder");
     assert.match(html, /function buildBlameBlockSpans/, "adjacent identical blame metadata produce merged spans");
     assert.match(html, /var showBlame=!!blameData/, "normal diff rows do not get a blame gutter until blame is enabled");
     assert.match(html, /if\(showBlame\)\{[\s\S]*tr\.appendChild\(blameEl\)/, "the blame cell is appended only when blame data is active");
+  });
+
+  it("renders human-readable blame details instead of raw commit-only labels", () => {
+    const html = renderVdiffHtml(fileBundle());
+
+    assert.match(html, /record\.author/, "blame rows include the author returned by the server");
+    assert.match(html, /record\.summary/, "blame rows include the commit summary returned by the server");
+    assert.match(html, /record\.date/, "blame rows include the commit date returned by the server");
+    assert.match(html, /function formatBlameDate/, "blame dates use a dedicated display formatter");
+    assert.match(html, /toLocaleString\(\)/, "blame dates are displayed in the browser's local time");
+    assert.match(html, /makeBlameEntry\('uncommitted','uncommitted','Uncommitted target-side change'\)/, "all-zero synthetic blame is explained as an uncommitted target-side change");
+    assert.doesNotMatch(html, /makeBlameEntry\('committed',commit\.length>8\?commit\.slice\(0,8\):commit,'Committed '\+commit\)/, "committed blame does not degrade to commit-only text");
+  });
+
+  it("copies the full blame tooltip when a blame entry is activated", () => {
+    const html = renderVdiffHtml(fileBundle());
+
+    assert.match(html, /blameEl\.setAttribute\('role','button'\)/, "visible blame entries expose button semantics");
+    assert.match(html, /blameEl\.tabIndex=0/, "visible blame entries are keyboard focusable");
+    assert.match(html, /copyGenerated\(blameEl\.title\)/, "activation copies the complete tooltip text");
+    assert.match(html, /blameEl\.addEventListener\('click'/, "pointer activation copies blame information");
+    assert.match(html, /e\.key==='Enter'\|\|e\.key===' '/, "keyboard activation supports Enter and Space");
   });
 
   it("ships an aligned single-table split renderer with unique elide groups", () => {

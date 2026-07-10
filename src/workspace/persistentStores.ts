@@ -275,6 +275,33 @@ function migrateResolutionCache(ctx: PersistentStoreContext): PersistentStoreMig
   return { changed: true, detail: `migrated resolution cache to version ${RESOLUTION_CACHE_VERSION}.`, path: filePath };
 }
 
+function migratePending(ctx: PersistentStoreContext): PersistentStoreMigrationResult {
+  if (!ctx.workspaceDir || !ctx.wtName) {
+    return { changed: false, detail: "pending changelists are not addressable in this context.", path: null };
+  }
+  const filePath = pendingPath(ctx.workspaceDir, ctx.wtName);
+  if (!fs.existsSync(filePath)) {
+    return { changed: false, detail: "pending changelists are absent.", path: filePath };
+  }
+  const parsed = readJson(filePath);
+  if (!isRecord(parsed) || !isRecord(parsed.changelists)) {
+    throw new Error(`pending changelists store ${filePath} is unreadable and cannot be migrated automatically.`);
+  }
+  const version = typeof parsed.version === "number" && Number.isFinite(parsed.version) ? parsed.version : null;
+  if (version === PENDING_VERSION) {
+    return { changed: false, detail: `pending changelists are already version ${PENDING_VERSION}.`, path: filePath };
+  }
+  if (version !== 1) {
+    throw new Error(`pending changelists store ${filePath} has unsupported schema version ${version === null ? "unknown" : version}.`);
+  }
+  writeJsonAtomic(filePath, {
+    version: PENDING_VERSION,
+    changelists: parsed.changelists,
+    chunkOwnership: isRecord(parsed.chunkOwnership) ? parsed.chunkOwnership : {},
+  });
+  return { changed: true, detail: `migrated pending changelists to version ${PENDING_VERSION}.`, path: filePath };
+}
+
 function inspectStreamsStore(ctx: PersistentStoreContext): PersistentStoreInspection {
   if (!ctx.workspaceDir) {
     return {
@@ -887,10 +914,11 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     minWritableVersion: PENDING_VERSION,
     criticality: "critical",
     classification: "durable",
-    readPolicy: "current-only",
+    readPolicy: "doctor-fix",
     lockDomain: "worktree",
-    doctorAction: "manual",
+    doctorAction: "migrate",
     resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [pendingPath(ctx.workspaceDir, ctx.wtName)] : []),
+    migrate: migratePending,
   }),
   versionedJsonDescriptor({
     id: "worktree-state-cache",

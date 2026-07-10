@@ -96,6 +96,16 @@ block on all file bodies. The review surface should render incrementally so the
 initial viewport is available while later file bodies resolve. The existing
 offline bundle and static HTML artifact contracts remain unchanged.
 
+The blame gutter preserves the continuous review stream and left-pane jump
+navigation: the stream skeleton remains available immediately, and blame
+hydration does not replace the review surface or interrupt jump navigation. Each
+hydrated file section requests and caches blame for its own file and changelist
+instead of using active-file data. Committed blame rows expose human-readable
+author, summary, and date while retaining commit identity for downstream
+linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
+hydrated file's target-side content for added and context lines and old-side
+content for deleted lines.
+
 P3 stream windowing was skipped because P1/P2 no-harm evidence passed; it was not
 implemented as part of this change. B-style annotations remain a separate
 follow-up POR `vdiff-annotations-followup` and are not part of the shipped

@@ -66,16 +66,17 @@ The current automatic migrations are:
 | `workspace-streams` | `version: 1` or `version: 2` | `schemaVersion: 4` | `sd doctor --fix` rewrites legacy stream state through the streams migrator. |
 | `worktree-conflicts` | `version: 1` or `version: 2` | `version: 3` | `sd doctor --fix` preserves records and stamps the current conflict schema. |
 | `workspace-resolution-cache` | `version: 1` bare hash keys | `version: 2` namespaced keys | `sd doctor --fix` rewrites bare keys to `file:<hash>`. |
+| `worktree-pending` | `version: 1` | `version: 2` | `sd doctor --fix` preserves pending changelists and initializes `chunkOwnership`. |
 
 Plain `sd doctor` reports these stores when they are legacy, future, mixed, or
 unreadable. `sd doctor --fix` migrates only the legacy and mixed cases that have
 a descriptor migrator. Unreadable state remains unresolved for manual repair.
 
-## Current non-migrating schema contracts
+## Additional pending-state schema contract
 
 | Store | Current marker | Policy |
 | --- | --- | --- |
-| `worktree-pending` | `version: 2` | Pending changelists may carry the optional `chunkOwnership` overlay. Doctor treats version 2 as current, reports future versions as requiring a newer soda, and does not automatically migrate this user-owned state. |
+| `worktree-pending` | `version: 2` | Pending changelists may carry the optional `chunkOwnership` overlay. Doctor treats version 2 as current and reports future, corrupt, or unreadable pending state as unresolved instead of inventing replacement bytes. |
 
 ## Explicit non-migration policies
 
