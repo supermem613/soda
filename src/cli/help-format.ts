@@ -230,7 +230,8 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
   const lines: string[] = [];
 
   lines.push(styleSection("Usage:", resolvedOutput));
-  lines.push(`  sd ${styleCommand(commandName, resolvedOutput)}`);
+  const usageText = spec?.usage ?? commandName;
+  lines.push(`  sd ${styleCommand(usageText, resolvedOutput)}`);
 
   const description = spec?.description ?? spec?.summary;
   if (description) {

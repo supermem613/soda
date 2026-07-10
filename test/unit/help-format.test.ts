@@ -71,6 +71,13 @@ describe("top-level help formatting", () => {
 });
 
 describe("registry-generated rich help", () => {
+  it("renders clone positional usage and arguments", () => {
+    const help = renderCommandHelp("clone", { isTTY: false });
+
+    assert.match(help, /sd clone <remote> \[path\]/);
+    assert.match(help, /Arguments[\s\S]*\bremote\b[\s\S]*\bpath\b/);
+  });
+
   it("renders sidequest and status help sections from registry metadata", () => {
     const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
     const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
