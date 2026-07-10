@@ -165,9 +165,11 @@ sd history
 ```
 
 `sd init` is the one-time adoption step. `sd clone` and `sd connect` adopt for
-you as their final step, so a fresh clone is immediately soda-ready. Every
-repo-scoped command needs an adopted repo and fails loud with `run \`sd init\``
-until then. The one exception is `sd status`: on an un-adopted repo it returns a
+you as their final step, so a fresh clone is immediately soda-ready. For `sd clone`,
+omitting `dir` uses the remote's humanish repository name (for example,
+`dreaming` for `https://github.com/supermem613/dreaming`). Every repo-scoped
+command needs an adopted repo and fails loud with `run \`sd init\`` until
+then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing.
 
 Requires Node 22+ and git on PATH.
@@ -216,7 +218,7 @@ adopted repo.
 | Command | What it does |
 | --- | --- |
 | `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. Idempotent — a no-op success on an already-adopted repo. |
-| `sd clone <url> <dir>` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. |
+| `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
 | `sd doctor [--fix]` | Diagnose the workspace; `--fix` repairs or adopts a git-only repo through the same primitive. |
 

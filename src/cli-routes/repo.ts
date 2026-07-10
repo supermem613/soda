@@ -31,7 +31,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
-    .command("clone <remote> <path>")
+    .command("clone <remote> [path]")
     .description("Clone a local or bare remote into a new working repository")
     .action(lazyAction(async () => {
       const { registerClone } = await import("../commands/clone.js");

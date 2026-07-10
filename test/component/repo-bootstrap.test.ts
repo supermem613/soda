@@ -55,6 +55,33 @@ describe("repo bootstrap / memory mode", () => {
     }
   });
 
+  it("sd clone derives the target directory when path is omitted", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-repo-bootstrap-"));
+    const repo = new TestRepo();
+    const remoteDir = path.join(tempRoot, "dreaming.git");
+    const derivedDir = path.join(tempRoot, "dreaming");
+
+    try {
+      const bareInit = repo.runGit(["init", "--bare", remoteDir]);
+      assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
+
+      const cloneOut = await repo.runSdIn(tempRoot, ["clone", remoteDir]);
+      assert.equal(cloneOut.status, 0, `expected clone to succeed when path is omitted, got: ${cloneOut.stderr || cloneOut.stdout}`);
+
+      const envelope = JSON.parse(cloneOut.stdout) as { ok?: boolean; command?: string; data?: { repoRoot?: string } };
+      assert.equal(envelope.ok, true, `expected clone envelope to succeed, got: ${cloneOut.stdout}`);
+      assert.equal(envelope.command, "clone");
+      assert.equal(envelope.data?.repoRoot, derivedDir, `expected clone repoRoot to be ${derivedDir}, got: ${cloneOut.stdout}`);
+
+      assert.ok(fs.existsSync(path.join(derivedDir, ".sd")), "expected clone to create a workspace dir");
+      assert.ok(fs.existsSync(path.join(derivedDir, ".sd", "meta.json")), "expected clone to create workspace meta.json");
+      assert.ok(fs.existsSync(path.join(derivedDir, ".sd", "repo-id")), "expected clone to create workspace repo-id");
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("sd clone creates second working repos from the same local bare remote", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-repo-bootstrap-"));
     const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });

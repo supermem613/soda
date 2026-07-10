@@ -105,6 +105,39 @@ describe("schema", () => {
     assert.match(opened!.output?.schema ?? "", /conflicts/);
   });
 
+  it("advertises an optional clone target path", () => {
+    const schema = buildSchema("0.1.0") as {
+      commands: Array<{
+        path: string[];
+        input?: { positionals?: Array<{ name?: string; required?: boolean }> };
+        examples?: string[];
+        labeledExamples?: Array<{ command?: string }>;
+      }>;
+    };
+    const clone = schema.commands.find((c) => c.path.join(" ") === "clone");
+    assert.ok(clone, "clone command missing from schema");
+
+    const positionals = Array.isArray(clone.input?.positionals) ? clone.input!.positionals! : [];
+    const remote = positionals.find((p) => p.name === "remote");
+    const path = positionals.find((p) => p.name === "path");
+    assert.ok(remote, "clone schema should expose a remote positional");
+    assert.equal(remote!.required, true, "clone schema should require a remote");
+    assert.ok(path, "clone schema should expose a path positional");
+    assert.equal(path!.required, false, "clone schema should make path optional");
+
+    const examples = [
+      ...(Array.isArray(clone.examples) ? clone.examples : []),
+      ...(Array.isArray(clone.labeledExamples)
+        ? clone.labeledExamples.map((example) => example.command).filter((command): command is string => typeof command === "string")
+        : []),
+    ];
+    const hasOmittedPathExample = examples.some((command) => {
+      const normalized = command.trim();
+      return normalized.startsWith("clone ") && !/clone\s+\S+\s+\S+/.test(normalized);
+    });
+    assert.ok(hasOmittedPathExample, "clone schema should include an example that invokes clone without an explicit path");
+  });
+
   it("does not advertise removed reopen command", () => {
     const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
