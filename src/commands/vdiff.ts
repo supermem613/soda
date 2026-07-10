@@ -283,7 +283,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
             const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
             return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
           };
-        const getBlame = committedPreviewMode || cmdOpts.stream
+        const getBlame = committedPreviewMode
           ? undefined
           : async (filePath: string, cl: string, side: string): Promise<unknown> => {
             const files = await getFile?.(filePath, cl);
