@@ -56,6 +56,22 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /'~'\+edits/, "edits render with a ~ marker");
     assert.match(html, /'-'\+dels/, "deletes render with a - marker");
   });
+
+  it("renders the resolved vdiff source in the header for stream and commit meta", () => {
+    const streamHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "feature", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(streamHtml, /Resolved source/i, "stream previews label their resolved source in the header");
+    assert.match(streamHtml, /stream: feature/i, "stream previews render the source label in the header");
+
+    const commitHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default", previewKind: "commit", previewCommit: "abc123" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(commitHtml, /Resolved source/i, "commit previews label their resolved source in the header");
+    assert.match(commitHtml, /commit: abc123/i, "commit previews render the source label in the header");
+  });
 });
 
 describe("vdiff / toolbar controls", () => {

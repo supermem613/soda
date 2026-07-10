@@ -142,6 +142,34 @@ describe("registry / CLI surface parity", () => {
     assert.deepEqual(drift, [], `top-level registry metadata drift: ${drift.join("; ")}`);
   });
 
+  it("catalogs the vdiff positional target and examples", () => {
+    const vdiff = specFor("vdiff");
+    assert.ok(vdiff, "vdiff command missing from registry");
+    const positionals = Array.isArray((vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input?.positionals)
+      ? (vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input!.positionals!
+      : [];
+    assert.equal(positionals.length, 1, "vdiff should catalog one optional positional target");
+    assert.equal(positionals[0]?.name, "target", "vdiff target positional should be named target");
+    assert.equal(positionals[0]?.required, false, "vdiff positional target should be optional");
+
+    const examples = Array.isArray((vdiff as { examples?: unknown }).examples)
+      ? (vdiff as { examples?: string[] }).examples!
+      : Array.isArray((vdiff as { input?: { examples?: unknown } }).input?.examples)
+        ? (vdiff as { input?: { examples?: string[] } }).input!.examples!
+        : [];
+    const serialized = examples.join("\n");
+    assert.ok(examples.includes("vdiff ."), "vdiff examples should include a dot target");
+    assert.ok(examples.includes("vdiff feature-x"), "vdiff examples should include a stream target");
+    assert.ok(examples.includes("vdiff HEAD"), "vdiff examples should include a commit target");
+    assert.ok(examples.includes("vdiff --stream feature-x"), "vdiff examples should include explicit --stream usage");
+    assert.ok(examples.includes("vdiff ..."), "vdiff examples should reserve ellipsis for all changes");
+    assert.match(serialized, /vdiff \./i, "vdiff examples should mention the dot target");
+    assert.match(serialized, /vdiff feature-x/i, "vdiff examples should mention a feature-x stream target");
+    assert.match(serialized, /vdiff HEAD/i, "vdiff examples should mention a commit target");
+    assert.match(serialized, /vdiff --stream feature-x/i, "vdiff examples should mention explicit --stream");
+    assert.match(serialized, /vdiff \.\.\./i, "vdiff examples should reserve ellipsis for all changes");
+  });
+
   it("catalogs the sidequest sparse-worktree switch in the registry", () => {
     const sidequest = specFor("sidequest");
     assert.ok(sidequest, "sidequest command missing from registry");

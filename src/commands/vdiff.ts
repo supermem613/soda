@@ -27,11 +27,14 @@ import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
+import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
+
+type VdiffCommandOptions = { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
 const INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD = 3;
@@ -184,9 +187,94 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
   return windowResult("", { ok: false, error: timeoutReadiness.error }, undefined, timeoutReadiness);
 }
 
+interface ResolvedVdiffSource {
+  kind: "stream" | "changelist" | "commit";
+  id: string;
+  stream?: string;
+  c?: string;
+}
+
+function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts: VdiffCommandOptions): ResolvedVdiffSource | undefined {
+  if (target === undefined) {
+    if (cmdOpts.stream) {
+      const streamId = cmdOpts.stream === "."
+        ? currentStream(readStreams(ctx.workspaceDir, { wtName: ctx.wtName }), ctx.wtName)
+        : cmdOpts.stream;
+      return { kind: "stream", id: streamId, stream: cmdOpts.stream };
+    }
+    if (cmdOpts.c) {
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+      return pending.changelists[cmdOpts.c]
+        ? { kind: "changelist", id: cmdOpts.c, c: cmdOpts.c }
+        : { kind: "commit", id: cmdOpts.c, c: cmdOpts.c };
+    }
+    return undefined;
+  }
+
+  const streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (target === ".") {
+    const activeStream = currentStream(streams, ctx.wtName);
+    return { kind: "stream", id: activeStream, stream: target };
+  }
+
+  if (Object.prototype.hasOwnProperty.call(streams.streams, target)) {
+    return { kind: "stream", id: target, stream: target };
+  }
+
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  if (pending.changelists[target]) {
+    return { kind: "changelist", id: target, c: target };
+  }
+
+  return { kind: "commit", id: target, c: target };
+}
+
+function applyVdiffSourceMeta(records: VdiffRecord[], source: ResolvedVdiffSource | undefined): VdiffRecord[] {
+  if (!source) {
+    return records;
+  }
+  const next = [...records];
+  const meta = {
+    sourceKind: source.kind,
+    sourceId: source.id,
+    ...(source.kind === "stream" ? { previewKind: "stream", previewStream: source.id } : {}),
+    ...(source.kind === "commit" ? { previewKind: "commit", previewCommit: source.id } : {}),
+  };
+  const metaIndex = next.findIndex((record) => record.kind === "meta");
+  if (metaIndex >= 0) {
+    next[metaIndex] = { ...next[metaIndex], ...meta };
+  } else {
+    next.unshift({ kind: "meta", ...meta });
+  }
+  return next;
+}
+
+function resolveVdiffSourceSelector(target: string | undefined, cmdOpts: VdiffCommandOptions): string | undefined {
+  if (cmdOpts.stream && cmdOpts.c) {
+    throw new SodaError({ sdMessage: "soda: source selector conflict: --stream cannot be combined with -c.", hint: "Choose either --stream or -c, but not both." });
+  }
+  if (target === undefined) {
+    return undefined;
+  }
+  if (target === "...") {
+    throw new SodaError({ sdMessage: "soda: ... is reserved for a future all-changes view.", hint: "Use a stream name, a commit, or omit the positional target." });
+  }
+  if (cmdOpts.stream || cmdOpts.c || cmdOpts.stdin || cmdOpts.fromDiff || cmdOpts.bundle) {
+    throw new SodaError({ sdMessage: "soda: source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.", hint: "Choose either a positional target or an explicit source selector, but not both." });
+  }
+  return target;
+}
+
 export function registerVdiff(globals: SdGlobalOpts) {
-  return async (cmdOpts: { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags) => {
+  return async (targetOrCmdOpts: string | undefined | VdiffCommandOptions, maybeCmdOpts?: VdiffCommandOptions) => {
+    const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
+    const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+    try {
+      resolveVdiffSourceSelector(target, cmdOpts);
+    } catch (err) {
+      handleStandaloneError(err, globals);
+    }
     // Perf capture is universal and opt-in: runCli installs the recorder onto
     // globals.perf when --perf / --perf-report / the repo toggle is active, and
     // runCli owns writing the report. vdiff only reads the active recorder and
@@ -213,8 +301,11 @@ export function registerVdiff(globals: SdGlobalOpts) {
 
       return await runCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
-        if (!cmdOpts.html && !cmdOpts.c && !cmdOpts.internalWorker) {
-          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: cmdOpts.stream });
+        const resolvedSource = resolveVdiffSource(ctx, target, cmdOpts);
+        const activeDiffOptions = { c: resolvedSource?.c ?? cmdOpts.c, stream: resolvedSource?.stream ?? cmdOpts.stream };
+        const committedPreviewMode = Boolean(cmdOpts.c || (resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist"));
+        if (!cmdOpts.html && !committedPreviewMode && !cmdOpts.internalWorker) {
+          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: activeDiffOptions.stream });
         }
 
         // The full bundle inlines every file's content. Static --html and the
@@ -226,7 +317,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
             const finishDiffResultSet = startPerfMilestone(perf, "vdiff:diff-result-set");
             let diffRecords: VdiffRecord[];
             try {
-              diffRecords = resultSetToRecords(await buildDiffResultSet(ctx, [], { c: cmdOpts.c, stream: cmdOpts.stream }, true, { fullText: true, perf }));
+              diffRecords = resultSetToRecords(await buildDiffResultSet(ctx, [], activeDiffOptions, true, { fullText: true, perf }));
             } finally {
               finishDiffResultSet?.();
             }
@@ -241,7 +332,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
 
             const finishEnrichMeta = startPerfMilestone(perf, "vdiff:enrich-meta");
             try {
-              return enrichVdiffMeta([...diffRecords, ...mergeRecords], ctx);
+              return applyVdiffSourceMeta(enrichVdiffMeta([...diffRecords, ...mergeRecords], ctx), resolvedSource);
             } finally {
               finishEnrichMeta?.();
             }
@@ -257,33 +348,32 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // Committed previews are read-only and not the common path, so they keep
         // the inline full bundle and no /file provider. Pending and live stream
         // windows get cheap manifests plus lazy per-file loading.
-        const committedPreviewMode = Boolean(cmdOpts.c);
         const getManifest = async (): Promise<VdiffRecord[]> => {
           if (committedPreviewMode) {
             return getBundle();
           }
-          if (cmdOpts.stream) {
-            return enrichVdiffMeta(await buildStreamPreviewManifestRecords(ctx, cmdOpts.stream, perf), ctx);
+          if (activeDiffOptions.stream) {
+            return applyVdiffSourceMeta(enrichVdiffMeta(await buildStreamPreviewManifestRecords(ctx, activeDiffOptions.stream, perf), ctx), resolvedSource);
           }
           const pending = readPending(ctx.workspaceDir, ctx.wtName);
           const head = readHeadDirect(ctx.repoRoot).sha ?? "";
-          return enrichVdiffMeta([
+          return applyVdiffSourceMeta(enrichVdiffMeta([
             { kind: "meta", head },
             ...manifestFileRecords(pending),
             ...buildMergeRecords(ctx),
-          ], ctx);
+          ], ctx), resolvedSource);
         };
         const getFile = committedPreviewMode
           ? undefined
           : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
             const requestedPath = path.isAbsolute(filePath) ? repoRelative(filePath, ctx) : filePath;
-            if (cmdOpts.stream) {
-              return [await buildStreamPreviewFileRecords(ctx, cmdOpts.stream, requestedPath, perf)];
+            if (activeDiffOptions.stream) {
+              return [await buildStreamPreviewFileRecords(ctx, activeDiffOptions.stream, requestedPath, perf)];
             }
-            const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: cmdOpts.stream }, true, { fullText: true }));
+            const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: activeDiffOptions.stream }, true, { fullText: true }));
             return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
           };
-        const getBlame = committedPreviewMode || cmdOpts.stream
+        const getBlame = committedPreviewMode || activeDiffOptions.stream
           ? undefined
           : async (filePath: string, cl: string, side: string): Promise<unknown> => {
             const files = await getFile?.(filePath, cl);

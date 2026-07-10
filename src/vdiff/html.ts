@@ -68,6 +68,11 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
+  const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as Record<string, unknown> | undefined;
+  const sourceKind = String(sourceMeta?.sourceKind || sourceMeta?.previewKind || "");
+  const sourceId = String(sourceMeta?.sourceId || sourceMeta?.previewStream || sourceMeta?.previewCommit || "");
+  const sourceValue = sourceKind === "stream" ? `stream: ${sourceId}` : sourceKind === "commit" ? `commit: ${sourceId}` : sourceKind === "changelist" ? `changelist: ${sourceId}` : sourceId;
+  const sourceMarkup = sourceKind && sourceId ? `<span class="ws-source-label">Resolved source</span><span class="ws-source-value">${escapeHtml(sourceValue)}</span>` : "";
   const sidebarMarkup = renderSidebarMarkup(resolvedBundle);
   const reviewStreamMarkup = renderReviewStreamMarkup(resolvedBundle);
   return `<!doctype html>
@@ -95,6 +100,10 @@ body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:v
 .ws-ref{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-ref .ws-stream{color:var(--accent);cursor:pointer}
 .ws-ref .ws-stream:hover{text-decoration:underline}
+.ws-source{margin-top:5px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-source[hidden]{display:none}
+.ws-source-label{font-weight:700;color:var(--fg)}
+.ws-source-value{margin-left:3px;color:var(--accent)}
 .ws-mode{margin-top:9px;padding:6px 8px;border:1px solid rgba(210,153,34,.55);border-radius:7px;background:rgba(210,153,34,.12);color:#d29922;font-size:11px;font-weight:700;letter-spacing:.02em}
 .ws-mode[hidden]{display:none}
 .ws-mode small{display:block;margin-top:1px;color:var(--muted);font-weight:500;letter-spacing:0}
@@ -262,6 +271,7 @@ tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
   <div id="ws-head">
     <div id="ws-path" class="ws-path" data-ws-path></div>
     <div id="ws-ref" class="ws-ref" data-ws-ref></div>
+  <div id="ws-source" class="ws-source" data-ws-source${sourceMarkup ? "" : " hidden"}>${sourceMarkup}</div>
     <div id="ws-mode" class="ws-mode" data-ws-mode hidden></div>
   </div>
   <div id="cl-list">
@@ -432,6 +442,7 @@ function setData(nextData,opts){
 function renderHeader(){
   var pathEl=document.getElementById('ws-path');
   var refEl=document.getElementById('ws-ref');
+  var sourceEl=document.getElementById('ws-source');
   var modeEl=document.getElementById('ws-mode');
   var root=String(meta.root||'');
   if(pathEl){
@@ -465,6 +476,20 @@ function renderHeader(){
   if(stats.childNodes.length){
     refEl.appendChild(document.createTextNode('  \u00b7  '));
     refEl.appendChild(stats);
+  }
+  if(sourceEl){
+    var sourceKind=String(meta.sourceKind||meta.previewKind||'');
+    var sourceId=String(meta.sourceId||meta.previewStream||meta.previewCommit||'');
+    if(sourceKind&&sourceId){
+      var sourceValue=sourceKind==='stream'?'stream: '+sourceId:sourceKind==='commit'?'commit: '+sourceId:sourceKind==='changelist'?'changelist: '+sourceId:sourceId;
+      sourceEl.hidden=false;
+      sourceEl.innerHTML='<span class="ws-source-label">Resolved source</span><span class="ws-source-value">'+esc(sourceValue)+'</span>';
+      sourceEl.title='Resolved source: '+sourceValue;
+    }else{
+      sourceEl.hidden=true;
+      sourceEl.innerHTML='';
+      sourceEl.title='';
+    }
   }
   if(modeEl){
     if(isStreamPreview()){

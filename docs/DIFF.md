@@ -50,7 +50,18 @@ sd vdiff                         # open the visual diff in an app window
 sd vdiff --no-window             # serve the live visual diff without opening an app window
 sd vdiff --html vdiff.html       # write a self-contained HTML artifact
 sd vdiff --from-diff diff.json   # open a captured bundle read-only
+sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
 ```
+
+`sd vdiff` accepts an optional target. `sd vdiff .` targets the current stream.
+A bare target tries stream first and then a commit-ish or pending changelist.
+Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
+`sd vdiff feature-x` (bare stream
+candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff --stream
+feature-x` (explicit stream), `sd vdiff -c fix-auth` (explicit changelist), and
+`sd vdiff ...` (reserved for a future all-changes view; not implemented). A
+positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
+`--from-diff`, and `--stream` cannot be combined with `-c`.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
 reports readiness. The worker owns the loopback server and app-window launch, so
