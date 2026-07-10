@@ -47,11 +47,8 @@ describe("vscode extension stays consumable", () => {
       ].join("\n"),
     );
 
-    const command = process.platform === "win32" ? "cmd.exe" : "npm";
-    const args = process.platform === "win32"
-      ? ["/d", "/s", "/c", "npm --no-update-notifier exec -- tsc -p ./"]
-      : ["--no-update-notifier", "exec", "--", "tsc", "-p", "./"];
-    const result = realRunCheck(command, args, EXT_DIR);
+    const tscEntrypoint = path.join(ROOT_DIR, "node_modules", "typescript", "bin", "tsc");
+    const result = realRunCheck(process.execPath, [tscEntrypoint, "-p", EXT_DIR], EXT_DIR);
 
     assert.equal(
       result.status,
