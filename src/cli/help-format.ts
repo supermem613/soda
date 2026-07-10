@@ -234,7 +234,8 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
     positionals[index]?.required ? `<${argument.name}>` : `[${argument.name}]`);
 
   lines.push(styleSection("Usage:", resolvedOutput));
-  lines.push(`  sd ${styleCommand([commandName, ...usageArguments].join(" "), resolvedOutput)}`);
+  const usageText = spec?.usage ?? [commandName, ...usageArguments].join(" ");
+  lines.push(`  sd ${styleCommand(usageText, resolvedOutput)}`);
 
   const description = spec?.description ?? spec?.summary;
   if (description) {

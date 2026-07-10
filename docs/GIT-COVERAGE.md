@@ -37,12 +37,13 @@ is `sd help` / `--help` usage text.
 
 ## Get a repo
 
-You start and configure a repo with git. `sd` takes over once you are inside a
-working tree.
+You can start a repo with `sd clone` or `sd init` directly. Existing raw-Git
+working trees can still be adopted with `sd init` when you want soda's managed
+workspace.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git clone <url>` | `git clone <url>`, then run `sd` inside | 🟡 raw Git clone, then first `sd` use bootstraps `.sd/` and the managed interlock hooks. |
+| `git clone <url>` | `sd clone <url>` | ✅ `sd clone` uses the remote's humanish repository name when you omit a target directory, then adopts the fresh clone as its final step so the new checkout is immediately soda-ready. |
 | `git init` | `sd init [path]` | ✅ Initializes the Git repo through soda. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |

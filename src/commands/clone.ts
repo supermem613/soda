@@ -19,21 +19,47 @@ function resolveRemoteUrl(globals: SdGlobalOpts, remoteUrl: string): string {
   return resolveRepoWorktreePath(invocationWorkingDir(globals), remoteUrl);
 }
 
+function deriveTargetFromRemote(globals: SdGlobalOpts, remoteUrl: string): string | undefined {
+  const resolvedRemote = resolveRemoteUrl(globals, remoteUrl);
+  const normalizedRemote = resolvedRemote.replace(/[\\/]+$/, "");
+  const withoutScpHost = normalizedRemote.replace(/^[^@]+@[^:]+:/, "");
+  const targetName = withoutScpHost
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "")
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .pop();
+  if (!targetName) {
+    return undefined;
+  }
+  const humanishName = targetName.replace(/\.git$/i, "");
+  return humanishName.trim() === "" ? undefined : humanishName;
+}
+
 export function registerClone(globals: SdGlobalOpts) {
-  return async (remoteUrl: string, targetPath: string) => {
+  return async (remoteUrl: string, targetPath?: string) => {
     return runGlobalCommand("clone", globals, async () => {
       if (!remoteUrl || remoteUrl.trim() === "") {
         throw new SodaError({
           sdMessage: "sd clone: a remote URL is required.",
         });
       }
-      if (!targetPath || targetPath.trim() === "") {
+      const resolvedRemote = resolveRemoteUrl(globals, remoteUrl);
+      let targetDir: string;
+      if (targetPath === undefined) {
+        const derivedTarget = deriveTargetFromRemote(globals, remoteUrl);
+        if (!derivedTarget) {
+          throw new SodaError({
+            sdMessage: `sd clone: could not derive a target path from '${resolvedRemote}'. Please provide an explicit path.`,
+          });
+        }
+        targetDir = resolveTarget(globals, derivedTarget);
+      } else if (!targetPath || targetPath.trim() === "") {
         throw new SodaError({
           sdMessage: "sd clone: a target path is required.",
         });
+      } else {
+        targetDir = resolveTarget(globals, targetPath);
       }
-      const resolvedRemote = resolveRemoteUrl(globals, remoteUrl);
-      const targetDir = resolveTarget(globals, targetPath);
       if (fs.existsSync(targetDir)) {
         throw new SodaError({
           sdMessage: `sd clone: target path '${targetDir}' already exists.`,

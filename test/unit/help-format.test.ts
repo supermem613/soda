@@ -71,6 +71,13 @@ describe("top-level help formatting", () => {
 });
 
 describe("registry-generated rich help", () => {
+  it("renders clone positional usage and arguments", () => {
+    const help = renderCommandHelp("clone", { isTTY: false });
+
+    assert.match(help, /sd clone <remote> \[path\]/);
+    assert.match(help, /Arguments[\s\S]*\bremote\b[\s\S]*\bpath\b/);
+  });
+
   it("renders the vdiff target grammar and disambiguation rules", () => {
     const help = renderCommandHelp("vdiff", { isTTY: false });
 
