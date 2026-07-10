@@ -71,6 +71,17 @@ describe("top-level help formatting", () => {
 });
 
 describe("registry-generated rich help", () => {
+  it("renders the vdiff target grammar and disambiguation rules", () => {
+    const help = renderCommandHelp("vdiff", { isTTY: false });
+
+    assert.match(help, /sd vdiff \[target\]/);
+    assert.match(help, /Use \. for the current stream/);
+    assert.match(help, /bare targets try stream first, then commit-ish or pending changelist/);
+    assert.match(help, /cannot be combined with --stream, -c, --stdin, or --from-diff/);
+    assert.match(help, /\.\.\. target is reserved for a future all-changes view/);
+    assert.match(help, /Use -c to force commit-ish or pending-changelist interpretation/);
+  });
+
   it("renders sidequest and status help sections from registry metadata", () => {
     const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
     const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
