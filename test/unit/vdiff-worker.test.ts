@@ -106,7 +106,7 @@ describe("vdiff worker seam", () => {
   it("routes live stream foreground launch through the same detached worker path", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
-    assert.match(source, /if \(!cmdOpts\.html && !cmdOpts\.c && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\), \{ stream: cmdOpts\.stream \}\);/);
+    assert.match(source, /if \(!cmdOpts\.html && !committedPreviewMode && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\), \{ stream: activeDiffOptions\.stream \}\);/);
   });
 
   it("preserves stream preview arguments when relaunching the detached worker", () => {

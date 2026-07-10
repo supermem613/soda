@@ -16,6 +16,7 @@ import { resolveContentReferences } from "../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
@@ -640,6 +641,66 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+  it("vdiff positional target falls back to commit preview", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      await initializeOrAdopt(r.cwd);
+      const head = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const outFile = path.join(r.cwd, "vdiff-commit.html");
+      const out = await runCliInProcess(r.cwd, ["vdiff", head, "--html", outFile], r.home);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const html = fs.readFileSync(outFile, "utf8");
+      assert.match(html, /Resolved source/i);
+      assert.match(html, /commit: /i);
+      assert.match(html, /base/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff positional target reserves ellipsis for all changes", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const outFile = path.join(r.cwd, "vdiff-ellipsis.html");
+      fs.rmSync(outFile, { force: true });
+      const out = await runCliInProcess(r.cwd, ["vdiff", "...", "--html", outFile], r.home);
+      assert.notEqual(out.status, 0, "ellipsis should be rejected as an unsupported all-changes target");
+      assert.match(out.stderr || out.stdout, /\.\.\./i);
+      assert.match(out.stderr || out.stdout, /reserved for a future all-changes view/i);
+      assert.equal(fs.existsSync(outFile), false, "ellipsis should not generate HTML output");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff rejects multiple source selectors covering target with --stream, -c, --stdin, and --from-diff", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const stdinContent = JSON.stringify({ ok: true, command: "diff", data: [] });
+      const diffFile = path.join(r.cwd, "from-diff.json");
+      fs.writeFileSync(diffFile, "{}\n");
+      const cases = [
+        ["vdiff", ".", "--stream", "."],
+        ["vdiff", "HEAD", "-c", "HEAD~1"],
+        ["vdiff", "--stream", ".", "-c", "HEAD"],
+        ["vdiff", ".", "--stdin", "--html", path.join(r.cwd, "stdin-conflict.html")],
+        ["vdiff", ".", "--from-diff", diffFile, "--html", path.join(r.cwd, "from-diff-conflict.html")],
+      ];
+      for (const args of cases) {
+        const out = await runCliInProcess(
+          r.cwd,
+          args,
+          r.home,
+          args.includes("--stdin") ? stdinContent : undefined,
+        );
+        assert.notEqual(out.status, 0, `${args.join(" ")} should be rejected`);
+        assert.match(out.stderr || out.stdout, /source selector conflict/i);
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("preserves the sd diff hint when captured JSON has the wrong envelope", async () => {
     const offlineDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-bad-diff-")));
     try {
@@ -788,6 +849,7 @@ describe("vdiff / standalone HTML", () => {
       await server.close();
     }
   });
+
 });
 
 function isActionRecord(value: unknown): value is { action?: unknown; cl?: unknown; files?: unknown } {
