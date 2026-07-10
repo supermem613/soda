@@ -13,6 +13,8 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import { mutateGlobalSidequests, readGlobalSidequests } from "../../src/workspace/globalSidequests.js";
+import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { TestRepo } from "./harness.js";
 
 /** A throwaway directory guaranteed not to be inside any git repo. */
@@ -20,7 +22,50 @@ function nonRepoDir(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-elsewhere-")));
 }
 
+async function registerSidequestEntry(
+  homeDir: string,
+  repo: TestRepo,
+  name: string,
+  state: "active" | "orphaned",
+): Promise<void> {
+  const entryPath = path.join(homeDir, ".sd", "sidequests", name);
+  fs.mkdirSync(entryPath, { recursive: true });
+  await mutateGlobalSidequests(homeDir, (registry) => {
+    registry.sidequests[name] = {
+      name,
+      path: entryPath,
+      wtName: `${name}-wt`,
+      originWtName: `${name}-origin-wt`,
+      repoRoot: repo.cwd,
+      repoIdentity: ensureRepoIdentity(repo.cwd),
+      stream: `${name}-stream`,
+      originStream: `${name}-origin-stream`,
+      originRef: "refs/heads/main",
+      baseSha: "0000000000000000000000000000000000000000",
+      state,
+      createdAt: new Date().toISOString(),
+    };
+  });
+}
+
 describe("sd sidequest — global, repo-free verbs", () => {
+  it("reclaim reports existing removal outcomes and retains pinned orphans", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const targetPath = path.join(r.home, ".sd", "sidequests", "pinned-orphan");
+      await registerSidequestEntry(r.home, r, "pinned-orphan", "orphaned");
+
+      const reclaim = await r.runSdIn(targetPath, ["sidequest", "reclaim", "pinned-orphan"]);
+      assert.equal(reclaim.status, 1, `reclaim should fail when the worktree is pinned by its cwd: ${reclaim.stderr || reclaim.stdout}`);
+      const payload = JSON.parse(reclaim.stdout) as { ok: boolean; error: string; detail?: { name: string; path: string; status: string } };
+      assert.equal(payload.ok, false, "retained orphan reclaim should surface an error envelope");
+      assert.ok(payload.detail, "retained reclaim should include a detail payload");
+      assert.deepEqual(payload.detail, { name: "pinned-orphan", path: targetPath, status: "retained" });
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("defaults a started sidequest's worktree into the global ~/.sd/sidequests dir", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
@@ -118,6 +163,51 @@ describe("sd sidequest — global, repo-free verbs", () => {
       assert.ok(listed.data.some((d) => d.name === "other"), "abandon --owner leaves other owned sidequests intact");
     } finally {
       r.destroy();
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("reclaim uses list-like scope for registered orphaned sidequests", async () => {
+    const firstRepo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const secondRepo = new TestRepo({ seed: [["app.txt", "v1\n", "c2"]] });
+    const sharedHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-reclaim-home-")));
+    const elsewhere = nonRepoDir();
+    try {
+      (firstRepo as unknown as { home: string }).home = sharedHome;
+      (secondRepo as unknown as { home: string }).home = sharedHome;
+
+      ensureRepoIdentity(firstRepo.cwd);
+      ensureRepoIdentity(secondRepo.cwd);
+      await registerSidequestEntry(sharedHome, firstRepo, "repo-a-orphan", "orphaned");
+      await registerSidequestEntry(sharedHome, secondRepo, "repo-b-orphan", "orphaned");
+      await registerSidequestEntry(sharedHome, firstRepo, "active-entry", "active");
+
+      const repoScoped = await firstRepo.runSd(["sidequest", "reclaim"]);
+      assert.equal(repoScoped.status, 0, `repo-scoped reclaim failed: ${repoScoped.stderr || repoScoped.stdout}`);
+
+      const afterRepoScoped = readGlobalSidequests(sharedHome).sidequests;
+      assert.equal(afterRepoScoped["repo-a-orphan"], undefined, "repo-scoped reclaim removes this repo's orphan");
+      assert.ok(afterRepoScoped["repo-b-orphan"], "repo-scoped reclaim leaves the second repo's orphan intact");
+      assert.ok(afterRepoScoped["active-entry"], "repo-scoped reclaim leaves active entries intact");
+
+      const globalScoped = await firstRepo.runSdIn(elsewhere, ["sidequest", "reclaim"]);
+      assert.equal(globalScoped.status, 0, `global reclaim failed: ${globalScoped.stderr || globalScoped.stdout}`);
+
+      const afterGlobalScoped = readGlobalSidequests(sharedHome).sidequests;
+      assert.equal(afterGlobalScoped["repo-b-orphan"], undefined, "global reclaim removes the remaining orphan across repositories");
+      assert.ok(afterGlobalScoped["active-entry"], "global reclaim leaves active entries intact");
+
+      const namedReclaim = await firstRepo.runSd(["sidequest", "reclaim", "active-entry"]);
+      assert.notEqual(namedReclaim.status, 0, "named non-orphan reclaims should be rejected");
+      const namedReclaimError = `${namedReclaim.stderr || ""}${namedReclaim.stdout || ""}`;
+      assert.ok(namedReclaimError.length > 0, "named non-orphan reclaims should report an explicit error");
+
+      const afterNamedReclaim = readGlobalSidequests(sharedHome).sidequests;
+      assert.ok(afterNamedReclaim["active-entry"], "named non-orphan reclaims leave the entry present");
+    } finally {
+      firstRepo.destroy();
+      secondRepo.destroy();
+      fs.rmSync(sharedHome, { recursive: true, force: true });
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }
   });

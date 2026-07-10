@@ -89,6 +89,23 @@ function clearReadOnlyRecursive(target: string): void {
   }
 }
 
+function removePathFallback(target: string): boolean {
+  if (!fs.existsSync(target)) {
+    return true;
+  }
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch {
+    clearReadOnlyRecursive(target);
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      return false;
+    }
+  }
+  return !fs.existsSync(target);
+}
+
 /**
  * Best-effort physical removal of a sidequest worktree directory. Reconciles
  * git's admin record, then removes the directory. A directory pinned by another
@@ -160,6 +177,61 @@ export function hollowWorktreeDir(dir: string): void {
   }
 }
 
+export type PhysicalRemover = (repoRoot: string, dir: string) => boolean;
+
+export interface ReclaimedSidequest {
+  name: string;
+  path: string;
+  status: "removed" | "retained" | "skipped";
+}
+
+export interface ReclaimEngineOptions {
+  currentCwd?: string;
+}
+
+function cwdContainsPath(cwd: string, target: string): boolean {
+  const resolvedCwd = path.resolve(cwd);
+  const resolvedTarget = path.resolve(target);
+  const relative = path.relative(resolvedTarget, resolvedCwd);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+export async function reclaimRegisteredOrphanedSidequests(
+  targets: Array<{ name: string; path: string; repoRoot: string }>,
+  homeDir?: string,
+  remover: PhysicalRemover = tryRemoveWorktreeDir,
+  opts: ReclaimEngineOptions = {},
+): Promise<ReclaimedSidequest[]> {
+  const results: ReclaimedSidequest[] = [];
+  const registry = readGlobalSidequests(homeDir);
+  for (const target of targets) {
+    const entry = registry.sidequests[target.name];
+    if (entry && entry.state !== "orphaned") {
+      results.push({ name: target.name, path: target.path, status: "skipped" });
+      continue;
+    }
+    if (opts.currentCwd && cwdContainsPath(opts.currentCwd, target.path)) {
+      results.push({ name: target.name, path: target.path, status: "retained" });
+      continue;
+    }
+    try {
+      const originRepoMissing = !fs.existsSync(target.repoRoot);
+      const removed = originRepoMissing ? removePathFallback(target.path) : remover(target.repoRoot, target.path);
+      if (removed) {
+        await mutateGlobalSidequests(homeDir, (s) => {
+          delete s.sidequests[target.name];
+        });
+        results.push({ name: target.name, path: target.path, status: "removed" });
+      } else {
+        results.push({ name: target.name, path: target.path, status: "retained" });
+      }
+    } catch {
+      results.push({ name: target.name, path: target.path, status: "retained" });
+    }
+  }
+  return results;
+}
+
 /**
  * Reclaim THIS repo's `orphaned` sidequest entries best-effort. Used at
  * `sidequest start` so a husk left by an earlier finish/abandon is cleaned before
@@ -168,26 +240,21 @@ export function hollowWorktreeDir(dir: string): void {
  * git admin record of the repo that actually owns it. Registry-scoped only: it
  * never scans the filesystem, and a still-pinned husk must NEVER fail the caller.
  */
-export async function sweepOrphanedSidequests(repoRoot: string, homeDir?: string): Promise<void> {
+export async function sweepOrphanedSidequests(repoRoot: string, homeDir?: string, remover: PhysicalRemover = tryRemoveWorktreeDir): Promise<void> {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
-  let targets: Array<{ name: string; path: string }>;
+  let targets: Array<{ name: string; path: string; repoRoot: string }>;
   try {
     targets = Object.values(readGlobalSidequests(homeDir).sidequests)
       .filter((e) => e.state === "orphaned" && path.resolve(e.repoRoot) === path.resolve(mainRepoRoot))
-      .map((e) => ({ name: e.name, path: e.path }));
+      .map((e) => ({ name: e.name, path: e.path, repoRoot: e.repoRoot }));
   } catch {
     return;
   }
-  for (const e of targets) {
-    try {
-      if (tryRemoveWorktreeDir(repoRoot, e.path)) {
-        await mutateGlobalSidequests(homeDir, (s) => {
-          delete s.sidequests[e.name];
-        });
-      }
-    } catch {
-      // A still-pinned husk must never fail sidequest start.
-    }
+  try {
+    await reclaimRegisteredOrphanedSidequests(targets, homeDir, remover, { currentCwd: process.cwd() });
+  } catch {
+    // Auto-sweep is best-effort and must never fail a caller due to a registry
+    // read or reclaim error; the orphan remains registered for a later sweep.
   }
 }
 

@@ -17,7 +17,8 @@ import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
 import { mutateState } from "../workspace/pending.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
-import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests } from "../workspace/sidequestReclaim.js";
+import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests, reclaimRegisteredOrphanedSidequests } from "../workspace/sidequestReclaim.js";
+import type { PhysicalRemover } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { recordMerge, runReconcile } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
@@ -51,12 +52,14 @@ const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
  *                                current worktree.
  *   sd sidequest abandon <name>  remove a sidequest without finishing (-f forces).
  *   sd sidequest path <name>     print the sidequest's worktree absolute path.
+ *   sd sidequest reclaim [<name>] remove registered orphaned sidequest worktrees.
  *
  * Sidequests live in ONE global registry (`~/.sd/sidequests.json`) keyed by a
  * globally-unique name, each carrying a `repoRoot` backlink. `start`/`finish` are
  * repo-bound (they fork/fold the current line, so they build a full repo context);
- * `list`/`path`/`abandon` run from ANYWHERE, resolving each entry's repo from its
- * backlink, so they never require the cwd to be inside a repo.
+ * `list`/`path`/`abandon`/`diagnose`/`recover`/`reclaim` run from ANYWHERE,
+ * resolving each entry's repo from its backlink, so they never require the cwd to
+ * be inside a repo.
  */
 export function registerSidequest(globals: SdGlobalOpts) {
   return async (
@@ -131,10 +134,12 @@ export function registerSidequest(globals: SdGlobalOpts) {
         case "recover":
           requireName(verb, name);
           return recoverSidequest(name!, cmdOpts.to, gctx.homeDir);
+        case "reclaim":
+          return reclaimSidequests(name, gctx);
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name>.",
+            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]",
           });
       }
     });
@@ -770,6 +775,64 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
         { tag: "repoRoot", value: e.repoRoot },
       ],
       `${e.name} -> ${e.path}`,
+    );
+  }
+  return rs;
+}
+
+export async function reclaimSidequests(name: string | undefined, gctx: GlobalCtx, remover: PhysicalRemover = tryRemoveWorktreeDir): Promise<ResultSet> {
+  const registry = readGlobalSidequests(gctx.homeDir);
+  const all = Object.values(registry.sidequests);
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
+  const scoped = gctx.mainRepoRoot
+    ? (hereIdentity ? all.filter((e) => belongsToRepo(e, hereIdentity)) : [])
+    : all;
+  const scopeNames = new Set(scoped.map((entry) => entry.name));
+
+  let targets: SidequestEntry[];
+  if (name) {
+    const match = registry.sidequests[name];
+    if (!match) {
+      throw new SodaError({ sdMessage: `soda: no such sidequest ${name}.`, hint: "Run 'sd sidequest' to list sidequests." });
+    }
+    if (!scopeNames.has(name)) {
+      throw new SodaError({ sdMessage: `soda: sidequest ${name} is outside the current scope.`, hint: "Run 'sd sidequest' to list sidequests." });
+    }
+    if (match.state !== "orphaned") {
+      throw new SodaError({ sdMessage: `soda: sidequest ${name} is not an orphaned sidequest (state=${match.state}).`, hint: "Reclaim only orphaned sidequests." });
+    }
+    targets = [match];
+  } else {
+    targets = scoped.filter((entry) => entry.state === "orphaned").sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  const outcomes = await reclaimRegisteredOrphanedSidequests(
+    targets.map((entry) => ({ name: entry.name, path: entry.path, repoRoot: entry.repoRoot })),
+    gctx.homeDir,
+    remover,
+    { currentCwd: gctx.cwd },
+  );
+
+  const retained = outcomes.filter((outcome) => outcome.status === "retained");
+  if (name && retained.length > 0) {
+    const firstRetained = retained[0];
+    throw new SodaError({
+      sdMessage: `soda: could not reclaim sidequest ${firstRetained.name}.`,
+      hint: "Run 'sd sidequest reclaim <name>' to retry this orphan, or 'sd doctor --fix' for broader repo-scoped stray worktree audits.",
+      exitCode: 1,
+      detail: { name: firstRetained.name, path: firstRetained.path, status: firstRetained.status },
+    });
+  }
+
+  const rs = new ResultSet("sidequest");
+  for (const outcome of outcomes.sort((a, b) => a.name.localeCompare(b.name))) {
+    rs.addRecord(
+      [
+        { tag: "status", value: outcome.status },
+        { tag: "name", value: outcome.name },
+        { tag: "path", value: outcome.path },
+      ],
+      `${outcome.status === "removed" ? "Removed" : outcome.status === "retained" ? "Retained" : "Skipped"} sidequest ${outcome.name}.`,
     );
   }
   return rs;

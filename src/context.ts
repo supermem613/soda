@@ -123,10 +123,11 @@ export function emitDriftWarning(ctx: SdContext): void {
 
 /**
  * Context for sidequest verbs that must run with NO repo requirement
- * (`list`/`path`/`abandon`). They operate on the global sidequest registry and
- * each entry's `repoRoot` backlink, so the cwd repo is optional. When the cwd IS
- * inside a repo, `mainRepoRoot`/`wtName` let `list` scope to that repo, matching
- * the in-repo behavior callers already expect.
+ * (`list`/`path`/`abandon`/`diagnose`/`recover`/`reclaim`). They operate on the
+ * global sidequest registry and each entry's `repoRoot` backlink, so the cwd repo
+ * is optional. When the cwd IS inside a repo, `mainRepoRoot`/`wtName` let
+ * `list`/`diagnose`/`reclaim` scope to that repo, matching the in-repo behavior
+ * callers already expect.
  */
 export interface GlobalCtx {
   cwd: string;

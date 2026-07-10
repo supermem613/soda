@@ -171,9 +171,10 @@ export async function runMutatingCommand(
 
 /**
  * Command runner for sidequest verbs that must NOT require a repo
- * (`list`/`path`/`abandon`). Mirrors runCommand's journal + formatting + error
- * funnel, but builds a GlobalCtx (optional repo) instead of a full SdContext, so
- * the verb runs off the global registry from anywhere.
+ * (`list`/`path`/`abandon`/`diagnose`/`recover`/`reclaim`). Mirrors runCommand's
+ * journal + formatting + error funnel, but builds a GlobalCtx (optional repo)
+ * instead of a full SdContext, so the verb runs off the global registry from
+ * anywhere.
  */
 export async function runGlobalCommand(
   name: string,
