@@ -379,7 +379,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerConnect(globals) as CommandAction;
     }));
   program
-    .command("clone <remote> <path>")
+    .command("clone <remote> [path]")
     .description("Clone a local or bare remote into a new working repository")
     .action(lazyAction(async () => {
       const { registerClone } = await import("./commands/clone.js");

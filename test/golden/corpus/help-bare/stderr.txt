@@ -56,7 +56,7 @@ Commands:
     Submit a pending changelist as a git commit.
 
   == Branches and sync ==
-  - clone [options] <remote> <path>
+  - clone [options] <remote> [path]
     Clone a local or bare remote into a new working repository.
 
   - connect [options] <remote> [path]
