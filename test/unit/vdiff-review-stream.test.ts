@@ -61,6 +61,56 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /function jumpToReviewStreamFile\(f,link\)\{[\s\S]*updateActiveReviewStreamSelection\(\);[\s\S]*if\(!section\)\{[\s\S]*renderReviewStream\(\);/);
   });
 
+  it("keeps the blame toggle in the continuous review stream", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(
+      html,
+      /if\(activeFile&&!activeMergePath\)\{renderReviewStream\(\);\}/,
+      "toggling blame rerenders the continuous review stream instead of switching to a single active-file pane",
+    );
+  });
+
+  it("renders per-file blame data in continuous review stream sections", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(
+      html,
+      /function renderReviewStreamSectionBody\(bodyEl,f\)\{[\s\S]*var blameData=[\s\S]*getCachedBlameData\(f\)[\s\S]*bodyEl\.appendChild\(renderUnified\(f,lang,blameData\)\);/,
+      "each review stream file section renders its own old-side and target-side blame data in the gutter",
+    );
+  });
+
+  it("keeps concurrent per-file blame requests independent", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(
+      html,
+      /var cacheKey=buildBlameCacheKey\(currentF,sig,side\);[\s\S]*reviewStreamBlameRequestIds\[cacheKey\]=token;[\s\S]*guardBlameResponse\(token,currentF,sig,sectionEl,cacheKey\)/,
+      "review-stream blame requests should use a per-file and per-side request identity derived from the blame cache key",
+    );
+    assert.match(html, /ensureBlameSideForReviewStreamSection\(f,bodyEl,sectionEl,'target'\)/);
+    assert.match(html, /if\(needsOldSideBlame\(f\)\)\{ensureBlameSideForReviewStreamSection\(f,bodyEl,sectionEl,'old'\);\}/);
+  });
+
   it("exposes filename/path-context/stats helpers for review stream rows", () => {
     const file: VdiffRecord = {
       kind: "file",
