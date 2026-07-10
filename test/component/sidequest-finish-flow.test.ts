@@ -691,6 +691,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(summary?.mergeCommit, mergeCommit, "status summary includes the merge commit");
       assert.equal(summary?.mainRepo?.root, r.cwd, "status summary preserves the origin repo root for an orphaned husk");
       assert.equal(summary?.mainRepo?.name, path.basename(r.cwd), "status summary names the origin repo for an orphaned husk");
+      assert.match(summary?.reclaimHint ?? "", /leave the sidequest directory before running 'sd sidequest reclaim'/i, "status summary tells the user to leave the sidequest directory before reclaiming it");
       assert.match(summary?.reclaimHint ?? "", /sd doctor --fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
     } finally {
       r.destroy();

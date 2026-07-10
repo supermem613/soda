@@ -358,8 +358,8 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   const finished = Boolean(mergeCommit);
   const mainRepo = statusMainRepo(entry.repoRoot ? path.resolve(entry.repoRoot) : repoRoot);
   const reclaimHint = finished
-    ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.`
-    : "This sidequest was abandoned; its worktree is now an orphaned husk. Reclaim it with sd doctor --fix or start a new sidequest.";
+    ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.`
+    : "This sidequest was abandoned; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.";
 
   // A terminal husk carries its full sidequest state and nothing that pretends the
   // worktree is a live line of work. `terminal`/`sidequestState` are the
@@ -413,7 +413,7 @@ function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, re
     sidequestState: "orphaned",
     sidequestName: sidequest.name ?? "",
     ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
-    reclaimHint: "Reclaim this orphaned sidequest with sd doctor --fix or start a new sidequest.",
+    reclaimHint: "Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim this orphaned sidequest with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.",
   });
 }
 

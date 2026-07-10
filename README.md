@@ -274,6 +274,7 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
+| `sd sidequest reclaim [<name>]` | Reclaim a registered orphaned sidequest worktree in the same scope as `sd sidequest list`; without a name it considers every registered orphaned target in scope and reports `removed`, `retained`, or `skipped` if any are retained. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (a CLI can't change your shell's cwd; use for `cd`/scripting). |
 
 

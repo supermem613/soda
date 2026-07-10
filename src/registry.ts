@@ -158,6 +158,7 @@ const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
   recovery: [false],
   help: [false],
   sidequest: [false, false],
+  "sidequest reclaim": [false],
   uninit: [],
   dev: [],
 };
@@ -412,8 +413,10 @@ const rawCommandSpecs: RawCommandSpec[] = [
       "sidequest review <mergeCommit>",
       "sidequest abandon feature-x -f",
       "sidequest path feature-x",
+      "sidequest reclaim",
+      "sidequest reclaim <name>",
     ],
-    description: "Manage sidequests: disposable local worktrees bound one-to-one to a stream. Raw remote pull/push/sync stay blocked while a sidequest is active; PR-backed sidequests use 'sd sidequest sync', 'sd sidequest status', and 'sd sidequest close'.",
+    description: "Manage sidequests: disposable local worktrees bound one-to-one to a stream. Raw remote pull/push/sync stay blocked while a sidequest is active; PR-backed sidequests use 'sd sidequest sync', 'sd sidequest status', and 'sd sidequest close'. Doctor remains the broader repo-scoped unregistered stray audit.",
     arguments: [
       { name: "op", summary: "Subcommand to run, such as start, list, finish, refresh, sync, status, close, history, inspect, review, abandon, path, diagnose, or recover." },
       { name: "name", summary: "Sidequest name or a merge commit, depending on the subcommand." },
@@ -434,7 +437,37 @@ const rawCommandSpecs: RawCommandSpec[] = [
     ],
     seeAlso: [{ label: "status", command: "sd help status" }, { label: "update", command: "sd help update" }],
     exitCodes: [{ code: 0, summary: "Command completed successfully." }, { code: 1, summary: "The command failed or the usage was invalid." }],
-  },  { path: ["uninit"], summary: "Remove soda-managed git interlock state and the repo workspace.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: true, schema: "{ repoRoot, workspaceDir, items: { kind, path, status, reason?, error? }[], removed, retained, skipped }" }, examples: ["uninit"] },
+  },
+  {
+    path: ["sidequest", "reclaim"],
+    summary: "Reclaim registered orphan sidequests from the repo/global sidequest scope.",
+    effect: "local",
+    input: {
+      positionals: ["name"],
+      flags: [],
+    },
+    output: {
+      documented: true,
+      schema: "{ ok: true; command: 'sidequest'; data: [{ name, path, status: 'removed'|'retained'|'skipped', reason? }] } | { ok: false; command: 'sidequest'; error: string; detail: { command: 'sidequest'; results: [{ name, path, status: 'removed'|'retained'|'skipped', reason? }] } }",
+    },
+    examples: ["sidequest reclaim", "sidequest reclaim <name>"],
+    description: "Reclaim registered orphan sidequests from the local sidequest registry and global sidequest root. Without a name it walks the full list-like scope; with a name it targets that single entry. It only reclaims registered orphans, never broader repo-scoped unregistered stray worktrees, so doctor remains the broader repo-scoped unregistered stray audit. Each result item uses the removed/retained/skipped status tokens, and the overall command exits non-zero whenever any retained named or batch target remains.",
+    arguments: [
+      { name: "name", summary: "Optional sidequest name to reclaim; without it, reclaim walks the full list-like scope." },
+    ],
+    criticalCases: [
+      "Only already-registered orphan sidequests are reclaimed; broader repo-scoped unregistered stray worktrees stay with doctor.",
+    ],
+    pitfalls: [
+      "If any result items are retained, the command exits non-zero so the retained entries can be reviewed manually.",
+    ],
+    seeAlso: [{ label: "doctor", command: "sd help doctor" }, { label: "sidequest", command: "sd help sidequest" }],
+    exitCodes: [
+      { code: 0, summary: "All reclaim candidates were removed or skipped." },
+      { code: 1, summary: "One or more reclaim candidates were retained and need manual review." },
+    ],
+  },
+  { path: ["uninit"], summary: "Remove soda-managed git interlock state and the repo workspace.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: true, schema: "{ repoRoot, workspaceDir, items: { kind, path, status, reason?, error? }[], removed, retained, skipped }" }, examples: ["uninit"] },
   { path: ["dev"], summary: "Developer-only commands.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev git-interlock status"] },
   { path: ["dev", "git-interlock"], summary: "Manage the local git interlock bypass marker.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: false }, examples: ["dev git-interlock status", "dev git-interlock enable"] },
   { path: ["dev", "git-interlock", "disable"], summary: "Disable raw git interlock hooks locally for this repo.", effect: "local", input: { positionals: [], flags: [{ name: "--reason", type: "string", summary: "Reason for the bypass." }] }, output: { documented: false }, examples: ["dev git-interlock disable"] },

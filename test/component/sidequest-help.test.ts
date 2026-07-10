@@ -79,6 +79,50 @@ describe("sd sidequest — help and bare behavior", () => {
     }
   });
 
+  it("sidequest help and schema publish reclaim with its scope and result contract", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const registrySchema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+      const reclaim = registrySchema.commands.find((command) => command.path.join(" ") === "sidequest reclaim");
+      assert.ok(reclaim, "sidequest reclaim missing from schema");
+      assert.deepEqual(reclaim.examples.slice(0, 2), ["sidequest reclaim", "sidequest reclaim <name>"], "reclaim schema should publish canonical examples");
+      const schema = reclaim.output?.schema ?? "";
+      assert.match(schema, /ok: true; command: 'sidequest'/, "reclaim schema should publish a success envelope with command sidequest");
+      assert.match(schema, /ok: false; command: 'sidequest'/, "reclaim schema should publish a retained-error envelope with command sidequest");
+      assert.match(schema, /detail: \{ command: 'sidequest'; results: \[/, "reclaim schema should publish retained-error detail.results");
+      assert.match(schema, /status: 'removed'\|'retained'\|'skipped'/, "reclaim schema should publish removed/retained/skipped status tokens");
+      assert.match(reclaim.description ?? "", /non-zero/i, "reclaim schema should describe the non-zero exit for retained targets");
+      assert.match(reclaim.description ?? "", /named/i, "reclaim schema should describe named reclaim targets");
+      assert.match(reclaim.description ?? "", /batch/i, "reclaim schema should describe batch reclaim targets");
+
+      const help = await r.runSd(["help", "sidequest"]);
+      assert.equal(help.status, 0, help.stderr || help.stdout);
+      assert.equal(help.stdout, "", "sidequest help should be emitted on stderr");
+      const expectedVerbs = [...VERBS, "reclaim"];
+      for (const verb of expectedVerbs) {
+        assert.ok(help.stderr.includes(`sd sidequest ${verb}`), `help lists ${verb}`);
+      }
+
+      const contract = [
+        reclaim.summary,
+        reclaim.description ?? "",
+        reclaim.output?.schema ?? "",
+        ...reclaim.examples,
+        ...(Array.isArray(reclaim.seeAlso) ? reclaim.seeAlso.map((link) => typeof link === "string" ? link : (link.label ?? link.command ?? "")) : []),
+      ].join("\n");
+
+      assert.match(contract, /repo/i, "reclaim schema/help contract should describe repo scope");
+      assert.match(contract, /global/i, "reclaim schema/help contract should describe global scope");
+      assert.match(contract, /orphan/i, "reclaim schema/help contract should mention orphan targets");
+      assert.match(contract, /removed/i, "reclaim schema/help contract should mention removed results");
+      assert.match(contract, /retained/i, "reclaim schema/help contract should mention retained results");
+      assert.match(contract, /skipped/i, "reclaim schema/help contract should mention skipped results");
+      assert.match(help.stderr, /doctor/i, "help should still point to doctor for broader stray auditing");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("bare sd sidequest returns a JSON error envelope on stdout and no stderr", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
