@@ -57,10 +57,50 @@ describe("sd sidequest — global, repo-free verbs", () => {
 
       const reclaim = await r.runSdIn(targetPath, ["sidequest", "reclaim", "pinned-orphan"]);
       assert.equal(reclaim.status, 1, `reclaim should fail when the worktree is pinned by its cwd: ${reclaim.stderr || reclaim.stdout}`);
-      const payload = JSON.parse(reclaim.stdout) as { ok: boolean; error: string; detail?: { name: string; path: string; status: string } };
+      const payload = JSON.parse(reclaim.stdout) as {
+        ok: boolean;
+        error: string;
+        detail?: { command: string; results: Array<{ name: string; path: string; status: string }> };
+      };
       assert.equal(payload.ok, false, "retained orphan reclaim should surface an error envelope");
       assert.ok(payload.detail, "retained reclaim should include a detail payload");
-      assert.deepEqual(payload.detail, { name: "pinned-orphan", path: targetPath, status: "retained" });
+      assert.deepEqual(payload.detail, {
+        command: "sidequest",
+        results: [{ name: "pinned-orphan", path: targetPath, status: "retained" }],
+      });
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("unnamed batch reclaim exits nonzero when a retained orphan is present without rolling back removed work", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const pinnedPath = path.join(r.home, ".sd", "sidequests", "pinned-orphan");
+      const removablePath = path.join(r.home, ".sd", "sidequests", "removable-orphan");
+      await registerSidequestEntry(r.home, r, "pinned-orphan", "orphaned");
+      await registerSidequestEntry(r.home, r, "removable-orphan", "orphaned");
+
+      const reclaim = await r.runSdIn(pinnedPath, ["sidequest", "reclaim"]);
+      assert.equal(reclaim.status, 1, `batch reclaim should fail when any retained orphan remains: ${reclaim.stderr || reclaim.stdout}`);
+      const payload = JSON.parse(reclaim.stdout) as {
+        ok: boolean;
+        error: string;
+        detail?: { command: string; results: Array<{ name: string; path: string; status: string }> };
+      };
+      assert.equal(payload.ok, false, "batch reclaim should surface an error envelope when retained work remains");
+      assert.ok(payload.detail, "batch reclaim should include retained detail");
+      assert.equal(payload.detail?.command, "sidequest", "batch reclaim error detail should identify the sidequest command");
+      assert.deepEqual(payload.detail?.results, [
+        { name: "pinned-orphan", path: pinnedPath, status: "retained" },
+        { name: "removable-orphan", path: removablePath, status: "removed" },
+      ], "batch reclaim error detail should include a sorted per-target receipt for every selected target");
+
+      const registry = readGlobalSidequests(r.home).sidequests;
+      assert.equal(registry["pinned-orphan"]?.state, "orphaned", "retained orphan must stay registered as orphaned");
+      assert.equal(registry["removable-orphan"], undefined, "removable orphan should be removed from the registry");
+      assert.ok(fs.existsSync(pinnedPath), "retained orphan worktree should remain on disk");
+      assert.ok(!fs.existsSync(removablePath), "removable orphan worktree should be removed from disk");
     } finally {
       r.destroy();
     }

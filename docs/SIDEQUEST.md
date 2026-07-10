@@ -538,9 +538,22 @@ best-effort remove the directory, and if the directory survives they mark the
 entry `orphaned` (recording the `mergedCommit` for a finished fold). A retried
 `finish` on an `orphaned` entry is refused, so the work is never double-merged.
 
-Orphaned directories are reclaimed automatically: the next `sd sidequest start`
-sweeps this workspace's `orphaned` entries first, and `sd doctor --fix` scans the
-whole sidequest root and reclaims any directory not backed by a live sidequest.
+Use `sd sidequest reclaim [<name>]` to reclaim registered orphaned sidequest
+worktrees directly. Reclaim uses the same list-like scope as `sd sidequest list`:
+inside a repo it targets that repo's registered orphaned sidequests, and outside
+a repo it targets every registered orphaned sidequest in the current registry
+context. A name narrows the operation to one registered orphaned sidequest; without
+a name it considers every registered orphaned sidequest in scope. Reclaim only
+acts on entries that are still registered and orphaned; it reports each target as
+`removed` (directory deleted), `retained` (directory still present), or `skipped`
+(not a registered orphaned sidequest in scope). If any entries are `retained`, the
+command exits non-zero so you can inspect them and retry after the pin is gone.
+
+If the directory is pinned, leave the pinned sidequest directory alone first; once
+the pin is gone, rerun `sd sidequest reclaim <name>` for that entry. `sd doctor
+--fix` remains the repo-scoped audit for unregistered stray directories under the
+configured sidequest root: it does not take the place of reclaim for registered
+orphaned sidequests, and it does not promise exhaustive filesystem cleanup.
 
 ### Finishing a heavy worktree
 
@@ -551,8 +564,8 @@ files) adds a few seconds of pure filesystem removal on Windows — roughly 7s f
 30k files over a ~4s baseline in local measurement. This is operating-system
 removal cost, not merge cost. To return immediately on a heavy worktree, finish
 **from inside** the sidequest: the fold advances the origin ref right away and
-reports `orphaned`, and the directory is reclaimed later by `sd doctor --fix` or
-the next `sd sidequest start`.
+reports `orphaned`, and the directory can be reclaimed later with
+`sd sidequest reclaim` or the next `sd sidequest start`.
 
 ---
 
@@ -586,6 +599,7 @@ the next `sd sidequest start`.
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
 | `sd sidequest inspect <mergeCommit|name>` | Inspect a finished sidequest by merge commit or by sidequest name. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
+| `sd sidequest reclaim [<name>]` | Reclaim a registered orphaned sidequest worktree. With a name it targets one entry; without a name it considers every registered orphaned sidequest in the current list-like scope and reports `removed`, `retained`, or `skipped`. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (for `cd` / scripting). Runs from anywhere. |
 
 ---
@@ -652,13 +666,18 @@ sd sidequest abandon <name> -f
 ### The sidequest directory remains after finish
 
 Another process may have pinned the directory. The fold-back is already
-committed, so soda records an orphaned directory instead of rolling back. Run:
+committed, so soda records an orphaned directory instead of rolling back. If the
+sidequest entry is still registered and orphaned, reclaim it directly:
 
 ```bash
-sd doctor --fix
+sd sidequest reclaim <name>
 ```
 
-or start another sidequest later; start sweeps orphaned entries for the repo.
+If the directory is pinned, leave that pinned sidequest directory alone first; once
+the pin is gone, rerun the reclaim command. `sd doctor --fix` remains the
+repo-scoped audit for unregistered stray directories under the configured
+sidequest root, so it is for the repo-wide sweep of directories that are not
+backed by a registered sidequest entry.
 
 ### Do not land sidequests with raw git
 

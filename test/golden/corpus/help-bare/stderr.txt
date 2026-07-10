@@ -135,7 +135,8 @@ Commands:
   - sidequest [options] [op] [name]
     Manage sidequests: disposable local worktrees bound one-to-one to a stream. Raw remote
     pull/push/sync stay blocked while a sidequest is active; PR-backed sidequests use 'sd
-    sidequest sync', 'sd sidequest status', and 'sd sidequest close'.
+    sidequest sync', 'sd sidequest status', and 'sd sidequest close'. Doctor remains the broader
+    repo-scoped unregistered stray audit.
 
   == Setup and help ==
   - config [options] [op] [args...]

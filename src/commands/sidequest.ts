@@ -812,20 +812,24 @@ export async function reclaimSidequests(name: string | undefined, gctx: GlobalCt
     remover,
     { currentCwd: gctx.cwd },
   );
+  const sortedOutcomes = [...outcomes].sort((a, b) => a.name.localeCompare(b.name));
 
-  const retained = outcomes.filter((outcome) => outcome.status === "retained");
-  if (name && retained.length > 0) {
+  const retained = sortedOutcomes.filter((outcome) => outcome.status === "retained");
+  if (retained.length > 0) {
     const firstRetained = retained[0];
     throw new SodaError({
       sdMessage: `soda: could not reclaim sidequest ${firstRetained.name}.`,
       hint: "Run 'sd sidequest reclaim <name>' to retry this orphan, or 'sd doctor --fix' for broader repo-scoped stray worktree audits.",
       exitCode: 1,
-      detail: { name: firstRetained.name, path: firstRetained.path, status: firstRetained.status },
+      detail: {
+        command: "sidequest",
+        results: sortedOutcomes.map((outcome) => ({ name: outcome.name, path: outcome.path, status: outcome.status })),
+      },
     });
   }
 
   const rs = new ResultSet("sidequest");
-  for (const outcome of outcomes.sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const outcome of sortedOutcomes) {
     rs.addRecord(
       [
         { tag: "status", value: outcome.status },

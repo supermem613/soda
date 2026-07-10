@@ -197,7 +197,10 @@ describe("sd sidequest reclaim semantics", () => {
         (err: unknown) => {
           assert.ok(err instanceof SodaError, "command helper should reject retained orphans as SodaError");
           assert.equal(err.exitCode, 1, "retained orphan should fail with exitCode 1");
-          assert.deepEqual(err.detail, { name: "retained", path: retainedTarget, status: "retained" });
+          assert.deepEqual(err.detail, {
+            command: "sidequest",
+            results: [{ name: "retained", path: retainedTarget, status: "retained" }],
+          });
           return true;
         },
       );
