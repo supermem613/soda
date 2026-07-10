@@ -128,7 +128,7 @@ Commands:
   - pack [options] [change]
     Pack a changelist or captured diff into a portable .dpk archive.
 
-  - vdiff [options]
+  - vdiff [options] [target]
     Open, serve, or write the standalone visual diff surface.
 
   == Sidequests ==

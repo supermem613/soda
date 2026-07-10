@@ -3,6 +3,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { runCli } from "../../src/cli/runCli.js";
+import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { buildContext } from "../../src/context.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import {
@@ -65,6 +68,100 @@ function commitFile(r: TestRepo, rel: string, content: string, message: string):
   r.runGit(["commit", "-qm", message]);
 }
 
+async function runCliInProcess(cwd: string, args: string[], home: string, input?: string): Promise<{ status: number; stdout: string; stderr: string }> {
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  let exitCode = 0;
+  const host: PlatformHost = {
+    out: (s) => stdoutChunks.push(s),
+    err: (s) => stderrChunks.push(s),
+    setExitCode: (c) => {
+      exitCode = c;
+    },
+    exit: (c) => {
+      throw new ExitSignal(c);
+    },
+    homeDir: () => home,
+    exitCode: () => exitCode,
+  };
+
+  const origOut = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
+      stdoutChunks.push(text);
+    }
+    const done = typeof enc === "function" ? enc : cb;
+    if (typeof done === "function") {
+      (done as () => void)();
+    }
+    return origOut(chunk as never, enc as never, cb as never);
+  }) as typeof process.stdout.write;
+
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    stderrChunks.push(text);
+    const done = typeof enc === "function" ? enc : cb;
+    if (typeof done === "function") {
+      (done as () => void)();
+    }
+    return origErr(chunk as never, enc as never, cb as never);
+  }) as typeof process.stderr.write;
+
+  const origExit = process.exit.bind(process);
+  process.exit = ((code?: number) => {
+    exitCode = code ?? 0;
+    throw new ExitSignal(exitCode);
+  }) as typeof process.exit;
+
+  const origStdin = process.stdin;
+  const stdin = input === undefined ? origStdin : Readable.from([input]);
+  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+
+  const previousValues = new Map<string, string | undefined>();
+  const envKeys = ["HOME", "USERPROFILE", "LOCALAPPDATA", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"];
+  for (const key of envKeys) {
+    previousValues.set(key, process.env[key]);
+  }
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.LOCALAPPDATA = path.join(home, "AppData", "Local");
+  process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig-empty");
+  process.env.GIT_CONFIG_SYSTEM = process.platform === "win32" ? "NUL" : "/dev/null";
+
+  try {
+    const status = await runCli(args, host, { workingDir: cwd });
+    return { status, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
+  } catch (err) {
+    if (err instanceof ExitSignal) {
+      return { status: err.code, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
+    }
+    throw err;
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+    process.exit = origExit;
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+    for (const [key, value] of previousValues) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+async function startFeatureSidequest(r: TestRepo): Promise<{ root: string; sqPath: string }> {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-target-")));
+  const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+  assert.equal(start.status, 0, start.stderr || start.stdout);
+  const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+  assert.ok(started.data[0]?.path, "sidequest workspace path is recorded");
+  return { root, sqPath: started.data[0].path! };
+}
+
 describe("diff / stream preview", () => {
   it("supports current-stream shorthand when the preview base is the empty tree", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
@@ -75,6 +172,84 @@ describe("diff / stream preview", () => {
       assert.equal(file.action, "add", "current stream preview can diff from an empty-tree base");
       assert.equal(file.cl, "default", "current-stream shorthand resolves default stream labels");
       assert.match(file.diff ?? "", /\+base/, "current stream preview renders committed content");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff positional target maps dot to current stream preview", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const { root, sqPath } = await startFeatureSidequest(r);
+      try {
+        fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
+        assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
+        const outFile = path.join(r.cwd, "vdiff-dot.html");
+        const out = await runCliInProcess(sqPath, ["vdiff", ".", "--html", outFile], r.home);
+        assert.equal(out.status, 0, out.stderr || out.stdout);
+        const html = fs.readFileSync(outFile, "utf8");
+        assert.match(html, /Resolved source/i);
+        assert.match(html, /stream: feature/i);
+        assert.match(html, /f\.txt/i);
+        assert.match(html, /feature/i);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff explicit current-stream flag labels the resolved stream name", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const { root, sqPath } = await startFeatureSidequest(r);
+      try {
+        fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
+        assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
+        const outFile = path.join(r.cwd, "vdiff-explicit-dot.html");
+        const out = await runCliInProcess(sqPath, ["vdiff", "--stream", ".", "--html", outFile], r.home);
+        assert.equal(out.status, 0, out.stderr || out.stdout);
+        const html = fs.readFileSync(outFile, "utf8");
+        assert.match(html, /stream: feature/i);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff positional target resolves a bare stream before commit fallback", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      const { root, sqPath } = await startFeatureSidequest(r);
+      try {
+        fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
+        assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
+        const outFile = path.join(r.cwd, "vdiff-stream.html");
+        const out = await runCliInProcess(sqPath, ["vdiff", "feature", "--html", outFile], r.home);
+        assert.equal(out.status, 0, out.stderr || out.stdout);
+        const html = fs.readFileSync(outFile, "utf8");
+        assert.match(html, /Resolved source/i);
+        assert.match(html, /stream: feature/i);
+        assert.match(html, /f\.txt/i);
+        assert.match(html, /feature/i);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("diff rejects stream and commit source selectors together", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
+    try {
+      await initializeOrAdopt(r.cwd);
+      const out = await runCliInProcess(r.cwd, ["diff", "--stream", "feature", "-c", "HEAD"], r.home);
+      assert.notEqual(out.status, 0, "stream and commit source selectors should be rejected together");
+      assert.match(out.stderr || out.stdout, /stream and commit/i);
     } finally {
       r.destroy();
     }

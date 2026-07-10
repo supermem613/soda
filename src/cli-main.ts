@@ -312,8 +312,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerDiff(globals) as CommandAction;
     }));
   program
-    .command("vdiff")
-    .description("Serve or write the standalone visual diff surface")
+    .command("vdiff [target]")
+    .description("Open, serve, or write the standalone visual diff surface.")
     .option("-c <commit>", "show a committed change as a read-only bundle")
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from-diff <file>", "render captured sd diff JSON output")

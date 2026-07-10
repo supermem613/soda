@@ -228,9 +228,13 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
   const resolvedOutput = resolveHelpOutputShape(output);
   const spec = findCommandSpec(commandName);
   const lines: string[] = [];
+  const argumentsSpec = spec?.arguments ?? [];
+  const positionals = spec?.input?.positionals ?? [];
+  const usageArguments = argumentsSpec.map((argument, index) =>
+    positionals[index]?.required ? `<${argument.name}>` : `[${argument.name}]`);
 
   lines.push(styleSection("Usage:", resolvedOutput));
-  const usageText = spec?.usage ?? commandName;
+  const usageText = spec?.usage ?? [commandName, ...usageArguments].join(" ");
   lines.push(`  sd ${styleCommand(usageText, resolvedOutput)}`);
 
   const description = spec?.description ?? spec?.summary;
@@ -242,7 +246,6 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
 
   lines.push("");
   lines.push(styleSection("Arguments", resolvedOutput));
-  const argumentsSpec = spec?.arguments ?? [];
   if (argumentsSpec.length > 0) {
     lines.push(...argumentsSpec.map(formatArgument));
   } else {

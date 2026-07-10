@@ -1,5 +1,5 @@
 import { withLock } from "./locks.js";
-import { clonePrefixFor, ensureRepoLayout, repoWorkspaceDir } from "./paths.js";
+import { clonePrefixFor, ensureRepoLayout, ensureSdExcluded, repoWorkspaceDir } from "./paths.js";
 import { ensureRepoIdentity } from "./repoIdentity.js";
 import { readMeta, writeMeta } from "./repoMeta.js";
 import { installGitInterlock, inspectGitInterlock } from "../git/interlock.js";
@@ -25,6 +25,7 @@ export interface InitializeOptions {
  * without the repo-id that every later command requires.
  */
 export async function initializeOrAdopt(repoRoot: string, opts: InitializeOptions = {}): Promise<RepoMeta> {
+  ensureSdExcluded(repoRoot);
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
   const firstCommitSha = firstCommit(repoRoot);

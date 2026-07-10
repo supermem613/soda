@@ -32,6 +32,9 @@ import { invocationWorkingDir } from "./pathPolicy.js";
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string }) => {
     return runReadCommand("diff", globals, async (ctx) => {
+      if (cmdOpts.stream && cmdOpts.c) {
+        throw new SodaError({ sdMessage: "soda: stream and commit source selectors cannot be combined." });
+      }
       if (cmdOpts.fromDpk) {
         return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
       }

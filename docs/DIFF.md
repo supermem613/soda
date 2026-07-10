@@ -50,7 +50,18 @@ sd vdiff                         # open the visual diff in an app window
 sd vdiff --no-window             # serve the live visual diff without opening an app window
 sd vdiff --html vdiff.html       # write a self-contained HTML artifact
 sd vdiff --from-diff diff.json   # open a captured bundle read-only
+sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
 ```
+
+`sd vdiff` accepts an optional target. `sd vdiff .` targets the current stream.
+A bare target tries stream first and then a commit-ish or pending changelist.
+Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
+`sd vdiff feature-x` (bare stream
+candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff --stream
+feature-x` (explicit stream), `sd vdiff -c fix-auth` (explicit changelist), and
+`sd vdiff ...` (reserved for a future all-changes view; not implemented). A
+positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
+`--from-diff`, and `--stream` cannot be combined with `-c`.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
 reports readiness. The worker owns the loopback server and app-window launch, so
@@ -84,6 +95,16 @@ the background, the left pane stays as jump navigation, and the boot path does n
 block on all file bodies. The review surface should render incrementally so the
 initial viewport is available while later file bodies resolve. The existing
 offline bundle and static HTML artifact contracts remain unchanged.
+
+The blame gutter preserves the continuous review stream and left-pane jump
+navigation: the stream skeleton remains available immediately, and blame
+hydration does not replace the review surface or interrupt jump navigation. Each
+hydrated file section requests and caches blame for its own file and changelist
+instead of using active-file data. Committed blame rows expose human-readable
+author, summary, and date while retaining commit identity for downstream
+linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
+hydrated file's target-side content for added and context lines and old-side
+content for deleted lines.
 
 P3 stream windowing was skipped because P1/P2 no-harm evidence passed; it was not
 implemented as part of this change. B-style annotations remain a separate
