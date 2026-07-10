@@ -88,8 +88,8 @@ describe("vdiff review stream planning", () => {
 
     assert.match(
       html,
-      /function renderReviewStreamSectionBody\(bodyEl,f\)\{[\s\S]*var blameData=[\s\S]*buildBlameCacheKey\(f,recordBodySig\(f\)\)[\s\S]*bodyEl\.appendChild\(renderUnified\(f,lang,blameData\)\);/,
-      "each review stream file section renders its own blame data in the gutter",
+      /function renderReviewStreamSectionBody\(bodyEl,f\)\{[\s\S]*var blameData=[\s\S]*getCachedBlameData\(f\)[\s\S]*bodyEl\.appendChild\(renderUnified\(f,lang,blameData\)\);/,
+      "each review stream file section renders its own old-side and target-side blame data in the gutter",
     );
   });
 
@@ -104,9 +104,11 @@ describe("vdiff review stream planning", () => {
 
     assert.match(
       html,
-      /var\s+\w+\s*=\s*(?:cacheKey|buildBlameCacheKey\(currentF,sig\));[\s\S]*guardBlameResponse\(token,currentF,sig,sectionEl,\s*\w+\)/,
-      "review-stream blame requests should use a per-file request identity derived from the existing blame cache key",
+      /var cacheKey=buildBlameCacheKey\(currentF,sig,side\);[\s\S]*reviewStreamBlameRequestIds\[cacheKey\]=token;[\s\S]*guardBlameResponse\(token,currentF,sig,sectionEl,cacheKey\)/,
+      "review-stream blame requests should use a per-file and per-side request identity derived from the blame cache key",
     );
+    assert.match(html, /ensureBlameSideForReviewStreamSection\(f,bodyEl,sectionEl,'target'\)/);
+    assert.match(html, /if\(needsOldSideBlame\(f\)\)\{ensureBlameSideForReviewStreamSection\(f,bodyEl,sectionEl,'old'\);\}/);
   });
 
   it("exposes filename/path-context/stats helpers for review stream rows", () => {
