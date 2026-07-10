@@ -152,6 +152,27 @@ describe("establishing verbs / initializeOrAdopt", () => {
     }
   });
 
+  it("sd clone excludes its workspace before returning", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-"));
+    const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
+    const remoteDir = path.join(tempRoot, "remote.git");
+    const cloneDir = path.join(tempRoot, "clone");
+
+    try {
+      const bareInit = repo.runGit(["init", "--bare", remoteDir]);
+      assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
+
+      const cloneOut = await repo.runSd(["clone", remoteDir, cloneDir]);
+      assertOkEnvelope(cloneOut, "clone");
+
+      const exclude = fs.readFileSync(path.join(cloneDir, ".git", "info", "exclude"), "utf8");
+      assert.match(exclude, /^\/\.sd\/$/m, "clone excludes its Soda workspace before returning");
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("sd clone materializes matching profile repoDefaults in the clone target", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-"));
     const repo = new TestRepo({ seed: [["README.md", "# demo\n", "seed"]] });
