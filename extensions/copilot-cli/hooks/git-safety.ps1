@@ -286,96 +286,128 @@ function ConvertFrom-MaybeJson($raw) {
     return $raw
 }
 
-# ---- Dispatch on payload shape ----------------------------------------------
-# The CLI delivers one flattened tool call on stdin. The observed fields are:
-#   toolName  the tool label, e.g. "powershell" or "atrium-run".
-#   toolArgs  a JSON string of that tool's arguments. A shell payload carries
-#             `command`; a parametrized atrium run carries `tool`/`args`/`cwd`.
-# preMcpToolCall instead supplies `arguments` as an object with the same
-# tool/args/cwd fields. Raw git typed into a shell and parametrized
-# `atrium run tool=git` therefore normalize to two shapes handled below.
+# ---- Classify one tool call -------------------------------------------------
+# Returns a deny reason string when the call is a mutating git write in an
+# sd-managed repo whose developer bypass is not set, else $null (allow).
 #
-# preToolUse fires for BOTH shell tools and MCP tool calls, and it is the event
-# whose deny the CLI enforces. Classifying the atrium-run shape here is what
-# actually blocks parametrized git. The MutatesSubcmd classifier returns $null
-# for anything that is not a mutating git call, so non-git tools defer with no
-# explicit tool allow-list.
+# The CLI delivers tool calls in two observed stdin shapes:
+#   batch   preToolUse fires once per turn with { toolCalls: [ { id, name,
+#           args }, ... ] }, each `args` a JSON string. The hook answers with a
+#           map of toolCallId -> deny reason; calls absent from the map run.
+#   single  preMcpToolCall and older builds flatten to { toolName, toolArgs }
+#           or { arguments:{...} }. The hook answers with one decision object.
+# Raw `git` typed into a shell carries a `command` string; a parametrized
+# `atrium run tool=git` carries { tool, args, cwd }. Both normalize below.
 
-$argObj = $null
-if ($null -ne $data.arguments) {
-    $argObj = $data.arguments
-} elseif ($null -ne $data.toolArgs) {
-    $argObj = ConvertFrom-MaybeJson $data.toolArgs
-} elseif ($null -ne $data.tool_input) {
-    $argObj = ConvertFrom-MaybeJson $data.tool_input
-} elseif ($null -ne $data.toolCalls -and @($data.toolCalls).Count -ge 1) {
-    $argObj = ConvertFrom-MaybeJson @($data.toolCalls)[0].args
-} elseif ($null -ne $data.command) {
-    $argObj = [string]$data.command
-}
-
-$base = if ($data.cwd) { [string]$data.cwd }
-        elseif ($data.workingDirectory) { [string]$data.workingDirectory }
-        else { (Get-Location).Path }
-
-$mutatingSub = $null
-$effCwd      = $base
-
-if ($null -ne $argObj -and $argObj -isnot [string] -and $null -ne $argObj.tool) {
-    # Parametrized shape: { tool, args, cwd }. Only tool=git is in scope.
-    $innerBase = ([string]$argObj.tool -split '[\\/]')[-1].ToLower()
-    if ($innerBase -ne 'git' -and $innerBase -ne 'git.exe') { Write-Defer }
-    $argv = @()
-    if ($null -ne $argObj.args) { $argv = @($argObj.args | ForEach-Object { [string]$_ }) }
-    if ($argObj.cwd) { $base = [string]$argObj.cwd }
-    $effCwd      = Resolve-EffectiveCwd $argv $base
-    $mutatingSub = Get-MutatingFromArgv $argv
-} else {
-    # Shell command string shape.
-    $command = ''
-    if ($argObj -is [string]) {
-        $command = $argObj
-    } elseif ($null -ne $argObj) {
-        if     ($argObj.command) { $command = [string]$argObj.command }
-        elseif ($argObj.cmd)     { $command = [string]$argObj.cmd }
-        elseif ($argObj.script)  { $command = [string]$argObj.script }
+# Pull a leading `cd <dir>` out of a shell command so `cd repo; git commit` is
+# classified against `repo`, not the process cwd. A shell applies the first cd
+# before the git call, so only the first segment is honored. Without this, a
+# batched shell call whose process cwd is the home dir would look non-git and
+# defer, splitting enforcement from the parametrized path.
+function Resolve-ShellCwd([string]$cmd, [string]$base) {
+    if (-not $cmd) { return $base }
+    $first = ($cmd -split '(?:\|\|?|&&?|;)')[0].Trim()
+    if ($first -match '^cd\s+(?:/d\s+)?(.+)$') {
+        $dir = $Matches[1].Trim().Trim('"').Trim("'")
+        if ($dir) {
+            if ([System.IO.Path]::IsPathRooted($dir)) { return $dir }
+            return (Join-Path $base $dir)
+        }
     }
-    if (-not $command) { Write-Defer }
-    $shellMatch = Get-MutatingGitSubcommand $command
-    if ($shellMatch) {
-        $mutatingSub = $shellMatch.Sub
-        $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $base
+    return $base
+}
+
+function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
+    $argObj = ConvertFrom-MaybeJson $argsRaw
+    $mutatingSub = $null
+    $effCwd = $baseCwd
+
+    if ($null -ne $argObj -and $argObj -isnot [string] -and $null -ne $argObj.tool) {
+        # Parametrized shape: { tool, args, cwd }. Only tool=git is in scope.
+        $innerBase = ([string]$argObj.tool -split '[\\/]')[-1].ToLower()
+        if ($innerBase -ne 'git' -and $innerBase -ne 'git.exe') { return $null }
+        $argv = @()
+        if ($null -ne $argObj.args) { $argv = @($argObj.args | ForEach-Object { [string]$_ }) }
+        $cwd = if ($argObj.cwd) { [string]$argObj.cwd } else { $baseCwd }
+        $effCwd = Resolve-EffectiveCwd $argv $cwd
+        $mutatingSub = Get-MutatingFromArgv $argv
+    } else {
+        # Shell command string shape.
+        $command = ''
+        if ($argObj -is [string]) {
+            $command = $argObj
+        } elseif ($null -ne $argObj) {
+            if     ($argObj.command) { $command = [string]$argObj.command }
+            elseif ($argObj.cmd)     { $command = [string]$argObj.cmd }
+            elseif ($argObj.script)  { $command = [string]$argObj.script }
+        }
+        if (-not $command) { return $null }
+        $shellCwd = Resolve-ShellCwd $command $baseCwd
+        $shellMatch = Get-MutatingGitSubcommand $command
+        if ($shellMatch) {
+            $mutatingSub = $shellMatch.Sub
+            $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $shellCwd
+        }
     }
+
+    if (-not $mutatingSub) { return $null }
+
+    # ---- Scope to sd-managed repos; honor the sole developer bypass ---------
+    $repoRoot = Find-RepoRoot $effCwd
+    if (-not $repoRoot) { return $null }                       # not a git repo
+    $ws = Get-WorkspaceDir $repoRoot
+    if (-not $ws) { return $null }
+    if (-not (Test-Path (Join-Path $ws 'meta.json'))) { return $null }   # not sd-managed
+
+    $repoIdFile = Join-Path $ws 'repo-id'
+    $repoId = ''
+    if (Test-Path $repoIdFile) {
+        try { $repoId = (Get-Content $repoIdFile -Raw).Trim() } catch { $repoId = '' }
+    }
+    if (-not $repoId) { return $null }                         # bare .sd, not initialized
+
+    $sdHooksDir = Join-Path $ws 'git-hooks'
+    if ((Test-Path (Join-Path $sdHooksDir '.developer-disabled')) -or
+        (Test-Path (Join-Path $sdHooksDir '.disabled'))) { return $null }   # sole bypass
+
+    $replacement = $SD_REPLACEMENT[$mutatingSub]
+    if ($replacement) {
+        return "Raw 'git $mutatingSub' is blocked in this sd-managed repo. Use '$replacement' instead, or run 'sd dev git-interlock disable --reason <why>' to bypass."
+    }
+    return "Raw 'git $mutatingSub' mutates this sd-managed repo and is blocked. Use the equivalent 'sd' command, or run 'sd dev git-interlock disable --reason <why>' to bypass."
 }
 
-if (-not $mutatingSub) { Write-Defer }
+# ---- Dispatch ---------------------------------------------------------------
+# preToolUse is the event whose deny the CLI enforces, and it arrives batched.
+# For the batch shape the CLI reads a map of toolCallId -> reason from stdout
+# and blocks exactly those calls; the reason is shown prefixed with
+# "Denied by preToolUse hook:". Emitting a single decision object here would
+# not tell the CLI which calls to block, so a batch MUST answer with the map.
 
-# ---- Scope to sd-managed repos; honor the sole developer bypass -------------
+$baseCwd = if ($data.cwd) { [string]$data.cwd }
+           elseif ($data.workingDirectory) { [string]$data.workingDirectory }
+           else { (Get-Location).Path }
 
-$repoRoot = Find-RepoRoot $effCwd
-if (-not $repoRoot) { Write-Defer }                         # not a git repo
-
-$ws = Get-WorkspaceDir $repoRoot
-if (-not $ws) { Write-Defer }
-if (-not (Test-Path (Join-Path $ws 'meta.json'))) { Write-Defer }   # not sd-managed
-
-$repoIdFile = Join-Path $ws 'repo-id'
-$repoId = ''
-if (Test-Path $repoIdFile) {
-    try { $repoId = (Get-Content $repoIdFile -Raw).Trim() } catch { $repoId = '' }
+if ($null -ne $data.toolCalls -and @($data.toolCalls).Count -ge 1) {
+    $denies = [ordered]@{}
+    foreach ($call in @($data.toolCalls)) {
+        $id = [string]$call.id
+        if (-not $id) { continue }
+        $reason = Get-CallDenyReason $call.args $baseCwd
+        if ($reason) { $denies[$id] = $reason }
+    }
+    if ($denies.Count -eq 0) { Write-Output '{}'; exit 0 }
+    Write-Output ($denies | ConvertTo-Json -Compress -Depth 4)
+    exit 0
 }
-if (-not $repoId) { Write-Defer }                           # bare .sd, not initialized
 
-$hooksDir = Join-Path $ws 'git-hooks'
-if ((Test-Path (Join-Path $hooksDir '.developer-disabled')) -or
-    (Test-Path (Join-Path $hooksDir '.disabled'))) { Write-Defer }   # sole bypass
+# Single-call shape (preMcpToolCall / flattened toolArgs / older builds).
+$argsRaw = if ($null -ne $data.toolArgs)   { $data.toolArgs }
+           elseif ($null -ne $data.arguments)  { $data.arguments }
+           elseif ($null -ne $data.tool_input) { $data.tool_input }
+           elseif ($null -ne $data.command)    { [string]$data.command }
+           else { $null }
 
-# ---- Hard deny --------------------------------------------------------------
-
-$replacement = $SD_REPLACEMENT[$mutatingSub]
-$reason = if ($replacement) {
-    "Raw 'git $mutatingSub' is blocked in this sd-managed repo. Use '$replacement' instead, or run 'sd dev git-interlock disable --reason <why>' to bypass."
-} else {
-    "Raw 'git $mutatingSub' mutates this sd-managed repo and is blocked. Use the equivalent 'sd' command, or run 'sd dev git-interlock disable --reason <why>' to bypass."
-}
-Write-Deny $reason
+$reason = Get-CallDenyReason $argsRaw $baseCwd
+if ($reason) { Write-Deny $reason }
+Write-Defer
