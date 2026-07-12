@@ -38,8 +38,14 @@ no approval cache, no experimental-mode defer, and no allow-all path.
 node extensions/copilot-cli/scripts/install-local.mjs
 ```
 
-This links `~/.copilot/hooks` to this extension's `hooks/` directory (a
-directory junction on Windows, a symlink elsewhere) so updates arrive with a
-normal pull. Any pre-existing `~/.copilot/hooks` is renamed to
-`hooks.bak-<timestamp>` and reported, never deleted. Restart the Copilot CLI
-afterward so it reloads hooks from the new location.
+This installs this extension's hook files (`git-safety.json`, `git-safety.ps1`,
+`git-safety.sh`) into the shared `~/.copilot/hooks` directory one file at a
+time. It prefers a per-file symlink so updates arrive with a normal pull; on
+hosts where an unprivileged symlink is refused (typically Windows without
+Developer Mode) it copies instead and asks you to rerun the script after a pull
+to pick up updates. Unrelated hooks already in that directory (for example the
+eidos `uatu` session-end hook) are left untouched. Any file it replaces is
+renamed to `<name>.bak-<timestamp>`, never deleted. The superseded approval-cache
+artifacts from the legacy hook (`git-safety-approve.*`, `git-safety-approvals`)
+are retired to timestamped backups so they can no longer grant a bypass. Restart
+the Copilot CLI afterward so it reloads the hooks.
