@@ -33,6 +33,30 @@ no approval cache, no experimental-mode defer, and no allow-all path.
 - `hooks/git-safety.sh` — bash twin. Currently a Not-Implemented, fail-open
   stub. A full bash port is a tracked gap; on non-Windows hosts this hook does
   not yet block git writes.
+- `test/git-safety.smoke.ps1` — self-contained contract smoke for the hook (see
+  Contract and tests below).
+
+## Contract and tests
+
+`preToolUse` fires once per turn with every tool call batched under
+`input.toolCalls`, each carrying an `id`, a `name`, and an `args` JSON string.
+The hook answers with a map of `toolCallId` to deny reason; calls absent from
+the map run. It emits `{}` when nothing is denied. A single mishandled shape
+here fails open silently, so shell writes are classified with their effective
+cwd resolved across `cd`-family commands (`cd`, `Set-Location`, `sl`, `pushd`),
+newlines, and chained segments, matching how a shell would apply them before the
+git call.
+
+The hook is PowerShell and cannot ride the repo's in-memory TS suite, so its
+regression guard is a spawn-based smoke that feeds the exact CLI stdin shapes
+and asserts the decisions:
+
+```
+pwsh -File extensions/copilot-cli/test/git-safety.smoke.ps1
+```
+
+It exits 0 when every case matches and 1 otherwise. It runs the hook as a child
+process, so it never trips the live hook against its own command line.
 
 ## Install
 

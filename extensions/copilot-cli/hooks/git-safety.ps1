@@ -173,33 +173,54 @@ function Get-MutatingFromArgv([string[]]$argv) {
     return $null
 }
 
-# Classify a shell command STRING. Ported from the legacy preToolUse hook:
-# split on shell separators, tokenize honoring quotes, skip env/sudo prefixes
-# and git global options, then classify the subcommand. Returns a hashtable
-# { Sub; Argv } for the first mutating git segment (Argv is the tokens after
-# `git`, so callers can resolve `-C <dir>`), else $null.
-function Get-MutatingGitSubcommand([string]$cmd) {
+# Tokenize one shell segment, honoring single and double quotes. Returned as a
+# List so callers can use GetRange.
+function Get-ShellTokens([string]$seg) {
+    $tokens = New-Object System.Collections.Generic.List[string]
+    $buf = ''
+    $quote = $null
+    foreach ($ch in $seg.ToCharArray()) {
+        if ($quote) {
+            if ($ch -eq $quote) { $quote = $null } else { $buf += $ch }
+        } elseif ($ch -eq "'" -or $ch -eq '"') {
+            $quote = $ch
+        } elseif ($ch -match '\s') {
+            if ($buf) { $tokens.Add($buf) | Out-Null; $buf = '' }
+        } else {
+            $buf += $ch
+        }
+    }
+    if ($buf) { $tokens.Add($buf) | Out-Null }
+    return ,$tokens
+}
+
+# Resolve a `cd <dir>` target against the running cwd, normalizing `..`.
+function Resolve-CdTarget([string]$dir, [string]$current) {
+    $dir = $dir.Trim()
+    if (-not $dir -or $dir -eq '~') { return $current }
+    if ([System.IO.Path]::IsPathRooted($dir)) { $p = $dir } else { $p = Join-Path $current $dir }
+    try { return [System.IO.Path]::GetFullPath($p) } catch { return $p }
+}
+
+# Classify a shell command STRING, tracking the effective cwd across segments.
+# A shell applies `cd repo` before a later `git commit`, so the classifier
+# walks segments in order and threads the cwd through cd-family commands
+# (cd, chdir, sl/Set-Location, pushd/Push-Location). Without this, a batched
+# shell call whose process cwd is the home dir would classify git against home
+# and defer, splitting shell enforcement from the parametrized path. Segments
+# split on newlines and shell separators alike. Returns a hashtable
+# { Sub; Argv; Cwd } for the first mutating git segment (Argv is the tokens
+# after `git` so callers can resolve `-C <dir>`), else $null.
+function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
     if (-not $cmd) { return $null }
     if ($cmd -notmatch '\bgit(\.exe)?\b') { return $null }
-    $segments = $cmd -split '(?:\|\|?|&&?|;|`|\$\(|\))'
+    $current = $base
+    $segments = $cmd -split '(?:\r?\n|\|\|?|&&?|;|`|\$\(|\))'
     foreach ($seg in $segments) {
         $seg = $seg.Trim()
         if (-not $seg) { continue }
-        $tokens = New-Object System.Collections.Generic.List[string]
-        $buf = ''
-        $quote = $null
-        foreach ($ch in $seg.ToCharArray()) {
-            if ($quote) {
-                if ($ch -eq $quote) { $quote = $null } else { $buf += $ch }
-            } elseif ($ch -eq "'" -or $ch -eq '"') {
-                $quote = $ch
-            } elseif ($ch -match '\s') {
-                if ($buf) { $tokens.Add($buf) | Out-Null; $buf = '' }
-            } else {
-                $buf += $ch
-            }
-        }
-        if ($buf) { $tokens.Add($buf) | Out-Null }
+        $tokens = Get-ShellTokens $seg
+        if ($tokens.Count -eq 0) { continue }
 
         $i = 0
         while ($i -lt $tokens.Count) {
@@ -209,11 +230,24 @@ function Get-MutatingGitSubcommand([string]$cmd) {
             break
         }
         if ($i -ge $tokens.Count) { continue }
-        $base = ($tokens[$i] -split '[\\/]')[-1].ToLower()
-        if ($base -ne 'git' -and $base -ne 'git.exe') { continue }
+        $cmdName = ($tokens[$i] -split '[\\/]')[-1].ToLower()
+
+        if ($cmdName -in @('cd', 'chdir', 'sl', 'set-location', 'pushd', 'push-location')) {
+            $j = $i + 1
+            $target = $null
+            while ($j -lt $tokens.Count) {
+                $tok = $tokens[$j]
+                if ($tok -eq '/d' -or $tok -eq '--' -or $tok -eq '-Path' -or $tok -eq '-LiteralPath') { $j++; continue }
+                $target = $tok; break
+            }
+            if ($target) { $current = Resolve-CdTarget $target $current }
+            continue
+        }
+
+        if ($cmdName -ne 'git' -and $cmdName -ne 'git.exe') { continue }
         $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
         $sub = Get-MutatingFromArgv $rest
-        if ($sub) { return @{ Sub = $sub; Argv = $rest } }
+        if ($sub) { return @{ Sub = $sub; Argv = $rest; Cwd = $current } }
     }
     return $null
 }
@@ -298,25 +332,6 @@ function ConvertFrom-MaybeJson($raw) {
 #           or { arguments:{...} }. The hook answers with one decision object.
 # Raw `git` typed into a shell carries a `command` string; a parametrized
 # `atrium run tool=git` carries { tool, args, cwd }. Both normalize below.
-
-# Pull a leading `cd <dir>` out of a shell command so `cd repo; git commit` is
-# classified against `repo`, not the process cwd. A shell applies the first cd
-# before the git call, so only the first segment is honored. Without this, a
-# batched shell call whose process cwd is the home dir would look non-git and
-# defer, splitting enforcement from the parametrized path.
-function Resolve-ShellCwd([string]$cmd, [string]$base) {
-    if (-not $cmd) { return $base }
-    $first = ($cmd -split '(?:\|\|?|&&?|;)')[0].Trim()
-    if ($first -match '^cd\s+(?:/d\s+)?(.+)$') {
-        $dir = $Matches[1].Trim().Trim('"').Trim("'")
-        if ($dir) {
-            if ([System.IO.Path]::IsPathRooted($dir)) { return $dir }
-            return (Join-Path $base $dir)
-        }
-    }
-    return $base
-}
-
 function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
     $argObj = ConvertFrom-MaybeJson $argsRaw
     $mutatingSub = $null
@@ -342,11 +357,10 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
             elseif ($argObj.script)  { $command = [string]$argObj.script }
         }
         if (-not $command) { return $null }
-        $shellCwd = Resolve-ShellCwd $command $baseCwd
-        $shellMatch = Get-MutatingGitSubcommand $command
+        $shellMatch = Get-MutatingGitSubcommand $command $baseCwd
         if ($shellMatch) {
             $mutatingSub = $shellMatch.Sub
-            $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $shellCwd
+            $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $shellMatch.Cwd
         }
     }
 
