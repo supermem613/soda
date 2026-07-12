@@ -224,6 +224,7 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
     # to collapse Windows path duplicates, capped to bound pathological chains.
     $candidates = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     [void]$candidates.Add($base)
+    $saturated = $false
     $segments = $cmd -split '(?:\r?\n|\|\|?|&&?|;|`|\$\(|\))'
     foreach ($seg in $segments) {
         $seg = $seg.Trim()
@@ -252,7 +253,7 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
             if ($target) {
                 $existing = @($candidates)
                 foreach ($c in $existing) {
-                    if ($candidates.Count -ge 256) { break }
+                    if ($candidates.Count -ge 256) { $saturated = $true; break }
                     [void]$candidates.Add((Resolve-CdTarget $target $c))
                 }
             }
@@ -262,7 +263,7 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
         if ($cmdName -ne 'git' -and $cmdName -ne 'git.exe') { continue }
         $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
         $sub = Get-MutatingFromArgv $rest
-        if ($sub) { return @{ Sub = $sub; Argv = $rest; Cwds = @($candidates) } }
+        if ($sub) { return @{ Sub = $sub; Argv = $rest; Cwds = @($candidates); Saturated = $saturated } }
     }
     return $null
 }
@@ -374,6 +375,7 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
     $argObj = ConvertFrom-MaybeJson $argsRaw
     $mutatingSub = $null
     $cwdCandidates = @()
+    $forceDeny = $false
 
     if ($null -ne $argObj -and $argObj -isnot [string] -and $null -ne $argObj.tool) {
         # Parametrized shape: { tool, args, cwd }. Only tool=git is in scope.
@@ -401,13 +403,16 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
             $mutatingSub = $shellMatch.Sub
             # Every reachable cwd, each with -C applied.
             $cwdCandidates = @($shellMatch.Cwds | ForEach-Object { Resolve-EffectiveCwd $shellMatch.Argv $_ })
+            # If the candidate set saturated its cap, later cd targets were
+            # dropped and one of them could reach an sd repo. Fail closed.
+            if ($shellMatch.Saturated) { $forceDeny = $true }
         }
     }
 
     if (-not $mutatingSub) { return $null }
 
     # ---- Deny if ANY reachable cwd is an sd-managed repo (fail closed) -------
-    $hit = $false
+    $hit = $forceDeny
     foreach ($c in $cwdCandidates) {
         if (Test-SdManagedWrite $c) { $hit = $true; break }
     }

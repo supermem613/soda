@@ -68,6 +68,7 @@ $cases = @(
   @{ id = 'c15'; name = 'powershell'; args = (ShellArgs "cd $plain; git $ci --allow-empty -m x");              expect = 'allow' }  # plain git via shell
   @{ id = 'c16'; name = 'powershell'; args = (ShellArgs "cd $root; cd a; false && cd b; cd ..\sdrepo; git $ci --allow-empty -m x"); expect = 'deny' }   # guarded hop reaches sd from a skipped branch
   @{ id = 'c17'; name = 'powershell'; args = (ShellArgs "cd $plain; cd sub; git $ci --allow-empty -m x");      expect = 'allow' }  # multi-hop that never reaches an sd repo
+  @{ id = 'c18'; name = 'powershell'; args = (ShellArgs "cd a; cd b; cd c; cd d; cd e; cd f; cd g; cd h; cd $sd; git $ci --allow-empty -m x"); expect = 'deny' }  # candidate cap saturates, later absolute cd into sd dropped -> fail closed
 )
 
 # --- Batch contract: one preToolUse turn carrying every case ---------------
