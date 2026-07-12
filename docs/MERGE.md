@@ -496,6 +496,14 @@ Phase 1.
    `sd merge --continue` clears records by finalizing, it never bypasses the gate.
 4. **Outer carry guard, inner SIDECAR lock** — every new caller nests the same
    way as `runReconcile` does today.
+5. **Blob-level finish, filter-aware materialization** — `sidequest finish`
+   folds the committed stream tip, so the propagated content is always the
+   committed blob, never raw worktree bytes. Its cleanliness gate compares each
+   dirty path's clean-filtered hash to HEAD's blob OID, so a worktree that only
+   diverges in EOL/smudge form (identical blob OID) is tolerated rather than
+   treated as a real change. Restores to the worktree materialize through git's
+   filters (`git cat-file --filters`), matching a native `git checkout`. Audit
+   drift by comparing blob OIDs, not raw file bytes.
 
 ---
 

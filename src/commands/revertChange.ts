@@ -6,6 +6,7 @@ import { SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
 import { lookupBlobAt, resolveCommit } from "../git/plumbing.js";
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { nextCl } from "../workspace/counter.js";
 import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { detectFileType } from "../domain/fileType.js";
@@ -186,8 +187,7 @@ export async function revertSubmittedChange(
           fs.rmSync(inv.workspacePath, { force: true });
         }
       } else {
-        fs.mkdirSync(path.dirname(inv.workspacePath), { recursive: true });
-        fs.writeFileSync(inv.workspacePath, inv.newContent ?? Buffer.alloc(0));
+        writeWorktreeFiltered(ctx.repoRoot, inv.rel, { bytes: inv.newContent ?? Buffer.alloc(0) });
       }
     }
   } catch (err) {

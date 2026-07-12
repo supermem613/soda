@@ -291,3 +291,33 @@ That overload is gone. Each verb now means exactly one thing:
 `sd rewind` accepts any git rev (sha, short sha, branch, tag, `HEAD~N`) and the
 `YYYY/MM/DD` date form, and supports `-n` (preview) and `-f` (act with opened
 files).
+
+---
+
+## Working-tree materialization
+
+Whenever `sd` restores committed content to the working tree — revert, merge
+path restore, `merge --abort`, resolution take-ref/take-bytes, reconcile clean
+writes, and change apply — it materializes the file through git's own filters,
+not by raw-writing blob bytes. Concretely, it resolves the blob with
+`git cat-file --filters --path=<repo-rel> <sha>` (applying the smudge and EOL
+filters) or, for in-memory content, hashes with `git hash-object -w --path=...`
+and reads it back the same way. The result is byte-for-byte identical to what a
+native `git checkout` of that blob would place on disk.
+
+Why it matters: on repos with `core.autocrlf`, `.gitattributes` `text`/`eol`
+rules, LFS, or custom clean/smudge filters, the committed blob (clean form) and
+the checked-out file (smudge form) differ. Raw-writing the blob bytes would put
+the file in clean form, so `git status` would report the path as modified even
+though nothing changed. Filter-aware materialization removes that spurious
+"drift".
+
+Deliberately kept raw (never re-filtered): conflict markers, rollback/backup
+snapshots, and worktree-form captures such as shelve content. These are not
+committed blobs and must not be pushed back through the smudge filter, which
+would double-convert and corrupt them.
+
+Auditing for drift: compare **blob OIDs**, not raw file bytes. Hash the
+working-tree file with the clean filter (`git hash-object --path=<rel> <file>`)
+and compare it to the tree's blob OID (`git rev-parse HEAD:<rel>`). Equal OIDs
+mean the content matches even when the raw on-disk bytes differ by EOL.

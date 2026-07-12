@@ -7,6 +7,7 @@ import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
@@ -938,8 +939,7 @@ export async function recordMerge(
           fs.rmSync(abs);
         }
       } else {
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, w.bytes);
+        writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
         applyFileMode(abs, w.mode);
       }
     }
@@ -953,8 +953,7 @@ export async function recordMerge(
           fs.rmSync(abs);
         }
       } else {
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, w.bytes);
+        writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
         applyFileMode(abs, w.mode);
       }
     }
@@ -1380,8 +1379,7 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
       continue;
     }
     if (outcome.kind === "clean-write") {
-      fs.mkdirSync(path.dirname(c.abs), { recursive: true });
-      fs.writeFileSync(c.abs, outcome.bytes);
+      writeWorktreeFiltered(ctx.repoRoot, c.repoRel, { bytes: outcome.bytes });
       continue;
     }
 

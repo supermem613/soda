@@ -1,5 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { healCarriedConflicts } from "../commands/conflictHeal.js";
@@ -117,8 +118,7 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
         fs.rmSync(abs);
       }
     } else {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, side.bytes);
+      writeWorktreeFiltered(ctx.repoRoot, repoRel, { bytes: side.bytes });
       applyFileMode(abs, side.mode);
     }
     resolved = { bytes: side.bytes, mode: side.mode, provenance: `take-ref:${input.ref}` };
@@ -239,8 +239,7 @@ function applyChunkResolution(
         recordedAt: new Date().toISOString(),
       });
     } else {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, projection.bytes);
+      writeWorktreeFiltered(ctx.repoRoot, rec.path, { bytes: projection.bytes });
       applyFileMode(abs, mode);
       recordResolution(ctx.workspaceDir, rec.tripleHash, {
         resolution: projection.bytes.toString("base64"),
@@ -282,6 +281,9 @@ function applyChunkResolution(
   );
   writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 3, conflicts: updatedUnflushed });
   fs.mkdirSync(path.dirname(abs), { recursive: true });
+  // Conflict-marker content is synthesized working-state, not committed git
+  // content, so it is written raw. It is meant to diverge from HEAD until the
+  // user resolves it, so filter-materialization would be wrong here.
   fs.writeFileSync(abs, rendered);
   applyFileMode(abs, mode);
   const updatedFlushed = conflicts.map((c) =>

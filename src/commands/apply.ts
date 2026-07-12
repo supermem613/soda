@@ -5,6 +5,7 @@ import { depotToRepoRel, runMutatingCommand, runReadCommand, toDepotPath } from 
 import { fileAlreadyOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { ensureChangelist, findOpenedFile, mutatePending, readPending } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
+import { toRepoRel, writeWorktreeFiltered } from "../git/materialize.js";
 import { nextCl } from "../workspace/counter.js";
 import { counterPath } from "../workspace/paths.js";
 import { depotToWorkspace, DEPOT_PREFIX } from "../domain/depotPath.js";
@@ -115,8 +116,7 @@ export function registerApply(globals: SdGlobalOpts) {
             } else {
               backups.set(step.absPath, null);
             }
-            fs.mkdirSync(path.dirname(step.absPath), { recursive: true });
-            fs.writeFileSync(step.absPath, step.contentBytes!);
+            writeWorktreeFiltered(ctx.repoRoot, toRepoRel(ctx.repoRoot, step.absPath), { bytes: step.contentBytes! });
           }
         }
       } catch (err) {

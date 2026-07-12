@@ -558,6 +558,17 @@ export class MemGitBackend {
   }
 
   private catFile(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    if (args.includes("--filters")) {
+      // The in-memory backend configures no smudge/clean or eol filters, so the
+      // checkout form of a blob is its stored bytes. Model `cat-file --filters
+      // --path=<p> <object>` as identity and resolve the trailing object spec.
+      const spec = args.filter((a) => a !== "--filters" && !a.startsWith("--path=")).at(-1) ?? "";
+      const oid = repo.tryResolveOid(spec);
+      if (!oid) {
+        return fail(`fatal: Not a valid object name ${spec}\n`, 128);
+      }
+      return ok(repo.readObject(oid).body);
+    }
     if (args.includes("--batch-check")) {
       const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
       const lines = input.split("\n").filter((l) => l.length > 0);
