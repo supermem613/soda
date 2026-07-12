@@ -31,7 +31,8 @@ first-class merge/conflict experience (scenario 2) are now shipped; reaching
 identity, not a tweak.
 
 Everything outside that is git's job: soda does not re-skin git's diff
-renderers, blame, grep, or cross-branch merge, and leaves old client/server ceremony outside the daily loop.
+renderers, grep, or cross-branch merge, and leaves old client/server ceremony outside the daily loop.
+Per-line attribution is the exception agents need, so `sd annotate` exposes `git blame` as structured JSON.
 
 Status legend (commands): ✅ shipped & tested · 🟡 partial · ❌ in-scope backlog
 · 🔮 deferred · ⛔ out of scope. Scenario status: **shipped** · **partial** ·
@@ -216,9 +217,10 @@ Detailed model: [`docs/STREAMS.md`](./docs/STREAMS.md).
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd pull [-r <remote>] [-n] [-f]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). |
+| `sd pull [-r <remote>] [-n] [-f] [--fetch-only]` | ✅ | Reconcile inbound and fast-forward the workspace; reports local commits ahead. On a named stream it fetches, advances the local default, then rebases the stream onto it, surfacing conflicted paths as data (Phase B). `--fetch-only` updates remote-tracking refs only (git fetch), leaving HEAD and the worktree untouched. |
 | `sd push [-r <remote>] [-n]` | ✅ | Fast-forward publish; fails loudly when upstream advanced. (Phase C turns this into stream→PR.) |
 | `sd sync [-r <remote>] [-f] [-n]` | ✅ | Pull + push with CAS. Reconcile-and-publish only; takes no path/rev args. See [`docs/AGENTIC.md`](./docs/AGENTIC.md). |
+| `sd clean [-n] [-x]` | ✅ | Remove untracked files from the working tree (`git clean -fd`; `-x` adds ignored files like `git clean -fdx`). `.sd/` and `.git/` are never removed. A recovery `.dpk` is snapshotted before any deletion; run `-n` first to preview. |
 | `sd rewind <pathspec>[@<rev>] [-n] [-f]` | ✅ | Restore one or more paths to HEAD or a past revision; pathspecs may be files, `./...`, directories, or globs. |
 
 ### Merge & conflict resolution
@@ -313,10 +315,9 @@ branches' history — stays git's job.
 
 | Command | Status | Notes |
 | --- | --- | --- |
-| `sd diff2` | ⛔ | Two-revision diff. Use `git diff <rev1> <rev2>`. |
+| `sd diff2` | ✅ | Two-revision diff ships as `sd diff --from <rev1> --to <rev2>`; there is no separate `diff2` verb. |
 | `sd diff -du` / `-dn` / `-dc` / `-db` | ⛔ | SD diff-format flags, cut. `sd diff` emits one structured record. |
 | `sd grep` | ⛔ | Use `git grep`. |
-| `sd annotate` | ⛔ | Use `git blame`. |
 
 ### Client / workspace views → use git
 

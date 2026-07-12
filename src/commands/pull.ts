@@ -21,21 +21,25 @@ import type { SdGlobalOpts } from "../domain/types.js";
  *   -r  remote name (default origin).
  *   -n  preview. Reports behind/ahead counts without mutating anything.
  *   -f  force. Discards conflicting local working-tree changes.
+ *   --fetch-only  fetch remote-tracking refs and stop. HEAD, the working tree,
+ *       and streams are left untouched; nothing is published. This is the
+ *       structured substitute for a bare `git fetch`.
  */
 export function registerPull(globals: SdGlobalOpts) {
-  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean }) => {
+  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean; fetchOnly?: boolean }) => {
     return runCommand("pull", globals, async (ctx) => {
       const reconcileOpts = {
         publish: false,
         force: !!cmdOpts.f,
         preview: !!cmdOpts.n,
+        fetchOnly: !!cmdOpts.fetchOnly,
         remote: cmdOpts.r,
         remoteExplicit: !!cmdOpts.r,
         label: "pull",
         streamBranch: branch,
       };
 
-      if (cmdOpts.n) {
+      if (cmdOpts.n || cmdOpts.fetchOnly) {
         return runReconcile(ctx, reconcileOpts);
       }
 

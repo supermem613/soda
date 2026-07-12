@@ -70,9 +70,11 @@ import {
   configShowOrigin,
   mergeBase,
   statusPorcelainV1Z,
+  statusPorcelainIgnoredV1Z,
   statusBranchV2Z,
   showBlobBuf,
   blamePorcelain,
+  blameRevPath,
 } from './ops.js';
 
 import { selfUpdate, selfBuild, launchBrowserWindow, initRepository, cloneRepository, connectRepository } from '../platform/proc.js';
@@ -108,6 +110,7 @@ export const pal = {
     writeTree,
     statusPorcelain,
     statusFull: statusPorcelainV1Z,
+    statusFullWithIgnored: statusPorcelainIgnoredV1Z,
     statusBranch: statusBranchV2Z,
   },
   commit: {
@@ -163,6 +166,7 @@ export const pal = {
   },
   blame: {
     porcelain: blamePorcelain,
+    revPath: blameRevPath,
   },
   remote: {
     originUrl,

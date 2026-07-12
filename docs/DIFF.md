@@ -125,7 +125,18 @@ sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
+sd diff --from <a> --to <b>          # committed delta between two revisions (read-only)
+sd diff --from <a> --to <b> src/...  # narrow the range diff to a pathspec
 ```
+
+`--from <rev>` switches `sd diff` into a read-only two-revision mode: it reports
+the committed delta from `<rev>` to `--to <rev>`, defaulting `--to` to `HEAD`.
+This is the structured substitute for `git diff <a> <b>` and `git diff <a>..<b>`.
+Each revision resolves through the same rev parser the rest of soda uses, so
+branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
+range to the named files. `--from` cannot be combined with `-c`, `--stream`, or
+a DPK source, and `--to` requires `--from`. Because it never inspects the
+working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
 
 soda is JSON-only, so **structured `sd diff` carries the complete machine
 bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per

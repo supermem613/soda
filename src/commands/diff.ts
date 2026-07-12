@@ -30,10 +30,16 @@ import { invocationWorkingDir } from "./pathPolicy.js";
  * holding the have-rev blob.
  */
 export function registerDiff(globals: SdGlobalOpts) {
-  return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string }) => {
+  return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string; from?: string; to?: string }) => {
     return runReadCommand("diff", globals, async (ctx) => {
       if (cmdOpts.stream && cmdOpts.c) {
         throw new SodaError({ sdMessage: "soda: stream and commit source selectors cannot be combined." });
+      }
+      if (cmdOpts.from === undefined && cmdOpts.to !== undefined) {
+        throw new SodaError({ sdMessage: "soda: --to requires --from." });
+      }
+      if (cmdOpts.from !== undefined && (cmdOpts.c || cmdOpts.stream || cmdOpts.fromDpk)) {
+        throw new SodaError({ sdMessage: "soda: --from cannot be combined with other diff source selectors." });
       }
       if (cmdOpts.fromDpk) {
         return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
@@ -87,7 +93,7 @@ export async function buildStreamPreviewFileRecords(
 export async function buildDiffResultSet(
   ctx: SdContext,
   files: string[],
-  cmdOpts: { c?: string; stream?: string },
+  cmdOpts: { c?: string; stream?: string; from?: string; to?: string },
   bundle: boolean,
   opts: { fullText?: boolean; perf?: PerfRecorder } = {},
   pendingOverride?: PendingState,
@@ -118,6 +124,39 @@ export async function buildDiffResultSet(
       `${diagnostic.path} (${diagnostic.issue})`,
     );
   };
+
+  if (cmdOpts.from !== undefined) {
+    const fromSha = pal.history.revParse(cmdOpts.from, ctx.repoRoot);
+    if (!fromSha) {
+      throw new SodaError({ sdMessage: `soda: --from revision ${cmdOpts.from} is unknown.` });
+    }
+    const toRef = cmdOpts.to ?? "HEAD";
+    const toSha = pal.history.revParse(toRef, ctx.repoRoot);
+    if (!toSha) {
+      throw new SodaError({ sdMessage: `soda: --to revision ${toRef} is unknown.` });
+    }
+    const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
+    const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
+    if (bundle) {
+      rs.addRecord(
+        [
+          { tag: "kind", value: "meta" },
+          { tag: "head", value: toSha },
+          { tag: "from", value: fromSha },
+          { tag: "to", value: toSha },
+          { tag: "previewKind", value: "revrange" },
+          { tag: "readOnly", value: true },
+        ],
+        `range ${fromSha}..${toSha}`,
+      );
+    }
+    const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
+    for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
+      const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+      rs.addRecord(recordFields, rendered.display);
+    }
+    return rs;
+  }
 
   if (cmdOpts.stream) {
     const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
@@ -512,6 +551,41 @@ function fallbackRenderedTarget(target: ClDiffTarget): RenderedDiffTarget {
     additions: 0,
     deletions: 0,
   };
+}
+
+async function buildRevRangeDiffTargets(ctx: SdContext, fromSha: string, toSha: string): Promise<ClDiffTarget[]> {
+  const items = await enumerateCommittedHistoryItems(ctx.repoRoot, fromSha, toSha);
+  return items.map((item): ClDiffTarget => ({
+    depotPath: item.repoRel,
+    workspacePath: item.repoRel,
+    action: item.action,
+    type: item.type,
+    baseBlob: item.oldBlob ?? undefined,
+    targetBlob: item.newBlob ?? undefined,
+    change: toSha,
+  }));
+}
+
+// A trailing pathspec narrows the range diff to the named files. Wildcard args
+// resolve against the changed set via expandPathArgs; literal args resolve
+// through the same path policy the opened-file diff uses. An empty result for a
+// non-empty pathspec is a loud failure so a typo never silently shows nothing.
+function selectRangeTargetsByPathspec(targets: ClDiffTarget[], files: string[], ctx: SdContext): ClDiffTarget[] {
+  if (files.length === 0) {
+    return targets;
+  }
+  const absOf = (target: ClDiffTarget) => path.resolve(ctx.repoRoot, depotToRepoRel(target.depotPath));
+  const refs: OpenedRef[] = targets.map((target) => ({ rel: depotToRepoRel(target.depotPath), abs: absOf(target) }));
+  const { expanded, unmatched } = expandPathArgs(files, refs, invocationWorkingDir(ctx.globals));
+  if (unmatched.length > 0) {
+    throw new SodaError({ sdMessage: `soda: no changed files match ${unmatched.join(", ")}` });
+  }
+  const wanted = new Set(expanded.map((fileArg) => (path.isAbsolute(fileArg) ? path.resolve(fileArg) : resolveFileArg(fileArg, ctx))));
+  const selected = targets.filter((target) => wanted.has(absOf(target)));
+  if (selected.length === 0) {
+    throw new SodaError({ sdMessage: `soda: no changed files match ${files.join(", ")}` });
+  }
+  return selected;
 }
 
 async function buildCommittedDiffTargets(ctx: SdContext, commitSha: string): Promise<ClDiffTarget[]> {

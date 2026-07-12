@@ -67,13 +67,23 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git commit -m "…"` | `sd submit -d "…"` |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
-| `git switch` / `checkout <b>` | raw git; branch navigation is outside soda's daily stream surface |
-| `git branch` | raw git; use `sd stream` for soda-owned lines of work |
+| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff --from <a> --to <b>` |
+| `git branch` (list lines of work) | `sd stream` (soda-owned lines of work) |
+| `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream <name>` (creates it if needed); reach for raw git only for genuine git-branch interop |
+| `git branch -d <b>` (delete a line of work) | `sd stream -d <name>` |
 | `git pull` (catch up / reconcile) | `sd pull` |
+| `git fetch` (update remote-tracking refs only) | `sd pull --fetch-only` |
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
 | `git stash` / `stash pop` | `sd shelf save <cl>` / `sd shelf restore <cl> -c <cl>` |
+| `git clean -fd` (remove untracked files) | `sd clean` (recovery `.dpk` written first; run `sd clean -n` to preview) |
+| `git clean -fdx` (also remove ignored files) | `sd clean -x` |
 | `git log` | `sd history` |
+| `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
+| `git rev-parse HEAD` | `sd status` (read `data.summary.head`) |
+| `git rev-parse --abbrev-ref HEAD` | `sd status` (read `data.summary.branch`) |
+| `git rev-parse --show-toplevel` | `sd status` (read `data.summary.repoRoot`) |
+| `git rev-parse <ref>` (ref → full sha) | `sd describe <rev>` |
 | `git show <commit>` (message) | `sd describe <sha>` (accepts any SHA) |
 | `git show <commit> --stat` / patch | `sd diff -c <sha>` |
 | `git revert <commit>` | `sd revert <change>` |

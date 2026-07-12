@@ -35,6 +35,42 @@ is `sd help` / `--help` usage text.
 
 ---
 
+## Command coverage matrix (generated)
+
+This table is generated from the `gitEquivalence` manifest in
+[`src/registry.ts`](../src/registry.ts) by
+[`scripts/generate-git-coverage.mjs`](../scripts/generate-git-coverage.mjs). It
+is the machine-checked index of the git->sd mapping; the prose sections below
+add workflow detail. Do not edit the region between the markers by hand — run
+the generator instead.
+
+<!-- BEGIN GENERATED git-coverage -->
+<!-- Generated from the src/registry.ts gitEquivalence manifest by scripts/generate-git-coverage.mjs. Do not edit this region by hand. -->
+
+| Git command | Intent | sd surface | Coverage |
+| --- | --- | --- | --- |
+| `git blame` | Attribute each line of a file to the commit that last changed it. | `sd annotate` | ✅ full |
+| `git blame <rev> -- <path>` | Blame a file as of a specific revision. | `sd annotate <path>@<rev>` | ✅ full |
+| `git branch` | List the working lines of development and see which one is current. | `sd stream` | ✅ full |
+| `git branch -d <b>` | Delete a named line of development. | `sd stream -d <name>` | ✅ full |
+| `git checkout <b>` | Switch to a named line of development (legacy spelling). | `sd stream <name>` | ✅ full |
+| `git clean -fd` | Remove untracked files and directories from the working tree. | `sd clean` | ✅ full |
+| `git clean -fdx` | Also remove ignored files and directories. | `sd clean -x` | ✅ full |
+| `git diff` | Inspect working-tree changes as a structured per-file record. | `sd diff` | ✅ full |
+| `git diff <a> <b>` | Diff the committed delta between two revisions. | `sd diff --from <a> --to <b>` | ✅ full |
+| `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff --from <a> --to <b>` | ✅ full |
+| `git fetch` | Update remote-tracking refs without changing HEAD or the working tree. | `sd pull --fetch-only` | ✅ full |
+| `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
+| `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
+| `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
+| `git rev-parse <ref>` | Resolve any revision (branch, tag, HEAD~n, short sha) to a full commit sha. | `sd describe <rev>` | ✅ full |
+| `git rev-parse HEAD` | Resolve the current commit to a full sha via data.summary.head. | `sd status` | ✅ full |
+| `git status` | See the current branch, upstream divergence, and changed files. | `sd status` | ✅ full |
+| `git switch <b>` | Switch to a named line of development, creating it if needed. | `sd stream <name>` | ✅ full |
+<!-- END GENERATED git-coverage -->
+
+---
+
 ## Get a repo
 
 You can start a repo with `sd clone` or `sd init` directly. Existing raw-Git
@@ -70,7 +106,7 @@ into named changelists with `sd assign` when you want more than one in flight.
 | `git diff --name-only` | `sd diff` (read the `path` fields) | ✅ The `path` of each record is the changed-file list; no separate flag. |
 | `git diff --numstat` | `sd diff` (read `additions` / `deletions`) | ✅ Per-file added and deleted line counts are fields on each record. |
 | `git commit -m "…"` | `sd submit -d "…"` | ✅ Commits the opened changelist with a compare-and-swap HEAD advance. Raw `git commit` is blocked by the managed interlock in sd-powered repos. |
-| `git commit --amend` | `git commit --amend` | 🔁 raw git. |
+| `git commit --amend` (reword HEAD message) | `sd reword -d "…"` | ✅ Rewords the current HEAD commit message; use `sd reword -c <cl> -d "…"` for a pending changelist description. Amending committed file content is not covered; open a new changelist instead. |
 | `git add -p` (hunk staging) | `sd chunk -c <cl> <file>:<a>-<b>` | ✅ Assign a file's changed lines (a chunk) to a changelist. A superset of git's single-index hunk staging: the same file's chunks can live in several pending CLs at once. Content-anchored, so ownership survives line shifts. Read current ownership with `sd chunks` (see [`DIFF.md`](./DIFF.md)). |
 
 ## Staging model: the index vs changelists ✨
@@ -100,10 +136,10 @@ one-changelist-per-step workflow this enables.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git branch` | raw `git branch` | 🔁 raw git. Branches are an explicit interop concern; the everyday loop stays on streams. |
-| `git switch <b>` / `git checkout <b>` | raw `git switch` / `git checkout` | 🔁 raw git. |
-| `git switch -c <b>` | raw `git switch -c <b>` | 🔁 raw git. |
-| `git branch -d <b>` | raw `git branch -d <b>` | 🔁 raw git. |
+| `git branch` | `sd stream` | ✅ Lists soda-owned lines of work and marks the current one. Raw `git branch` stays available for genuine git-branch interop. |
+| `git switch <b>` / `git checkout <b>` | `sd stream <name>` | ✅ Switches to a named line of work, creating it if it does not exist. |
+| `git switch -c <b>` | `sd stream <name>` | ✅ `sd stream <name>` creates the line of work if it is missing, so it covers the create-and-switch case. |
+| `git branch -d <b>` | `sd stream -d <name>` | ✅ Deletes a named line of work. |
 | `git merge <b>` | `git merge <b>` | 🔁 raw git for arbitrary branches. Merging a standalone git branch into HEAD stays git's job; soda's reconciler unions inbound divergence on pull/sync. |
 | `git merge <feature>` (a local line of work) | `sd merge <stream>` | ✅ Merge one local stream into the current one with no remote round-trip: records a union merge + `MergeTransaction`, leaves the source untouched, finalize builds a 2-parent commit. |
 | `git rebase` | `git rebase` | 🔁 raw git. |
@@ -111,12 +147,13 @@ one-changelist-per-step workflow this enables.
 
 ## Sync with the remote
 
-`sd` folds `git fetch` into its reconcile verbs and adds an append-only union
-that git's working-tree merge cannot express without false conflicts.
+`sd` exposes a fetch-only reconcile step (`sd pull --fetch-only`), folds the
+fetch into its full reconcile verbs, and adds an append-only union that git's
+working-tree merge cannot express without false conflicts.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git fetch` | folded into `sd pull` / `sd sync` | 🟡 No fetch-only verb. The fetch is folded into the reconcile verbs: `sd pull` fetches then fast-forwards the workspace; `sd sync` fetches then publishes. For a pure fetch that touches nothing else, run `git fetch`. |
+| `git fetch` | `sd pull --fetch-only` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
 | `git push` (publish) | `sd push` | ✅ Plain fast-forward publish. Fails loudly when the upstream advanced, telling you to `sd pull` or `sd sync` first. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ The super-set: pull then push in one step, with a contention-retried compare-and-swap. |
@@ -153,7 +190,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git show <rev>:<path>` | `sd print <path>@<rev>` | ✅ Prints a path at any git revision (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date). Bare `sd print <path>` reads HEAD. |
 | `git log -- <path>` | `sd filelog <path>` | ✅ Per-file revision history. |
 | `git ls-files` / `ls-tree` | `sd files <pattern>[@<rev>]` | ✅ Globs a tree by pattern (`...`, `*`, `?`); `@<rev>` lists at any revision instead of HEAD. |
-| `git blame` | `git blame` | 🔁 raw git. |
+| `git blame` | `sd annotate` | ✅ Attributes each line to the commit that last changed it; `sd annotate <path>@<rev>` blames as of a revision. |
 | `git grep` | `git grep` | 🔁 raw git. |
 | `git bisect` | `git bisect` | 🔁 raw git. |
 | `git reflog` | `git reflog` | 🔁 raw git. |
@@ -167,7 +204,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
 | `git stash` | `sd shelf save <cl>` | 🟡 Snapshots a changelist's files into a shelf but leaves the workspace intact and drains the pending CL after the shelf is written. For git-stash semantics (snapshot then clean the workspace) run `sd shelf save <cl>` then `sd revert -c <cl> -a`. |
 | `git stash pop` | `sd shelf restore <cl> -c <target>` | 🟡 Restores the shelved files but keeps the shelf, so it matches `git stash apply`, not `pop`. To drop the shelf afterward run `sd shelf delete <cl>`. |
-| `git clean -fdx` | `git clean -fdx` | 🔁 raw git. |
+| `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
 Phase 2 contract: `sd undo` and `sd redo` restore snapshot-backed sd operation
@@ -228,9 +265,8 @@ These git workflows have no `sd` verb. Run them with plain `git`; the `sd`
 workspace metadata is unaffected. None of these are planned as `sd` surfaces
 except where the roadmap marks them ❌ (planned) rather than a permanent bypass.
 
-`git clone` · `git config` · `git remote` · `git commit --amend` ·
-`git add -p` · `git merge` · `git rebase` · `git cherry-pick` · `git reset` ·
-`git clean` · `git blame` · `git grep` · `git bisect` · `git reflog` ·
+`git clone` · `git config` · `git remote` · `git merge` · `git rebase` ·
+`git cherry-pick` · `git reset` · `git grep` · `git bisect` · `git reflog` ·
 `git worktree` · `git sparse-checkout` · `git submodule` · `git lfs` ·
 `git filter-repo` · `git gc`
 

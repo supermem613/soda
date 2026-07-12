@@ -15,6 +15,20 @@ Replaces `git log` / `git log --oneline`. `sd history` groups by stream and adds
 a bounded submitted tail rather than a single flat list, but it carries the same
 `sha` + subject you need to pick a commit to inspect.
 
+## Resolve a revision, branch, or repo root (rev-parse)
+
+```text
+sd status                     # data.summary.head    = git rev-parse HEAD (full sha)
+                              # data.summary.branch  = git rev-parse --abbrev-ref HEAD
+                              # data.summary.repoRoot = git rev-parse --show-toplevel
+sd describe <ref>             # data[].commit = full sha for ANY ref (HEAD~1, branch, tag, short sha)
+```
+
+Replaces `git rev-parse`. `sd status` carries the current head sha, branch name,
+and repo root as summary fields, so there is no separate resolve verb. To turn a
+symbolic revision into its full commit sha, read `data[].commit` from
+`sd describe <ref>`; it resolves branches, tags, `HEAD~n`, and short shas.
+
 ## One commit: message, files, stat, and diff
 
 There is no single `git show <sha>` equivalent; compose two read commands.
@@ -55,6 +69,35 @@ sd filelog "<path>" -m 10
 
 Replaces `git log -- <path>` / `git log --follow <path>` for the per-file view.
 
+## Per-line attribution (blame)
+
+```text
+sd annotate "<path>"           # one record per line: { line, sha, author, email, date, summary }
+sd annotate "<path>@HEAD~1"    # attribute lines as of an older revision
+```
+
+Replaces `git blame`. Each line becomes a structured record carrying the full
+`sha` of the commit that last changed it, the `author`/`email`, an ISO `date`,
+and the commit `summary`, so an agent reads attribution as JSON instead of
+parsing porcelain. The `@<rev>` suffix blames the file as of that revision
+(SHA, `HEAD~n`, branch, or tag). Quote the argument so the shell does not treat
+`@` specially.
+
+## The delta between two revisions
+
+```text
+sd diff --from <a> --to <b>          # per-file records for the committed range
+sd diff --from <a> --to HEAD src/... # narrow the range to a pathspec
+sd diff --from <a>                   # --to defaults to HEAD
+```
+
+Replaces `git diff <a> <b>` and `git diff <a>..<b>`. Each record is the same
+`{ path, action, additions, deletions, diff }` shape `sd diff -c` returns, so an
+agent reads the structured delta instead of parsing patch text. Both revisions
+resolve through soda's rev parser (branch, tag, `HEAD~n`, SHA). `--from` is
+read-only and cannot combine with `-c`, `--stream`, or a DPK source. The
+current-vs-worktree comparison stays on `sd diff -- <path>`.
+
 ## git → sd inspection map
 
 | git (do not use) | sd |
@@ -65,6 +108,12 @@ Replaces `git log -- <path>` / `git log --follow <path>` for the per-file view.
 | `git show <sha>` (full patch) | `sd diff -c <sha>` (includes unified diff) |
 | `git show <sha>:<path>` | `sd print "<path>@<sha>"` |
 | `git log -- <path>` | `sd filelog "<path>"` |
+| `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
+| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff --from <a> --to <b>` |
+| `git rev-parse HEAD` | `sd status` → `data.summary.head` |
+| `git rev-parse --abbrev-ref HEAD` | `sd status` → `data.summary.branch` |
+| `git rev-parse --show-toplevel` | `sd status` → `data.summary.repoRoot` |
+| `git rev-parse <ref>` (ref → full sha) | `sd describe <ref>` → `data[].commit` |
 
 When unsure of a flag, `sd help <command>` and `sd schema` are authoritative —
 trust them over any cheat sheet.

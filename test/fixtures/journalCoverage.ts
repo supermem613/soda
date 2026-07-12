@@ -12,6 +12,7 @@ export const CAPTURE_EXEMPT = new Set<string>(
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["abort", ["abort"]],
   ["apply", ["apply", "nonexistent.dpk"]],
+  ["annotate", ["annotate", "README.md"]],
   ["change", ["change", "tmp-cl"]],
   ["chunk", ["chunk", "README.md:1-1"]],
   ["chunks", ["chunks"]],
@@ -19,6 +20,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["conflicts", ["conflicts"]],
   ["continue", ["continue"]],
   ["clone", ["clone", "missing-remote", "README.md"]],
+  ["clean", ["clean", "-n"]],
   ["connect", ["connect", "missing-remote"]],
   ["describe", ["describe", "999"]],
   ["filelog", ["filelog", "README.md"]],
