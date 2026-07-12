@@ -35,11 +35,11 @@ export function worktreeForm(repoRoot: string, repoRel: string, src: Materialize
 
 /**
  * Write committed content to the worktree in git's checkout form for repoRel,
- * so soda-written files are byte-identical to a native `git checkout`. Replaces
- * raw `fs.writeFileSync(catBlob(...))`, which bypasses git's eol/clean-smudge
- * filters and leaves the path spuriously modified on autocrlf, LFS, and
- * custom-filter repos. Returns the bytes written. File mode is left to the
- * platform default so this does not alter existing exec-bit behavior.
+ * so soda-written files are byte-identical to a native `git checkout`. Writing
+ * raw blob bytes instead bypasses git's eol/clean-smudge filters and leaves the
+ * path spuriously modified on autocrlf, LFS, and custom-filter repos. Returns
+ * the bytes written. File mode is left to the platform default so this does not
+ * alter existing exec-bit behavior.
  */
 export function writeWorktreeFiltered(repoRoot: string, repoRel: string, src: MaterializeSource): Buffer {
   const bytes = worktreeForm(repoRoot, repoRel, src);

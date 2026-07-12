@@ -6,14 +6,13 @@ import path from "node:path";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
-// Regression lock for the B2 guarantee (TDD-exempt: characterizes existing
-// correct behavior, no production change). `sd sidequest finish` folds the
-// COMMITTED stream tip, and its cleanliness gate compares each dirty path's
-// clean-filtered hash to HEAD's blob OID (pathEqualsHead), so a worktree that
-// only drifts in raw bytes but hashes back to the committed blob is tolerated.
-// This is what makes the observed EOL "drift" harmless: finish propagates the
-// committed blob, never the raw worktree bytes. Runs under the production PAL
-// (real git) so autocrlf filters are live.
+// `sd sidequest finish` folds the committed stream tip, and its cleanliness
+// gate compares each dirty path's clean-filtered hash to HEAD's blob OID
+// (pathEqualsHead), so a worktree that differs from HEAD only in raw bytes but
+// hashes back to the committed blob is treated as clean. That is what keeps an
+// EOL-form difference in the working tree from blocking finish: finish
+// propagates the committed blob, never the raw worktree bytes. Runs under the
+// production PAL (real git) so autocrlf filters are live.
 
 describe("sd sidequest finish propagates committed blobs, tolerating worktree drift", () => {
   it("folds the committed tip blob even when the sidequest worktree has spurious EOL drift", async () => {
@@ -38,8 +37,8 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
       const tipOid = r.git(["rev-parse", "refs/sd/streams/feat:conf.txt"]).stdout.trim();
       assert.match(tipOid, /^[0-9a-f]{40}$/, "resolved the committed sidequest tip blob");
 
-      // Simulate the raw-write drift the fix removes: write the blob's LF bytes
-      // straight into the sidequest worktree, bypassing the CRLF smudge. git now
+      // Write the blob's LF bytes straight into the worktree, bypassing the
+      // CRLF smudge, so the path differs from HEAD only in EOL form. git now
       // reports the path modified, but its clean-filtered hash still equals the
       // committed blob OID.
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\nkeep\n");

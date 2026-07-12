@@ -28,7 +28,7 @@ archive that lives outside the branch:
 
 - **Rewindable** — restore any earlier step without touching git history.
 - **Portable** — a `.dpk` moves the step to another machine or another
-  agent verbatim. Attach it to an eidos POR and the step is reusable
+  agent verbatim. Track it alongside your task notes and the step is reusable
   anywhere.
 - **Cheap** — no commit, no push, no branch per attempt.
 
@@ -95,7 +95,7 @@ disk. Delete it explicitly if a clean rewind needs it gone.
 
 ## Replay a step on another machine
 
-A `.dpk` is the transport unit. Copy it (or record its path in an eidos POR)
+A `.dpk` is the transport unit. Copy it (or record its path in your task notes)
 and on the other machine:
 
 ```bash

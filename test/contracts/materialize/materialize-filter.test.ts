@@ -6,13 +6,12 @@ import path from "node:path";
 import { worktreeForm } from "../../../src/git/materialize.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
-// Regression for the double-clean bug: byte sources handed to the
-// materialization helper are already in git's stored/blob form. They must be
-// stored verbatim and only smudged, never cleaned a second time. A rot13 filter
-// is its own inverse, so applying clean twice is observably wrong: it produces
-// the original blob bytes instead of the smudged checkout form. This proves the
-// helper matches a native checkout under a non-idempotent custom clean filter,
-// the exact case the POR's materialization guarantee promises to cover.
+// Byte sources handed to the materialization helper are already in git's
+// stored/blob form. They must be stored verbatim and only smudged, never cleaned
+// a second time. A rot13 filter is its own inverse, so cleaning twice is
+// observably wrong: it produces the original blob bytes instead of the smudged
+// checkout form. This locks that worktreeForm matches a native checkout under a
+// non-idempotent custom clean filter.
 
 const rot13 = (s: string): string =>
   s.replace(/[A-Za-z]/g, (c) => {
