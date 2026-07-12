@@ -7,7 +7,8 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { catBlob, resolveCommit } from "../git/plumbing.js";
+import { resolveCommit } from "../git/plumbing.js";
+import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
@@ -325,30 +326,24 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
           error: `cannot restore (no recorded have-revision for ${file.action})`,
         };
       }
-      let content: Buffer;
+      const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        content = catBlob(file.haveRev, repoRoot);
+        writeWorktreeFiltered(repoRoot, editRel, { blobSha: file.haveRev });
       } catch (err) {
         return {
           removeFromPending: false,
           error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
         };
       }
-      try {
-        fs.mkdirSync(path.dirname(file.workspacePath), { recursive: true });
-        fs.writeFileSync(file.workspacePath, content);
-      } catch (err) {
-        return {
-          removeFromPending: true,
-          warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
-        };
-      }
-      const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       const editHeadBytes = readHeadBlob(repoRoot, editRel);
       if (editHeadBytes !== null) {
         try {
+          // Compare against HEAD in the same checkout (filter-applied) form we
+          // just wrote, so a byte-clean restore is not misread as stale HEAD on
+          // autocrlf/smudge repos.
+          const expected = worktreeForm(repoRoot, editRel, { bytes: editHeadBytes });
           const restored = fs.readFileSync(file.workspacePath);
-          if (!editHeadBytes.equals(restored)) {
+          if (!expected.equals(restored)) {
             return { removeFromPending: true, staleHead: true };
           }
         } catch (err) {
@@ -367,30 +362,21 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
           error: `cannot restore (no recorded have-revision for ${file.action})`,
         };
       }
-      let content: Buffer;
+      const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        content = catBlob(file.haveRev, repoRoot);
+        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: file.haveRev });
       } catch (err) {
         return {
           removeFromPending: false,
           error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
         };
       }
-      try {
-        fs.mkdirSync(path.dirname(file.workspacePath), { recursive: true });
-        fs.writeFileSync(file.workspacePath, content);
-      } catch (err) {
-        return {
-          removeFromPending: true,
-          warning: `restore wrote workspace but could not update workspace: ${(err as Error).message}`,
-        };
-      }
-      const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       const deleteHeadBytes = readHeadBlob(repoRoot, deleteRel);
       if (deleteHeadBytes !== null) {
         try {
+          const expected = worktreeForm(repoRoot, deleteRel, { bytes: deleteHeadBytes });
           const restored = fs.readFileSync(file.workspacePath);
-          if (!deleteHeadBytes.equals(restored)) {
+          if (!expected.equals(restored)) {
             return { removeFromPending: true, staleHead: true };
           }
         } catch (err) {

@@ -106,10 +106,10 @@ linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
 hydrated file's target-side content for added and context lines and old-side
 content for deleted lines.
 
-P3 stream windowing was skipped because P1/P2 no-harm evidence passed; it was not
-implemented as part of this change. B-style annotations remain a separate
-follow-up POR `vdiff-annotations-followup` and are not part of the shipped
-contract.
+P3 stream windowing was skipped because the no-harm evidence showed no startup
+regression without it; it was not implemented as part of this change. Blame-style
+annotations on streamed diffs remain a deferred follow-up and are not part of the
+shipped contract.
 
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**

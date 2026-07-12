@@ -3,7 +3,8 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { catBlob, revParse, isAncestor } from "../git/plumbing.js";
+import { revParse, isAncestor } from "../git/plumbing.js";
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { pal } from "../git/pal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { withCarryGuard, assertNoCarryJournal } from "../workspace/carryJournal.js";
@@ -75,7 +76,7 @@ function restorePathToCommit(repoRoot: string, commit: string, rel: string): voi
     return;
   }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, catBlob(m[2], repoRoot));
+  writeWorktreeFiltered(repoRoot, rel, { blobSha: m[2] });
   applyFileMode(abs, m[1]);
 }
 

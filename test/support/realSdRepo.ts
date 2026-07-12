@@ -1,0 +1,165 @@
+import { execFileSync } from "node:child_process";
+import nodeFs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { runCli } from "../../src/cli/runCli.js";
+import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
+import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import { palMode } from "./testRepo.js";
+
+export interface RealSdResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RealSdRepoOptions {
+  gitConfig?: Record<string, string>;
+}
+
+/**
+ * Real-git component harness. Unlike TestRepo (which runs over the in-memory
+ * MemoryPal and pins autocrlf off), this owns a genuine on-disk git repo and
+ * drives the sd CLI in-process against it, so tests can observe git's real
+ * EOL/clean-smudge filters. Only usable under the production PAL, which is why
+ * callers live under test/contracts/ where run.mjs routes to the real backend.
+ */
+export class RealSdRepo {
+  readonly cwd: string;
+  readonly home: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private adopted = false;
+
+  constructor(opts: RealSdRepoOptions = {}) {
+    if (palMode() !== "production") {
+      throw new Error("RealSdRepo requires the production PAL (place the test under test/contracts/)");
+    }
+    this.cwd = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-real-cwd-")));
+    this.home = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-real-home-")));
+    nodeFs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "");
+    this.env = {
+      ...process.env,
+      HOME: this.home,
+      USERPROFILE: this.home,
+      LOCALAPPDATA: path.join(this.home, "AppData", "Local"),
+      // Ignore the developer's global/system git config so per-user hooks,
+      // signing keys, or autocrlf defaults never leak into a fixture repo.
+      GIT_CONFIG_GLOBAL: path.join(this.home, ".gitconfig-empty"),
+      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+    };
+    this.git(["init", "-q"]);
+    this.git(["config", "user.email", "fixture@soda.test"]);
+    this.git(["config", "user.name", "soda fixture"]);
+    for (const [key, value] of Object.entries(opts.gitConfig ?? {})) {
+      this.git(["config", key, value]);
+    }
+  }
+
+  /** Run real git in the fixture repo with the isolated fixture env. */
+  git(args: string[], opts: { input?: Buffer } = {}): RealSdResult {
+    try {
+      const stdout = execFileSync("git", args, {
+        cwd: this.cwd,
+        env: this.env,
+        input: opts.input,
+        encoding: "utf8",
+      });
+      return { status: 0, stdout, stderr: "" };
+    } catch (err) {
+      const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
+      return {
+        status: typeof e.status === "number" ? e.status : 1,
+        stdout: e.stdout ? e.stdout.toString() : "",
+        stderr: e.stderr ? e.stderr.toString() : String(err),
+      };
+    }
+  }
+
+  writeFile(rel: string, content: string): void {
+    const full = path.join(this.cwd, rel);
+    nodeFs.mkdirSync(path.dirname(full), { recursive: true });
+    nodeFs.writeFileSync(full, content);
+  }
+
+  readBytes(rel: string): Buffer {
+    return nodeFs.readFileSync(path.join(this.cwd, rel));
+  }
+
+  /** Stage and commit a file with the given exact body via real git. */
+  commit(rel: string, content: string, message: string): string {
+    this.writeFile(rel, content);
+    this.git(["add", rel]);
+    this.git(["commit", "-qm", message]);
+    return this.git(["rev-parse", "HEAD"]).stdout.trim();
+  }
+
+  /** Porcelain status for a single path (empty when git considers it clean). */
+  porcelain(rel: string): string {
+    return this.git(["status", "--porcelain", "--", rel]).stdout.trim();
+  }
+
+  /** Run the sd CLI in-process against the fixture repo. */
+  async runSd(args: string[]): Promise<RealSdResult> {
+    return this.runSdIn(this.cwd, args);
+  }
+
+  /** Run the sd CLI in-process with a chosen working directory (for example a
+   *  linked sidequest worktree), still under the isolated fixture env. */
+  async runSdIn(workingDir: string, args: string[]): Promise<RealSdResult> {
+    if (!this.adopted) {
+      await initializeOrAdopt(this.cwd);
+      this.adopted = true;
+    }
+    const out: string[] = [];
+    const err: string[] = [];
+    let code = 0;
+    const host: PlatformHost = {
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+      setExitCode: (c) => {
+        code = c;
+      },
+      exit: (c) => {
+        throw new ExitSignal(c);
+      },
+      homeDir: () => this.home,
+      exitCode: () => code,
+    };
+    // soda's git subprocesses inherit process.env, so pin the isolated fixture
+    // env for the duration of the in-process call, then restore it.
+    const saved = new Map<string, string | undefined>();
+    for (const [k, v] of Object.entries(this.env)) {
+      saved.set(k, process.env[k]);
+      if (v === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = v;
+      }
+    }
+    let status: number;
+    try {
+      status = await runCli(args, host, { workingDir });
+    } catch (e) {
+      if (e instanceof ExitSignal) {
+        status = code;
+      } else {
+        throw e;
+      }
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) {
+          delete process.env[k];
+        } else {
+          process.env[k] = v;
+        }
+      }
+    }
+    return { status, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  destroy(): void {
+    nodeFs.rmSync(this.cwd, { recursive: true, force: true });
+    nodeFs.rmSync(this.home, { recursive: true, force: true });
+  }
+}

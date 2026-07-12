@@ -140,6 +140,22 @@ export function hashObjectNoWrite(content: Buffer, cwd: string): string {
   return r.stdout.toString("utf8").trim();
 }
 
+/**
+ * git hash-object -w --stdin → blob sha, storing the bytes verbatim with NO
+ * clean filter or eol conversion applied (no --path). Use this to stage content
+ * that is ALREADY in git's stored/blob form so it can be smudged back out with
+ * catFileFiltered. Passing such bytes through hashObjectForPath instead would
+ * clean them a second time, corrupting content under a non-idempotent custom
+ * clean filter.
+ */
+export function hashObjectWrite(content: Buffer, cwd: string): string {
+  const r = gitBuf(["hash-object", "-w", "--stdin"], { cwd, stdin: content });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object failed: ${r.stderr}`);
+  }
+  return r.stdout.toString("utf8").trim();
+}
+
 export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPath: string): string {
   assertRepoRelativePath(repoRelPath);
   const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
@@ -204,6 +220,23 @@ export function catBlob(sha: string, cwd: string): Buffer {
   const r = gitBuf(["cat-file", "blob", sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file failed for ${sha}: ${r.stderr}`);
+  }
+  return r.stdout;
+}
+
+/**
+ * Blob content in the working-tree form git would write when checking the blob
+ * out to repoRelPath: the per-path smudge filter plus eol/autocrlf conversion
+ * are applied, exactly as `git checkout` does. Use this instead of catBlob when
+ * materializing worktree bytes so a soda-written file is byte-identical to a
+ * native checkout on repos that use autocrlf, LFS, or a custom smudge filter.
+ * The blob must already exist in the object store.
+ */
+export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): Buffer {
+  assertRepoRelativePath(repoRelPath);
+  const r = gitBuf(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
+  if (r.status !== 0) {
+    throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
   }
   return r.stdout;
 }

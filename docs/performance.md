@@ -127,9 +127,9 @@ Use the universal perf capture path when validating `sd vdiff` stream work:
 The no-harm expectation is that stream rendering does not regress boot. The
 initial view should remain available without waiting for every file body to load,
 and the `/data` + `/file` stream path should stay incremental at startup. P3 stream
-windowing was not implemented; it was skipped because P1/P2 no-harm evidence
-passed. B-style annotations remain a separate follow-up POR
-`vdiff-annotations-followup` and are not part of the shipped contract.
+windowing was not implemented; it was skipped because the no-harm evidence above
+showed startup did not regress without it. Blame-style annotations on streamed
+diffs remain a deferred follow-up and are not part of the shipped contract.
 
 ## Large sidequest checkouts
 
