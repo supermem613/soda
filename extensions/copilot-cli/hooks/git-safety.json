@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "bash \"$HOME/.copilot/hooks/git-safety.sh\"",
+        "powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$HOME/.copilot/hooks/git-safety.ps1\"",
+        "timeoutSec": 300
+      }
+    ],
+    "preMcpToolCall": [
+      {
+        "type": "command",
+        "bash": "bash \"$HOME/.copilot/hooks/git-safety.sh\"",
+        "powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$HOME/.copilot/hooks/git-safety.ps1\"",
+        "timeoutSec": 300
+      }
+    ]
+  }
+}

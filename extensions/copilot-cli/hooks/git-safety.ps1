@@ -1,0 +1,355 @@
+# Copilot CLI hook: hard-deny agent-issued git writes in sd-managed repos.
+#
+# One script serves TWO hook events (the CLI passes each event's payload on stdin):
+#   preToolUse     shell tools (bash/shell/powershell/run/execute) carrying a
+#                  command string. Raw `git ...` typed into a shell.
+#   preMcpToolCall MCP tools. A parametrized atrium call `run tool=git` carries
+#                  { serverName, toolName:"run", arguments:{ tool:"git", args, cwd } }.
+#                  This is the path that previously bypassed enforcement because
+#                  the config only registered preToolUse.
+#
+# Enforcement scope is only sd-managed repos, detected purely from the
+# filesystem with zero git spawn so the hook adds no measurable latency. The
+# sole bypass is the soda developer marker written by
+# `sd dev git-interlock disable`. There is no approval cache, no experimental
+# defer, and no allow-all path. Read-only git, non-git dirs, and non-sd repos
+# all defer (allow).
+#
+# stdout is a single JSON object:
+#   {}                          -> defer (allow)
+#   { permissionDecision:"deny", permissionDecisionReason:"...", hookSpecificOutput:{...} }
+
+$ErrorActionPreference = 'Stop'
+
+function Write-Defer {
+    Write-Output '{}'
+    exit 0
+}
+
+function Write-Deny([string]$reason) {
+    # Emit both the top-level (Copilot-native lowercase event) and the
+    # hookSpecificOutput (VS Code-style) shapes so the decision is honored
+    # regardless of how the CLI parses this hook entry.
+    $payload = @{
+        permissionDecision       = 'deny'
+        permissionDecisionReason = $reason
+        hookSpecificOutput       = @{
+            hookEventName            = 'PreToolUse'
+            permissionDecision       = 'deny'
+            permissionDecisionReason = $reason
+        }
+    } | ConvertTo-Json -Compress -Depth 4
+    Write-Output $payload
+    exit 0
+}
+
+# ---- Parse hook input -------------------------------------------------------
+
+try {
+    $raw  = [Console]::In.ReadToEnd()
+    $data = $raw | ConvertFrom-Json -ErrorAction Stop
+} catch {
+    Write-Defer
+}
+
+# preMcpToolCall (and some CLI builds of preToolUse) wrap the event fields under
+# `input`. Flat preToolUse payloads have no `input` member, so this unwrap is a
+# no-op for them and does not disturb the shell path.
+if ($null -ne $data.input) { $data = $data.input }
+
+# ---- Static git write classification (single source of truth) ---------------
+
+$READ_ONLY = @(
+    'status','log','diff','show','blame','grep','describe','rev-parse','rev-list',
+    'for-each-ref','cat-file','ls-files','ls-tree','ls-remote','shortlog','whatchanged',
+    'help','version','var','check-ignore','check-attr','merge-base','name-rev',
+    'symbolic-ref','annotate','count-objects','fsck','verify-pack','verify-commit','verify-tag'
+)
+$ALWAYS_MUTATES = @(
+    'add','am','apply','cherry-pick','clean','clone','commit','fetch','filter-branch',
+    'filter-repo','gc','init','merge','mv','pull','push','rebase','repack','reset',
+    'restore','revert','rm','switch','update-ref','prune','update-index'
+)
+
+# Suggested soda equivalent for the most common raw write verbs. Absent verbs
+# fall back to a generic message.
+$SD_REPLACEMENT = @{
+    commit   = 'sd submit'
+    add      = 'sd assign'
+    push     = 'sd push'
+    pull     = 'sd pull'
+    fetch    = 'sd sync'
+    reset    = 'sd rewind'
+    switch   = 'sd change'
+    checkout = 'sd change'
+    stash    = 'sd shelf'
+    merge    = 'sd merge'
+    revert   = 'sd revert'
+}
+
+function Test-MutatingSubcmd([string]$sub, [string[]]$subArgs) {
+    if ($ALWAYS_MUTATES -contains $sub) { return $true }
+    if ($READ_ONLY      -contains $sub) { return $false }
+    switch ($sub) {
+        'branch' {
+            if ($subArgs.Count -eq 0) { return $false }
+            foreach ($a in $subArgs) {
+                if ($a -notmatch '^(-l|--list|-v|-vv|-a|--all|-r|--remotes|--show-current|--contains|--no-contains|--merged|--no-merged|--column|--sort=.*|--format=.*)$') { return $true }
+            }
+            return $false
+        }
+        'tag' {
+            if ($subArgs.Count -eq 0) { return $false }
+            foreach ($a in $subArgs) {
+                if ($a -notmatch '^(-l|--list|-n\d*|--contains|--no-contains|--points-at|--merged|--no-merged|--column|--sort=.*|--format=.*)$') { return $true }
+            }
+            return $false
+        }
+        'checkout' { return $subArgs.Count -gt 0 }
+        'stash'    {
+            if ($subArgs.Count -eq 0) { return $true }
+            return $subArgs[0].ToLower() -notin @('list','show')
+        }
+        'config'   {
+            if ($subArgs.Count -eq 0) { return $false }
+            $READ_FLAGS = '^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|--name-only|--includes|-e|--edit)$'
+            if ($subArgs | Where-Object { $_ -match $READ_FLAGS }) { return $false }
+            $positional = $subArgs | Where-Object { $_ -notmatch '^(--global|--system|--local|--worktree|-f|--file=.+)$' }
+            return $positional.Count -gt 1
+        }
+        'remote'   {
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -notin @('-v','--verbose','show','get-url')
+        }
+        'notes'    {
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -notin @('list','show','get-ref')
+        }
+        'submodule'{
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -notin @('status','summary','foreach')
+        }
+        'worktree' {
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -ne 'list'
+        }
+        'replace'  {
+            if ($subArgs.Count -eq 0) { return $false }
+            foreach ($a in $subArgs) {
+                if ($a -notmatch '^(-l|--list|--format=.*)$') { return $true }
+            }
+            return $false
+        }
+        'reflog'   {
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -in @('expire','delete')
+        }
+        'bisect'   {
+            if ($subArgs.Count -eq 0) { return $false }
+            return $subArgs[0].ToLower() -notin @('log','view','visualize')
+        }
+        default    { return $true }   # unknown subcommand -> assume mutating
+    }
+}
+
+# Classify a git argv array (no leading `git` token). Skips git global options,
+# finds the subcommand, and returns it when mutating, else $null.
+function Get-MutatingFromArgv([string[]]$argv) {
+    if ($null -eq $argv -or $argv.Count -eq 0) { return $null }
+    $j = 0
+    while ($j -lt $argv.Count) {
+        $t = [string]$argv[$j]
+        if ($t -eq '-C' -or $t -eq '-c') { $j += 2; continue }
+        if ($t.StartsWith('--git-dir') -or $t.StartsWith('--work-tree') -or
+            $t.StartsWith('--namespace') -or $t -eq '--no-pager' -or
+            $t -eq '--bare' -or $t -eq '--paginate' -or $t -eq '-p') { $j++; continue }
+        if ($t.StartsWith('-')) { $j++; continue }   # unknown global flag; skip conservatively
+        break
+    }
+    if ($j -ge $argv.Count) { return $null }
+    $sub  = ([string]$argv[$j]).ToLower()
+    $rest = if ($j + 1 -lt $argv.Count) { @($argv[($j + 1)..($argv.Count - 1)]) } else { @() }
+    if (Test-MutatingSubcmd -sub $sub -subArgs $rest) { return $sub }
+    return $null
+}
+
+# Classify a shell command STRING. Ported from the legacy preToolUse hook:
+# split on shell separators, tokenize honoring quotes, skip env/sudo prefixes
+# and git global options, then classify the subcommand. Returns a hashtable
+# { Sub; Argv } for the first mutating git segment (Argv is the tokens after
+# `git`, so callers can resolve `-C <dir>`), else $null.
+function Get-MutatingGitSubcommand([string]$cmd) {
+    if (-not $cmd) { return $null }
+    if ($cmd -notmatch '\bgit(\.exe)?\b') { return $null }
+    $segments = $cmd -split '(?:\|\|?|&&?|;|`|\$\(|\))'
+    foreach ($seg in $segments) {
+        $seg = $seg.Trim()
+        if (-not $seg) { continue }
+        $tokens = New-Object System.Collections.Generic.List[string]
+        $buf = ''
+        $quote = $null
+        foreach ($ch in $seg.ToCharArray()) {
+            if ($quote) {
+                if ($ch -eq $quote) { $quote = $null } else { $buf += $ch }
+            } elseif ($ch -eq "'" -or $ch -eq '"') {
+                $quote = $ch
+            } elseif ($ch -match '\s') {
+                if ($buf) { $tokens.Add($buf) | Out-Null; $buf = '' }
+            } else {
+                $buf += $ch
+            }
+        }
+        if ($buf) { $tokens.Add($buf) | Out-Null }
+
+        $i = 0
+        while ($i -lt $tokens.Count) {
+            $t = $tokens[$i]
+            if ($t -match '^[A-Za-z_][A-Za-z0-9_]*=') { $i++; continue }
+            if ($t -eq 'sudo' -or $t -eq 'env')       { $i++; continue }
+            break
+        }
+        if ($i -ge $tokens.Count) { continue }
+        $base = ($tokens[$i] -split '[\\/]')[-1].ToLower()
+        if ($base -ne 'git' -and $base -ne 'git.exe') { continue }
+        $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
+        $sub = Get-MutatingFromArgv $rest
+        if ($sub) { return @{ Sub = $sub; Argv = $rest } }
+    }
+    return $null
+}
+
+# ---- sd-managed detection (pure fs, zero git spawn) -------------------------
+# Mirrors soda src/workspace/paths.ts + src/git/head.ts.
+
+function Find-RepoRoot([string]$start) {
+    if (-not $start) { return $null }
+    try { $dir = [System.IO.Path]::GetFullPath($start) } catch { return $null }
+    while ($true) {
+        if (Test-Path (Join-Path $dir '.git')) { return $dir }
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { return $null }
+        $dir = $parent
+    }
+}
+
+function Get-WorkspaceDir([string]$repoRoot) {
+    $dotGit = Join-Path $repoRoot '.git'
+    $commonGitDir = $null
+    if (Test-Path $dotGit -PathType Container) {
+        $commonGitDir = $dotGit
+    } elseif (Test-Path $dotGit -PathType Leaf) {
+        $line = ((Get-Content $dotGit -Raw) -split "`r?`n") | Where-Object { $_ -like 'gitdir: *' } | Select-Object -First 1
+        if (-not $line) { return $null }
+        $gd = $line.Substring('gitdir: '.Length).Trim()
+        $wtGitDir = if ([System.IO.Path]::IsPathRooted($gd)) { $gd } else { [System.IO.Path]::GetFullPath((Join-Path $repoRoot $gd)) }
+        $commondir = Join-Path $wtGitDir 'commondir'
+        if (Test-Path $commondir) {
+            $rel = (Get-Content $commondir -Raw).Trim()
+            $commonGitDir = if ([System.IO.Path]::IsPathRooted($rel)) { $rel } else { [System.IO.Path]::GetFullPath((Join-Path $wtGitDir $rel)) }
+        } else {
+            $commonGitDir = [System.IO.Path]::GetFullPath((Join-Path $wtGitDir '..' '..'))
+        }
+    } else {
+        return $null
+    }
+    $parent = Split-Path $commonGitDir -Parent
+    return (Join-Path $parent '.sd')
+}
+
+# Cumulatively apply any `-C <dir>` from a git argv to the base cwd so
+# `git -C other commit` is classified against `other`, not the process cwd.
+function Resolve-EffectiveCwd([string[]]$argv, [string]$base) {
+    $eff = $base
+    if ($null -eq $argv) { return $eff }
+    $k = 0
+    while ($k -lt $argv.Count) {
+        $t = [string]$argv[$k]
+        if ($t -eq '-C' -and $k + 1 -lt $argv.Count) {
+            $v = [string]$argv[$k + 1]
+            $eff = if ([System.IO.Path]::IsPathRooted($v)) { $v } else { Join-Path $eff $v }
+            $k += 2; continue
+        }
+        if ($t -eq '-c' -and $k + 1 -lt $argv.Count) { $k += 2; continue }
+        if ($t.StartsWith('-')) { $k++; continue }
+        break
+    }
+    return $eff
+}
+
+# ---- Dispatch on payload shape ----------------------------------------------
+
+$toolName = if ($data.toolName) { $data.toolName } else { $data.tool_name }
+$mcpArgs  = $data.arguments
+$isMcp    = ($null -ne $mcpArgs) -and ($null -ne $mcpArgs.tool)
+
+$mutatingSub = $null
+$effCwd      = $null
+
+if ($isMcp) {
+    $innerBase = ([string]$mcpArgs.tool -split '[\\/]')[-1].ToLower()
+    if ($innerBase -ne 'git' -and $innerBase -ne 'git.exe') { Write-Defer }   # only tool=git in scope
+    $argv = @()
+    if ($null -ne $mcpArgs.args) { $argv = @($mcpArgs.args | ForEach-Object { [string]$_ }) }
+    $base = if ($mcpArgs.cwd) { [string]$mcpArgs.cwd }
+            elseif ($data.cwd) { [string]$data.cwd }
+            elseif ($data.workingDirectory) { [string]$data.workingDirectory }
+            else { (Get-Location).Path }
+    $effCwd      = Resolve-EffectiveCwd $argv $base
+    $mutatingSub = Get-MutatingFromArgv $argv
+} else {
+    if ($toolName -and $toolName -notin @('bash','shell','powershell','run','execute')) { Write-Defer }
+    $rawArgs = if ($null -ne $data.toolArgs) { $data.toolArgs } else { $data.tool_input }
+    $command = ''
+    if ($null -ne $rawArgs) {
+        if ($rawArgs -is [string]) {
+            try   { $command = ($rawArgs | ConvertFrom-Json -ErrorAction Stop).command }
+            catch { $command = $rawArgs }
+        } elseif ($rawArgs.command) { $command = $rawArgs.command }
+          elseif ($rawArgs.cmd)     { $command = $rawArgs.cmd }
+          elseif ($rawArgs.script)  { $command = $rawArgs.script }
+    }
+    if (-not $command) { Write-Defer }
+    $base = if ($data.cwd) { [string]$data.cwd }
+            elseif ($data.workingDirectory) { [string]$data.workingDirectory }
+            else { (Get-Location).Path }
+    $shellMatch = Get-MutatingGitSubcommand $command
+    if ($shellMatch) {
+        $mutatingSub = $shellMatch.Sub
+        $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $base
+    } else {
+        $mutatingSub = $null
+        $effCwd      = $base
+    }
+}
+
+if (-not $mutatingSub) { Write-Defer }
+
+# ---- Scope to sd-managed repos; honor the sole developer bypass -------------
+
+$repoRoot = Find-RepoRoot $effCwd
+if (-not $repoRoot) { Write-Defer }                         # not a git repo
+
+$ws = Get-WorkspaceDir $repoRoot
+if (-not $ws) { Write-Defer }
+if (-not (Test-Path (Join-Path $ws 'meta.json'))) { Write-Defer }   # not sd-managed
+
+$repoIdFile = Join-Path $ws 'repo-id'
+$repoId = ''
+if (Test-Path $repoIdFile) {
+    try { $repoId = (Get-Content $repoIdFile -Raw).Trim() } catch { $repoId = '' }
+}
+if (-not $repoId) { Write-Defer }                           # bare .sd, not initialized
+
+$hooksDir = Join-Path $ws 'git-hooks'
+if ((Test-Path (Join-Path $hooksDir '.developer-disabled')) -or
+    (Test-Path (Join-Path $hooksDir '.disabled'))) { Write-Defer }   # sole bypass
+
+# ---- Hard deny --------------------------------------------------------------
+
+$replacement = $SD_REPLACEMENT[$mutatingSub]
+$reason = if ($replacement) {
+    "Raw 'git $mutatingSub' is blocked in this sd-managed repo. Use '$replacement' instead, or run 'sd dev git-interlock disable --reason <why>' to bypass."
+} else {
+    "Raw 'git $mutatingSub' mutates this sd-managed repo and is blocked. Use the equivalent 'sd' command, or run 'sd dev git-interlock disable --reason <why>' to bypass."
+}
+Write-Deny $reason
