@@ -32,6 +32,14 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
+    .command("annotate <path>")
+    .description("Per-line blame for a file (path@rev for a specific revision)")
+    .action(lazyAction(async () => {
+      const { registerAnnotate } = await import("../commands/annotate.js");
+      return registerAnnotate(globals) as CommandAction;
+    }));
+
+  program
     .command("reword [commit-ish]")
     .description("Reword a pending changelist description or rewrite the current HEAD commit")
     .option("-c, --change <cl>", "reword a pending changelist instead of a commit")

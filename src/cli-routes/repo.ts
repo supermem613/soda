@@ -44,6 +44,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
+    .option("--fetch-only", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged")
     .action(lazyAction(async () => {
       const { registerPull } = await import("../commands/pull.js");
       return registerPull(globals) as CommandAction;
@@ -57,6 +58,16 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .action(lazyAction(async () => {
       const { registerPush } = await import("../commands/push.js");
       return registerPush(globals) as CommandAction;
+    }));
+
+  program
+    .command("clean")
+    .description("Remove untracked files from the working tree (recovery snapshot written first)")
+    .option("-n", "preview the files that would be removed; delete nothing")
+    .option("-x", "also remove ignored files")
+    .action(lazyAction(async () => {
+      const { registerClean } = await import("../commands/clean.js");
+      return registerClean(globals) as CommandAction;
     }));
 
   program

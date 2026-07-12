@@ -44,6 +44,22 @@ export function blamePorcelain(params: BlamePorcelainParams): GitResult {
   }
 }
 
+export interface BlameRevPathParams {
+  cwd: string;
+  repoRelPath: string;
+  rev?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function blameRevPath(params: BlameRevPathParams): GitResult {
+  const args = ["blame", "--line-porcelain"];
+  if (params.rev) {
+    args.push(params.rev);
+  }
+  args.push("--", params.repoRelPath);
+  return git(args, { cwd: params.cwd, env: params.env });
+}
+
 export function readTree(ref: string, opts: IndexOpts): GitResult {
   return git(["read-tree", ref], opts);
 }
@@ -265,6 +281,13 @@ export function mergeBase(a: string, b: string, cwd: string): GitResult {
 export function statusPorcelainV1Z(cwd: string): GitResult {
   return git(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
+    { cwd },
+  );
+}
+
+export function statusPorcelainIgnoredV1Z(cwd: string): GitResult {
+  return git(
+    ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=all"],
     { cwd },
   );
 }

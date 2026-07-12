@@ -45,6 +45,7 @@ describe("undo/redo read-only command matrix", () => {
       { name: "journal", args: ["journal"] },
       { name: "materialize", args: ["materialize", "a.txt"] },
       { name: "describe", args: ["describe", "HEAD"] },
+      { name: "annotate", args: ["annotate", "a.txt"] },
       { name: "filelog", args: ["filelog", "a.txt"] },
       { name: "labels", args: ["labels"] },
       { name: "shelve list", args: ["shelf", "list"] },

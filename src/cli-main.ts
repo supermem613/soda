@@ -307,6 +307,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Diff opened files against have-revision")
     .option("-c <cl>", "filter by pending changelist or committed change")
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
+    .option("--from <rev>", "diff the committed range from this revision (read-only)")
+    .option("--to <rev>", "end revision for --from range diff (default: HEAD)")
     .action(lazyAction(async () => {
       const { registerDiff } = await import("./commands/diff.js");
       return registerDiff(globals) as CommandAction;
@@ -391,6 +393,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
+    .option("--fetch-only", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged")
     .action(lazyAction(async () => {
       const { registerPull } = await import("./commands/pull.js");
       return registerPull(globals) as CommandAction;
@@ -403,6 +406,15 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerPush } = await import("./commands/push.js");
       return registerPush(globals) as CommandAction;
+    }));
+  program
+    .command("clean")
+    .description("Remove untracked files from the working tree (recovery snapshot written first)")
+    .option("-n", "preview the files that would be removed; delete nothing")
+    .option("-x", "also remove ignored files")
+    .action(lazyAction(async () => {
+      const { registerClean } = await import("./commands/clean.js");
+      return registerClean(globals) as CommandAction;
     }));
 
   // Git-wrapper daily loop. These let sd be a full git wrapper for routine
@@ -504,6 +516,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerDescribe } = await import("./commands/describe.js");
       return registerDescribe(globals) as CommandAction;
+    }));
+  program
+    .command("annotate <path>")
+    .description("Per-line blame for a file (path@rev for a specific revision)")
+    .action(lazyAction(async () => {
+      const { registerAnnotate } = await import("./commands/annotate.js");
+      return registerAnnotate(globals) as CommandAction;
     }));
   program
     .command("history")

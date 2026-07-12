@@ -38,6 +38,15 @@ export interface HelpExitCodeSpec {
   summary: string;
 }
 
+export type GitEquivalenceCoverage = "full" | "partial" | "none" | "native";
+
+export interface GitEquivalenceEntry {
+  git: string;
+  intent: string;
+  coverage: GitEquivalenceCoverage;
+  sd?: string;
+}
+
 export interface CommandSpec {
   path: string[];
   summary: string;
@@ -60,6 +69,7 @@ export interface CommandSpec {
   seeAlso?: Array<string | HelpSeeAlsoSpec>;
   exitCodes?: HelpExitCodeSpec[];
   aliases?: string[];
+  gitEquivalence?: GitEquivalenceEntry[];
 }
 
 type RawCommandSpec = Omit<CommandSpec, "input"> & {
@@ -138,6 +148,7 @@ const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
   clone: [true, false],
   pull: [false],
   push: [false],
+  clean: [],
   status: [],
   config: [false, false],
   journal: [false],
@@ -148,6 +159,7 @@ const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
   print: [true],
   materialize: [true],
   describe: [true],
+  annotate: [true],
   history: [],
   filelog: [true],
   shelf: [],
@@ -161,6 +173,47 @@ const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
   "sidequest reclaim": [false],
   uninit: [],
   dev: [],
+};
+
+// git -> sd equivalence manifest, keyed by command path. This is the single
+// source of truth for docs/GIT-COVERAGE.md; renderGitCoverage() projects it
+// and scripts/generate-git-coverage.mjs writes the projection into the doc's
+// generated region. Add rows here, never by hand-editing the doc.
+const GIT_EQUIVALENCE_BY_PATH: Record<string, GitEquivalenceEntry[]> = {
+  status: [
+    { git: "git status", intent: "See the current branch, upstream divergence, and changed files.", coverage: "full" },
+    { git: "git rev-parse HEAD", intent: "Resolve the current commit to a full sha via data.summary.head.", coverage: "full" },
+    { git: "git rev-parse --abbrev-ref HEAD", intent: "Read the current branch name via data.summary.branch.", coverage: "full" },
+    { git: "git rev-parse --show-toplevel", intent: "Find the repository root path via data.summary.repoRoot.", coverage: "full" },
+  ],
+  history: [
+    { git: "git log", intent: "Read commit history for the current stream.", coverage: "full" },
+  ],
+  describe: [
+    { git: "git rev-parse <ref>", intent: "Resolve any revision (branch, tag, HEAD~n, short sha) to a full commit sha.", coverage: "full", sd: "sd describe <rev>" },
+  ],
+  annotate: [
+    { git: "git blame", intent: "Attribute each line of a file to the commit that last changed it.", coverage: "full" },
+    { git: "git blame <rev> -- <path>", intent: "Blame a file as of a specific revision.", coverage: "full", sd: "sd annotate <path>@<rev>" },
+  ],
+  diff: [
+    { git: "git diff", intent: "Inspect working-tree changes as a structured per-file record.", coverage: "full" },
+    { git: "git diff <a> <b>", intent: "Diff the committed delta between two revisions.", coverage: "full", sd: "sd diff --from <a> --to <b>" },
+    { git: "git diff <a>..<b>", intent: "Diff the committed delta across a revision range.", coverage: "full", sd: "sd diff --from <a> --to <b>" },
+  ],
+  pull: [
+    { git: "git fetch", intent: "Update remote-tracking refs without changing HEAD or the working tree.", coverage: "full", sd: "sd pull --fetch-only" },
+  ],
+  clean: [
+    { git: "git clean -fd", intent: "Remove untracked files and directories from the working tree.", coverage: "full", sd: "sd clean" },
+    { git: "git clean -fdx", intent: "Also remove ignored files and directories.", coverage: "full", sd: "sd clean -x" },
+  ],
+  stream: [
+    { git: "git branch", intent: "List the working lines of development and see which one is current.", coverage: "full", sd: "sd stream" },
+    { git: "git switch <b>", intent: "Switch to a named line of development, creating it if needed.", coverage: "full", sd: "sd stream <name>" },
+    { git: "git checkout <b>", intent: "Switch to a named line of development (legacy spelling).", coverage: "full", sd: "sd stream <name>" },
+    { git: "git branch -d <b>", intent: "Delete a named line of development.", coverage: "full", sd: "sd stream -d <name>" },
+  ],
 };
 
 function normalizeAliases(spec: RawCommandSpec): string[] {
@@ -197,6 +250,7 @@ function completeCommandSpecMetadata(spec: RawCommandSpec): CommandSpec {
       : ["Use `sd help` for command-specific guidance."],
     seeAlso: normalizeSeeAlso(spec),
     exitCodes: normalizeExitCodes(spec),
+    gitEquivalence: spec.gitEquivalence ?? GIT_EQUIVALENCE_BY_PATH[spec.path.join(" ")],
   };
 }
 
@@ -236,6 +290,38 @@ export function validateCommandSpecs(specs: readonly CommandSpec[] = commandSpec
       if (!commandPaths.has(normalized)) {
         failures.push(`${path}: dangling seeAlso target ${target}`);
       }
+    }
+
+    const coverageValues = new Set<GitEquivalenceCoverage>(["full", "partial", "none", "native"]);
+    for (const entry of spec.gitEquivalence ?? []) {
+      if (typeof entry.git !== "string" || entry.git.trim().length === 0) {
+        failures.push(`${path}: gitEquivalence entry missing git command`);
+      }
+      if (typeof entry.intent !== "string" || entry.intent.trim().length === 0) {
+        failures.push(`${path}: gitEquivalence entry for ${entry.git} missing intent`);
+      }
+      if (!coverageValues.has(entry.coverage)) {
+        failures.push(`${path}: gitEquivalence entry for ${entry.git} has invalid coverage ${entry.coverage}`);
+      }
+      if (typeof entry.sd === "string") {
+        const sdTokens = entry.sd.replace(/^sd\s+/i, "").trim().split(/\s+/);
+        const pathTokens: string[] = [];
+        for (const token of sdTokens) {
+          if (token.startsWith("-") || token.startsWith("<") || token === "--") {
+            break;
+          }
+          pathTokens.push(token);
+        }
+        if (pathTokens.length === 0 || !commandPaths.has(pathTokens.join(" "))) {
+          failures.push(`${path}: gitEquivalence entry for ${entry.git} targets unknown sd command ${entry.sd}`);
+        }
+      }
+    }
+  }
+
+  for (const mappedPath of Object.keys(GIT_EQUIVALENCE_BY_PATH)) {
+    if (!commandPaths.has(mappedPath)) {
+      failures.push(`GIT_EQUIVALENCE_BY_PATH: mapping for unknown command path ${mappedPath}`);
     }
   }
   return failures;
@@ -314,14 +400,15 @@ const rawCommandSpecs: RawCommandSpec[] = [
   { path: ["abort"], summary: "Abort the active conflict transaction and restore the pre-transaction worktree.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: true, schema: "AbortResult" }, examples: ["abort"] },
   { path: ["merge"], summary: "Merge a local stream into the current stream, or abort/continue an in-flight merge.", effect: "local", input: { positionals: ["stream"], flags: [{ name: "-f", type: "boolean", summary: "Force the merge even with opened files." }, { name: "--abort", type: "boolean", summary: "Abort an in-flight merge and restore the pre-merge state." }, { name: "--continue", type: "boolean", summary: "Finalize an in-flight merge once its conflicts are resolved." }] }, output: { documented: true, schema: "MergeResult" }, examples: ["merge feature-x", "merge --abort", "merge --continue"] },
   { path: ["stream"], summary: "List streams, or create/switch/delete a named stream.", effect: "local", input: { positionals: ["name"], flags: [{ name: "-d", type: "boolean", summary: "Delete the named stream." }] }, output: { documented: true, schema: "Stream[]" }, examples: ["stream", "stream feature-x", "stream -d feature-x"] },
-  { path: ["diff"], summary: "Diff opened files against have-revision.", effect: "read", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Filter pending CL or committed change." }, { name: "--stream", type: "string", summary: "Show the aggregate stream base-to-tip bundle as a read-only preview; use . for the current stream." }] }, output: { documented: true, schema: "FileDiff[]" }, examples: ["diff", "diff .", "diff src/...", "diff --stream feature-x", "diff --stream ."] },
+  { path: ["diff"], summary: "Diff opened files against have-revision.", effect: "read", input: { positionals: ["files"], flags: [{ name: "-c", type: "string", summary: "Filter pending CL or committed change." }, { name: "--stream", type: "string", summary: "Show the aggregate stream base-to-tip bundle as a read-only preview; use . for the current stream." }, { name: "--from", type: "string", summary: "Diff the committed range from this revision (read-only)." }, { name: "--to", type: "string", summary: "End revision for the --from range diff; defaults to HEAD." }] }, output: { documented: true, schema: "FileDiff[]" }, examples: ["diff", "diff .", "diff src/...", "diff --stream feature-x", "diff --stream .", "diff --from HEAD~3 --to HEAD", "diff --from main --to feature -- src/..."] },
   { path: ["vdiff"], summary: "Open, serve, or write the standalone visual diff surface.", description: "Open, serve, or write the standalone visual diff surface.", effect: "local", input: { positionals: [{ name: "target", required: false }], flags: [{ name: "-c", type: "string", summary: "Show a committed change as a read-only bundle." }, { name: "--stream", type: "string", summary: "Show the aggregate stream base-to-tip bundle as a read-only preview; use . for the current stream." }, { name: "--from-diff", type: "string", summary: "Render captured sd diff JSON output." }, { name: "--stdin", type: "boolean", summary: "Read captured sd diff JSON output from stdin." }, { name: "--bundle", type: "string", summary: "Deprecated alias for --from-diff." }, { name: "--html", type: "string", summary: "Write a self-contained HTML artifact and exit." }, { name: "--no-window", type: "boolean", summary: "Serve the live visual diff without opening an app window." }] }, output: { documented: true, schema: "VdiffResult" }, examples: ["vdiff", "vdiff .", "vdiff feature-x", "vdiff HEAD", "vdiff --stream feature-x", "vdiff ...", "vdiff --no-window", "vdiff --html vdiff.html", "vdiff --from-diff diff.json --html vdiff.html", "sd diff | sd vdiff --stdin"], arguments: [{ name: "target", summary: "Optional source target. Use . for the current stream; bare targets try stream first, then commit-ish or pending changelist." }], labeledExamples: [{ label: "Current stream", command: "vdiff .", explanation: "Preview the current stream." }, { label: "Named stream", command: "vdiff feature-x", explanation: "Try a stream first, then commit-ish or pending changelist." }, { label: "Force commit or changelist", command: "vdiff -c HEAD", explanation: "Bypass stream-first interpretation." }], criticalCases: ["A positional target cannot be combined with --stream, -c, --stdin, or --from-diff; --stream cannot be combined with -c.", "The ... target is reserved for a future all-changes view and is not implemented."], pitfalls: ["Bare names prefer an existing stream. Use -c to force commit-ish or pending-changelist interpretation."] },
   { path: ["submit"], summary: "Submit a pending changelist as a git commit.", effect: "write", input: { positionals: [], flags: [{ name: "-c", type: "string", summary: "CL to submit." }, { name: "-d", type: "string", summary: "Description override." }] }, output: { documented: true, schema: "SubmitResult" }, examples: ["submit -d 'fix'"] },
   { path: ["reword"], summary: "Reword a pending changelist description or rewrite the current HEAD commit.", effect: "write", input: { positionals: ["commit-ish"], flags: [{ name: "-c", type: "string", summary: "Reword a pending changelist instead of a commit." }, { name: "--change", type: "string", summary: "Reword a pending changelist instead of a commit." }, { name: "-d", type: "string", summary: "New description." }, { name: "--description", type: "string", summary: "New description." }] }, output: { documented: true, schema: "RewordResult" }, examples: ["reword -c default -d 'fix'", "reword HEAD -d 'fix'"] },
   { path: ["undo"], summary: "Undo a specific undoable sd operation in this workspace by event ID.", effect: "local", input: { positionals: ["eventId"], flags: [{ name: "--dry-run", type: "boolean", summary: "Preview the targeted undo event without restoring state." }] }, output: { documented: true, schema: "{ eventId, command, status, worktree, dryRun, redoneBy }" }, examples: ["undo evt-123", "undo evt-123 --dry-run"] },
   { path: ["redo"], summary: "Redo a specific operation undone by sd undo by event ID.", effect: "local", input: { positionals: ["eventId"], flags: [{ name: "--dry-run", type: "boolean", summary: "Preview the targeted redo event without restoring state." }] }, output: { documented: true, schema: "{ eventId, command, status, worktree, dryRun, undoneBy }" }, examples: ["redo evt-123", "redo evt-123 --dry-run"] },
-  { path: ["pull"], summary: "Reconcile the current branch inbound (no push).", effect: "network", input: { positionals: ["remote"], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }, { name: "-f", type: "boolean", summary: "Force overwrite of local changes." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["pull", "pull -r upstream", "pull -n"] },
+  { path: ["pull"], summary: "Reconcile the current branch inbound (no push).", effect: "network", input: { positionals: ["remote"], flags: [{ name: "-r", type: "string", summary: "Remote to reconcile against (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }, { name: "-f", type: "boolean", summary: "Force overwrite of local changes." }, { name: "--fetch-only", type: "boolean", summary: "Update remote-tracking refs only; leave HEAD and the worktree untouched." }] }, output: { documented: true, schema: "ReconcileResult" }, examples: ["pull", "pull -r upstream", "pull -n", "pull --fetch-only"] },
   { path: ["push"], summary: "Publish the current branch with a plain fast-forward push.", effect: "network", input: { positionals: ["remote"], flags: [{ name: "-r", type: "string", summary: "Remote to publish to (default: origin)." }, { name: "-n", type: "boolean", summary: "Preview." }] }, output: { documented: true, schema: "PushResult" }, examples: ["push", "push -r upstream"] },
+  { path: ["clean"], summary: "Remove untracked files from the working tree, snapshotting a recovery archive first.", effect: "write", input: { positionals: [], flags: [{ name: "-n", type: "boolean", summary: "Preview the files that would be removed and the recovery path; delete nothing." }, { name: "-x", type: "boolean", summary: "Also remove ignored files." }] }, output: { documented: true, schema: "{ op, dryRun, includeIgnored, planned, removed, recovery, count }" }, examples: ["clean -n", "clean", "clean -x"] },
   {
     path: ["status"],
     summary: "Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens.",
@@ -353,6 +440,7 @@ const rawCommandSpecs: RawCommandSpec[] = [
   { path: ["print"], summary: "Print file contents at revision.", effect: "read", input: { positionals: ["files"], flags: [{ name: "-q", type: "boolean", summary: "Quiet header." }] }, output: { documented: true, schema: "FileContent" }, examples: ["print src/main.ts", "print -q src/...", "print src/main.ts@HEAD~1"] },
   { path: ["materialize"], summary: "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.", effect: "read", input: { positionals: ["path"], flags: [{ name: "-c", type: "string", summary: "Changelist that owns the file (default: default)." }] }, output: { documented: true, schema: "MaterializedFile" }, examples: ["materialize src/main.ts -c default", "materialize src/main.ts -c feat"] },
   { path: ["describe"], summary: "Describe changelist(s).", effect: "read", input: { positionals: ["cls"], flags: [] }, output: { documented: true, schema: "ChangeDescription[]" }, examples: ["describe 1234.5"] },
+  { path: ["annotate"], summary: "Per-line blame for a file, attributing each line to the commit that last changed it.", effect: "read", input: { positionals: ["path"], flags: [] }, output: { documented: true, schema: "{ line, sha, author, email, date, summary }[]" }, examples: ["annotate src/main.ts", "annotate src/main.ts@HEAD~1"] },
   { path: ["history"], summary: "Consolidated code history: streams plus a bounded submitted tail.", effect: "read", input: { positionals: [], flags: [{ name: "-m", type: "string", summary: "Max submitted changes." }] }, output: { documented: true, schema: "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] }" }, examples: ["history", "history -m 10"] },
   { path: ["filelog"], summary: "Show revision history for file(s).", effect: "read", input: { positionals: ["files"], flags: [{ name: "-m", type: "string", summary: "Max per file." }] }, output: { documented: true, schema: "{ files: { path, revisions: { cl, date, description }[] }[] }" }, examples: ["filelog src/main.ts", "filelog src/..."] },
   { path: ["shelf"], summary: "Create, restore, or inspect shelf archives for a pending CL.", effect: "local", input: { positionals: [], flags: [] }, output: { documented: true, schema: "ShelfResult" }, examples: ["shelf save 1234.5", "shelf list", "shelf show 1234.5", "shelf restore 1234.5 -c review", "shelf delete 1234.5"] },
@@ -480,6 +568,48 @@ const rawCommandSpecs: RawCommandSpec[] = [
 ];
 
 export const commandSpecs: CommandSpec[] = rawCommandSpecs.map(completeCommandSpecMetadata);
+
+const GIT_COVERAGE_BEGIN = "<!-- BEGIN GENERATED git-coverage -->";
+const GIT_COVERAGE_END = "<!-- END GENERATED git-coverage -->";
+
+const GIT_COVERAGE_SYMBOL: Record<GitEquivalenceCoverage, string> = {
+  full: "✅ full",
+  partial: "🟡 partial",
+  none: "🔁 raw git",
+  native: "✨ soda-native",
+};
+
+/**
+ * Render the git->sd equivalence manifest into the markdown region that
+ * scripts/generate-git-coverage.mjs writes into docs/GIT-COVERAGE.md. The
+ * returned string starts with the BEGIN marker and ends with the END marker so
+ * callers can compare or splice the exact region without trailing whitespace.
+ */
+export function renderGitCoverage(specs: readonly CommandSpec[] = commandSpecs): string {
+  const rows: Array<{ git: string; intent: string; sd: string; coverage: GitEquivalenceCoverage }> = [];
+  for (const spec of specs) {
+    for (const entry of spec.gitEquivalence ?? []) {
+      rows.push({
+        git: entry.git,
+        intent: entry.intent,
+        sd: entry.sd ?? `sd ${spec.path.join(" ")}`,
+        coverage: entry.coverage,
+      });
+    }
+  }
+  rows.sort((a, b) => (a.git === b.git ? a.sd.localeCompare(b.sd) : a.git.localeCompare(b.git)));
+
+  const lines = [
+    GIT_COVERAGE_BEGIN,
+    "<!-- Generated from the src/registry.ts gitEquivalence manifest by scripts/generate-git-coverage.mjs. Do not edit this region by hand. -->",
+    "",
+    "| Git command | Intent | sd surface | Coverage |",
+    "| --- | --- | --- | --- |",
+    ...rows.map((row) => `| \`${row.git}\` | ${row.intent} | \`${row.sd}\` | ${GIT_COVERAGE_SYMBOL[row.coverage]} |`),
+    GIT_COVERAGE_END,
+  ];
+  return lines.join("\n");
+}
 
 function pathMatchesPrefix(path: string[], prefix: string[]): boolean {
   return prefix.every((part, index) => path[index] === part);

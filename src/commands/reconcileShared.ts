@@ -60,6 +60,12 @@ export interface ReconcileRunOpts {
   publish: boolean;
   force: boolean;
   preview: boolean;
+  /**
+   * Fetch remote-tracking refs and stop. HEAD, the working tree, streams, and
+   * drift state are never touched, and nothing is published. The structured
+   * substitute for a bare `git fetch`.
+   */
+  fetchOnly?: boolean;
   remote?: string;
   remoteExplicit?: boolean;
   /** Command name for messages and the ResultSet ("pull" or "sync"). */
@@ -88,6 +94,15 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
       sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,
       hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
     });
+  }
+
+  // Fetch-only updates remote-tracking refs and reports how far behind the
+  // local tip is, without recovery, merge-transaction handling, worktree
+  // advance, stream mutation, or publish. It short-circuits before every path
+  // that would move local state, so it is safe on the branch, a named stream,
+  // and detached HEAD alike.
+  if (opts.fetchOnly) {
+    return runFetchOnly(ctx, opts, head, stream);
   }
 
   // On a named stream, HEAD is detached at the stream tip. Reconcile means
@@ -1817,6 +1832,75 @@ function missingUpstreamText(opts: ReconcileRunOpts, branch: string, upstreamLab
     return `would publish ${branch} to ${upstreamLabel} (upstream branch does not exist yet).`;
   }
   return `${ahead} local commit(s) ahead of ${upstreamLabel} (upstream branch does not exist yet).`;
+}
+
+function runFetchOnly(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  head: { sha: string | null; ref: string | null },
+  stream: string,
+): ResultSet {
+  let remote: string;
+  let target: string;
+  if (head.ref) {
+    const branch = head.ref.replace(/^refs\/heads\//, "");
+    ({ remote, target } = resolveDefaultStreamBinding(ctx, stream, opts, branch));
+  } else {
+    // Detached HEAD on a named stream: fetch the branch the stream tracks (or
+    // the one the caller named), defaulting to the configured default branch.
+    const binding = readStreams(ctx.workspaceDir).streams[stream];
+    target = opts.streamBranch ?? binding?.remoteBranch ?? DEFAULT_STREAM;
+    remote = opts.remoteExplicit && opts.remote ? opts.remote : (binding?.remote ?? "origin");
+  }
+  const upstream = `${remote}/${target}`;
+
+  // No remote to fetch from is not an error for a read-only fetch; report it
+  // plainly rather than inventing a tip or failing.
+  if (!hasConfiguredOrigin(ctx, remote)) {
+    const rs = new ResultSet(opts.label);
+    rs.addRecord(
+      [
+        { tag: "status", value: "up-to-date" },
+        { tag: "remote", value: remote },
+        { tag: "upstream", value: upstream },
+        { tag: "behind", value: 0 },
+        { tag: "worktreeUpdated", value: false },
+        { tag: "published", value: false },
+      ],
+      `No remote '${remote}' is configured; nothing to fetch.`,
+    );
+    return rs;
+  }
+
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label} --fetch-only: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+
+  const tip = fr.kind === "ok" ? fr.tip : null;
+  const ours = revParse("HEAD", ctx.repoRoot);
+  const behind = tip && ours ? revListCount(ours, tip, ctx.repoRoot) : 0;
+
+  const rs = new ResultSet(opts.label);
+  const fields: ResultField[] = [
+    { tag: "status", value: tip ? "fetched" : "up-to-date" },
+    { tag: "remote", value: remote },
+    { tag: "upstream", value: upstream },
+    { tag: "fetched", value: tip },
+    { tag: "behind", value: behind },
+    { tag: "worktreeUpdated", value: false },
+    { tag: "published", value: false },
+  ];
+  const text = tip
+    ? behind > 0
+      ? `Fetched ${upstream} at ${tip}. ${target} is ${behind} commit(s) behind. Run sd pull to integrate.`
+      : `Fetched ${upstream} at ${tip}. ${target} is up to date.`
+    : `Fetched ${upstream}; the remote branch does not exist yet.`;
+  rs.addRecord(fields, text);
+  return rs;
 }
 
 function upToDate(label: string, branch: string, upstreamLabel: string): ResultSet {

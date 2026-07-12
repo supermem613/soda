@@ -56,6 +56,9 @@ Commands:
     Submit a pending changelist as a git commit.
 
   == Branches and sync ==
+  - clean [options]
+    Remove untracked files from the working tree, snapshotting a recovery archive first.
+
   - clone [options] <remote> [path]
     Clone a local or bare remote into a new working repository.
 
@@ -87,6 +90,9 @@ Commands:
     Remove soda-managed git interlock state and the repo workspace.
 
   == History and files ==
+  - annotate [options] <path>
+    Per-line blame for a file, attributing each line to the commit that last changed it.
+
   - describe [options] <cls...>
     Describe changelist(s).
 

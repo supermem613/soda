@@ -69,8 +69,38 @@ const OUT_OF_SUBSET = new Set([
   "gc",
   "stash",
   "cherry-pick",
-  "blame",
 ]);
+
+/**
+ * Longest-common-subsequence line matcher. Returns, for each index in `b`, the
+ * index of the line in `a` it matches, or -1 when the line is new in `b`. Used
+ * by blame to carry unchanged lines back to their originating commit.
+ */
+function lcsMatch(a: string[], b: string[]): number[] {
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const result = new Array(m).fill(-1);
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      result[j] = i;
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return result;
+}
 
 export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
@@ -385,6 +415,8 @@ export class MemGitBackend {
         return this.show(this.repoFor(opts.cwd), argv);
       case "log":
         return this.log(this.repoFor(opts.cwd), argv);
+      case "blame":
+        return this.blame(this.repoFor(opts.cwd), argv);
       default:
         break;
     }
@@ -1590,6 +1622,7 @@ export class MemGitBackend {
       indexMap.set(e.path, e.oid);
     }
     const ignored = this.loadIgnore(opts.cwd);
+    const wantIgnored = args.includes("--ignored");
     const records: Array<{ xy: string; rel: string }> = [];
     const seen = new Set<string>();
     const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
@@ -1600,6 +1633,12 @@ export class MemGitBackend {
     }
     for (const rel of this.walkWorktree(opts.cwd)) {
       if (ignored(rel)) {
+        // Ignored paths are reported only when the caller asks for them, matching
+        // `git status --porcelain --ignored`, which emits `!! <path>` entries.
+        if (wantIgnored && !conflictPaths.has(rel)) {
+          seen.add(rel);
+          records.push({ xy: "!!", rel });
+        }
         continue;
       }
       if (conflictPaths.has(rel)) {
@@ -1697,6 +1736,8 @@ export class MemGitBackend {
       for (const r of records) {
         if (r.xy === "??") {
           out.push(`? ${r.rel}\0`);
+        } else if (r.xy === "!!") {
+          out.push(`! ${r.rel}\0`);
         } else {
           const xy = r.xy.replace(/ /g, ".");
           out.push(`1 ${xy} N... 100644 100644 100644 0000000 0000000 ${r.rel}\0`);
@@ -2176,6 +2217,127 @@ export class MemGitBackend {
     const fmt = format ?? "%H %s";
     const out = chain.map((oid) => this.renderCommit(repo, oid, fmt, dateMode));
     return ok(out.length > 0 ? out.join("\n") + "\n" : "");
+  }
+
+  /**
+   * git blame --line-porcelain [<rev>] -- <path>. Attributes each line of the
+   * file at <rev> (HEAD when omitted) to the first-parent commit that last
+   * changed it, walking history and matching lines with an LCS so unchanged
+   * lines carry back to their originating commit. Emits the per-line porcelain
+   * header block soda's blame parser consumes. `--contents` stays out of subset
+   * because vdiff injects its own runner in tests.
+   */
+  private blame(repo: MemGitRepo, args: string[]): BackendResult {
+    let afterDashDash = false;
+    let contents = false;
+    const positional: string[] = [];
+    const revs: string[] = [];
+    for (let i = 1; i < args.length; i += 1) {
+      const a = args[i];
+      if (afterDashDash) {
+        positional.push(a);
+        continue;
+      }
+      if (a === "--") {
+        afterDashDash = true;
+        continue;
+      }
+      if (a === "--contents") {
+        contents = true;
+        i += 1;
+        continue;
+      }
+      if (a.startsWith("-")) {
+        continue;
+      }
+      revs.push(a);
+    }
+    if (contents) {
+      return fail(
+        "memgit: 'blame --contents' is not supported by the in-memory PAL. Unsupported MemoryPal git operations require explicit contract or production-backend coverage, not a tag or bypass.",
+        128,
+      );
+    }
+    const rel = (positional[0] ?? "").split(path.sep).join("/");
+    if (!rel) {
+      return fail("fatal: no path given to blame\n", 128);
+    }
+    const startRev = revs[0] ?? "HEAD";
+    const head = repo.tryResolveOid(startRev);
+    if (!head) {
+      return fail(`fatal: no such ref: ${startRev}\n`, 128);
+    }
+    if (!repo.lookupBlobAt(head, rel)) {
+      return fail(`fatal: no such path '${rel}' in ${startRev}\n`, 128);
+    }
+    const linesAt = (commit: string): string[] => {
+      const oid = repo.lookupBlobAt(commit, rel);
+      if (!oid) {
+        return [];
+      }
+      const body = repo.readObject(oid).body.toString("utf8");
+      if (body.length === 0) {
+        return [];
+      }
+      const trimmed = body.endsWith("\n") ? body.slice(0, -1) : body;
+      return trimmed.split("\n");
+    };
+    const targetLines = linesAt(head);
+    const chain: string[] = [];
+    let walk: string | null = head;
+    while (walk) {
+      chain.push(walk);
+      walk = repo.parseCommit(walk).parents[0] ?? null;
+    }
+    const blameFor: (string | null)[] = new Array(targetLines.length).fill(null);
+    let curLines = targetLines;
+    // map[currentLineIndex] = targetLineIndex still awaiting attribution.
+    let map: (number | null)[] = targetLines.map((_, idx) => idx);
+    for (let k = 0; k < chain.length; k += 1) {
+      const commit = chain[k];
+      const parent = repo.parseCommit(commit).parents[0] ?? null;
+      const parentLines = parent ? linesAt(parent) : [];
+      const matched = lcsMatch(parentLines, curLines);
+      const nextMap: (number | null)[] = new Array(parentLines.length).fill(null);
+      for (let ci = 0; ci < curLines.length; ci += 1) {
+        const targetIdx = map[ci];
+        if (targetIdx == null) {
+          continue;
+        }
+        const pi = matched[ci];
+        if (parent === null || pi === -1) {
+          if (blameFor[targetIdx] == null) {
+            blameFor[targetIdx] = commit;
+          }
+        } else {
+          nextMap[pi] = targetIdx;
+        }
+      }
+      if (parent === null) {
+        break;
+      }
+      curLines = parentLines;
+      map = nextMap;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < targetLines.length; i += 1) {
+      const commit = blameFor[i] ?? head;
+      const c = repo.parseCommit(commit);
+      const finalLine = i + 1;
+      parts.push(`${commit} ${finalLine} ${finalLine}`);
+      parts.push(`author ${c.author.name}`);
+      parts.push(`author-mail <${c.author.email}>`);
+      parts.push(`author-time ${c.author.when}`);
+      parts.push(`author-tz ${c.author.tz}`);
+      parts.push(`committer ${c.committer.name}`);
+      parts.push(`committer-mail <${c.committer.email}>`);
+      parts.push(`committer-time ${c.committer.when}`);
+      parts.push(`committer-tz ${c.committer.tz}`);
+      parts.push(`summary ${c.message.split("\n")[0]}`);
+      parts.push(`filename ${rel}`);
+      parts.push(`\t${targetLines[i]}`);
+    }
+    return ok(parts.length > 0 ? parts.join("\n") + "\n" : "");
   }
 
   /** First-parent commit list for a `log` rev spec (range, single rev, HEAD). */
