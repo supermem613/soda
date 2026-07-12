@@ -66,6 +66,8 @@ $cases = @(
   @{ id = 'c13'; name = 'powershell'; args = (ShellArgs "cd $sd; npm test");                                   expect = 'allow' }  # non-git
   @{ id = 'c14'; name = 'atrium-run'; args = (McpArgs @($ci, '--allow-empty', '-m', 'x') $plain);              expect = 'allow' }  # plain git repo
   @{ id = 'c15'; name = 'powershell'; args = (ShellArgs "cd $plain; git $ci --allow-empty -m x");              expect = 'allow' }  # plain git via shell
+  @{ id = 'c16'; name = 'powershell'; args = (ShellArgs "cd $root; cd a; false && cd b; cd ..\sdrepo; git $ci --allow-empty -m x"); expect = 'deny' }   # guarded hop reaches sd from a skipped branch
+  @{ id = 'c17'; name = 'powershell'; args = (ShellArgs "cd $plain; cd sub; git $ci --allow-empty -m x");      expect = 'allow' }  # multi-hop that never reaches an sd repo
 )
 
 # --- Batch contract: one preToolUse turn carrying every case ---------------

@@ -216,9 +216,14 @@ function Resolve-CdTarget([string]$dir, [string]$current) {
 function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
     if (-not $cmd) { return $null }
     if ($cmd -notmatch '\bgit(\.exe)?\b') { return $null }
-    $current = $base
-    $candidates = New-Object System.Collections.Generic.List[string]
-    $candidates.Add($base) | Out-Null
+    # Possible-set of reachable cwds. A cd may or may not take effect (it can
+    # fail on a bad path, or be skipped by a && / || guard) and may run from any
+    # currently-possible cwd, so each cd unions its target resolved from every
+    # existing candidate while keeping the pre-cd cwds. The set only grows; the
+    # caller denies if ANY member is sd-managed (fail closed). Case-insensitive
+    # to collapse Windows path duplicates, capped to bound pathological chains.
+    $candidates = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$candidates.Add($base)
     $segments = $cmd -split '(?:\r?\n|\|\|?|&&?|;|`|\$\(|\))'
     foreach ($seg in $segments) {
         $seg = $seg.Trim()
@@ -245,15 +250,11 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
                 $target = $tok; break
             }
             if ($target) {
-                # A cd may fail (bad path) or be skipped by a && / || guard, and
-                # the hook cannot know which, so both the sequential target and
-                # the same target resolved from the base are reachable. Record
-                # every candidate; the caller denies if ANY is sd-managed.
-                $seqTarget  = Resolve-CdTarget $target $current
-                $baseTarget = Resolve-CdTarget $target $base
-                $candidates.Add($seqTarget) | Out-Null
-                if ($baseTarget -ne $seqTarget) { $candidates.Add($baseTarget) | Out-Null }
-                $current = $seqTarget
+                $existing = @($candidates)
+                foreach ($c in $existing) {
+                    if ($candidates.Count -ge 256) { break }
+                    [void]$candidates.Add((Resolve-CdTarget $target $c))
+                }
             }
             continue
         }
@@ -261,10 +262,7 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
         if ($cmdName -ne 'git' -and $cmdName -ne 'git.exe') { continue }
         $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
         $sub = Get-MutatingFromArgv $rest
-        if ($sub) {
-            $unique = @($candidates | Select-Object -Unique)
-            return @{ Sub = $sub; Argv = $rest; Cwds = $unique }
-        }
+        if ($sub) { return @{ Sub = $sub; Argv = $rest; Cwds = @($candidates) } }
     }
     return $null
 }
