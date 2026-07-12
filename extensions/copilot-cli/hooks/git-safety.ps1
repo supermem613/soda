@@ -276,49 +276,75 @@ function Resolve-EffectiveCwd([string[]]$argv, [string]$base) {
     return $eff
 }
 
-# ---- Dispatch on payload shape ----------------------------------------------
+# Parse a value that may be a JSON string or an already-decoded object. Returns
+# the decoded object, the original object, or the raw string when it is not JSON.
+function ConvertFrom-MaybeJson($raw) {
+    if ($null -eq $raw) { return $null }
+    if ($raw -is [string]) {
+        try { return ($raw | ConvertFrom-Json -ErrorAction Stop) } catch { return $raw }
+    }
+    return $raw
+}
 
-$toolName = if ($data.toolName) { $data.toolName } else { $data.tool_name }
-$mcpArgs  = $data.arguments
-$isMcp    = ($null -ne $mcpArgs) -and ($null -ne $mcpArgs.tool)
+# ---- Dispatch on payload shape ----------------------------------------------
+# The CLI delivers one flattened tool call on stdin. The observed fields are:
+#   toolName  the tool label, e.g. "powershell" or "atrium-run".
+#   toolArgs  a JSON string of that tool's arguments. A shell payload carries
+#             `command`; a parametrized atrium run carries `tool`/`args`/`cwd`.
+# preMcpToolCall instead supplies `arguments` as an object with the same
+# tool/args/cwd fields. Raw git typed into a shell and parametrized
+# `atrium run tool=git` therefore normalize to two shapes handled below.
+#
+# preToolUse fires for BOTH shell tools and MCP tool calls, and it is the event
+# whose deny the CLI enforces. Classifying the atrium-run shape here is what
+# actually blocks parametrized git. The MutatesSubcmd classifier returns $null
+# for anything that is not a mutating git call, so non-git tools defer with no
+# explicit tool allow-list.
+
+$argObj = $null
+if ($null -ne $data.arguments) {
+    $argObj = $data.arguments
+} elseif ($null -ne $data.toolArgs) {
+    $argObj = ConvertFrom-MaybeJson $data.toolArgs
+} elseif ($null -ne $data.tool_input) {
+    $argObj = ConvertFrom-MaybeJson $data.tool_input
+} elseif ($null -ne $data.toolCalls -and @($data.toolCalls).Count -ge 1) {
+    $argObj = ConvertFrom-MaybeJson @($data.toolCalls)[0].args
+} elseif ($null -ne $data.command) {
+    $argObj = [string]$data.command
+}
+
+$base = if ($data.cwd) { [string]$data.cwd }
+        elseif ($data.workingDirectory) { [string]$data.workingDirectory }
+        else { (Get-Location).Path }
 
 $mutatingSub = $null
-$effCwd      = $null
+$effCwd      = $base
 
-if ($isMcp) {
-    $innerBase = ([string]$mcpArgs.tool -split '[\\/]')[-1].ToLower()
-    if ($innerBase -ne 'git' -and $innerBase -ne 'git.exe') { Write-Defer }   # only tool=git in scope
+if ($null -ne $argObj -and $argObj -isnot [string] -and $null -ne $argObj.tool) {
+    # Parametrized shape: { tool, args, cwd }. Only tool=git is in scope.
+    $innerBase = ([string]$argObj.tool -split '[\\/]')[-1].ToLower()
+    if ($innerBase -ne 'git' -and $innerBase -ne 'git.exe') { Write-Defer }
     $argv = @()
-    if ($null -ne $mcpArgs.args) { $argv = @($mcpArgs.args | ForEach-Object { [string]$_ }) }
-    $base = if ($mcpArgs.cwd) { [string]$mcpArgs.cwd }
-            elseif ($data.cwd) { [string]$data.cwd }
-            elseif ($data.workingDirectory) { [string]$data.workingDirectory }
-            else { (Get-Location).Path }
+    if ($null -ne $argObj.args) { $argv = @($argObj.args | ForEach-Object { [string]$_ }) }
+    if ($argObj.cwd) { $base = [string]$argObj.cwd }
     $effCwd      = Resolve-EffectiveCwd $argv $base
     $mutatingSub = Get-MutatingFromArgv $argv
 } else {
-    if ($toolName -and $toolName -notin @('bash','shell','powershell','run','execute')) { Write-Defer }
-    $rawArgs = if ($null -ne $data.toolArgs) { $data.toolArgs } else { $data.tool_input }
+    # Shell command string shape.
     $command = ''
-    if ($null -ne $rawArgs) {
-        if ($rawArgs -is [string]) {
-            try   { $command = ($rawArgs | ConvertFrom-Json -ErrorAction Stop).command }
-            catch { $command = $rawArgs }
-        } elseif ($rawArgs.command) { $command = $rawArgs.command }
-          elseif ($rawArgs.cmd)     { $command = $rawArgs.cmd }
-          elseif ($rawArgs.script)  { $command = $rawArgs.script }
+    if ($argObj -is [string]) {
+        $command = $argObj
+    } elseif ($null -ne $argObj) {
+        if     ($argObj.command) { $command = [string]$argObj.command }
+        elseif ($argObj.cmd)     { $command = [string]$argObj.cmd }
+        elseif ($argObj.script)  { $command = [string]$argObj.script }
     }
     if (-not $command) { Write-Defer }
-    $base = if ($data.cwd) { [string]$data.cwd }
-            elseif ($data.workingDirectory) { [string]$data.workingDirectory }
-            else { (Get-Location).Path }
     $shellMatch = Get-MutatingGitSubcommand $command
     if ($shellMatch) {
         $mutatingSub = $shellMatch.Sub
         $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $base
-    } else {
-        $mutatingSub = $null
-        $effCwd      = $base
     }
 }
 
