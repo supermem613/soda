@@ -4,56 +4,74 @@
 
 .DESCRIPTION
   The Copilot CLI hook is PowerShell, so it cannot ride the repo's in-memory TS
-  suite. This self-contained smoke feeds the hook the exact stdin shapes the CLI
-  emits and asserts the decisions, guarding the two contracts that regressed
-  before:
+  suite. This self-contained smoke builds a throwaway sd-managed repo fixture
+  and a plain-git fixture in a temp directory, then feeds the hook the exact
+  stdin shapes the CLI emits and asserts the decisions. Because it fabricates
+  its own fixtures, it works in any clone or CI, not just an sd-managed checkout.
+
+  It guards the contracts that regressed before:
     1. batch  preToolUse fires once per turn with all calls under
               input.toolCalls; the hook must answer with a { toolCallId: reason }
               map, denying only the mutating git writes.
-    2. shell  a raw git write reached through a shell string must resolve its
+    2. shell  a raw git write reached through a shell string resolves its
               effective cwd across cd-family commands (cd, Set-Location, sl,
-              pushd), newlines, and chained segments, so a subdir write is not
-              misclassified against the process cwd and allowed through.
+              pushd), newlines, and chained segments, and because a cd may fail
+              or be skipped by a && / || guard, every reachable cwd is checked
+              (fail closed) rather than only the last one.
+    3. scope  plain git repos and non-git dirs are always allowed; only
+              sd-managed repos (with .sd/meta.json + non-empty .sd/repo-id, no
+              developer bypass marker) are denied.
 
-  It spawns the hook as a child process, so it never trips the live hook against
-  this test's own command line. Run it directly:
+  The hook runs as a child process, so this test never trips the live hook
+  against its own command line. Run it directly:
       pwsh -File extensions/copilot-cli/test/git-safety.smoke.ps1
   Exits 0 when every case matches, 1 otherwise.
 #>
 $ErrorActionPreference = 'Stop'
 $hook = Join-Path $PSScriptRoot '..\hooks\git-safety.ps1'
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path       # sd-managed repo root
-$homeDir = Split-Path (Split-Path $repo -Parent) -Parent               # grandparent stands in for a non-sd base cwd
-$relFromHome = $repo.Substring($homeDir.Length).TrimStart('\', '/')    # e.g. repos\soda
 
 # Assemble the write verbs at runtime so this file's text never contains a raw
 # `git commit` / `git switch` that a scanner could misread as a real command.
 $ci = 'com' + 'mit'
 $sw = 'sw' + 'itch'
 
+# --- Build throwaway fixtures ------------------------------------------------
+$root  = Join-Path ([System.IO.Path]::GetTempPath()) ("gs-fix-" + [guid]::NewGuid().ToString('N'))
+$sd    = Join-Path $root 'sdrepo'      # sd-managed repo
+$plain = Join-Path $root 'plainrepo'   # plain git repo, no .sd
+New-Item -ItemType Directory -Path (Join-Path $sd '.git') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $sd '.sd') -Force | Out-Null
+Set-Content -Path (Join-Path $sd '.sd\meta.json') -Value '{}' -Encoding UTF8
+Set-Content -Path (Join-Path $sd '.sd\repo-id') -Value 'smoke-repo-id' -Encoding UTF8
+New-Item -ItemType Directory -Path (Join-Path $plain '.git') -Force | Out-Null
+
 function ShellArgs([string]$cmd) { @{ command = $cmd } | ConvertTo-Json -Compress }
 function McpArgs([string[]]$argv, [string]$cwd) { @{ tool = 'git'; args = $argv; cwd = $cwd } | ConvertTo-Json -Compress }
 
-# id, tool name, args JSON string, expected decision.
+# id, tool name, args JSON string, expected decision. Batch base cwd = $root
+# (a non-git dir), so shell calls must reach the repo through their own cd.
 $cases = @(
-  @{ id = 'c01'; name = 'powershell'; args = (ShellArgs "cd $repo; git $ci --allow-empty -m x");                 expect = 'deny' }
-  @{ id = 'c02'; name = 'atrium-run'; args = (McpArgs @($ci, '--allow-empty', '-m', 'x') $repo);                 expect = 'deny' }
-  @{ id = 'c03'; name = 'powershell'; args = (ShellArgs "cd $repo; git $sw -c probe");                           expect = 'deny' }
-  @{ id = 'c04'; name = 'atrium-run'; args = (McpArgs @($sw, '-c', 'probe') $repo);                              expect = 'deny' }
-  @{ id = 'c05'; name = 'powershell'; args = (ShellArgs "cd $repo`n git $ci --allow-empty -m x");                expect = 'deny' }  # newline
-  @{ id = 'c06'; name = 'powershell'; args = (ShellArgs "Set-Location $repo; git $ci --allow-empty -m x");       expect = 'deny' }  # Set-Location
-  @{ id = 'c07'; name = 'powershell'; args = (ShellArgs "cd $homeDir; cd $relFromHome; git $ci --allow-empty -m x"); expect = 'deny' }  # chained + relative cd
-  @{ id = 'c08'; name = 'powershell'; args = (ShellArgs "sl `"$repo`"; git $sw -c probe");                       expect = 'deny' }  # sl alias + quotes
-  @{ id = 'c09'; name = 'powershell'; args = (ShellArgs "cd $repo; git status");                                 expect = 'allow' }
-  @{ id = 'c10'; name = 'atrium-run'; args = (McpArgs @('status') $repo);                                        expect = 'allow' }
-  @{ id = 'c11'; name = 'powershell'; args = (ShellArgs "cd $repo; npm test");                                   expect = 'allow' }  # non-git
-  @{ id = 'c12'; name = 'atrium-run'; args = (McpArgs @($ci, '-m', 'x') $homeDir);                               expect = 'allow' }  # non-sd cwd
+  @{ id = 'c01'; name = 'powershell'; args = (ShellArgs "cd $sd; git $ci --allow-empty -m x");                 expect = 'deny' }
+  @{ id = 'c02'; name = 'atrium-run'; args = (McpArgs @($ci, '--allow-empty', '-m', 'x') $sd);                 expect = 'deny' }
+  @{ id = 'c03'; name = 'powershell'; args = (ShellArgs "cd $sd; git $sw -c probe");                           expect = 'deny' }
+  @{ id = 'c04'; name = 'atrium-run'; args = (McpArgs @($sw, '-c', 'probe') $sd);                              expect = 'deny' }
+  @{ id = 'c05'; name = 'powershell'; args = (ShellArgs "cd $sd`n git $ci --allow-empty -m x");                expect = 'deny' }  # newline
+  @{ id = 'c06'; name = 'powershell'; args = (ShellArgs "Set-Location $sd; git $ci --allow-empty -m x");       expect = 'deny' }  # Set-Location
+  @{ id = 'c07'; name = 'powershell'; args = (ShellArgs "cd $root; cd sdrepo; git $ci --allow-empty -m x");    expect = 'deny' }  # chained + relative cd
+  @{ id = 'c08'; name = 'powershell'; args = (ShellArgs "sl `"$sd`"; git $sw -c probe");                       expect = 'deny' }  # sl alias + quotes
+  @{ id = 'c09'; name = 'powershell'; args = (ShellArgs "cd $sd || cd $plain; git $ci --allow-empty -m x");    expect = 'deny' }  # || guard: sd reachable
+  @{ id = 'c10'; name = 'powershell'; args = (ShellArgs "cd $plain && cd $sd; git $ci --allow-empty -m x");    expect = 'deny' }  # && guard: sd reachable
+  @{ id = 'c11'; name = 'powershell'; args = (ShellArgs "cd $sd; git status");                                 expect = 'allow' }
+  @{ id = 'c12'; name = 'atrium-run'; args = (McpArgs @('status') $sd);                                        expect = 'allow' }
+  @{ id = 'c13'; name = 'powershell'; args = (ShellArgs "cd $sd; npm test");                                   expect = 'allow' }  # non-git
+  @{ id = 'c14'; name = 'atrium-run'; args = (McpArgs @($ci, '--allow-empty', '-m', 'x') $plain);              expect = 'allow' }  # plain git repo
+  @{ id = 'c15'; name = 'powershell'; args = (ShellArgs "cd $plain; git $ci --allow-empty -m x");              expect = 'allow' }  # plain git via shell
 )
 
 # --- Batch contract: one preToolUse turn carrying every case ---------------
 $payload = @{
   input = @{
-    cwd = $homeDir
+    cwd = $root
     toolCalls = @($cases | ForEach-Object { @{ id = $_.id; name = $_.name; args = $_.args } })
   }
 } | ConvertTo-Json -Depth 8 -Compress
@@ -64,6 +82,7 @@ try {
     $out = Get-Content $stdinFile -Raw | & powershell -NoProfile -File $hook
 } finally {
     Remove-Item $stdinFile -Force -ErrorAction SilentlyContinue
+    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $map  = if ($out) { $out | ConvertFrom-Json } else { $null }
@@ -80,7 +99,7 @@ foreach ($c in $cases) {
     }
 }
 
-# The batch base cwd is non-sd; only the sd-managed writes may appear in the map.
+# Only the sd-managed writes may appear in the map, each with the bypass hint.
 $expectDenied = @($cases | Where-Object { $_.expect -eq 'deny' } | ForEach-Object { $_.id })
 foreach ($k in $keys) {
     if ($expectDenied -notcontains $k) {

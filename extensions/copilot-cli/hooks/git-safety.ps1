@@ -209,12 +209,16 @@ function Resolve-CdTarget([string]$dir, [string]$current) {
 # shell call whose process cwd is the home dir would classify git against home
 # and defer, splitting shell enforcement from the parametrized path. Segments
 # split on newlines and shell separators alike. Returns a hashtable
-# { Sub; Argv; Cwd } for the first mutating git segment (Argv is the tokens
-# after `git` so callers can resolve `-C <dir>`), else $null.
+# { Sub; Argv; Cwds } for the first mutating git segment. Cwds is every
+# reachable cwd (base plus each cd target, since a cd may fail or be guarded),
+# and Argv is the tokens after `git` so callers can resolve `-C <dir>`. $null
+# when no mutating git write is present.
 function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
     if (-not $cmd) { return $null }
     if ($cmd -notmatch '\bgit(\.exe)?\b') { return $null }
     $current = $base
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add($base) | Out-Null
     $segments = $cmd -split '(?:\r?\n|\|\|?|&&?|;|`|\$\(|\))'
     foreach ($seg in $segments) {
         $seg = $seg.Trim()
@@ -240,14 +244,27 @@ function Get-MutatingGitSubcommand([string]$cmd, [string]$base) {
                 if ($tok -eq '/d' -or $tok -eq '--' -or $tok -eq '-Path' -or $tok -eq '-LiteralPath') { $j++; continue }
                 $target = $tok; break
             }
-            if ($target) { $current = Resolve-CdTarget $target $current }
+            if ($target) {
+                # A cd may fail (bad path) or be skipped by a && / || guard, and
+                # the hook cannot know which, so both the sequential target and
+                # the same target resolved from the base are reachable. Record
+                # every candidate; the caller denies if ANY is sd-managed.
+                $seqTarget  = Resolve-CdTarget $target $current
+                $baseTarget = Resolve-CdTarget $target $base
+                $candidates.Add($seqTarget) | Out-Null
+                if ($baseTarget -ne $seqTarget) { $candidates.Add($baseTarget) | Out-Null }
+                $current = $seqTarget
+            }
             continue
         }
 
         if ($cmdName -ne 'git' -and $cmdName -ne 'git.exe') { continue }
         $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
         $sub = Get-MutatingFromArgv $rest
-        if ($sub) { return @{ Sub = $sub; Argv = $rest; Cwd = $current } }
+        if ($sub) {
+            $unique = @($candidates | Select-Object -Unique)
+            return @{ Sub = $sub; Argv = $rest; Cwds = $unique }
+        }
     }
     return $null
 }
@@ -332,10 +349,33 @@ function ConvertFrom-MaybeJson($raw) {
 #           or { arguments:{...} }. The hook answers with one decision object.
 # Raw `git` typed into a shell carries a `command` string; a parametrized
 # `atrium run tool=git` carries { tool, args, cwd }. Both normalize below.
+# Return $true when a mutating git write in $effCwd targets an sd-managed repo
+# whose developer bypass is not set. Pure filesystem, no git or sd spawn.
+function Test-SdManagedWrite([string]$effCwd) {
+    if (-not $effCwd) { return $false }
+    $repoRoot = Find-RepoRoot $effCwd
+    if (-not $repoRoot) { return $false }                      # not a git repo
+    $ws = Get-WorkspaceDir $repoRoot
+    if (-not $ws) { return $false }
+    if (-not (Test-Path (Join-Path $ws 'meta.json'))) { return $false }   # not sd-managed
+
+    $repoIdFile = Join-Path $ws 'repo-id'
+    $repoId = ''
+    if (Test-Path $repoIdFile) {
+        try { $repoId = (Get-Content $repoIdFile -Raw).Trim() } catch { $repoId = '' }
+    }
+    if (-not $repoId) { return $false }                        # bare .sd, not initialized
+
+    $sdHooksDir = Join-Path $ws 'git-hooks'
+    if ((Test-Path (Join-Path $sdHooksDir '.developer-disabled')) -or
+        (Test-Path (Join-Path $sdHooksDir '.disabled'))) { return $false }   # sole bypass, mirrors soda core
+    return $true
+}
+
 function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
     $argObj = ConvertFrom-MaybeJson $argsRaw
     $mutatingSub = $null
-    $effCwd = $baseCwd
+    $cwdCandidates = @()
 
     if ($null -ne $argObj -and $argObj -isnot [string] -and $null -ne $argObj.tool) {
         # Parametrized shape: { tool, args, cwd }. Only tool=git is in scope.
@@ -344,8 +384,9 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
         $argv = @()
         if ($null -ne $argObj.args) { $argv = @($argObj.args | ForEach-Object { [string]$_ }) }
         $cwd = if ($argObj.cwd) { [string]$argObj.cwd } else { $baseCwd }
-        $effCwd = Resolve-EffectiveCwd $argv $cwd
         $mutatingSub = Get-MutatingFromArgv $argv
+        # A parametrized call carries one explicit cwd, with -C applied to it.
+        $cwdCandidates = @((Resolve-EffectiveCwd $argv $cwd))
     } else {
         # Shell command string shape.
         $command = ''
@@ -360,29 +401,19 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
         $shellMatch = Get-MutatingGitSubcommand $command $baseCwd
         if ($shellMatch) {
             $mutatingSub = $shellMatch.Sub
-            $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $shellMatch.Cwd
+            # Every reachable cwd, each with -C applied.
+            $cwdCandidates = @($shellMatch.Cwds | ForEach-Object { Resolve-EffectiveCwd $shellMatch.Argv $_ })
         }
     }
 
     if (-not $mutatingSub) { return $null }
 
-    # ---- Scope to sd-managed repos; honor the sole developer bypass ---------
-    $repoRoot = Find-RepoRoot $effCwd
-    if (-not $repoRoot) { return $null }                       # not a git repo
-    $ws = Get-WorkspaceDir $repoRoot
-    if (-not $ws) { return $null }
-    if (-not (Test-Path (Join-Path $ws 'meta.json'))) { return $null }   # not sd-managed
-
-    $repoIdFile = Join-Path $ws 'repo-id'
-    $repoId = ''
-    if (Test-Path $repoIdFile) {
-        try { $repoId = (Get-Content $repoIdFile -Raw).Trim() } catch { $repoId = '' }
+    # ---- Deny if ANY reachable cwd is an sd-managed repo (fail closed) -------
+    $hit = $false
+    foreach ($c in $cwdCandidates) {
+        if (Test-SdManagedWrite $c) { $hit = $true; break }
     }
-    if (-not $repoId) { return $null }                         # bare .sd, not initialized
-
-    $sdHooksDir = Join-Path $ws 'git-hooks'
-    if ((Test-Path (Join-Path $sdHooksDir '.developer-disabled')) -or
-        (Test-Path (Join-Path $sdHooksDir '.disabled'))) { return $null }   # sole bypass
+    if (-not $hit) { return $null }
 
     $replacement = $SD_REPLACEMENT[$mutatingSub]
     if ($replacement) {
