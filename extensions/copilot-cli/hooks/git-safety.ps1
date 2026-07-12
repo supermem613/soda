@@ -52,6 +52,11 @@ try {
     Write-Defer
 }
 
+# preMcpToolCall (and some CLI builds of preToolUse) wrap the event fields under
+# `input`. Flat preToolUse payloads have no `input` member, so this unwrap is a
+# no-op for them and does not disturb the shell path.
+if ($null -ne $data.input) { $data = $data.input }
+
 # ---- Static git write classification (single source of truth) ---------------
 
 $READ_ONLY = @(
@@ -170,7 +175,9 @@ function Get-MutatingFromArgv([string[]]$argv) {
 
 # Classify a shell command STRING. Ported from the legacy preToolUse hook:
 # split on shell separators, tokenize honoring quotes, skip env/sudo prefixes
-# and git global options, then classify the subcommand.
+# and git global options, then classify the subcommand. Returns a hashtable
+# { Sub; Argv } for the first mutating git segment (Argv is the tokens after
+# `git`, so callers can resolve `-C <dir>`), else $null.
 function Get-MutatingGitSubcommand([string]$cmd) {
     if (-not $cmd) { return $null }
     if ($cmd -notmatch '\bgit(\.exe)?\b') { return $null }
@@ -206,7 +213,7 @@ function Get-MutatingGitSubcommand([string]$cmd) {
         if ($base -ne 'git' -and $base -ne 'git.exe') { continue }
         $rest = if ($i + 1 -lt $tokens.Count) { @($tokens.GetRange($i + 1, $tokens.Count - $i - 1)) } else { @() }
         $sub = Get-MutatingFromArgv $rest
-        if ($sub) { return $sub }
+        if ($sub) { return @{ Sub = $sub; Argv = $rest } }
     }
     return $null
 }
@@ -305,8 +312,14 @@ if ($isMcp) {
     $base = if ($data.cwd) { [string]$data.cwd }
             elseif ($data.workingDirectory) { [string]$data.workingDirectory }
             else { (Get-Location).Path }
-    $effCwd      = $base
-    $mutatingSub = Get-MutatingGitSubcommand $command
+    $shellMatch = Get-MutatingGitSubcommand $command
+    if ($shellMatch) {
+        $mutatingSub = $shellMatch.Sub
+        $effCwd      = Resolve-EffectiveCwd $shellMatch.Argv $base
+    } else {
+        $mutatingSub = $null
+        $effCwd      = $base
+    }
 }
 
 if (-not $mutatingSub) { Write-Defer }
