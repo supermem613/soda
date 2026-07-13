@@ -29,7 +29,6 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
 
       // Commit the sidequest's change so it lives in a real commit.
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\r\nkeep\r\n");
-      assert.equal((await r.runSdIn(sqPath, ["assign", "-c", "default", "conf.txt"])).status, 0, "open the edit");
       const submit = await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"]);
       assert.equal(submit.status, 0, submit.stderr || submit.stdout);
 

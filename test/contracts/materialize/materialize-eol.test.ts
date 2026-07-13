@@ -42,7 +42,6 @@ describe("worktree materialization matches a native git checkout under autocrlf"
       // feature-a changes conf.txt and submits, moving that stream's tip.
       assert.equal((await r.runSd(["stream", "feature-a"])).status, 0);
       r.writeFile("conf.txt", "AAA\r\nkeep\r\n");
-      assert.equal((await r.runSd(["assign", "-c", "default", "conf.txt"])).status, 0);
       const submitA = await r.runSd(["submit", "-d", "a edit"]);
       assert.equal(submitA.status, 0, submitA.stderr || submitA.stdout);
 
