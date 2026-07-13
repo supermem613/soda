@@ -1,8 +1,8 @@
-// Phase C — Stream -> remote branch -> push/pull (git-only, no PR layer).
+// Stream -> remote branch -> push/pull (git-only, no PR layer).
 //
 // A named stream is a detached HEAD at refs/sd/streams/<name>. Publishing binds
 // the stream to a remote branch and pushes the stream tip there. The binding
-// {remote, remoteBranch, lastPushedTip} is remembered in streams.json schema 4 so a
+// {remote, remoteBranch, lastPushedTip} is remembered in streams.json so a
 // later bare `sd push` updates the same branch.
 
 import { describe, it } from "node:test";
@@ -131,7 +131,7 @@ it("reads a schemaVersion streams registry without failing", async () => {
   }
 });
 
-describe("stream binding display (Phase C)", () => {
+describe("stream binding display", () => {
   it("sd stream, status, and log show the bound remote branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
@@ -179,7 +179,7 @@ describe("stream binding display (Phase C)", () => {
   });
 });
 
-describe("stream pull (Phase C)", () => {
+describe("stream pull", () => {
   it("bare sd pull fast-forwards the stream to integrate a commit made on the bound branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
@@ -364,7 +364,7 @@ describe("stream pull (Phase C)", () => {
   });
 });
 
-describe("stream publishing (Phase C)", () => {
+describe("stream publishing", () => {
   it("sd push <branch> publishes the stream tip to a new remote branch and binds it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {

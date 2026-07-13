@@ -2,9 +2,8 @@
 
 `soda` is an agent-first overlay on git. The intent is that you live in `sd` for
 the day-to-day version-control loop and reach for raw `git` only where this doc
-says to. This is the inverse of [`ROADMAP.md`](../ROADMAP.md): the roadmap lists every
-`sd` command and its status; this file starts from the git workflow you already
-know and tells you the `sd` way, how complete it is, and where the seams are.
+says to. This file starts from the git workflow you already know and tells you
+the `sd` way, how complete it is, and where the seams are.
 
 `sd` wraps git, but an sd-powered repo installs managed local hooks that block
 raw `git commit` and `git push` with errors pointing to `sd submit` and
@@ -22,7 +21,7 @@ workspace when you want the checkout to return to plain Git.
 - 🟡 **partial** — `sd` covers the common case; the noted gap falls back to git.
 - 🔁 **raw git** — no `sd` verb by design or not yet; run plain `git`. This is an
   expected, supported bypass.
-- ⛔ **out of scope** — delegated to the git host; see the roadmap's ⛔ sections.
+- ⛔ **out of scope** — delegated to the git host.
 - ✨ **soda-native** — a capability git has no concept for. No git command maps
   here; this is why `sd` exists.
 
@@ -155,8 +154,8 @@ working-tree merge cannot express without false conflicts.
 | --- | --- | --- |
 | `git fetch` | `sd pull --fetch-only` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
-| `git push` (publish) | `sd push` | ✅ Plain fast-forward publish. Fails loudly when the upstream advanced, telling you to `sd pull` or `sd sync` first. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
-| `git pull && git push` (sync a shared branch) | `sd sync` | ✅ The super-set: pull then push in one step, with a contention-retried compare-and-swap. |
+| `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream, or protected `--force-with-lease` publish after a published named stream is rewritten. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
+| `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
 
 The union is the point. When several agents or machines append to the same file
 on the same branch (the eidos `REPO_NOT_READY` race), git pull/push reports a
@@ -207,8 +206,8 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 
-Phase 2 contract: `sd undo` and `sd redo` restore snapshot-backed sd operation
-state for captured local sd operations by exact journal event ID. The journal
+`sd undo` and `sd redo` restore snapshot-backed sd operation state for captured
+local sd operations by exact journal event ID. The journal
 remains the forensic timeline, and the undo snapshots are local workspace
 recovery data, not remote backup. They cannot recover missing git objects,
 cannot undo external non-sd edits made after an operation, do not use
@@ -255,15 +254,12 @@ the wrapper:
 
 `sd` deliberately does not cover identity, access control, work-item tracking,
 review, or server administration. These belong to the git host (GitHub, ADO,
-etc.). The roadmap enumerates the specific host-level verbs (`user`, `group`,
-`protect`, `login`, `job`, `review`, `lock`, `counter`, `triggers`, `verify`,
-`obliterate`, `export`, client views, workspace GC) under its ⛔ sections.
+etc.).
 
 ## The raw-git bypass list
 
 These git workflows have no `sd` verb. Run them with plain `git`; the `sd`
-workspace metadata is unaffected. None of these are planned as `sd` surfaces
-except where the roadmap marks them ❌ (planned) rather than a permanent bypass.
+workspace metadata is unaffected.
 
 `git clone` · `git config` · `git remote` · `git merge` · `git rebase` ·
 `git cherry-pick` · `git reset` · `git grep` · `git bisect` · `git reflog` ·

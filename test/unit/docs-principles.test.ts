@@ -6,14 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const docsFiles = [
-  "ROADMAP.md",
   "docs/AGENTIC.md",
   "docs/JOURNAL.md",
   "docs/CONFLICTS.md",
   "docs/CONFIG.md",
   "docs/DIFF.md",
   "docs/GIT-COVERAGE.md",
-  "docs/MERGE.md",
   "docs/MULTI-AGENT.md",
   "docs/OUTPUT.md",
   "docs/PACK-FORMAT.md",

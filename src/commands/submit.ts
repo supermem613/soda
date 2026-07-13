@@ -630,7 +630,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     }
 
     const mergedPaths: string[] = [];
-    for (const rel of t.conflictPaths) {
+    for (const rel of t.conflictPaths.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)) {
       const abs = path.join(ctx.repoRoot, rel);
       mergedPaths.push(rel);
       if (!fs.existsSync(abs)) {
@@ -705,6 +705,10 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       const kept: typeof c.files = [];
       for (const f of c.files) {
         const rel = depotToRepoRel(f.depotPath);
+        if (!rel) {
+          kept.push(f);
+          continue;
+        }
         const consumed = unionSet.has(rel) && isPathConsumedByCommit(ctx.repoRoot, result.newSha, rel);
         if (consumed) {
           // The file's chunks are now in HEAD; drop its assignments so a lingering

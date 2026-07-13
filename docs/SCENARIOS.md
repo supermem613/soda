@@ -1,18 +1,13 @@
-# Core scenarios: the north star
+# Core workflows
 
-These are the canonical scenarios soda exists to serve. They are **normative**:
-every command, contract, and design decision is measured against them. If a
-change makes one of these scenarios harder, weirder, or conditional, the change
-is wrong — fix the design, not the scenario.
+These are durable workflows supported by soda. Use them to understand the
+command model and the guarantees users can rely on.
 
 soda is **agent-first version control for ordinary git repos**. The throughline
 of every scenario below is the same: *the human or agent works in soda's
 primitives (changelists, chunks, streams) and never has to drop into git's
 mental model to stay un-stuck.* git is the storage engine and the
 interop boundary (commits, branches, PRs on the remote); it is not the surface.
-
-Status legend: ✅ shipped · 🚧 partial (some pieces shipped) · 🎯 north star
-(designed, not yet built).
 
 ---
 
@@ -108,7 +103,7 @@ sd status               # shows the conflicted chunk(s), nothing lost
 
 **Status.** Shipped. Union/disjoint reconcile via `sd pull`/`sd sync`, the
 snapshot→rebase→rematerialize carry of pending CLs, and first-class conflicts are
-all shipped (Phase B), as is the merge experience on top (`sd merge`, the
+all shipped, as is the merge experience on top (`sd merge`, the
 branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff
 resolver, and a `tripleHash` rerere cache). **No design makes pending CLs a
 reason that pull/merge fails.**
@@ -153,41 +148,6 @@ branch nouns.**
 
 ---
 
-## Scenario 4 — Stream → PR → iterate, seamlessly 🎯
-
-**Story.** I push a stream; it becomes a PR. Reviewers ask for changes. I edit
-in the same stream and push again — to the *same* PR — without juggling branches
-or remembering refspecs. Even after my stream is rebased, the re-push just
-works.
-
-**Why it's hard.** PR iteration in git means tracking which local branch maps to
-which remote branch and PR, fast-forward vs. force-push after rebase, and not
-clobbering a teammate's push.
-
-**soda's promise.** A stream maps **1:1 to a remote branch = a PR**, remembered
-in soda's workspace (jj's tracked-bookmark idea).
-- First `sd push` creates the remote branch and opens the PR; records
-  `stream ↔ remote-branch ↔ PR#`.
-- Later `sd push` updates the *same* PR. soda picks the mode automatically:
-  fast-forward when the stream only grew, **`--force-with-lease`** when it was
-  rebased/amended — guarded by the recorded remote position so a review push is
-  never clobbered.
-- You never name or switch a branch to do any of this. The stream *is* the PR.
-- Stacked streams extend to **stacked PRs** with correct bases.
-
-**Walkthrough (target).**
-```bash
-sd push                 # creates remote branch + opens PR for this stream
-# address feedback: edit, sd submit ...
-sd push                 # updates the SAME PR (ff or force-with-lease, chosen for you)
-```
-
-**Status.** North star. Shipped: fast-forward `sd push`, divergence-union
-`sd pull`. Build: stream↔PR mapping, auto force-with-lease, `gh` PR creation.
-**Iterating on a PR must never require a branch noun or a manual force-push.**
-
----
-
 ## Related scenarios (documented elsewhere)
 
 - **Agent pack-per-step rewind** — snapshot every step as a portable `.dpk`,
@@ -200,8 +160,7 @@ sd push                 # updates the SAME PR (ff or force-with-lease, chosen fo
 
 ## Worked examples — how to drive each scenario with `sd`
 
-One concrete flow per scenario. Commands are marked ✅ (works today) or
-🎯 (planned; shown so the intended shape is clear).
+One concrete flow per workflow.
 
 ### Scenario 1 — Multi-changelist editing ✅
 
@@ -247,28 +206,9 @@ sd stream                 # ✅ list your lines of work
 You never typed branch nouns in the daily loop; branch creation or checkout stays
 an explicit raw-git interop concern. See [`STREAMS.md`](./STREAMS.md).
 
-### Scenario 4 — Stream → PR → iterate 🎯
-
-Publish a stream as a PR and iterate on review feedback.
-
-```bash
-sd push                   # 🎯 first push: create the remote branch + open the PR;
-                          #    record stream ↔ branch ↔ PR#
-# address review: edit, sd submit …
-sd push                   # 🎯 update the SAME PR — fast-forward, or --force-with-lease
-                          #    after a rebase, chosen automatically
-```
-
-You never name or switch a branch to do this; the stream *is* the PR.
-
----
-
 ## How to use this document
 
-- **Designing a command or change?** Walk all four scenarios. If your change
-  adds a branch noun to Scenario 3's daily loop, makes Scenario 2's pull
-  conditional on having no pending work, or makes Scenario 4 need a manual
-  force-push, stop and redesign.
-- **Reviewing a PR?** "Does this keep the four scenarios true?" is the bar.
-- **Prioritizing the roadmap?** These scenarios are the north star; the
-  [`ROADMAP.md`](../ROADMAP.md) pillars exist to serve them.
+- **Designing a command or change?** Preserve the workflow guarantees. In
+  particular, do not make reconciliation conditional on having no pending work.
+- **Reviewing a PR?** Check that the documented workflow and command contract
+  remain true.

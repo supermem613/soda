@@ -14,7 +14,7 @@ import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { activeSidequestFor } from "../sidequest/active.js";
+import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
@@ -91,10 +91,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const stream = currentStream(streams, ctx.wtName);
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream) {
-    throw new SodaError({
-      sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,
-      hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
-    });
+    throw new SodaError(remoteCommandBlockedInSidequest(sidequest, label));
   }
 
   // Fetch-only updates remote-tracking refs and reports how far behind the
@@ -142,8 +139,8 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
 
   if (!head.ref && stream !== DEFAULT_STREAM) {
     // A stream BOUND to a remote branch (or `sd pull <branch>` naming one)
-    // integrates that branch into the stream, instead of the Phase-B rebase onto
-    // the default base. An unbound stream with no branch arg keeps rebasing.
+    // integrates that branch into the stream rather than rebasing onto the
+    // default base. An unbound stream with no branch arg keeps rebasing.
     if (!opts.publish) {
       const binding = readStreams(ctx.workspaceDir).streams[stream];
       const target = opts.streamBranch ?? binding?.remoteBranch;
@@ -284,8 +281,369 @@ function appendReconcileDetailFields(fields: ResultField[], detail?: ReconcileDe
   return fields;
 }
 
+export interface RepairCommandOpts {
+  publish: boolean;
+  preview: boolean;
+  label: string;
+}
+
+function repairReason(): string {
+  return "default-stream-divergence";
+}
+
+function repairAction(
+  ours: string,
+  theirs: string | null,
+  previousRemoteTip: string | null,
+  repoRoot: string,
+): "up-to-date" | "ahead" | "fast-forward" | "refuse" {
+  if (!theirs) {
+    return "refuse";
+  }
+  if (theirs === ours) {
+    return "up-to-date";
+  }
+  if (isAncestor(theirs, ours, repoRoot)) {
+    return "ahead";
+  }
+  if (isAncestor(ours, theirs, repoRoot)) {
+    return "fast-forward";
+  }
+  if (previousRemoteTip && previousRemoteTip !== theirs && isAncestor(previousRemoteTip, ours, repoRoot)) {
+    return "ahead";
+  }
+  if (previousRemoteTip && previousRemoteTip !== ours && isAncestor(ours, previousRemoteTip, repoRoot)) {
+    return "fast-forward";
+  }
+  return "refuse";
+}
+
+function buildRepairRefusedResult(
+  label: string,
+  branch: string,
+  remote: string,
+  target: string,
+  upstream: string,
+  reason: string,
+  text: string,
+  detail?: ReconcileDetailFields,
+): ResultSet {
+  const rs = new ResultSet(label);
+  const fields: ResultField[] = [
+    { tag: "status", value: "refused" },
+    { tag: "branch", value: branch },
+    { tag: "remote", value: remote },
+    { tag: "branchTarget", value: target },
+    { tag: "upstream", value: upstream },
+    { tag: "worktreeUpdated", value: false },
+    { tag: "published", value: false },
+    { tag: "pushed", value: false },
+  ];
+  const detailWithoutReason = detail ? { ...detail, reason: undefined } : undefined;
+  appendReconcileDetailFields(fields, detailWithoutReason);
+  fields.push({ tag: "reason", value: reason });
+  rs.addRecord(fields, text);
+  return rs;
+}
+
+function repairBranchSafetyRefusal(
+  label: string,
+  head: ReturnType<typeof readHeadDirect>,
+  binding: { remoteBranch?: string } | undefined,
+  branch: string,
+  remote: string,
+  target: string,
+  upstream: string,
+): ResultSet | null {
+  const expectedBranch = binding?.remoteBranch ?? branch;
+  if (head.ref && head.ref.startsWith("refs/heads/")) {
+    const actualBranch = head.ref.replace(/^refs\/heads\//, "");
+    if (actualBranch !== expectedBranch) {
+      return buildRepairRefusedResult(
+        label,
+        branch,
+        remote,
+        target,
+        upstream,
+        "branch-safety",
+        `Refused to repair ${branch} because the default stream expects local branch ${expectedBranch}.`,
+        {
+          reason: "branch-safety",
+          current: actualBranch,
+          incoming: null,
+          mergeBase: null,
+          ahead: 0,
+          behind: 0,
+          publishPlan: `Local branch ${actualBranch} is not the expected repair branch ${expectedBranch}.`,
+          bindingRemote: remote,
+          bindingRemoteBranch: target,
+        },
+      );
+    }
+    return null;
+  }
+  if (!head.ref) {
+    return buildRepairRefusedResult(
+      label,
+      branch,
+      remote,
+      target,
+      upstream,
+      "branch-safety",
+      `Refused to repair ${branch} because the default stream expects local branch ${expectedBranch}.`,
+      {
+        reason: "branch-safety",
+        current: "HEAD",
+        incoming: null,
+        mergeBase: null,
+        ahead: 0,
+        behind: 0,
+        publishPlan: `Detached HEAD is not the expected repair branch ${expectedBranch}.`,
+        bindingRemote: remote,
+        bindingRemoteBranch: target,
+      },
+    );
+  }
+  return null;
+}
+
+export async function previewDefaultStreamRepair(ctx: SdContext, opts: RepairCommandOpts): Promise<ResultSet> {
+  const head = readHeadDirect(ctx.repoRoot);
+  const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "HEAD";
+  const streams = readStreams(ctx.workspaceDir);
+  const binding = streams.streams[DEFAULT_STREAM];
+  const remote = binding?.remote ?? "origin";
+  const target = binding?.remoteBranch ?? branch;
+  const upstream = `${remote}/${target}`;
+  const ours = head.sha;
+  if (!ours) {
+    throw new SodaError({ sdMessage: `soda: local branch ${branch} has no commits.` });
+  }
+  const branchSafetyFailure = repairBranchSafetyRefusal(opts.label, head, binding, branch, remote, target, upstream);
+  if (branchSafetyFailure) {
+    return branchSafetyFailure;
+  }
+  const previousRemoteTip = revParse(`refs/remotes/${remote}/${target}`, ctx.repoRoot);
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label}: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+  if (fr.kind === "missing" || fr.tip === null) {
+    const rs = new ResultSet(opts.label);
+    const fields: ResultField[] = [
+      { tag: "status", value: "preview" },
+      { tag: "branch", value: branch },
+      { tag: "remote", value: remote },
+      { tag: "branchTarget", value: target },
+      { tag: "upstream", value: upstream },
+      { tag: "worktreeUpdated", value: false },
+      { tag: "published", value: false },
+      { tag: "pushed", value: false },
+    ];
+    appendReconcileDetailFields(fields, {
+      reason: repairReason(),
+      current: ours,
+      incoming: null,
+      mergeBase: null,
+      ahead: countCommits("HEAD", ctx.repoRoot),
+      behind: 0,
+      publishPlan: `${branch} has no remote repair target at ${upstream}.`,
+      bindingRemote: remote,
+      bindingRemoteBranch: target,
+    });
+    rs.addRecord(fields, `${branch} has no remote repair target at ${upstream}.`);
+    return rs;
+  }
+  const theirs = fr.tip;
+  const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  const action = repairAction(ours, theirs, previousRemoteTip, ctx.repoRoot);
+  const rs = new ResultSet(opts.label);
+  const fields: ResultField[] = [
+    { tag: "status", value: "preview" },
+    { tag: "branch", value: branch },
+    { tag: "remote", value: remote },
+    { tag: "branchTarget", value: target },
+    { tag: "upstream", value: upstream },
+    { tag: "worktreeUpdated", value: false },
+    { tag: "published", value: false },
+    { tag: "pushed", value: false },
+  ];
+  appendReconcileDetailFields(fields, {
+    reason: repairReason(),
+    current: detail.current,
+    incoming: detail.incoming,
+    mergeBase: detail.mergeBase,
+    ahead: detail.ahead,
+    behind: detail.behind,
+    publishPlan: bindingPublishPlan(opts, action, branch, upstream),
+    bindingRemote: remote,
+    bindingRemoteBranch: target,
+    unionedPaths: detail.unionedPaths,
+    conflictPaths: detail.conflictPaths,
+  });
+  rs.addRecord(fields, previewDefaultStreamBindingText(branch, upstream, action, {
+    reason: repairReason(),
+    current: detail.current,
+    incoming: detail.incoming,
+    mergeBase: detail.mergeBase,
+    ahead: detail.ahead,
+    behind: detail.behind,
+    publishPlan: bindingPublishPlan(opts, action, branch, upstream),
+    bindingRemote: remote,
+    bindingRemoteBranch: target,
+    unionedPaths: detail.unionedPaths,
+    conflictPaths: detail.conflictPaths,
+  }));
+  return rs;
+}
+
+export async function executeDefaultStreamRepair(ctx: SdContext, opts: RepairCommandOpts): Promise<ResultSet> {
+  const head = readHeadDirect(ctx.repoRoot);
+  const branch = head.ref ? head.ref.replace(/^refs\/heads\//, "") : "HEAD";
+  const streams = readStreams(ctx.workspaceDir);
+  const binding = streams.streams[DEFAULT_STREAM];
+  const remote = binding?.remote ?? "origin";
+  const target = binding?.remoteBranch ?? branch;
+  const upstream = `${remote}/${target}`;
+  const ours = head.sha;
+  if (!ours) {
+    throw new SodaError({ sdMessage: `soda: local branch ${branch} has no commits.` });
+  }
+  const branchSafetyFailure = repairBranchSafetyRefusal(opts.label, head, binding, branch, remote, target, upstream);
+  if (branchSafetyFailure) {
+    return branchSafetyFailure;
+  }
+  const previousRemoteTip = revParse(`refs/remotes/${remote}/${target}`, ctx.repoRoot);
+  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  if (fr.kind === "fatal") {
+    throw new SodaError({
+      sdMessage: `soda: sd ${opts.label}: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      hint: "Check the remote name and network connectivity.",
+    });
+  }
+  if (fr.kind === "missing" || fr.tip === null) {
+    return buildRepairRefusedResult(
+      opts.label,
+      branch,
+      remote,
+      target,
+      upstream,
+      repairReason(),
+      `${branch} has no remote repair target at ${upstream}.`,
+      {
+        reason: repairReason(),
+        current: ours,
+        incoming: null,
+        mergeBase: null,
+        ahead: countCommits("HEAD", ctx.repoRoot),
+        behind: 0,
+        publishPlan: `${branch} has no remote repair target at ${upstream}.`,
+        bindingRemote: remote,
+        bindingRemoteBranch: target,
+      },
+    );
+  }
+  const theirs = fr.tip;
+  const status = pal.index.statusPorcelain(ctx.repoRoot).stdout.trim();
+  if (status.length > 0) {
+    const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+    return buildRepairRefusedResult(
+      opts.label,
+      branch,
+      remote,
+      target,
+      upstream,
+      repairReason(),
+      `Refused to repair ${branch} because the worktree has local changes.`,
+      {
+        reason: repairReason(),
+        current: detail.current,
+        incoming: detail.incoming,
+        mergeBase: detail.mergeBase,
+        ahead: detail.ahead,
+        behind: detail.behind,
+        publishPlan: bindingPublishPlan(opts, "refuse", branch, upstream),
+        bindingRemote: remote,
+        bindingRemoteBranch: target,
+        unionedPaths: detail.unionedPaths,
+        conflictPaths: detail.conflictPaths,
+      },
+    );
+  }
+  const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  const action = repairAction(ours, theirs, previousRemoteTip, ctx.repoRoot);
+  if (action === "refuse") {
+    return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
+      reason: repairReason(),
+      current: detail.current,
+      incoming: detail.incoming,
+      mergeBase: detail.mergeBase,
+      ahead: detail.ahead,
+      behind: detail.behind,
+      bindingRemote: remote,
+      bindingRemoteBranch: target,
+      unionedPaths: detail.unionedPaths,
+      conflictPaths: detail.conflictPaths,
+    }, opts.publish ? "sync-step" : "pull");
+  }
+  const published = opts.publish && action === "ahead"
+    ? await publishDefaultStreamBinding(ctx, remote, target, ours)
+    : false;
+  if (action === "fast-forward") {
+    const ff = pal.merge.mergeFfOnly(theirs, ctx.repoRoot);
+    if (ff.status !== 0) {
+      throw new SodaError({
+        sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
+      });
+    }
+  }
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
+    st.remote = remote;
+    st.remoteBranch = target;
+    updateStreamPrBinding(st, target, s.defaultBranch, action === "fast-forward" ? theirs : ours);
+    s.streams[DEFAULT_STREAM] = st;
+  });
+  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
+    s.lastKnownHEAD = action === "fast-forward" ? theirs : ours;
+    s.lastReconcileAt = new Date().toISOString();
+  });
+  return defaultStreamBindingRecord(
+    ctx,
+    opts.label,
+    branch,
+    remote,
+    target,
+    action === "fast-forward" ? theirs : ours,
+    action,
+    action === "fast-forward",
+    published,
+    action === "fast-forward"
+      ? `Integrated ${upstream} into ${branch} at ${theirs}.`
+      : action === "ahead"
+        ? `local branch ${branch} is ahead of ${upstream}`
+        : `${branch} is up to date with ${upstream}`,
+    {
+      reason: repairReason(),
+      current: detail.current,
+      incoming: detail.incoming,
+      mergeBase: detail.mergeBase,
+      ahead: detail.ahead,
+      behind: detail.behind,
+      bindingRemote: remote,
+      bindingRemoteBranch: target,
+      unionedPaths: detail.unionedPaths,
+      conflictPaths: detail.conflictPaths,
+    },
+    [{ tag: "pushed", value: published }],
+  );
+}
+
 function bindingPublishPlan(
-  opts: ReconcileRunOpts,
+  opts: { publish: boolean },
   action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
   branch: string,
   upstream: string,
@@ -1069,16 +1427,16 @@ async function recordBranchDivergence(
 
 async function recordDefaultBranchDivergence(
   ctx: SdContext,
-  opts: ReconcileRunOpts,
+  opts: { publish: boolean; force?: boolean; label: string },
   branch: string,
   remote: string,
   target: string,
   ours: string,
   theirs: string,
   detailOverride?: ReconcileDetailFields,
+  origin: ConflictOrigin = opts.publish ? "sync-step" : "pull",
 ): Promise<ResultSet> {
   const upstream = `${remote}/${target}`;
-  const origin: ConflictOrigin = opts.publish ? "sync-step" : "pull";
   const currentRef: SideRef = {
     ref: branch,
     name: `branch ${branch}`,
@@ -1106,7 +1464,7 @@ async function recordDefaultBranchDivergence(
     targetRef: `refs/heads/${branch}`,
     remote: { name: remote, branch: target, observedTip: theirs },
     label: opts.label,
-    force: opts.force,
+    force: opts.force ?? false,
   });
   const transactionId = readMergeTransaction(ctx.workspaceDir, ctx.wtName)?.id ?? null;
 
@@ -1411,11 +1769,10 @@ function writeMarkers(markerWrites: Array<{ abs: string; bytes: Buffer }>): void
 
 /**
  * Reconcile a named stream: rebase its commits onto the advanced default-branch
- * tip. B-1 rebases onto the LOCAL default tip; B-2 fetches the requested remote
- * and fast-forwards the local default first; B-3 makes a rebase conflict
- * first-class (the stream is left untouched and the conflicted paths are
- * reported). Publishing a stream is Phase C and is refused here, not silently
- * skipped.
+ * tip. It fetches the requested remote and fast-forwards the local default when
+ * needed. Rebase conflicts are first-class, so the stream is left untouched and
+ * conflicted paths are reported. Stream publishing is handled separately and is
+ * refused here rather than silently skipped.
  */
 /**
  * Recover an interrupted carry from the durable journal (case 1). The journal
@@ -1476,9 +1833,8 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     healCarriedConflicts(ctx);
   }
 
-  // Publishing a stream (sd sync / sd push) maps to the stream-to-PR flow
-  // (Phase C), which is not built. Refuse rather than degrade sync to a local
-  // rebase that never pushes.
+  // `sd sync` cannot publish a named stream. Refuse rather than degrade it to a
+  // local rebase that never pushes.
   if (opts.publish) {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label} cannot publish stream ${stream} yet (stream publishing is detached-HEAD state).`,

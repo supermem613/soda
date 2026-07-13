@@ -652,11 +652,10 @@ describe("sd apply -c <cl>", () => {
   });
 });
 
-// Phase 4 guard. The user-facing surface is git-native (repo-relative paths),
-// but the .dpk manifest is a frozen SDPack interop contract that must keep the
-// //depot/<repo-rel> spec so soda archives stay byte-compatible with real
-// Source Depot. These tests fail if the //depot purge ever leaks past the
-// manifest adapter into the wire format produced by the live `sd pack`.
+// The user-facing surface is git-native (repo-relative paths), but the .dpk
+// manifest is a frozen interop contract that must keep the //depot/<repo-rel>
+// spec. These tests fail if that mapping leaks past the manifest adapter into
+// the wire format produced by the live `sd pack`.
 describe("sd pack / SDPack wire-format byte-compat (frozen)", () => {
   it("emits //depot/ depot+mapped specs in the _MANIFEST", async () => {
     const r = new TestRepo({ seed: [["src/foo.txt", "v1\n", "init"]] });

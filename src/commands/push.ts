@@ -10,17 +10,17 @@ import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { activeSidequestFor } from "../sidequest/active.js";
+import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 
 /**
- * sd push [-r <remote>] [-n] — publish the current branch with a plain
- * fast-forward push.
+ * sd push [<remote-branch>] [-r <remote>] [-n] — publish the current stream.
  *
- * This is the publish half of `sd sync`. It does not fetch or reconcile: it
- * just pushes the local tip. A non-fast-forward rejection means the upstream
- * advanced, so push fails loudly and tells the user to run `sd pull` (to keep
- * local commits) or `sd sync` (to reconcile and publish in one step) first.
- * Every other push failure surfaces git's real stderr rather than retrying.
+ * This is the publish half of `sd sync`. It does not fetch or reconcile.
+ * Unrewritten streams use a fast-forward push. A published named stream that
+ * was rewritten uses a protected force-with-lease update. A rejected update
+ * means the remote advanced, so push fails loudly and tells the user to run
+ * `sd pull` or `sd sync` first. Every other failure surfaces git's real stderr
+ * rather than retrying.
  *
  *   -r  remote name (default origin).
  *   -n  preview. Reports how many commits would be pushed without pushing.
@@ -30,10 +30,7 @@ export function registerPush(globals: SdGlobalOpts) {
     return runCommand("push", globals, async (ctx) => {
       const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
       if (sidequest) {
-        throw new SodaError({
-          sdMessage: "soda: sidequests are local-only; sd push is not allowed from inside the sidequest.",
-          hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
-        });
+        throw new SodaError(remoteCommandBlockedInSidequest(sidequest, "push"));
       }
 
       // On a named stream (detached HEAD at refs/sd/streams/<name>), push
@@ -136,7 +133,7 @@ export function registerPush(globals: SdGlobalOpts) {
 }
 
 /**
- * Publish a named stream to its bound remote branch (Phase C). `sd push <branch>`
+ * Publish a named stream to its bound remote branch. `sd push <branch>`
  * binds the stream to `<branch>` and publishes the stream tip there; bare
  * `sd push` publishes to the already-bound branch. Push never reconciles: it
  * creates the branch or fast-forwards, and refuses a diverged branch by pointing

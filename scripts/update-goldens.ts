@@ -9,12 +9,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { scenarios } from "../test/golden/scenarios.js";
 import { normalize } from "../test/support/goldenHelpers.js";
+import { installRunnerGitBackend } from "../test/support/testBackend.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.resolve(HERE, "..", "test", "golden", "corpus");
 
+installRunnerGitBackend("memory");
+
+const { scenarios } = await import("../test/golden/scenarios.js");
 const filter = process.argv[2];
 let updated = 0;
 

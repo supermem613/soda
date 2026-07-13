@@ -354,16 +354,16 @@ export interface StreamPrMetadata {
   updatedAt?: string;
 }
 
-/** A hidden, named line of work (Phase A: jj-style stream). */
+/** A hidden, named line of work. */
 export interface Stream {
   name: string;
   createdAt: string;
   /** Commit the stream tip points at; mirrors refs/sd/streams/<name>. */
   tip?: string;
   tipHistory?: StreamTipHistoryEntry[];
-  /** Remote the stream publishes to once bound (Phase C). Default "origin". */
+  /** Remote the stream publishes to once bound. Default "origin". */
   remote?: string;
-  /** Remote branch this stream is bound to (Phase C); user-chosen, never auto. */
+  /** Remote branch this stream is bound to; user-chosen, never auto. */
   remoteBranch?: string;
   /** Stream tip soda last published to remoteBranch; the CAS / lease anchor. */
   lastPushedTip?: string;

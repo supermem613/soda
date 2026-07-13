@@ -1,13 +1,7 @@
 # Streams: stream-first lines of work
 
-This document explains **streams** — soda's answer to "branches suck" — in
-detail, and how the planned **`sd history` smartlog** fits. It is the companion to
-[`SCENARIOS.md`](./SCENARIOS.md) Scenario 3 (branchless daily loop) and
-Scenario 4 (stream → PR).
-
-Status is marked inline: ✅ shipped today · 🎯 planned (designed, not built).
-
-> 0.7.0 release note: this release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream, and existing `.sd/streams.json` data migrates to `schemaVersion: 4`.
+This document explains **streams** and the `sd history` smartlog. It is the
+companion to the stream-first workflow in [`SCENARIOS.md`](./SCENARIOS.md).
 
 ---
 
@@ -17,17 +11,19 @@ A worktree is always on a stream. The reserved `default` stream is the base
 stream; it is not a no-stream state. `default` is the only stream that may be
 backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached lines of
-work. `sd status`, `sd history`, `sd pull`, `sd push`, and `sd sync` all operate from
-the current stream context; `sd stream default` returns to the base stream.
+work. `sd status`, `sd history`, `sd pull`, and `sd push` operate from the
+current stream context. `sd sync` reconciles and publishes only from the
+attached `default` stream; `sd stream default` returns to that base stream.
 
 ---
 
 ## Stream-first command behavior
 
 - `sd status` and `sd history` always report the current stream identity first.
-- `sd push`, `sd pull`, and `sd sync` operate from the current stream context.
-  On the reserved `default` stream, that means the default stream's branch
-  binding.
+- `sd push` and `sd pull` operate from the current stream context. On the
+  reserved `default` stream, that means the default stream's branch binding.
+- `sd sync` reconciles and publishes the attached `default` stream. Named
+  streams use `sd pull`; PR-backed sidequests use `sd sidequest sync`.
 - `sd stream default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
 
@@ -35,8 +31,8 @@ the current stream context; `sd stream default` returns to the base stream.
 
 In git, the **branch is the workspace**. To keep two independent lines of work
 you must create and switch branches; a wrong checkout strands your edits; and
-every parallel effort forces branch ceremony into the daily loop. soda's goal
-(Scenario 3) is that **a normal day names zero branches.** Streams deliver that:
+every parallel effort forces branch ceremony into the daily loop. Streams let a
+normal day use streams and changelists instead:
 you see streams and changelists; branches stay out of sight, and the current
 model uses `sd rewind` / `sd revert` for path-level and submitted-change rewinds
 instead of a branch-navigation surface.
@@ -91,16 +87,12 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
   attached branch, so the two never converge. `sd doctor` reports this as
   `named-stream-attached-head`, and `sd doctor --fix` rebinds the worktree to the
   `default` stream on the attached branch.
-- **Storage.** `.sd/streams.json` uses `schemaVersion: 4` and stores the current
-  stream plus the explicit current bindings for the default stream and any bound
-  streams. The refs are the source of truth for commits; `streams.json` caches
-  each tip.
+- **Storage.** `.sd/streams.json` stores the current stream and its bindings.
+  The refs are the source of truth for commits; `streams.json` caches each tip.
 
 > **Why detached HEAD is fine here.** Detached HEAD normally scares git/VS Code
-> users. soda's planned VS Code extension renders streams and ignores git's
-> branch view, so the detachment is hidden. That decision is what lets soda use
-> the truest jj-style model (anonymous lines + `refs/sd/*`) instead of a weaker
-> "hidden real branch" hack.
+> users. soda tracks the named stream ref, so the detached worktree remains a
+> valid stream context rather than an unreferenced Git checkout.
 
 ---
 
@@ -156,8 +148,6 @@ smartlog shows the *shape* of your work:
 - every **stream** and which one is **current** (`@`),
 - each stream's **unpushed stack** — the commits it has ahead of its base
   (the upstream for `default`; the fork point / merge-base for a named stream),
-- planned: the base branch collapsed to a single line, and PR status per stream
-  once Scenario 4 (stream → PR) lands.
 
 In short: **`sd stream` answers "what lines of work exist?"; `sd history` (smartlog)
 answers "what does my work look like right now?"** — without you ever building a
@@ -166,8 +156,7 @@ event timeline.
 
 The JSON stream is a flat `kind`-tagged list: a `kind:"stream"` record per
 stream (name, current, ahead) followed by a `kind:"commit"` record per commit in
-that stream's unpushed stack (newest first, with sha and subject). Richer
-multi-stream graph art and PR status are planned.
+that stream's unpushed stack (newest first, with sha and subject).
 
 ---
 
@@ -200,7 +189,7 @@ and it is independent of the local stream name.
 
 ### The binding
 
-Stored per stream in `.sd/streams.json` (schema v2; workspace, git-excluded):
+Stored per stream in `.sd/streams.json` (workspace, git-excluded):
 
 | Field | Meaning |
 | --- | --- |
@@ -258,7 +247,7 @@ they operate on the real branch through the same reconcile engine.
 guard as a stream switch): submit or revert first, so an integrate never strands
 uncommitted work.
 
-### F1 — first publish (establish the branch)
+### First publish
 
 `ours` is the stream tip (`refs/sd/streams/<name>` = the detached HEAD).
 **Push never reconciles** — it only creates a branch or fast-forwards. Adopting
@@ -273,21 +262,22 @@ side effect of push.
   with `run 'sd pull <branch>' to adopt/integrate it first, then push`. soda never
   silently merges remote work into your stream on a push, and never prompts.
 
-### F2 — `sd pull` on a bound stream (integrate remote advances)
+### `sd pull` on a bound stream
 
 Once bound, the stream's upstream **is** its remote branch. `sd pull` reconciles
 the stream tip against `origin/<remoteBranch>`, so a tag or someone else's commit
 made on the remote branch flows back into the stream. While bound, the stream
-**stops rebasing onto the default base** (the Phase-B behavior); freshening with
-`main` happens through the remote branch or an explicit retarget.
+**stops rebasing onto the default base**; freshening with `main` happens through
+the remote branch or an explicit retarget.
 
-Today `sd pull` integrates by **fast-forward only** (the common case: the remote
-advanced, your stream did not). A true divergence (both the stream and the branch
-moved) is **refused** with guidance until the stream working-tree union-merge
-lands; `sd pull <branch>` likewise **adopts** an existing branch into the current
-stream by fast-forward. `sd pull -f` discards conflicting local worktree changes.
+`sd pull` fast-forwards when the remote advanced and the stream did not. A true
+divergence (both the stream and the branch moved) records a union merge as a
+pending transaction. Resolve any conflicts, then submit to finalize the
+two-parent merge. `sd pull <branch>` likewise **adopts** an existing branch into
+the current stream by fast-forward. `sd pull -f` discards conflicting local
+worktree changes.
 
-### F3 — `sd push` on a bound stream (publish local iteration)
+### `sd push` on a bound stream
 
 The update policy is **auto**:
 
@@ -330,11 +320,11 @@ sd stream feature-x            # new local stream, detached at the fork point
 # ...edit, group into CLs...
 sd submit -d "first step"      # commit lands on refs/sd/streams/feature-x
 
-sd push feature-x             # F1 first publish: creates origin/feature-x,
+sd push feature-x             # first publish: creates origin/feature-x,
                               # records remoteBranch=feature-x + lastPushedTip
 # ...more work...
 sd submit -d "second step"
-sd push                       # F3 bare push: fast-forwards origin/feature-x
+sd push                       # bare push: fast-forwards origin/feature-x
 ```
 
 **Someone tags or commits on the remote branch; bring it back, keep going.**
@@ -342,7 +332,7 @@ sd push                       # F3 bare push: fast-forwards origin/feature-x
 ```bash
 # A teammate (or CI) pushed a commit onto origin/feature-x.
 sd push                       # rejected: behind. Run sd pull first.
-sd pull                       # F2: integrates origin/feature-x into the stream
+sd pull                       # integrates origin/feature-x into the stream
 sd submit -d "third step"
 sd push                       # now a clean fast-forward again
 ```
@@ -369,8 +359,8 @@ sd push                       # updates origin/teammate-work
 **Retarget to a different branch.**
 
 ```bash
-sd push release-1.2           # different branch name -> retargets the binding
-                              # to release-1.2 and publishes there
+sd push release-candidate     # different branch name -> retargets the binding
+                              # to release-candidate and publishes there
 ```
 
 **Merge two local lines of work through a branch** (`sd merge <stream>` also does
@@ -393,7 +383,7 @@ sd stream A                    # switch to the target line
 sd pull b                      # integrate B's commits into A via the union engine
 ```
 
-### The push decision (F3), exactly
+### The push decision
 
 ```mermaid
 flowchart TD
@@ -428,14 +418,6 @@ Key rules:
 - `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.
 - `sd sidequest close` retires the published sidequest after the review is complete; use `sd sidequest abandon` if the review is discarded.
 
-### What is deferred
-
-Stacked streams → stacked PRs requires a stream-parent model and a PR layer.
-In the git-only model there is no PR, so stacked streams collapse to independent
-branch pushes; the parent/base wiring is deferred until a PR base needs it.
-
----
-
 ## Status summary
 
 | Capability | Status |
@@ -465,10 +447,7 @@ branch pushes; the parent/base wiring is deferred until a PR base needs it.
 
 ---
 
-## How this serves the north star
+## Git interop
 
-Streams are the mechanism behind **Scenario 3 (branchless daily loop)** and the
-foundation for **Scenario 4 (stream → PR)** in [`SCENARIOS.md`](./SCENARIOS.md).
-The invariant that the working tree stays a valid git repo (Global Invariant 5)
-holds: `default` is a stream with a backing branch binding, and named streams are
-real git refs plus a detached HEAD — nothing git can't represent.
+The working tree remains a valid git repo. `default` is a stream with a backing
+branch binding, and named streams are git refs plus a detached HEAD.

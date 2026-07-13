@@ -63,9 +63,9 @@ The command/state matrix is:
 | Operation | Origin | Current side | Incoming side | Finalizer | Continue result | Abort result | Blocked while active |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sd pull` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
-| `sd sync` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the paused sync step, then resumes only the declared sync phase | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
+| `sd sync` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the paused sync step, then resumes only the declared sync step | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
 | `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
-| `sd pull` or `sd sync` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
+| `sd pull` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
 | `sd sidequest refresh <name>` | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
 | `sd sidequest finish <name>` | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
 | Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
@@ -103,7 +103,6 @@ transaction.
 | --- | --- | --- | --- |
 | `sd merge <stream>` | The current stream | The source stream | Finalizes a 2-parent stream merge |
 | `sd pull` on a bound stream | The current stream | The remote branch | Finalizes the recorded merge |
-| `sd sync` on a bound stream | The current stream | The remote branch | Finalizes the recorded merge |
 | `sd sidequest refresh <name>` | The sidequest | The origin line | Updates the sidequest base and leaves it active |
 | `sd sidequest finish <name>` | The origin line | The sidequest | Finalizes finish and prunes the sidequest |
 

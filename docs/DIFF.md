@@ -13,8 +13,8 @@ envelope. The visualizer never parses human text and never reads
 numbers** by these commands, so the visualizer never reimplements soda's
 alignment engine. The current model uses `sd rewind` and `sd revert` for path-level rewinds and submitted-change reversions, and it also supports local snapshot recovery for captured sd operations when that mode is enabled. It does not present a general undo stack for arbitrary edits.
 
-This document is the contract for core scenario 1 (multi-changelist editing) in
-[`SCENARIOS.md`](./SCENARIOS.md), soda's north-star scenario set.
+This document covers the multi-changelist editing workflow described in
+[`SCENARIOS.md`](./SCENARIOS.md).
 
 ---
 
@@ -122,15 +122,10 @@ content for deleted lines. vdiff preserves the source unified diff rather than
 fabricating context when old and target hunk positions cannot be reconciled
 from target content.
 
-P3 stream windowing was skipped because the no-harm evidence showed no startup
-regression without it; it was not implemented as part of this change. Blame-style
-annotations on streamed diffs remain a deferred follow-up and are not part of the
-shipped contract.
-
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**
-actions that funnel through the single `applyResolution` writer. That surface is
-specified in [`MERGE.md`](./MERGE.md) (§ "vdiff — 3-way merge surface").
+actions that funnel through the conflict-resolution contract in
+[`CONFLICTS.md`](./CONFLICTS.md).
 
 ---
 

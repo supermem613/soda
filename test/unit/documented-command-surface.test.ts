@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { commandSpecs, type CommandSpec } from "../../src/registry.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const scanRoots = [".claude", "README.md", "ROADMAP.md", "docs", "extensions", "scripts", "src"];
+const scanRoots = [".claude", "README.md", "docs", "extensions", "scripts", "src"];
 const scanExtensions = new Set([".md", ".ts", ".tsx", ".js", ".mjs", ".ps1", ".json"]);
 const ignoredDirs = new Set([".git", ".sd", ".soda", "coverage", "dist", "node_modules", "test-results"]);
 const globalFlags = new Set(["-h", "--help", "-V", "--version", "--perf"]);

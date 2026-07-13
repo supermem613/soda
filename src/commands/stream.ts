@@ -12,7 +12,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor } from "../sidequest/active.js";
 
 /**
- * sd stream [<name>] — manage hidden, named lines of work (Phase A).
+ * sd stream [<name>] — manage hidden, named lines of work.
  *
  * Bare `sd stream` lists the repo's streams, marking the one this worktree is
  * on. `sd stream <name>` switches this worktree onto a stream (creating it if

@@ -133,9 +133,8 @@ These hold across every multi-agent run. A design that breaks one is wrong.
 
 ## Role → capability (tool-grant) matrix
 
-This matrix is the policy a driver should apply when it starts agents. It can
-also drive a future `sd-mcp` surface, but it is useful today with plain `sd`:
-each agent should receive only the operation classes its role allows. Operation
+This matrix is the policy a driver should apply when it starts agents. Each
+agent should receive only the operation classes its role allows. Operation
 classes use soda's own command `effect` tags (`read` / `write` / `network` /
 `local`).
 
@@ -281,8 +280,7 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   queueing. That is a driver backoff concern, not a repo-corruption risk.
 - ✅ **Shipped — sidequest owner:** a sidequest **`owner`** field is stored once at
   `start --owner` and surfaced in `sd sidequest list` / `abandon --owner`; soda
-  never interprets it. Per-op actor tagging on the journal is **deferred** until
-  swarm debugging needs it. Today there is still no `actor` concept in soda.
+  never interprets it.
 - ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
   read (stream tip time, journal-enriched); there is no heartbeat, timer, or
   expiry in soda, and reclamation remains driver-owned. See
@@ -313,20 +311,8 @@ ownership and liveness behavior:
    find and bulk-reclaim a dead agent's lines without introducing any soda timer
    or auto-expiry.
 
-Everything else is **outside soda core**:
-
-- **Optional `sd-mcp`** — a curated, effect-tagged tool surface + per-role
-  allow-lists, driven by the [role → capability matrix](#role--capability-tool-grant-matrix),
-  only when the host can enforce tool grants.
-- **The driver / harness** — task assignment, worker process lifecycle, and the
-  reclaim trigger live with whatever starts the agents, not in soda.
-
-And one **known product gap beyond multi-agent**: the integrator's publish path
-stops at a branch push today. Stream → PR → iterate (Scenario 4) is north star, not
-built (see [`../ROADMAP.md`](../ROADMAP.md)). It matters if "replace git" includes
-the PR loop.
-
----
+Everything else is **outside soda core**. The driver or harness owns task
+assignment, worker process lifecycle, and the reclaim trigger.
 
 ## Decisions
 
@@ -338,26 +324,10 @@ Resolved for this model (see the sections above for the mechanics):
    retry/backoff belongs to the driver if a busy swarm shows finish contention.
 3. **Reclamation — driver-triggered, no soda timer.** `owner` stored once at
    `start`; `lastActivity` derived on read; no heartbeat/expiry.
-4. **Identity — sidequest ownership only.** Per-op journal actor tagging deferred.
-5. **Enforcement — no role system in soda.** Topology + OS credential isolation +
-   optional `sd-mcp` allow-lists; the threat model picks the deployment wrapper,
-   not soda's work.
-6. **Conflict ownership — worker resolves in its sidequest (refresh-first).** The
+4. **Enforcement — no role system in soda.** The deployment wrapper owns its
+   topology and credential isolation.
+5. **Conflict ownership — worker resolves in its sidequest (refresh-first).** The
    integrator only resolves when it chooses to `refresh` / `finish` a line itself.
-
-## Future optional work
-
-- **Per-op actor identity** — deferred; add only if swarm debugging needs
-  attribution beyond sidequest ownership.
-- **Base-stream fair queueing** — deferred; only if bounded-retry proves
-  insufficient under load. Until then, driver retry/backoff is enough.
-- **Deployment trust wrapper** — whether to add OS credential/network isolation is
-  a per-deployment call driven by how much you trust the agents; it does not change
-  soda.
-- **`sd-mcp` projection** — useful only when a host can enforce per-role tool
-  grants. Do not mirror the whole command surface.
-
----
 
 ## Related docs
 
@@ -365,4 +335,4 @@ Resolved for this model (see the sections above for the mechanics):
 - [`SIDEQUEST.md`](./SIDEQUEST.md) — the isolation primitive (start/refresh/finish/abandon, leases, locks).
 - [`CONFLICTS.md`](./CONFLICTS.md) — the conflict transaction contract every fold-back uses.
 - [`STREAMS.md`](./STREAMS.md) — the stream model workers and the base share.
-- [`SCENARIOS.md`](./SCENARIOS.md) — the north-star scenarios this serves.
+- [`SCENARIOS.md`](./SCENARIOS.md) — the core workflows this serves.

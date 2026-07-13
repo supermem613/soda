@@ -132,13 +132,14 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 
 soda writes archives with deflate compression for facets larger than 64 bytes and store for smaller ones.
 
-## Current limitations
+## Unsupported combinations
 
-The following are explicitly out of scope today and produce a clear refusal:
+The following produce a clear refusal:
 
 - `branch` / `integrate` actions and their adjunct records.
 - file types beyond the handled text and binary cases.
 - format versions 4 and 5 on read (write supports version 6 only; read supports versions 1, 2, 3, and 6).
 - type-change records.
 
-These are understood extensions, but the primary use case is to round-trip a single change through a `.dpk` package for transport or archival.
+The primary use case is to round-trip a single change through a `.dpk` package
+for transport or archival.
