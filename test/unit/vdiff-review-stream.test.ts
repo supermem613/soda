@@ -136,4 +136,28 @@ describe("vdiff review stream planning", () => {
 
     assert.deepEqual(files.map((file) => String(file.path)), ["README.md", "src/alpha.ts", "src/zeta.ts"]);
   });
+
+  it("synchronizes the sidebar and exposes each file lock in its own header", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+      { kind: "file", path: "src/beta.ts", cl: "cl-a", action: "edit" },
+    ]);
+
+    assert.match(html, /function syncActiveReviewStreamFile\(\)/, "the review stream resolves the file at its viewport focus line");
+    assert.match(html, /reviewScrollSyncPending/, "scroll events coalesce into one active-file update per frame");
+    assert.match(html, /main\.addEventListener\('scroll',function\(\)\{[\s\S]*syncActiveReviewStreamFile\(\)/, "scrolling synchronizes the active file");
+    assert.match(html, /data-file-edit-lock/, "each file header owns its lock control");
+    assert.match(html, /function renderFileEditLock\(f\)/, "file lock controls derive their state from the file record");
+    assert.match(html, /btn\.addEventListener\('click'/, "file lock controls toggle their own file state");
+    assert.match(html, /<svg[^>]*viewBox="0 0 16 16"/, "file locks use an SVG icon instead of CSS-drawn geometry");
+    assert.doesNotMatch(html, /id="edit-lock"/, "the global lock is removed");
+    assert.doesNotMatch(html, /id="pane-info"/, "the duplicate top filename is removed");
+    assert.match(html, /\.review-stream-nav-pair\{[^}]*flex-shrink:0/, "navigation groups do not shrink into each other");
+    assert.match(html, /\.review-stream-progress-btn\{[^}]*flex:0 0 28px/, "navigation buttons retain a fixed hit target");
+    assert.match(html, /\.file-edit-lock\[data-edit-state="locked"\]\{[^}]*#d29922/, "locked editing has an amber state");
+    assert.match(html, /\.file-edit-lock\[data-edit-state="unlocked"\]\{[^}]*#3fb950/, "unlocked editing has a green state");
+    assert.match(html, /fileEditState\(f\)/, "read-only files retain a distinct lock state");
+    assert.doesNotMatch(html, /\.review-stream-file-section\.active-file\{border-color:var\(--accent\)\}/, "the active file outline does not crop at the stream boundary");
+  });
 });

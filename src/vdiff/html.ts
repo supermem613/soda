@@ -198,8 +198,6 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .act-add{background:#3fb950}.act-edit{background:#d29922}.act-delete{background:#f85149}.act-rename{background:#a371f7}.act-other{background:var(--muted)}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 #pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
-#pane-title{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
-#pane-info{font-size:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pane-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .seg-btn{border:none;border-radius:0;background:transparent;color:var(--muted);padding:4px 13px;font-size:11px;font-weight:600;transition:background .12s,color .12s}
@@ -229,12 +227,11 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 button{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;transition:background .1s}
 button:hover{background:var(--sel)}
 button.active{border-color:var(--accent);color:var(--accent)}
-#edit-lock{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
-#edit-lock[data-edit-state="unlocked"]{border-color:var(--accent);background:var(--sel)}
-.edit-lock-icon{position:relative;width:10px;height:8px;border:1.5px solid var(--muted);border-radius:2px}
-.edit-lock-icon::before{content:"";position:absolute;left:1px;top:-7px;width:8px;height:8px;border:1.5px solid var(--muted);border-bottom:none;border-radius:6px 6px 0 0}
-#edit-lock[data-edit-state="unlocked"] .edit-lock-icon{border-color:var(--accent)}
-#edit-lock[data-edit-state="unlocked"] .edit-lock-icon::before{border-color:var(--accent);left:4px;transform:rotate(25deg);transform-origin:left bottom}
+.file-edit-lock{width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.file-edit-lock-icon{width:14px;height:14px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.5}
+.file-edit-lock[data-edit-state="locked"]{border-color:#d29922;background:rgba(210,153,34,.12);color:#d29922}
+.file-edit-lock[data-edit-state="unlocked"]{border-color:#3fb950;background:rgba(63,185,80,.12);color:#3fb950}
+.file-edit-lock[data-edit-state="read-only"]{border-color:var(--muted);background:transparent;color:var(--muted);cursor:not-allowed}
 .dtbl{width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;tab-size:4}
 .dtbl tr{border-bottom:1px solid rgba(48,54,61,.35)}
 .dtbl .ln{width:46px;text-align:right;padding:1px 8px;color:var(--muted);user-select:none;border-right:1px solid var(--border);vertical-align:top}
@@ -303,15 +300,14 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
 .review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
-.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
-.review-stream-nav-pair{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
-.review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;color:var(--muted);font-size:11px}
+.review-stream-nav-pair{display:inline-flex;flex-shrink:0;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;box-sizing:border-box}
 .review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
 .review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 28px 24px 16px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
-.review-stream-file-section.active-file{border-color:var(--accent)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
 .review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -354,12 +350,6 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
 </nav>${filesRailGutterMarkup}
 <main id="file-pane" data-file-pane>
   <div id="pane-bar">
-    <div id="pane-title">
-      <button id="edit-lock" data-edit-lock-toggle data-edit-state="locked" aria-label="Unlock editing" title="Unlock editing">
-        <span class="edit-lock-icon" aria-hidden="true"></span>
-      </button>
-      <div id="pane-info"></div>
-    </div>
     <div class="pane-actions">
       <div class="seg" role="group" aria-label="Context">
         <button data-ctx-mode="changes" class="seg-btn ctx-btn active" title="Show only changed lines">Changes</button>
@@ -396,6 +386,7 @@ var fileCtxVisible={};
 var activeFile=null;
 var activeHunkEl=null;
 var activeEditUnlocked=false;
+var reviewScrollSyncPending=false;
 var editLocks={};
 var expandedContextGroups={};
 var selectedFileKeys={};
@@ -517,7 +508,6 @@ function setData(nextData,opts){
     openMerge(String(merges[0].path),findMergeLink(String(merges[0].path)));
   }else{
     activeFile=null;activeEl=null;activeMergePath='';
-    document.getElementById('pane-info').textContent='';
     document.getElementById('pane-content').innerHTML='<div id="empty">No changed files</div>';
   }
 }
@@ -787,6 +777,7 @@ function renderReviewStream(){
     }
     var meta=document.createElement('div');
     meta.className='review-stream-file-section-meta';
+    meta.appendChild(renderFileEditLock(sectionFile));
     meta.appendChild(renderFileContextControls(sectionFile));
     if(additions!==null||deletions!==null){
       var stats=document.createElement('div');
@@ -817,6 +808,15 @@ function renderReviewStream(){
     main.appendChild(section);
     hydrateReviewStreamSection(sectionFile,body,section);
   }
+  main.addEventListener('scroll',function(){
+    if(reviewScrollSyncPending)return;
+    reviewScrollSyncPending=true;
+    requestAnimationFrame(function(){
+      reviewScrollSyncPending=false;
+      syncActiveReviewStreamFile();
+      updateChangeOverview();
+    });
+  });
   var overview=document.createElement('div');
   overview.className='change-overview';
   overview.setAttribute('data-change-overview','scrollbar');
@@ -908,10 +908,8 @@ function jumpToReviewStreamFile(f,link){
   activeFile=f;
   activeEl=link||findFileLink(f);
   blameRequestToken++;
-  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
+  activeEditUnlocked=isRecordEditUnlocked(f);
   expandedContextGroups={};
-  updateEditLock();
-  document.getElementById('pane-info').textContent=String(f.path||'');
   updateActiveReviewStreamSelection();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
   if(!section){
@@ -1010,16 +1008,42 @@ function updateActiveReviewStreamSelection(){
   }
 }
 
+function syncActiveReviewStreamFile(){
+  if(activeMergePath)return;
+  var main=document.querySelector('.review-stream-main');
+  if(!main)return;
+  var mainRect=main.getBoundingClientRect();
+  var focusY=mainRect.top+Math.min(96,Math.max(0,main.clientHeight/3));
+  var sections=main.querySelectorAll('.review-stream-file-section');
+  var focusedSection=null;
+  for(var i=0;i<sections.length;i++){
+    var rect=sections[i].getBoundingClientRect();
+    if(rect.top<=focusY&&rect.bottom>focusY){focusedSection=sections[i];break;}
+  }
+  if(!focusedSection){
+    for(var j=0;j<sections.length;j++){
+      if(sections[j].getBoundingClientRect().bottom>focusY){focusedSection=sections[j];break;}
+    }
+  }
+  if(!focusedSection)return;
+  var path=focusedSection.getAttribute('data-review-stream-file-path')||'';
+  var cl=focusedSection.getAttribute('data-review-stream-file-cl')||'default';
+  var f=files.find(function(file){return String(file.path||'')===path&&String(file.cl||'default')===cl;})||null;
+  if(!f||(activeFile&&fileKey(activeFile)===fileKey(f)))return;
+  activeFile=f;
+  activeEl=findFileLink(f);
+  activeEditUnlocked=isRecordEditUnlocked(f);
+  updateActiveReviewStreamSelection();
+}
+
 function showFile(f,link){
   activeMergePath='';
   if(activeEl&&activeEl!==link)activeEl.classList.remove('active');
   activeEl=link;activeFile=f;
   blameRequestToken++;
   if(link)link.classList.add('active');
-  activeEditUnlocked=isRecordEditable(f)?!!editLocks[fileKey(f)]:false;
+  activeEditUnlocked=isRecordEditUnlocked(f);
   expandedContextGroups={};
-  updateEditLock();
-  document.getElementById('pane-info').textContent=String(f.path||'');
   renderReviewStream();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
   if(section)scrollReviewStreamTo(section,'start');
@@ -1108,8 +1132,9 @@ function activateReviewStreamHunk(row){
     if(file){
       activeFile=file;
       activeEl=findFileLink(file);
+      activeEditUnlocked=isRecordEditUnlocked(file);
       selectOnlyFile(file,activeEl);
-      document.getElementById('pane-info').textContent=String(file.path||'');
+      updateActiveReviewStreamSelection();
     }
   }
   scrollReviewStreamTo(row,'center');
@@ -1468,13 +1493,10 @@ function openMerge(p,el){
   activeEl=el||findMergeLink(p);
   if(activeEl)activeEl.classList.add('active');
   activeEditUnlocked=false;
-  updateEditLock();
   showMerge(m);
 }
 
 function showMerge(m){
-  document.getElementById('pane-info').textContent=
-    String(m.path||'')+'  \u00b7  '+Number(m.unresolved||0)+' unresolved / '+Number(m.total||0)+' chunks';
   var content=document.getElementById('pane-content');
   content.innerHTML='';
   content.appendChild(renderMergeView(m));
@@ -1604,6 +1626,15 @@ function isRecordEditable(f){
 
 function isRecordReadOnly(f){
   return !!(f&&f.readOnly===true);
+}
+
+function isRecordEditUnlocked(f){
+  return isRecordEditable(f)&&!!editLocks[fileKey(f)];
+}
+
+function fileEditState(f){
+  if(isRecordReadOnly(f))return 'read-only';
+  return isRecordEditUnlocked(f)?'unlocked':'locked';
 }
 
 function getRecordDiff(f){
@@ -1810,7 +1841,7 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
   var ln=document.createElement('td');ln.className='ln';ln.textContent=String(row.line||'');
   var mk=document.createElement('td');mk.className='mk';mk.textContent=mark;
   var tx=document.createElement('td');tx.className='tx';
-  if(chg&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
+  if(chg&&isRecordEditUnlocked(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
   if(showBlame){
     var blameEl=document.createElement('td');
@@ -1968,7 +1999,7 @@ function appendSplitHalf(tr,row,kind,f,lang){
   else if(kind==='add'){mk.classList.add('add');tx.classList.add('add');ln.classList.add('add');}
   ln.textContent=String(row.line||'');
   mk.textContent=kind==='del'?'-':kind==='add'?'+':' ';
-  if(kind!=='ctx'&&activeEditUnlocked&&isRecordEditable(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
+  if(kind!=='ctx'&&isRecordEditUnlocked(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
 }
@@ -2086,7 +2117,7 @@ function refreshData(silent){
   if(!liveDataUrl)return;
   if(refreshInFlight)return;
   blameRequestToken++;
-  if(activeEditUnlocked){
+  if(hasUnlockedRecords()){
     if(!silent)toast('Lock editing before refresh');
     return;
   }
@@ -2117,25 +2148,43 @@ function refreshData(silent){
     .finally(function(){refreshInFlight=false;setLoadingIndicator(false);});
 }
 
-document.getElementById('edit-lock').addEventListener('click',function(){
-  if(!activeFile)return;
-  activeEditUnlocked=!activeEditUnlocked;
-  editLocks[fileKey(activeFile)]=activeEditUnlocked;
-  showFile(activeFile,activeEl);
-});
-
 function fileKey(f){
   return String(f.cl||'default')+'\\n'+String(f.path||'');
 }
 
-function updateEditLock(){
-  var btn=document.getElementById('edit-lock');
-  if(!btn)return;
-  var readOnly=isRecordReadOnly(activeFile);
+function hasUnlockedRecords(){
+  return files.some(isRecordEditUnlocked);
+}
+
+function renderFileEditLock(f){
+  var state=fileEditState(f);
+  var readOnly=state==='read-only';
+  var btn=document.createElement('button');
+  btn.className='file-edit-lock';
+  btn.type='button';
+  btn.setAttribute('data-file-edit-lock','');
+  btn.setAttribute('data-edit-state',state);
   btn.disabled=readOnly;
-  btn.setAttribute('data-edit-state',activeEditUnlocked?'unlocked':'locked');
-  btn.setAttribute('aria-label',readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing'));
-  btn.title=readOnly?'Read-only record':(activeEditUnlocked?'Lock editing':'Unlock editing');
+  btn.setAttribute('aria-label',readOnly?'Read-only record':(state==='unlocked'?'Lock editing':'Unlock editing'));
+  btn.title=readOnly?'Read-only record':(state==='unlocked'?'Lock editing':'Unlock editing');
+  btn.innerHTML=state==='unlocked'
+    ?'<svg class="file-edit-lock-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"></rect><path d="M11.5 7V5.5a3.5 3.5 0 0 0-6.4-2"></path></svg>'
+    :'<svg class="file-edit-lock-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"></rect><path d="M4.5 7V5.5a3.5 3.5 0 0 1 7 0V7"></path></svg>';
+  btn.addEventListener('click',function(){
+    if(readOnly)return;
+    var main=document.querySelector('.review-stream-main');
+    var scrollTop=main?main.scrollTop:0;
+    activeMergePath='';
+    activeFile=f;
+    activeEl=findFileLink(f);
+    editLocks[fileKey(f)]=!isRecordEditUnlocked(f);
+    activeEditUnlocked=isRecordEditUnlocked(f);
+    updateActiveReviewStreamSelection();
+    renderReviewStream();
+    var nextMain=document.querySelector('.review-stream-main');
+    if(nextMain)nextMain.scrollTop=scrollTop;
+  });
+  return btn;
 }
 
 var viewBtns=document.querySelectorAll('.view-btn');
@@ -2273,8 +2322,8 @@ function changelistAction(action,cl){
 }
 
 function executeAction(action){
-  if(activeEditUnlocked||isRecordReadOnly(activeFile)){
-    toast(activeEditUnlocked?'Lock editing before action':'Read-only record');
+  if(hasUnlockedRecords()||isRecordReadOnly(activeFile)){
+    toast(hasUnlockedRecords()?'Lock editing before action':'Read-only record');
     return;
   }
   fetch(liveActionUrl,{

@@ -361,7 +361,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /data-file-pane/);
       assert.match(html, /data-refresh-data/);
       assert.match(html, /refreshData/);
-      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /data-file-edit-lock/);
       assert.match(html, /data-edit-state="locked"/);
       assert.match(html, /contenteditable/);
       assert.match(html, /data-context-menu/);
@@ -481,7 +481,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /newContent/);
       assert.match(html, /before/);
       assert.match(html, /after/);
-      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /data-file-edit-lock/);
       assert.match(html, /contenteditable/);
       assert.match(html, /Revert file/);
       assert.match(html, /Submit changelist/);
@@ -511,7 +511,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /"kind":"meta"/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
-      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /data-file-edit-lock/);
       assert.match(html, /before/);
       assert.match(html, /after/);
     } finally {
@@ -578,7 +578,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /newContent/);
       assert.match(html, /"readOnly":true/);
       assert.match(html, /"previewKind":"stream"/);
-      assert.match(html, /data-edit-lock-toggle/);
+      assert.match(html, /data-file-edit-lock/);
       assert.match(html, /before/);
       assert.match(html, /after/);
     } finally {

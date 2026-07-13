@@ -118,7 +118,9 @@ instead of using active-file data. Committed blame rows expose human-readable
 author, summary, and date while retaining commit identity for downstream
 linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
 hydrated file's target-side content for added and context lines and old-side
-content for deleted lines.
+content for deleted lines. vdiff preserves the source unified diff rather than
+fabricating context when old and target hunk positions cannot be reconciled
+from target content.
 
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**

@@ -61,55 +61,72 @@ export function fullContextUnifiedDiff(oldText: string, newText: string): string
  * because every line outside a hunk is unchanged. Returns the diff untouched if
  * it has no hunk header.
  */
+function parseUnifiedHunkHeader(raw: string): { oldStart: number; oldCount: number; newStart: number; newCount: number } | null {
+  const match = raw.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+  if (!match) {
+    return null;
+  }
+  return {
+    oldStart: parseInt(match[1], 10),
+    oldCount: parseInt(match[2] ?? "1", 10),
+    newStart: parseInt(match[3], 10),
+    newCount: parseInt(match[4] ?? "1", 10),
+  };
+}
+
 export function inflateUnifiedDiffToFullContext(diff: string, newText: string): string {
   const newLines = splitContentLines(newText);
   const body: string[] = [];
-  let newIdx = 0;
+  let newContentIndex = 0;
+  let oldLine = 1;
+  let newLine = 1;
   let added = 0;
   let deleted = 0;
-  let inHunk = false;
   let sawHunk = false;
   for (const raw of diff.split(/\r?\n/)) {
-    const header = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    const header = parseUnifiedHunkHeader(raw);
     if (header) {
-      inHunk = true;
-      sawHunk = true;
-      const newStart = parseInt(header[1], 10);
-      while (newIdx < newStart - 1 && newIdx < newLines.length) {
-        body.push(" " + newLines[newIdx]);
-        newIdx++;
+      const oldGap = header.oldStart - oldLine;
+      const newGap = header.newStart - newLine;
+      if (oldGap < 0 || newGap < 0 || oldGap !== newGap) {
+        return diff;
       }
+      while (newContentIndex < header.newStart - 1 && newContentIndex < newLines.length) {
+        body.push(" " + newLines[newContentIndex]);
+        newContentIndex++;
+      }
+      sawHunk = true;
+      oldLine = header.oldStart + header.oldCount;
+      newLine = header.newStart + header.newCount;
+      newContentIndex = header.newStart + header.newCount - 1;
       continue;
     }
-    if (!inHunk || raw.charAt(0) === "\\") {
-      // Pre-hunk preamble or a "\ No newline at end of file" marker: no line.
+    if (!sawHunk || raw.charAt(0) === "\\") {
+      // Pre-hunk preamble or a "\\ No newline at end of file" marker: no line.
       continue;
     }
     const marker = raw.charAt(0);
     if (marker === "+") {
       body.push(raw);
       added++;
-      newIdx++;
     } else if (marker === "-") {
       body.push(raw);
       deleted++;
     } else if (marker === " ") {
       body.push(raw);
-      newIdx++;
     }
   }
   if (!sawHunk) {
     return diff;
   }
-  while (newIdx < newLines.length) {
-    body.push(" " + newLines[newIdx]);
-    newIdx++;
+  while (newContentIndex < newLines.length) {
+    body.push(" " + newLines[newContentIndex]);
+    newContentIndex++;
   }
   const newLen = newLines.length;
   const oldLen = newLen - added + deleted;
   return `@@ -1,${Math.max(oldLen, 1)} +1,${Math.max(newLen, 1)} @@\n` + body.join("\n");
 }
-
 function expandFileRecord(record: VdiffRecord): VdiffRecord {
   const newContent = record.newContent;
   const diff = record.diff;
