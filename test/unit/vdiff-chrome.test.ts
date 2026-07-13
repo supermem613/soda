@@ -301,6 +301,22 @@ describe("vdiff / full file context", () => {
     assert.match(full, /^\+CHANGED6$/m, "the added line is preserved");
     assert.match(full, /^ line10$/m, "lines after the change are reachable");
   });
+
+  it("does not synthesize full context across a hunk that jumps old and target line positions", () => {
+    const clipped = [
+      "@@ -250,1 +208,0 @@",
+      "-moved scenario",
+    ].join("\n");
+    const target = Array.from({ length: 299 }, (_, index) => `line${index + 1}`).join("\n") + "\n";
+
+    const full = inflateUnifiedDiffToFullContext(clipped, target);
+
+    assert.equal(
+      full,
+      clipped,
+      "target-only expansion must not silently invent old-side context for the missing lines",
+    );
+  });
 });
 
 describe("vdiff / lazy file loading", () => {
