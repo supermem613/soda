@@ -11,7 +11,7 @@
     "build:src": "tsc",
     "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
     "pretest": "npm run build:src && npm run prepare-tests",
-    "test": "node test-results/compiled/test/run.mjs --concurrency 4 --precompiled",
+    "test": "node test-results/compiled/test/run.mjs --precompiled",
     "test:contracts": "node test/run.mjs test/contracts/**/*.test.ts",
     "ci": "npm run build && npm run test",
     "update-goldens": "tsx scripts/update-goldens.ts",
