@@ -272,9 +272,12 @@ function loadBudgets(path) {
 }
 
 function defaultConcurrency(_patterns, env = process.env) {
-  // Cap the default at four so CI trade a little idle core headroom for far
-  // less per-process contention.
-  const cpuLimit = Math.min(cpus().length, 4);
+  // Cap the default at eight. Four-core CI stays at four cores, so its
+  // per-process contention is unchanged, while multi-core dev machines run more
+  // files in parallel instead of leaving most cores idle. Above eight the two
+  // git-heavy contract files dominate the tail and extra workers only add
+  // per-process contention.
+  const cpuLimit = Math.min(cpus().length, 8);
   const raw = env.SODA_TEST_CONCURRENCY ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
