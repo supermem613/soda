@@ -560,7 +560,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix 2"])).status, 0, "submit second local fix in sidequest");
       const blockedPush = await r.runSdIn(sqPath, ["push"]);
       assert.notEqual(blockedPush.status, 0, "raw push stays blocked in a published sidequest");
-      assert.match(JSON.parse(blockedPush.stdout).error, /sidequest/i, "the raw push refusal still points at the sidequest guard");
+      const blockedPushError = JSON.parse(blockedPush.stdout) as { error: string; hint: string };
+      assert.match(blockedPushError.error, /PR-backed sidequest pr-review/i, "the raw push refusal identifies the published sidequest lifecycle");
+      assert.match(blockedPushError.hint, /sd sidequest sync pr-review/, "the raw push refusal directs PR-backed work to sidequest sync");
 
       const syncAgain = await r.runSd(["sidequest", "sync", "pr-review"]);
       assert.equal(syncAgain.status, 0, `follow-up sidequest sync failed: ${syncAgain.stderr || syncAgain.stdout}`);
@@ -691,7 +693,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses local-only publish and reconcile commands from inside an active sidequest", async () => {
+  it("refuses remote commands from inside a local sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -710,7 +712,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         const result = await r.runSdIn(sqPath, args);
         assert.notEqual(result.status, 0, `sd ${args.join(" ")} should be refused from inside the sidequest`);
         const error = JSON.parse(result.stdout).error as string;
-        assert.match(error, /sidequests are local-only/i, "the refusal says sidequests are local-only");
+        assert.match(error, /inside a local sidequest/i, "the refusal identifies the local sidequest lifecycle");
         assert.match(error, /sd push/i, "the refusal mentions sd push");
         assert.equal(
           r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
@@ -722,13 +724,13 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const sync = await r.runSdIn(sqPath, ["sync"]);
       assert.notEqual(sync.status, 0, "sd sync should be refused from inside the sidequest");
       const syncError = JSON.parse(sync.stdout).error as string;
-      assert.match(syncError, /sidequests are local-only/i, "sync refusal says sidequests are local-only");
+      assert.match(syncError, /inside a local sidequest/i, "sync refusal identifies the local sidequest lifecycle");
       assert.match(syncError, /sd sync/i, "sync refusal mentions sd sync");
 
       const pull = await r.runSdIn(sqPath, ["pull"]);
       assert.notEqual(pull.status, 0, "sd pull should be refused from inside the sidequest");
       const pullError = JSON.parse(pull.stdout).error as string;
-      assert.match(pullError, /sidequests are local-only/i, "pull refusal says sidequests are local-only");
+      assert.match(pullError, /inside a local sidequest/i, "pull refusal identifies the local sidequest lifecycle");
       assert.match(pullError, /sd pull/i, "pull refusal mentions sd pull");
 
       assert.equal(

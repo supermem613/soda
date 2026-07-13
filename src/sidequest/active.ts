@@ -34,6 +34,21 @@ export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: s
     ?? findSidequestRegistryEntry(repoRoot, wtName, homeDir, "published");
 }
 
+export function remoteCommandBlockedInSidequest(entry: SidequestRegistryEntry, command: string): { sdMessage: string; hint: string } {
+  if (entry.state === "published") {
+    const name = entry.name ?? "<name>";
+    return {
+      sdMessage: `soda: sd ${command} is not available inside PR-backed sidequest ${name}.`,
+      hint: `Use 'sd sidequest sync ${name}' to reconcile and publish, 'sd sidequest status ${name}' to inspect it, or 'sd sidequest close ${name}' after review.`,
+    };
+  }
+
+  return {
+    sdMessage: `soda: sd ${command} is not allowed from inside a local sidequest.`,
+    hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
+  };
+}
+
 export function sidequestEntryForWorktree(repoRoot: string, wtName: string, homeDir?: string): SidequestRegistryEntry | undefined {
   return findSidequestRegistryEntry(repoRoot, wtName, homeDir);
 }

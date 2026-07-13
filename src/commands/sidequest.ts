@@ -139,7 +139,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]",
+            hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]",
           });
       }
     });

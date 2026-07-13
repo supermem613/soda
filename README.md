@@ -22,10 +22,6 @@ one ignored `.sd/` workspace directory and installs repo-local managed Git hooks
 for the raw-Git interlock. `sd uninit` removes the managed hooks and repo
 workspace when you want to return the checkout to plain Git.
 
-## 0.7.0 release notes and migration
-
-This release introduces a breaking stream-model change. Every worktree is always on a stream; the reserved `default` stream is the base stream, not a no-stream state. Status JSON and prompt identity now reflect the current stream. Existing `.sd/streams.json`, `conflicts.json`, `resolution-cache.json`, and readable legacy `pending.json` data migrates through `sd doctor --fix`, while normal commands fail loudly on legacy persistent state instead of rewriting it in place.
-
 ## What makes it different
 
 Each of these replaces a specific piece of git friction. Read them as "what
@@ -58,8 +54,9 @@ stream; it is not a no-stream state. `default` is the only stream that may be
 backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached and never
 appear as git branches. `sd status` and `sd history` are stream-first views;
-`sd push`, `sd pull`, and `sd sync` all operate from the current stream context,
-and `sd stream default` returns to the base stream.
+`sd push` and `sd pull` operate from the current stream context. `sd sync`
+reconciles and publishes the attached `default` stream, and `sd stream default`
+returns to the base stream.
 
 ```bash
 sd stream feature-x        # fork a hidden stream and switch to it
@@ -129,19 +126,15 @@ Everything `soda` needs that git cannot express lives in a single gitignored
 agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
 inspection still works. `sd doctor` compares the managed sidecar metadata with the
 live Git repo state for the repo path, origin URL, first commit, stream identity,
-and hook path, and it reports registered persistent-state schema drift without
-mutating it; `sd doctor --fix` repairs safe stale sidecar metadata drift and
-performs doctor-owned schema migrations so `sd status`, `sd push`, and the
-managed hooks stay aligned. See [`docs/SCHEMA-MIGRATIONS.md`](./docs/SCHEMA-MIGRATIONS.md).
+and hook path. It reports persistent-state problems without mutating them;
+`sd doctor --fix` repairs supported state and metadata problems so `sd status`,
+`sd push`, and the managed hooks stay aligned.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
 ---
 
-The **core scenarios** `soda` exists to serve — multi-changelist editing,
-reconcile under pending work, the stream-first daily loop, and stream → PR
-iteration — are enshrined as the project's north star in
-[`docs/SCENARIOS.md`](./docs/SCENARIOS.md). What is built today versus the north
-star is tracked honestly in [`ROADMAP.md`](./ROADMAP.md).
+See [`docs/SCENARIOS.md`](./docs/SCENARIOS.md) for durable workflows for
+changelists, reconciliation, and streams.
 
 ## Getting started
 
@@ -198,7 +191,7 @@ including replay across machines and reconciling shared branches.
 
 ## Command surface
 
-45 commands. Grouped by the primitive they serve. `sd schema` is the
+Commands are grouped by the primitive they serve. `sd schema` is the
 machine-readable catalog; `sd help <command>` is the per-command reference.
 
 Path arguments use command-specific families. Opened-file commands such as
@@ -236,7 +229,7 @@ change auto-tracks into the `default` changelist.
 | `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. |
-| `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `--html` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. B-style annotations remain a separate follow-up POR `vdiff-annotations-followup`. |
+| `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `--html` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
 ### Streams & the daily loop
@@ -246,33 +239,37 @@ change auto-tracks into the `default` changelist.
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
 | `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. |
-| `sd pull [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream. On a named stream it fetches, advances the default base stream, then rebases the current stream onto it, **carrying your uncommitted CLs across** and surfacing conflicts as data — never a hard abort. On a true stream<->branch divergence it records a union merge instead of refusing. `-n` previews without mutating. |
+| `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream without publishing. An unbound named stream advances its default base then rebases, **carrying your uncommitted CLs across**. A bound stream also reconciles its remote branch and records a union merge on true divergence rather than refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
 | `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
 | `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict for one concrete file. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
-| `sd push [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams it publishes the stream's bound branch. |
-| `sd sync` | Reconcile inbound and publish the current stream (pull + push) in one step. Takes no path/rev args. |
+| `sd push [<remote-branch>] [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams `<remote-branch>` creates or retargets the bound remote branch. A rewritten published stream uses a protected `--force-with-lease` update rather than overwriting a moved remote. |
+| `sd sync` | Reconcile inbound and publish the attached `default` stream in one step. Named streams use `sd pull`; a PR-backed sidequest uses `sd sidequest sync`. |
 | `sd rewind <pathspec>[@<rev>]` | Restore one or more tracked paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `.`, `...`, `dir/...`, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
 ### Sidequests
 
 A **sidequest** is a named, disposable git linked worktree bound 1:1 to a stream:
-an isolated unit of work an agent **starts**, builds, then **finishes** (folds back
-into the main **local** repo with no remote) or **abandons**. Sidequests are
-**local-only**: while a sidequest is active, remote `sd pull`, `sd push`, and `sd
-sync` from that worktree are blocked because they would mutate the shared stream
-state from the wrong checkout. See [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for
-the full model, start flow, refresh-first finish flow, and troubleshooting.
+an isolated unit of work an agent **starts**, builds, then either **finishes**
+locally or **abandons**. A sidequest started from a PR-bound stream instead keeps
+that stream remote-facing, so the agent can iterate on the PR without leaving the
+isolated worktree. Raw `sd pull`, `sd push`, and `sd sync` stay blocked inside
+every active sidequest; use `sd sidequest sync` for the PR-backed workflow. See
+[`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for the full model and troubleshooting.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>] [--sparse <paths...>]` | Fork a stream off the current state and check it out as a linked worktree (without switching the caller). `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths, ideal for large repos; returns the worktree `path` so an agent can work there. |
+| `sd sidequest start <name> [--root <dir>] [--sparse <paths...>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse an existing PR-bound stream with `--from-stream`, and check it out as a linked worktree without switching the caller. `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead`: commits the origin gained since the fork point). Bare `sd sidequest` is invalid usage and returns a JSON error with schema and help pointers. |
-| `sd sidequest finish [<name>] [--dry-run]` | Run from the origin worktree. `--dry-run` reports the plan. Bare finish refuses stale sidequests before touching origin; after refresh, it lands the sidequest as a 2-parent merge and prunes it. |
+| `sd sidequest finish [<name>] [--dry-run]` | Finish a local-only sidequest from its origin worktree or from inside the sidequest. `--dry-run` reports the plan. After refresh, finish lands a 2-parent merge and prunes the sidequest. Published PR-backed sidequests use `close`, not `finish`. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
+| `sd sidequest status <name>` | Show whether a sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
+| `sd sidequest sync <name>` | For a PR-backed sidequest, reconcile remote review changes into the stream, surface a conflict or pending merge when necessary, then publish local fixes. |
+| `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes without folding it locally. |
+| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
 | `sd sidequest reclaim [<name>]` | Reclaim a registered orphaned sidequest worktree in the same scope as `sd sidequest list`; without a name it considers every registered orphaned target in scope and reports `removed`, `retained`, or `skipped` if any are retained. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (a CLI can't change your shell's cwd; use for `cd`/scripting). |
@@ -286,19 +283,24 @@ the full model, start flow, refresh-first finish flow, and troubleshooting.
 | `sd print <pathspec>[@<rev>]` | Prints tracked file contents; `@<rev>` reads any git revision, bare form reads HEAD. Pathspecs may select one or more tracked files. |
 | `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one concrete file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
+| `sd annotate <path>[@<rev>]` | Return per-line blame records for a tracked file. |
 | `sd history [-m <n>]` | Stream-first history view for submitted changes and the current stream state. |
 | `sd journal [<query>]` | Inspect the local event journal and recovery metadata. |
 | `sd filelog <pathspec>` | Per-file revision history for one or more tracked file selectors. |
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
+| `sd reword [<commit-ish>] -d <desc>` / `sd reword -c <cl> -d <desc>` | Rewrite the current commit message or a pending changelist description. |
+| `sd undo <eventId>` / `sd redo <eventId>` | Restore or reapply a specific undoable local soda operation. `--dry-run` previews either action. |
 | `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
+| `sd clean [-n] [-x]` | Remove untracked files after first writing a recovery archive. `-n` previews; `-x` includes ignored files. |
+| `sd recovery <scan|export|import|fix>` | Inspect, export, import, or repair soda recovery state. |
 | `sd help [<command>]` / `sd schema` / `sd doctor` / `sd uninit` / `sd update` | Help text, machine-readable catalog, environment check and repair, clean repo off-ramp, and self-update via `npm`. |
 
 ### Packs & shelves
 
 | Command | What it does |
 | --- | --- |
-| `sd pack [<cl>] -o <out.dpk>` | Builds a portable `.dpk` archive of a pending or submitted CL. `sd pack --from-diff <diff.json> -o <out.dpk>` packs captured diff JSON instead. |
+| `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack --from-diff <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack --inspect <file.dpk>` and `--verify <file.dpk>` inspect or validate an archive. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash), lists shelves, inspects shelf contents, or deletes a shelf. |
 | `sd shelf restore <cl> [-c <target>]` | Restores a previously saved shelf into the workspace. |
@@ -397,8 +399,8 @@ day-to-day specifics that flow from them.
   to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing).
 - **Registry first.** `src/registry.ts` is the source of truth for `schema`,
   docs, help examples, and generated skill prompts.
-- **`schema` ships in v0.1.0** so agents can discover the command surface
-  without scraping help text.
+- **`schema` lets agents discover the command surface** without scraping help
+  text.
 - **JSON only.** Every command emits a JSON envelope; there is no human or
   tagged output format. Only `sd help`, explicit `--help` screens, and
   `sd --version` are plain text. Invalid non-help usage returns JSON with schema
@@ -429,7 +431,7 @@ src/
   errors.ts             # SodaError + factory functions
   domain/               # depotPath, ResultSet, types
   grammar/preprocess.ts # SD argv normalization (globals, short flags)
-  formatters/           # text / ztag / json (marshal deferred)
+  formatters/           # JSON envelope formatting
   git/                  # head, plumbing, refs (CAS update-ref)
   reconcile/            # D8 lazy reconciliation
   workspace/              # paths, repoMeta, pending, shelves, locks
@@ -469,11 +471,9 @@ topic-focused. Add separate `*.test.ts` files for unrelated contract areas so
 `npm run test` can run them in parallel. Do not create a new test folder or
 runner mode.
 
-## Roadmap
+## Git workflow coverage
 
-See [`ROADMAP.md`](./ROADMAP.md) for the full feature matrix (what is
-implemented today, what is not yet, and why). For the inverse view — each git
-workflow mapped to its `sd` form with a coverage status — see
+For each git workflow mapped to its `sd` form with a coverage status, see
 [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md).
 
 ## License

@@ -4,13 +4,13 @@ These are the principles every change to soda must follow. They are **normative*
 a change that violates one is a bug, not a style preference. They sit above any
 single feature — when a principle and a convenience collide, the principle wins.
 
-Two companion documents carry the *product* laws and the *merge* design; this
-document is the contributor-facing engineering charter that applies to **every**
-change:
+Companion documents describe the durable command workflows and output contract.
+This document is the contributor-facing engineering charter that applies to
+**every** change:
 
-- [`SCENARIOS.md`](./SCENARIOS.md) — the four core scenarios and their global
-  invariants (the product north star).
-- [`MERGE.md`](./MERGE.md) — the conflict/merge design pillars.
+- [`SCENARIOS.md`](./SCENARIOS.md) — the core workflows and their global
+  invariants.
+- [`CONFLICTS.md`](./CONFLICTS.md) — the conflict-resolution contract.
 - [`OUTPUT.md`](./OUTPUT.md) — the JSON envelope and `data`-shape law every
   command's output must follow.
 
@@ -24,7 +24,7 @@ change:
 
 2. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd history`, `sd journal`, and `sd status` are side-effect free. An inspect command that changes workspace state is a bug.
 
-3. **The worktree stays a valid git repo.** git sees consistent bytes at all times. soda adds exactly one ignored `.sd/` directory and writes no commits, trailers, or hooks of its own. Run `git` against the repo and it behaves exactly as it always has.
+3. **The worktree stays a valid git repo.** git sees consistent bytes at all times. soda adds one ignored `.sd/` directory and manages local hooks that direct raw commits and pushes to the corresponding `sd` commands. Run other git workflows against the repo normally.
 
 ## Architecture
 
@@ -60,14 +60,3 @@ change:
 12. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
 
 ---
-
-## Target principles (not yet fully realized)
-
-These are principles we are committing to but have **not** finished building.
-They are listed here so new work moves toward them rather than away.
-
-- **Undo and redo are current local snapshot recovery.** The current surface
-  uses `sd rewind` and `sd revert` for path-level and submitted-change rewinds,
-  and it also supports local snapshot recovery for captured local sd operations.
-  The journal stays forensic evidence; recoverable state needs an explicit artifact.
-  New local mutations should be designed with that end state in mind.

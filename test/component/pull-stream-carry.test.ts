@@ -1,8 +1,6 @@
-// Phase B item 2 — carry pending (uncommitted) chunk-owned CLs across a stream
-// rebase instead of refusing on opened files. Slice 1 is the clean carry: a
-// pending edit to a file the rebase does not touch survives the rebase and stays
-// open on the new base. The jj model: a reconcile that holds work in progress
-// carries that work forward rather than halting.
+// Carry pending (uncommitted) chunk-owned CLs across a stream rebase instead of
+// refusing on opened files. A pending edit to a file the rebase does not touch
+// survives the rebase and stays open on the new base.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

@@ -14,7 +14,7 @@ import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
-import { activeSidequestFor } from "../sidequest/active.js";
+import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
@@ -91,10 +91,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const stream = currentStream(streams, ctx.wtName);
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream) {
-    throw new SodaError({
-      sdMessage: `soda: sidequests are local-only; sd ${label} is not allowed from inside the sidequest.`,
-      hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
-    });
+    throw new SodaError(remoteCommandBlockedInSidequest(sidequest, label));
   }
 
   // Fetch-only updates remote-tracking refs and reports how far behind the
@@ -142,8 +139,8 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
 
   if (!head.ref && stream !== DEFAULT_STREAM) {
     // A stream BOUND to a remote branch (or `sd pull <branch>` naming one)
-    // integrates that branch into the stream, instead of the Phase-B rebase onto
-    // the default base. An unbound stream with no branch arg keeps rebasing.
+    // integrates that branch into the stream rather than rebasing onto the
+    // default base. An unbound stream with no branch arg keeps rebasing.
     if (!opts.publish) {
       const binding = readStreams(ctx.workspaceDir).streams[stream];
       const target = opts.streamBranch ?? binding?.remoteBranch;
@@ -1772,11 +1769,10 @@ function writeMarkers(markerWrites: Array<{ abs: string; bytes: Buffer }>): void
 
 /**
  * Reconcile a named stream: rebase its commits onto the advanced default-branch
- * tip. B-1 rebases onto the LOCAL default tip; B-2 fetches the requested remote
- * and fast-forwards the local default first; B-3 makes a rebase conflict
- * first-class (the stream is left untouched and the conflicted paths are
- * reported). Publishing a stream is Phase C and is refused here, not silently
- * skipped.
+ * tip. It fetches the requested remote and fast-forwards the local default when
+ * needed. Rebase conflicts are first-class, so the stream is left untouched and
+ * conflicted paths are reported. Stream publishing is handled separately and is
+ * refused here rather than silently skipped.
  */
 /**
  * Recover an interrupted carry from the durable journal (case 1). The journal
@@ -1837,9 +1833,8 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
     healCarriedConflicts(ctx);
   }
 
-  // Publishing a stream (sd sync / sd push) maps to the stream-to-PR flow
-  // (Phase C), which is not built. Refuse rather than degrade sync to a local
-  // rebase that never pushes.
+  // `sd sync` cannot publish a named stream. Refuse rather than degrade it to a
+  // local rebase that never pushes.
   if (opts.publish) {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label} cannot publish stream ${stream} yet (stream publishing is detached-HEAD state).`,

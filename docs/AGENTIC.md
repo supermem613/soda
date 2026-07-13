@@ -125,8 +125,8 @@ git pull/push produces false conflicts on append-only files — the eidos
 
 ```bash
 sd pull               # reconcile inbound: union divergence, fast-forward the workspace
-sd push               # publish the current branch with a plain fast-forward push
-sd sync               # the super-set: pull then push in one step
+sd push               # publish the current stream, safely leasing a rewritten published stream
+sd sync               # reconcile and publish the attached default stream in one step
 sd sync -r upstream
 ```
 
@@ -138,12 +138,12 @@ behind, and when the branch has diverged they:
 - combine edits to disjoint paths,
 - **abort loudly and change nothing** on a true same-path conflict.
 
-`sd sync` then publishes the reconciled tree with a fast-forward-only
+`sd sync` then publishes the reconciled default stream with a fast-forward-only
 compare-and-swap push, retrying against the remote if another writer won the
-race first. `sd pull` stops before publishing and reports any local commits
-for `sd push` (or `sd sync`) to land. `sd push` on its own does a plain
-fast-forward push and fails loudly when the upstream has advanced, telling you
-to run `sd pull` or `sd sync` first.
+race first. `sd pull` stops before publishing and reports any local commits for
+`sd push` (or `sd sync`) to land. `sd push` uses a fast-forward push for an
+unrewritten stream and a protected `--force-with-lease` update when a published
+named stream was rewritten. It fails loudly when the upstream has advanced.
 
 The reconciled tip is fast-forwarded into your working tree, so after a pull or
 sync the workspace matches the converged branch. Opened files block that
@@ -302,5 +302,5 @@ Repair is preview-first: use `sd repair --preview` to inspect the plan, then run
 - [`CONFLICTS.md`](./CONFLICTS.md) — first-class conflict model and per-operation transaction contract.
 - [`STREAMS.md`](./STREAMS.md) — the stream model sidequests and reconcile build on.
 - [`PACK-FORMAT.md`](./PACK-FORMAT.md) — the `.dpk` archive contract.
-- [`SCENARIOS.md`](./SCENARIOS.md) — the north-star scenarios these workflows serve.
+- [`SCENARIOS.md`](./SCENARIOS.md) — the core workflows these workflows serve.
 - [`MULTI-AGENT.md`](./MULTI-AGENT.md) — running many agents on one repo (roles, isolation, fold-back).

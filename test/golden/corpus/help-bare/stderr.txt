@@ -72,10 +72,10 @@ Commands:
     Merge a local stream into the current stream, or abort/continue an in-flight merge.
 
   - pull [options] [branch]
-    Reconcile the current branch inbound (no push).
+    Reconcile the current stream inbound without publishing.
 
   - push [options] [branch]
-    Publish the current branch with a plain fast-forward push.
+    Publish the current stream, using a protected lease when a published stream was rewritten.
 
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).

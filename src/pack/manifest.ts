@@ -24,12 +24,11 @@ import { SodaError } from "../errors.js";
 
 export type PackAction = "edit" | "add" | "delete" | "branch" | "integrate";
 /**
- * Source Depot ships a wider type set than P4. soda's parser is
- * permissive on read so any historical pack opens; the apply path
- * is strict and rejects types whose bytes need special handling
- * (apple, symlink, resource forks).
+ * The archive format permits more types than soda applies. Its parser is
+ * permissive on read so historical packs open, while the apply path rejects
+ * types whose bytes need special handling (apple, symlink, resource forks).
  *
- * Real-corpus types observed in v3 and v6 packs:
+ * Observed archive types:
  *   text, binary, xtext, ktext, kxtext, xbinary, utf16, utf8
  *   apple, symlink (refused on apply)
  */

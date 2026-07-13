@@ -1,4 +1,4 @@
-// Component scenarios for the Phase 5 git-wrapper daily-loop verbs:
+// Component scenarios for the git-wrapper daily-loop verbs:
 //   sd status  — unified working-tree + changelist view
 //
 // These let soda be a full git wrapper for the daily loop so you never drop to

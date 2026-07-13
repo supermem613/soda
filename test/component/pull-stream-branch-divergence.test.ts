@@ -1,9 +1,5 @@
-// Gap #2 — stream<->remote-branch true divergence (the gating spec for Phase 1).
-//
-// Today `sd pull` on a bound stream REFUSES when both the stream and
-// `origin/<remoteBranch>` have diverging commits (reconcileShared.ts throws
-// "Stream/branch divergence integration is not built yet"). This file is the
-// executable spec for the pending-merge finalize path that closes that gap:
+// Stream-to-remote-branch divergence must materialize a durable merge
+// transaction:
 //
 //   true divergence -> records exactly one conflict + a durable MergeTransaction
 //   -> markers materialize -> submit refuses -> `sd resolve <file> --accept <ref>`
@@ -168,7 +164,7 @@ function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteB
   fs.writeFileSync(streamsPath, JSON.stringify(reg));
 }
 
-describe("#2 stream<->remote-branch true divergence (gating spec for Phase 1)", () => {
+describe("stream<->remote-branch true divergence", () => {
   it("records one conflict + a MergeTransaction, blocks submit, and finalizes a correct 2-parent merge after resolve-by-ref", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-divergence-")));

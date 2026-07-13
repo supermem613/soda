@@ -1,9 +1,8 @@
 // Registry parity for the merge surface. `sd merge <stream>` is fully implemented
 // and wired into the CLI, but its registry entry (the source of truth for
-// `sd schema`, docs, and generated agent prompts) was never added when Phase 2
-// landed, and `resolve` gained `--accept` / `--chunk` without its entry being
-// updated. These positive assertions pin the registry to the actual CLI surface
-// so `sd schema` lists the merge command and the by-ref / by-chunk resolve flags.
+// `sd schema`, docs, and generated agent prompts) must include the merge surface
+// and the `resolve` `--accept` / `--chunk` flags. These positive assertions pin
+// the registry to the actual CLI surface.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

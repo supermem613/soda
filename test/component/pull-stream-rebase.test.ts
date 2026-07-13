@@ -1,8 +1,7 @@
-// Component scenarios for Phase B — reconcile-as-rebase on streams (Scenario 2).
-// On a named stream, `sd pull` rebases the stream's commits onto the advanced
-// base instead of refusing on detached HEAD. B-1 rebases onto the local default
-// branch tip; B-2 fetches and advances default first; B-3 makes conflicts
-// first-class. The default-stream reconcile path is unchanged.
+// Component scenarios for reconcile-as-rebase on streams. On a named stream,
+// `sd pull` rebases the stream's commits onto the advanced base instead of
+// refusing on detached HEAD. It fetches and advances the default branch when
+// needed, and represents conflicts as first-class data.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -32,7 +31,7 @@ function fetchAndReset(repo: TestRepo, remoteName: string, branch: string): void
   assertGitOk(repo.runGit(["reset", "--hard", `${remoteName}/${branch}`]), `reset ${branch} to ${remoteName}/${branch}`);
 }
 
-describe("pull / stream rebase (B-1)", () => {
+describe("pull / stream rebase", () => {
   it("rebases a named stream onto the advanced default branch tip", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
@@ -92,7 +91,7 @@ describe("pull / stream rebase (B-1)", () => {
   });
 });
 
-describe("pull / stream rebase over a remote (B-2)", () => {
+describe("pull / stream rebase over a remote", () => {
   it("fetches, advances the local default, then rebases the stream onto it", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-b2-")));
@@ -143,7 +142,7 @@ describe("pull / stream rebase over a remote (B-2)", () => {
   });
 });
 
-describe("pull / stream rebase conflict (B-3)", () => {
+describe("pull / stream rebase conflict", () => {
   it("surfaces a conflicted status with the unmerged paths and leaves the stream tip untouched", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
@@ -198,7 +197,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       const sync = await r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
-      assert.match(JSON.parse(sync.stdout).error, /Phase C|publish/i, "explains stream publishing is unsupported");
+      assert.match(JSON.parse(sync.stdout).error, /publish/i, "explains stream publishing is unsupported");
       assert.equal(
         r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
         before,
