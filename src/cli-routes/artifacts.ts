@@ -5,8 +5,13 @@ import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction }
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
-    const { registerVdiff } = await import("../commands/vdiff.js");
-    await registerVdiff(globals)({ internalWorker: true, noWindow: remaining.includes("--no-window"), stream: optionValue(remaining, "--stream") });
+    const { registerVdiff, VDIFF_HISTORY_TOKEN } = await import("../commands/vdiff.js");
+    // The `...` alias enables the history pane. The worker re-entry carries that
+    // choice through a marker flag, so plain `sd vdiff` stays two-pane while
+    // `sd vdiff ...` restores the commit-history pane after re-entry. -m carries
+    // any non-default depth.
+    const historyMode = remaining.includes("--__vdiff-history");
+    await registerVdiff(globals)(historyMode ? VDIFF_HISTORY_TOKEN : undefined, { internalWorker: true, noWindow: remaining.includes("--no-window"), stream: optionValue(remaining, "--stream"), m: optionValue(remaining, "-m") });
     return;
   }
 
@@ -23,8 +28,9 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
 
   program
     .command("vdiff [target]")
-    .description("Open, serve, or write the standalone visual diff surface.")
+    .description("Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.")
     .option("-c <commit>", "show a committed change as a read-only bundle")
+    .option("-m <count>", "max submitted commits to list in the history pane (default 25)")
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from-diff <file>", "render captured sd diff JSON output")
     .option("--stdin", "read captured sd diff JSON output from stdin")

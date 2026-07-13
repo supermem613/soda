@@ -135,7 +135,8 @@ Commands:
     Pack a changelist or captured diff into a portable .dpk archive.
 
   - vdiff [options] [target]
-    Open, serve, or write the standalone visual diff surface.
+    Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the
+    commit-history pane.
 
   == Sidequests ==
   - sidequest [options] [op] [name]

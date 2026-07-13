@@ -4,8 +4,9 @@ import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
-import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
-import { startVdiffServer } from "../vdiff/server.js";
+import { listSubmittedHistory } from "./history.js";
+import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "../vdiff/html.js";
+import { startVdiffServer, type VdiffServerOptions } from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
@@ -34,9 +35,13 @@ export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
 
-type VdiffCommandOptions = { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
+type VdiffCommandOptions = { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
+// Marker that the detached worker was launched by the `...` alias, so the
+// re-entered worker restores the commit-history pane. Plain `sd vdiff` and path
+// targets omit it and stay two-pane.
+export const INTERNAL_VDIFF_HISTORY_ARG = "--__vdiff-history";
 const INTERNAL_VDIFF_WORKER_READY_CHANNEL_FD = 3;
 const INTERNAL_VDIFF_WORKER_BOOTSTRAP_TIMEOUT_MS = 8_000;
 
@@ -100,10 +105,18 @@ export function emitWorkerReadiness(readyChannel?: VdiffWorkerReadyChannel, payl
   }
 }
 
-async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = process.cwd(), routeOpts?: { stream?: string }): Promise<ResultSet> {
+async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = process.cwd(), routeOpts?: { stream?: string; historyMax?: number; history?: boolean }): Promise<ResultSet> {
   const state: LiveWorkerBootstrapState = { readiness: null, ready: false };
   const readyChannel = createWorkerReadyChannel(state);
   const workerArgs = [INTERNAL_VDIFF_WORKER_ARG];
+  // The history pane is enabled only by the `...` alias, so the worker re-entry
+  // carries a marker to restore it; -m carries any non-default depth.
+  if (routeOpts?.history) {
+    workerArgs.push(INTERNAL_VDIFF_HISTORY_ARG);
+  }
+  if (routeOpts?.historyMax !== undefined) {
+    workerArgs.push("-m", String(routeOpts.historyMax));
+  }
   if (routeOpts?.stream) {
     workerArgs.push("--stream", routeOpts.stream);
   }
@@ -256,13 +269,56 @@ function resolveVdiffSourceSelector(target: string | undefined, cmdOpts: VdiffCo
   if (target === undefined) {
     return undefined;
   }
-  if (target === "...") {
-    throw new SodaError({ sdMessage: "soda: ... is reserved for a future all-changes view.", hint: "Use a stream name, a commit, or omit the positional target." });
-  }
   if (cmdOpts.stream || cmdOpts.c || cmdOpts.stdin || cmdOpts.fromDiff || cmdOpts.bundle) {
     throw new SodaError({ sdMessage: "soda: source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.", hint: "Choose either a positional target or an explicit source selector, but not both." });
   }
   return target;
+}
+
+// The commit-history pane is opened by the `...` alias, which also forces the
+// diff pane to the working tree. Plain `sd vdiff` and path targets stay two-pane.
+// History is live-serve only: the viewer swaps the diff pane per selected commit,
+// so it cannot be captured as a single self-contained `--html` artifact. `-m N`
+// overrides how many submitted commits are listed.
+export const VDIFF_HISTORY_TOKEN = "...";
+const VDIFF_HISTORY_DEFAULT_MAX = 25;
+
+// The commit-history pane is opened by the `...` alias, so its depth is resolved
+// from -m for those invocations.
+export function resolveVdiffHistoryDepth(cmdOpts: VdiffCommandOptions): number {
+  const parsed = cmdOpts.m === undefined ? VDIFF_HISTORY_DEFAULT_MAX : Number.parseInt(cmdOpts.m, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : VDIFF_HISTORY_DEFAULT_MAX;
+}
+
+// -m only bounds the commit-history pane, which is opened solely by the `...`
+// alias. Reject -m without the alias so the flag never silently no-ops.
+export function assertHistoryDepthAliasOnly(ellipsisAlias: boolean, cmdOpts: VdiffCommandOptions): void {
+  if (!ellipsisAlias && cmdOpts.m !== undefined) {
+    throw new SodaError({
+      sdMessage: "soda: sd vdiff -m applies to the commit-history pane, which is opened by `sd vdiff ...`.",
+      hint: "Combine -m with the ... alias, for example `sd vdiff ... -m 50`.",
+    });
+  }
+}
+
+// Resolves whether the target is the `...` alias, which focuses the diff pane on
+// the working tree and enables the commit-history pane. The alias is live-serve
+// only, so it cannot be combined with --html. Plain `sd vdiff` and path targets
+// stay two-pane.
+export function resolveVdiffEllipsisAlias(
+  target: string | undefined,
+  cmdOpts: VdiffCommandOptions,
+): boolean {
+  if (target !== VDIFF_HISTORY_TOKEN) {
+    return false;
+  }
+  if (cmdOpts.html) {
+    throw new SodaError({
+      sdMessage: "soda: sd vdiff ... is live-serve only and cannot be combined with --html.",
+      hint: "Open the live viewer without --html, or export a single commit with `sd vdiff -c <commit> --html <file>`.",
+    });
+  }
+  return true;
 }
 
 export function registerVdiff(globals: SdGlobalOpts) {
@@ -270,8 +326,15 @@ export function registerVdiff(globals: SdGlobalOpts) {
     const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
     const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
     const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+    let ellipsisAlias = false;
     try {
+      ellipsisAlias = resolveVdiffEllipsisAlias(target, cmdOpts);
+      // Always validate selector conflicts, including for `...`: a positional
+      // target (history token or otherwise) cannot be combined with --stream,
+      // -c, --stdin, or --from-diff.
       resolveVdiffSourceSelector(target, cmdOpts);
+      // -m only bounds the history pane, so it requires the ... alias.
+      assertHistoryDepthAliasOnly(ellipsisAlias, cmdOpts);
     } catch (err) {
       handleStandaloneError(err, globals);
     }
@@ -289,6 +352,10 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const bundle = cmdOpts.stdin
             ? readDiffJson(await readStdin(), "stdin")
             : readDiffFile(resolveFilesystemArtifactPath(workingDir, capturedDiffPath ?? ""));
+          // Captured bundles (--from-diff/--stdin) are offline and have no
+          // repository binding, so they cannot list commit history. These
+          // viewers stay two-pane; only repository-bound live viewers below get
+          // the history pane.
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, bundle, workingDir, perf)
             : await serveResult(() => bundle, undefined, undefined, undefined, perf);
@@ -301,11 +368,19 @@ export function registerVdiff(globals: SdGlobalOpts) {
 
       return await runCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
-        const resolvedSource = resolveVdiffSource(ctx, target, cmdOpts);
-        const activeDiffOptions = { c: resolvedSource?.c ?? cmdOpts.c, stream: resolvedSource?.stream ?? cmdOpts.stream };
+        // The `...` alias forces the diff pane to the working tree; every other
+        // invocation resolves its own source. The commit-history pane is layered
+        // on top of whichever diff pipeline is active.
+        const resolvedSource = ellipsisAlias ? undefined : resolveVdiffSource(ctx, target, cmdOpts);
+        // The `...` alias always shows the working tree by default. Conflicting
+        // -c/--stream selectors are rejected upstream by
+        // resolveVdiffSourceSelector, so the default view is deterministic.
+        const activeDiffOptions = ellipsisAlias
+          ? { c: undefined as string | undefined, stream: undefined as string | undefined }
+          : { c: resolvedSource?.c ?? cmdOpts.c, stream: resolvedSource?.stream ?? cmdOpts.stream };
         const committedPreviewMode = Boolean(cmdOpts.c || (resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist"));
         if (!cmdOpts.html && !committedPreviewMode && !cmdOpts.internalWorker) {
-          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: activeDiffOptions.stream });
+          return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: activeDiffOptions.stream, historyMax: cmdOpts.m !== undefined ? resolveVdiffHistoryDepth(cmdOpts) : undefined, history: ellipsisAlias });
         }
 
         // The full bundle inlines every file's content. Static --html and the
@@ -391,7 +466,35 @@ export function registerVdiff(globals: SdGlobalOpts) {
             return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
           };
         const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow, path.join(ctx.workspaceDir, "vdiff"));
+        // Every live serve persists its collapse/resize layout under .sd/, so
+        // plain `sd vdiff` gets the same collapsible files pane as the `...`
+        // history viewer. The commit-history providers are added only for the
+        // `...` alias. Static --html returns earlier and never reaches here, so
+        // exported snapshots stay two-pane.
+        const liveExtras: Partial<VdiffServerOptions> = {
+          layoutDir: path.join(ctx.workspaceDir, "vdiff"),
+          ...(ellipsisAlias
+            ? {
+              historyMode: true,
+              getSources: (): VdiffSource[] =>
+                listSubmittedHistory(ctx.repoRoot, resolveVdiffHistoryDepth(cmdOpts)).map((entry) => ({
+                  id: entry.cl,
+                  label: entry.description,
+                  date: entry.date,
+                  user: entry.user,
+                })),
+              // Only ids advertised by getSources reach here (the server validates
+              // the id against the list first), so an arbitrary client value never
+              // drives the diff machinery.
+              getSource: async (id: string): Promise<VdiffRecord[]> =>
+                applyVdiffSourceMeta(
+                  enrichVdiffMeta(resultSetToRecords(await buildDiffResultSet(ctx, [], { c: id }, true, { fullText: true, perf })), ctx),
+                  { kind: "commit", id, c: id },
+                ),
+            }
+            : {}),
+        };
+        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow, path.join(ctx.workspaceDir, "vdiff"), liveExtras);
       });
     } finally {
       finishBoot?.();
@@ -463,10 +566,11 @@ async function serveResult(
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
   diagnosticsDir = process.cwd(),
+  extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow, diagnosticsDir)
-    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf);
+    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow, diagnosticsDir, extra)
+    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf, extra);
 }
 
 async function serveProgressive(
@@ -478,6 +582,7 @@ async function serveProgressive(
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
   diagnosticsDir = process.cwd(),
+  extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
@@ -505,6 +610,7 @@ async function serveProgressive(
     getFile,
     getBlame,
     perf,
+    ...extra,
   });
   installShutdown(server);
 
@@ -563,6 +669,7 @@ async function serveLegacy(
   getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
   getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
+  extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
@@ -582,6 +689,7 @@ async function serveLegacy(
     getFile,
     getBlame,
     perf,
+    ...extra,
   });
   installShutdown(server);
   try {

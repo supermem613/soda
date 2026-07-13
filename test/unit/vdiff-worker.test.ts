@@ -106,7 +106,28 @@ describe("vdiff worker seam", () => {
   it("routes live stream foreground launch through the same detached worker path", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
-    assert.match(source, /if \(!cmdOpts\.html && !committedPreviewMode && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\), \{ stream: activeDiffOptions\.stream \}\);/);
+    assert.match(source, /if \(!cmdOpts\.html && !committedPreviewMode && !cmdOpts\.internalWorker\) \{\s*return launchLiveForegroundWorker\(noWindow, path\.join\(ctx\.workspaceDir, "vdiff"\), \{ stream: activeDiffOptions\.stream, historyMax:/);
+  });
+
+  it("adds the commit-history providers only for the ... alias, but layout persistence for every live serve", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+    // liveExtras always carries layoutDir so plain `sd vdiff` persists its
+    // collapsible files pane; the history providers are spread in only for the
+    // ... alias. Path targets and plain vdiff never get historyMode.
+    assert.match(source, /const liveExtras: Partial<VdiffServerOptions> = \{\s*layoutDir: path\.join\(ctx\.workspaceDir, "vdiff"\),/);
+    assert.match(source, /\.\.\.\(ellipsisAlias\s*\?\s*\{\s*historyMode: true,/);
+  });
+
+  it("carries the ... history choice across the detached worker boundary", () => {
+    const commandSource = readFileSync(vdiffCommandSourcePath, "utf8");
+    const routeSource = readFileSync(fileURLToPath(new URL("../../src/cli-routes/artifacts.ts", import.meta.url)), "utf8");
+
+    // The launcher forwards a marker only for the ... alias, and the re-entered
+    // worker turns that marker back into the ... target so it re-enables the pane.
+    assert.match(commandSource, /history: ellipsisAlias/);
+    assert.match(commandSource, /routeOpts\?\.history[\s\S]*workerArgs\.push\(INTERNAL_VDIFF_HISTORY_ARG\)/);
+    assert.match(routeSource, /remaining\.includes\("--__vdiff-history"\)/);
+    assert.match(routeSource, /historyMode \? VDIFF_HISTORY_TOKEN : undefined/);
   });
 
   it("preserves stream preview arguments when relaunching the detached worker", () => {
@@ -120,7 +141,7 @@ describe("vdiff worker seam", () => {
   it("keeps worker diagnostics under soda state instead of the repo root", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
-    assert.match(source, /serveResult\([\s\S]*path\.join\(ctx\.workspaceDir, "vdiff"\)\)/);
+    assert.match(source, /serveResult\([\s\S]*path\.join\(ctx\.workspaceDir, "vdiff"\), liveExtras\)/);
     assert.doesNotMatch(source, /createWorkerDiagnosticPaths\(sessionId\);\s*try/);
   });
 

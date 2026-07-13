@@ -658,16 +658,17 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("vdiff positional target reserves ellipsis for all changes", async () => {
+  it("vdiff ... history mode is rejected with --html (live-serve only)", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const outFile = path.join(r.cwd, "vdiff-ellipsis.html");
       fs.rmSync(outFile, { force: true });
       const out = await runCliInProcess(r.cwd, ["vdiff", "...", "--html", outFile], r.home);
-      assert.notEqual(out.status, 0, "ellipsis should be rejected as an unsupported all-changes target");
-      assert.match(out.stderr || out.stdout, /\.\.\./i);
-      assert.match(out.stderr || out.stdout, /reserved for a future all-changes view/i);
-      assert.equal(fs.existsSync(outFile), false, "ellipsis should not generate HTML output");
+      assert.notEqual(out.status, 0, "history mode cannot be exported as a static --html artifact");
+      assert.match(out.stderr || out.stdout, /\.\.\./);
+      assert.match(out.stderr || out.stdout, /--html/i);
+      assert.match(out.stderr || out.stdout, /live-serve only/i);
+      assert.equal(fs.existsSync(outFile), false, "history mode should not generate HTML output");
     } finally {
       r.destroy();
     }
@@ -682,6 +683,8 @@ describe("vdiff / standalone HTML", () => {
       const cases = [
         ["vdiff", ".", "--stream", "."],
         ["vdiff", "HEAD", "-c", "HEAD~1"],
+        ["vdiff", "...", "-c", "HEAD"],
+        ["vdiff", "...", "--stream", "."],
         ["vdiff", "--stream", ".", "-c", "HEAD"],
         ["vdiff", ".", "--stdin", "--html", path.join(r.cwd, "stdin-conflict.html")],
         ["vdiff", ".", "--from-diff", diffFile, "--html", path.join(r.cwd, "from-diff-conflict.html")],
@@ -850,6 +853,118 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+});
+
+describe("vdiff history pane (source browser)", () => {
+  const manifest: VdiffRecord[] = [
+    { kind: "meta", head: "HEAD" },
+    { kind: "file", path: "src/alpha.ts", cl: "default", action: "edit" },
+  ];
+  const renderHistory = (): string => renderVdiffHtml(manifest, undefined, { historyMode: true });
+  const renderLive = (): string => renderVdiffHtml(manifest, undefined, { live: true });
+
+  it("gives every live viewer a collapsible files pane without a History pane when not in history mode", () => {
+    const html = renderLive();
+    // The files column, rail, and gutter are present so plain `sd vdiff`
+    // collapses its changelist pane, but no History pane or history gutter.
+    assert.match(html, /id="col-files"/, "files column wrapper present on a live viewer");
+    assert.match(html, /id="files-rail"/, "files collapse rail present on a live viewer");
+    assert.match(html, /data-vdiff-gutter="files"/, "files collapse gutter present on a live viewer");
+    assert.doesNotMatch(html, /data-vdiff-history-pane/, "no History pane without history mode");
+    assert.doesNotMatch(html, /data-vdiff-gutter="history"/, "no history gutter without history mode");
+    assert.doesNotMatch(html, /class="history-mode"/, "live two-pane body is not in history-mode layout");
+  });
+
+  it("omits the History pane and gutters from the static --html export (no live server)", () => {
+    const html = renderVdiffHtml(manifest);
+    assert.doesNotMatch(html, /data-vdiff-history-pane/, "no history pane in a static snapshot");
+    assert.doesNotMatch(html, /data-vdiff-gutter/, "no collapse gutters in a static snapshot");
+    assert.doesNotMatch(html, /class="history-mode"/, "static body is not in history-mode layout");
+  });
+
+  it("renders a History pane column that lists sources fetched from /sources", () => {
+    const html = renderHistory();
+    assert.match(html, /data-vdiff-history-pane/, "history pane column is present");
+    assert.match(html, /data-vdiff-history-list/, "history list container is present");
+    assert.match(html, /liveSourcesUrl/, "client wires a /sources url");
+    assert.match(html, /'\/sources'/, "client fetches the /sources endpoint");
+    assert.match(html, /function loadSources/, "client loads the source list");
+  });
+
+  it("renders each history row with its index, short SHA, date, author, and description", () => {
+    const html = renderHistory();
+    assert.match(html, /function renderSourceList/, "history rows are rendered from the source list");
+    assert.match(html, /'#'\+idx\+/, "each row is prefixed with its history index");
+    assert.match(html, /src\.label/, "each row shows the commit description");
+    assert.match(html, /src\.date/, "each row shows the commit date");
+    assert.match(html, /src\.user/, "each row shows the commit author");
+    assert.match(html, /slice\(0,10\)/, "each row shows the short commit id");
+  });
+
+  it("swaps the diff on source selection through setData with a stale-response guard", () => {
+    const html = renderHistory();
+    assert.match(html, /function selectSource/, "client has a source selection handler");
+    assert.match(html, /liveSourceUrl/, "client wires a /source url");
+    assert.match(html, /'\/source'/, "client fetches the per-source endpoint");
+    assert.match(html, /sourceGen/, "client tracks a generation token for source swaps");
+    assert.match(html, /gen!==sourceGen/, "a stale/older source response is ignored");
+    assert.match(
+      html,
+      /function selectSource[\s\S]*?setData\([\s\S]*?preserveActive:false/,
+      "selecting a source swaps the diff via setData without preserving the active file",
+    );
+  });
+
+  it("keeps the working-tree diff on load and does not auto-select a source", () => {
+    const html = renderHistory();
+    // loadInitial still hydrates /data; source selection is user-driven only.
+    assert.match(html, /function loadInitial/, "initial working-tree load stays intact");
+    assert.doesNotMatch(html, /loadSources\(\)[\s\S]{0,40}selectSource\(/, "sources are not auto-selected on load");
+  });
+
+  it("renders collapsible gutters and a rail for each side pane", () => {
+    const html = renderHistory();
+    assert.match(html, /data-vdiff-gutter="history"/, "history pane has a collapse gutter");
+    assert.match(html, /data-vdiff-gutter="files"/, "files pane has a collapse gutter");
+    assert.match(html, /id="hist-rail"/, "history collapsed rail present");
+    assert.match(html, /id="files-rail"/, "files collapsed rail present");
+    assert.match(html, /function bindGutter/, "gutter click/drag handler present");
+    assert.match(html, /hist-collapsed/, "history collapse class wired");
+    assert.match(html, /files-collapsed/, "files collapse class wired");
+    assert.match(html, /DRAG_THRESH/, "drag threshold separates click-collapse from drag-resize");
+    // When a pane is collapsed its gutter bar is removed so the full-width rail
+    // is the only expand target, instead of a dead collapse strip beside it.
+    assert.match(
+      html,
+      /body\.hist-collapsed #hist-gutter,body\.files-collapsed #files-gutter\{display:none\}/,
+      "the collapse gutter bar is hidden while its pane is collapsed",
+    );
+    assert.match(
+      html,
+      /body\.hist-collapsed #col-history,body\.files-collapsed #col-files\{padding-right:0\}/,
+      "the collapsed column drops its gutter padding so the rail fills the rail width",
+    );
+    // The layout save must survive the window closing right after a toggle, or
+    // the last collapse/expand is dropped and does not persist to the next launch.
+    assert.match(html, /navigator\.sendBeacon/, "layout save uses sendBeacon so it survives window teardown");
+    assert.match(html, /keepalive:true/, "the fetch fallback keeps the layout POST alive during teardown");
+  });
+
+  it("persists layout through the /layout endpoint, not localStorage", () => {
+    const html = renderHistory();
+    assert.match(html, /liveLayoutUrl/, "client wires a /layout url");
+    assert.match(html, /'\/layout'/, "client uses the /layout endpoint");
+    assert.doesNotMatch(html, /localStorage/, "shipped viewer does not use localStorage for layout");
+  });
+
+  it("shows explicit loading and error states for source selection", () => {
+    const html = renderHistory();
+    assert.match(html, /function showSourceLoading/, "loading state renderer present");
+    assert.match(html, /function showSourceError/, "error state renderer present");
+    assert.match(html, /data-source-state="error"/, "error state marks the pane");
+    assert.match(html, /function selectSource[\s\S]*?showSourceLoading\(/, "selection shows a loading state");
+    assert.match(html, /function selectSource[\s\S]*?showSourceError\(/, "a failed source fetch renders an error state");
+  });
 });
 
 function isActionRecord(value: unknown): value is { action?: unknown; cl?: unknown; files?: unknown } {

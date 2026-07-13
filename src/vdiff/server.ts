@@ -1,7 +1,62 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { renderVdiffHtml, type VdiffRecord } from "./html.js";
+import { fs } from "../platform/hostFs.js";
+import path from "node:path";
+import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
+
+// Persisted viewer layout for the history/source browser. Kept as a small file
+// under the repo's `.sd/` state dir so collapse state and pane widths survive a
+// relaunch even in a fresh browser profile. Never stored in env vars.
+export interface VdiffLayout {
+  histCollapsed: boolean;
+  filesCollapsed: boolean;
+  histW: number;
+  filesW: number;
+}
+
+const LAYOUT_FILE = "vdiff-layout.json";
+const LAYOUT_MIN_W = 130;
+const LAYOUT_MAX_W = 520;
+const DEFAULT_LAYOUT: VdiffLayout = { histCollapsed: false, filesCollapsed: false, histW: 240, filesW: 260 };
+
+function clampWidth(value: unknown, fallback: number): number {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : Number(value);
+  if (!Number.isFinite(n)) {
+    return fallback;
+  }
+  return Math.max(LAYOUT_MIN_W, Math.min(LAYOUT_MAX_W, Math.round(n)));
+}
+
+function sanitizeLayout(base: VdiffLayout, partial: Record<string, unknown>): VdiffLayout {
+  return {
+    histCollapsed: "histCollapsed" in partial ? Boolean(partial.histCollapsed) : base.histCollapsed,
+    filesCollapsed: "filesCollapsed" in partial ? Boolean(partial.filesCollapsed) : base.filesCollapsed,
+    histW: "histW" in partial ? clampWidth(partial.histW, base.histW) : base.histW,
+    filesW: "filesW" in partial ? clampWidth(partial.filesW, base.filesW) : base.filesW,
+  };
+}
+
+export function readVdiffLayout(stateDir: string): VdiffLayout {
+  try {
+    const raw = fs.readFileSync(path.join(stateDir, LAYOUT_FILE), "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return sanitizeLayout(DEFAULT_LAYOUT, parsed as Record<string, unknown>);
+    }
+  } catch {
+    // Missing or malformed layout falls back to defaults so a first launch and a
+    // corrupted file both start from a sane state.
+  }
+  return { ...DEFAULT_LAYOUT };
+}
+
+export function writeVdiffLayout(stateDir: string, partial: Record<string, unknown>): VdiffLayout {
+  const next = sanitizeLayout(readVdiffLayout(stateDir), partial);
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(stateDir, LAYOUT_FILE), JSON.stringify(next), "utf8");
+  return next;
+}
 
 export interface VdiffServer {
   url: string;
@@ -32,6 +87,21 @@ export interface VdiffServerOptions {
   // consulted when /blame is requested so the server can stay cheap during /data
   // startup or the initial page render.
   getBlame?: (path: string, cl: string, side: string) => unknown | Promise<unknown>;
+  // Selectable diff sources for the history pane. When present, "/sources"
+  // advertises the list and "/source?id=" lazily builds that source's bundle so
+  // the viewer can swap the diff without recomputing anything at server start.
+  getSources?: () => VdiffSource[] | Promise<VdiffSource[]>;
+  // Build the record bundle for a previously advertised source id on demand. It
+  // is only consulted after the id is validated against getSources so an
+  // arbitrary client value never reaches the diff machinery.
+  getSource?: (id: string) => VdiffRecord[] | Promise<VdiffRecord[]> | undefined;
+  // Repo `.sd/` state directory used to persist the history viewer layout
+  // (collapse state + pane widths). When present, "/layout" reads and writes it.
+  layoutDir?: string;
+  // Render the viewer in history mode: the three-pane source browser with the
+  // commit-history rail. Off by default so ordinary single-diff sessions keep
+  // the original two-pane layout.
+  historyMode?: boolean;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -72,6 +142,9 @@ export async function startVdiffServer(
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/blame" ||
+        requestUrl.pathname === "/sources" ||
+        requestUrl.pathname === "/source" ||
+        requestUrl.pathname === "/layout" ||
         requestUrl.pathname === "/shutdown" ||
         requestUrl.pathname === "/keepalive" ||
         (perfEnabled && requestUrl.pathname === "/perf");
@@ -230,6 +303,65 @@ export async function startVdiffServer(
         }
         return;
       }
+      if (requestUrl.pathname === "/sources") {
+        if (!options?.getSources) {
+          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+          return;
+        }
+        writeJson(res, 200, { ok: true, data: await options.getSources() });
+        return;
+      }
+      if (requestUrl.pathname === "/source") {
+        if (!options?.getSource || !options?.getSources) {
+          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+          return;
+        }
+        const id = requestUrl.searchParams.get("id") ?? "";
+        // Validate against the advertised list so a client-supplied id can never
+        // reach the diff machinery as an arbitrary ref.
+        const known = await options.getSources();
+        if (!known.some((source) => source.id === id)) {
+          writeJson(res, 200, { ok: false, error: `unknown source id: ${id}` });
+          return;
+        }
+        if (perf) {
+          perf.startSpan("server:/source");
+        }
+        try {
+          const data = await options.getSource(id);
+          if (!data) {
+            writeJson(res, 200, { ok: false, error: `no diff available for source: ${id}` });
+            return;
+          }
+          writeJson(res, 200, { ok: true, data });
+        } finally {
+          if (perf) {
+            perf.endSpan("server:/source");
+          }
+        }
+        return;
+      }
+      if (requestUrl.pathname === "/layout") {
+        if (req.method !== "GET" && req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        if (!options?.layoutDir) {
+          if (req.method === "POST") {
+            await readJson(req).catch(() => undefined);
+          }
+          writeJson(res, 200, { ok: true, data: { ...DEFAULT_LAYOUT } });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJson(req);
+          const partial = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
+          return;
+        }
+        writeJson(res, 200, { ok: true, data: readVdiffLayout(options.layoutDir) });
+        return;
+      }
       if (options?.shellFirst) {
         // Empty shell: the client fetches /data after first paint. The diff is
         // computed on that request, off the window-open critical path.
@@ -237,7 +369,7 @@ export async function startVdiffServer(
           perf.startSpan("server:root");
         }
         try {
-          writeHtml(res, renderVdiffHtml([], undefined, { perfEnabled: perfEnabled }));
+          writeHtml(res, renderVdiffHtml([], undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
         } finally {
           if (perf) {
             perf.endSpan("server:root");
@@ -249,7 +381,7 @@ export async function startVdiffServer(
         perf.startSpan("server:root");
       }
       try {
-        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, { perfEnabled: perfEnabled }));
+        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
       } finally {
         if (perf) {
           perf.endSpan("server:root");
