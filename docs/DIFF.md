@@ -118,7 +118,9 @@ instead of using active-file data. Committed blame rows expose human-readable
 author, summary, and date while retaining commit identity for downstream
 linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
 hydrated file's target-side content for added and context lines and old-side
-content for deleted lines.
+content for deleted lines. vdiff preserves the source unified diff rather than
+fabricating context when old and target hunk positions cannot be reconciled
+from target content.
 
 P3 stream windowing was skipped because the no-harm evidence showed no startup
 regression without it; it was not implemented as part of this change. Blame-style
