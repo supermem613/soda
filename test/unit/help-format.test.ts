@@ -85,7 +85,8 @@ describe("registry-generated rich help", () => {
     assert.match(help, /Use \. for the current stream/);
     assert.match(help, /bare targets try stream first, then commit-ish or pending changelist/);
     assert.match(help, /cannot be combined with --stream, -c, --stdin, or --from-diff/);
-    assert.match(help, /\.\.\. target is reserved for a future all-changes view/);
+    assert.match(help, /commit-history pane is opened by the \.\.\. alias/);
+    assert.match(help, /\.\.\. shows the working tree with the commit-history pane/);
     assert.match(help, /Use -c to force commit-ish or pending-changelist interpretation/);
   });
 

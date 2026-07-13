@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
@@ -285,5 +288,141 @@ describe("vdiff server lifecycle", () => {
 
     assert.match(source, /readiness.*timeout|timeout.*readiness|worker.*timeout|timeout.*worker/i);
     assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
+  });
+});
+
+describe("vdiff server source endpoints", () => {
+  const sources = [
+    { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", label: "commit one" },
+    { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", label: "commit two" },
+  ];
+  const bundles: Record<string, VdiffRecord[]> = {
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: [
+      { kind: "meta", head: "aaaaaaa" },
+      { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
+    ],
+    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: [{ kind: "meta", head: "bbbbbbb" }],
+  };
+
+  async function withServer(fn: (base: URL) => Promise<void>): Promise<void> {
+    const server = await startVdiffServer(() => records, undefined, {
+      getSources: () => sources,
+      getSource: (id: string) => bundles[id],
+    });
+    try {
+      await fn(new URL(server.url));
+    } finally {
+      await server.close();
+    }
+  }
+
+  it("lists selectable sources with {id,label} from the provider", async () => {
+    await withServer(async (base) => {
+      const url = new URL(base.toString());
+      url.pathname = "/sources";
+      const res = await fetch(url);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { ok: boolean; data: Array<{ id: string; label: string }> };
+      assert.equal(body.ok, true);
+      assert.ok(Array.isArray(body.data));
+      assert.ok(body.data.length >= 1);
+      assert.equal(body.data[0].id, sources[0].id);
+      assert.equal(body.data[0].label, sources[0].label);
+    });
+  });
+
+  it("serves a per-source bundle for a valid id", async () => {
+    await withServer(async (base) => {
+      const url = new URL(base.toString());
+      url.pathname = "/source";
+      url.searchParams.set("id", sources[0].id);
+      const res = await fetch(url);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { ok: boolean; data: VdiffRecord[] };
+      assert.equal(body.ok, true);
+      assert.deepEqual(body.data, bundles[sources[0].id]);
+    });
+  });
+
+  it("rejects an unknown/invalid source id with a safe error envelope", async () => {
+    await withServer(async (base) => {
+      const url = new URL(base.toString());
+      url.pathname = "/source";
+      url.searchParams.set("id", "not-a-real-sha");
+      const res = await fetch(url);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { ok: boolean; error?: string };
+      assert.equal(body.ok, false);
+      assert.equal(typeof body.error, "string");
+    });
+  });
+});
+
+describe("vdiff server layout persistence", () => {
+  it("persists collapse + width layout under the state dir and restores it on next start", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "vdiff-layout-"));
+    try {
+      const first = await startVdiffServer(() => records, undefined, { layoutDir: dir });
+      let posted: { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+      try {
+        const postUrl = new URL(first.url);
+        postUrl.pathname = "/layout";
+        const post = await fetch(postUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ histCollapsed: true, filesCollapsed: false, histW: 180, filesW: 300 }),
+        });
+        assert.equal(post.status, 200);
+        posted = (await post.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        assert.equal(posted.ok, true);
+        assert.equal(posted.data.histCollapsed, true);
+      } finally {
+        await first.close();
+      }
+
+      const second = await startVdiffServer(() => records, undefined, { layoutDir: dir });
+      try {
+        const getUrl = new URL(second.url);
+        getUrl.pathname = "/layout";
+        const res = await fetch(getUrl);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.histCollapsed, true);
+        assert.equal(body.data.filesCollapsed, false);
+        assert.equal(body.data.histW, 180);
+        assert.equal(body.data.filesW, 300);
+      } finally {
+        await second.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clamps out-of-range widths and ignores unknown keys on write", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "vdiff-layout-"));
+    try {
+      const server = await startVdiffServer(() => records, undefined, { layoutDir: dir });
+      try {
+        const postUrl = new URL(server.url);
+        postUrl.pathname = "/layout";
+        const post = await fetch(postUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ histW: 5, filesW: 99999, bogus: "x" }),
+        });
+        assert.equal(post.status, 200);
+        const body = (await post.json()) as { ok: boolean; data: Record<string, unknown> };
+        assert.equal(body.ok, true);
+        assert.ok((body.data.histW as number) >= 130, "narrow width is clamped to the minimum");
+        assert.ok((body.data.filesW as number) <= 520, "wide width is clamped to the maximum");
+        assert.equal("bogus" in body.data, false, "unknown keys are dropped");
+      } finally {
+        await server.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

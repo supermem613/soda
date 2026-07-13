@@ -51,6 +51,8 @@ sd vdiff --no-window             # serve the live visual diff without opening an
 sd vdiff --html vdiff.html       # write a self-contained HTML artifact
 sd vdiff --from-diff diff.json   # open a captured bundle read-only
 sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
+sd vdiff ...                      # open the viewer with the commit-history pane, focused on the working tree
+sd vdiff ... -m 50                # list up to 50 commits in the history pane (default 25)
 ```
 
 `sd vdiff` accepts an optional target. `sd vdiff .` targets the current stream.
@@ -58,10 +60,22 @@ A bare target tries stream first and then a commit-ish or pending changelist.
 Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
 `sd vdiff feature-x` (bare stream
 candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff --stream
-feature-x` (explicit stream), `sd vdiff -c fix-auth` (explicit changelist), and
-`sd vdiff ...` (reserved for a future all-changes view; not implemented). A
+feature-x` (explicit stream), and `sd vdiff -c fix-auth` (explicit changelist). A
 positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
 `--from-diff`, and `--stream` cannot be combined with `-c`.
+
+The `sd vdiff ...` alias opens the live viewer with a collapsible **History**
+pane on the left listing submitted commits (newest first), alongside the usual
+file list and diff panes, with the diff pane focused on the working tree. Each
+row shows the commit index, short SHA, date, author, and description. Selecting a
+commit swaps the diff pane to that commit's changes, equivalent to
+`sd vdiff -c <sha>`. `-m <n>` bounds how many commits are listed (default 25).
+Both side panes collapse and resize independently, and that layout persists
+across launches through a small state file under `.sd/`. Plain `sd vdiff` and
+path targets stay two-pane with no History pane. The History pane is live-serve
+only: it never appears in a static `--html` snapshot, and combining `...` with
+`--html` fails with a clear error. Export a single commit instead with
+`sd vdiff -c <sha> --html <file>`.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
 reports readiness. The worker owns the loopback server and app-window launch, so

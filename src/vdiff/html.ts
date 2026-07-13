@@ -4,6 +4,21 @@ import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getRev
 
 export type VdiffRecord = Record<string, unknown>;
 
+/**
+ * A selectable diff source shown in the vdiff history pane. The first provider
+ * is submitted commit history, where `id` is the commit sha and `label` is the
+ * human-readable description. The shape is deliberately open so future
+ * providers (branches, stashes) can advertise extra metadata without a schema
+ * change.
+ */
+export interface VdiffSource {
+  id: string;
+  label: string;
+  date?: string;
+  user?: string;
+  [key: string]: unknown;
+}
+
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
 // as the page/app-window icon. Fill adapts to the tab/titlebar color scheme so it
 // stays visible on both light and dark. Inlined as a data URI so the static --html
@@ -63,8 +78,11 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
   return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><div class="review-stream-nav-pair" data-review-stream-file-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button></div><div class="review-stream-nav-pair" data-review-stream-hunk-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
 
-export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean } | boolean): string {
+export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean } | boolean): string {
   const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
+  const historyMode = typeof options === "object" && options !== null ? options.historyMode === true : false;
+  const live = typeof options === "object" && options !== null ? options.live === true : false;
+  const historyModeLiteral = historyMode ? "true" : "false";
   const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
@@ -75,6 +93,31 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const sourceMarkup = sourceKind && sourceId ? `<span class="ws-source-label">Resolved source</span><span class="ws-source-value">${escapeHtml(sourceValue)}</span>` : "";
   const sidebarMarkup = renderSidebarMarkup(resolvedBundle);
   const reviewStreamMarkup = renderReviewStreamMarkup(resolvedBundle);
+  const historyColumnMarkup = historyMode
+    ? `<div class="col" id="col-history">
+<nav id="history-pane" data-vdiff-history-pane>
+  <div id="history-head">History</div>
+  <div id="history-list" data-vdiff-history-list>
+    <div class="hist-empty">Loading history\u2026</div>
+  </div>
+</nav>
+  <div class="rail" id="hist-rail" title="Expand history"><span class="rail-chevron">\u203a</span><span class="rail-label">History</span></div>
+  <div class="col-gutter" id="hist-gutter" data-vdiff-gutter="history" title="Drag to resize, click to collapse"><button class="gutter-tab" id="hist-tab" type="button" title="Collapse / expand history">\u2039</button></div>
+</div>
+`
+    : "";
+  // The files pane gets a resizable column wrapper plus a rail and gutter on
+  // every live viewer, so plain `sd vdiff` collapses its changelist pane exactly
+  // the way the `...` history viewer does. Static --html exports have no live
+  // server, so they stay two-pane with no rail.
+  const filesCollapsible = historyMode || live;
+  const filesColOpen = filesCollapsible ? `<div class="col" id="col-files">\n` : "";
+  const filesRailGutterMarkup = filesCollapsible
+    ? `
+  <div class="rail" id="files-rail" title="Expand files"><span class="rail-chevron">\u203a</span><span class="rail-label">Files</span></div>
+  <div class="col-gutter" id="files-gutter" data-vdiff-gutter="files" title="Drag to resize, click to collapse"><button class="gutter-tab" id="files-tab" type="button" title="Collapse / expand files">\u2039</button></div>
+</div>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -92,7 +135,34 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   color-scheme:light dark;
 }
 html,body{margin:0;height:100%;overflow:hidden}
-body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);display:grid;grid-template-columns:260px minmax(0,1fr);grid-template-rows:100vh}
+body{font:13px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);display:grid;grid-template-columns:var(--filesW,260px) minmax(0,1fr);grid-template-rows:100vh}
+body.history-mode{grid-template-columns:var(--histW,240px) var(--filesW,260px) minmax(0,1fr)}
+#history-pane{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+#history-head{padding:14px 12px 10px;border-bottom:1px solid var(--border);flex-shrink:0;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+#history-list{overflow:auto;min-height:0;flex:1;padding:4px 0}
+.hist-item{display:flex;flex-direction:column;gap:2px;padding:6px 12px;cursor:pointer;border-left:2px solid transparent;color:var(--fg)}
+.hist-item:hover{background:var(--bg)}
+.hist-item.active{border-left-color:var(--accent);background:var(--bg)}
+.hist-item-desc{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-item-meta{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.hist-empty{color:var(--muted);font-size:12px;padding:8px 12px}
+.col{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;padding-right:10px}
+body.hist-collapsed #history-pane{display:none}
+body:not(.hist-collapsed) #hist-rail{display:none}
+body.files-collapsed #sidebar{display:none}
+body:not(.files-collapsed) #files-rail{display:none}
+body.hist-collapsed #hist-gutter,body.files-collapsed #files-gutter{display:none}
+body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0}
+.rail{flex:1;display:flex;flex-direction:column;align-items:center;gap:12px;padding:10px 0;cursor:pointer;transition:background .12s}
+.rail:hover{background:#1a3a5a}
+.rail:hover .rail-label,.rail:hover .rail-chevron{color:#cfe4ff}
+.rail-chevron{color:#7fb0e6;font-size:12px;line-height:1;user-select:none;transition:color .12s}
+.rail-label{writing-mode:vertical-rl;text-orientation:mixed;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);user-select:none}
+.col-gutter{position:absolute;top:0;right:0;width:10px;height:100%;z-index:5;cursor:col-resize;background:#132c44;border-left:1px solid #315f8c;display:flex;align-items:center;justify-content:center;transition:background .12s}
+.col-gutter:hover{background:#1a3a5a}
+.col-gutter.dragging{background:#22557f}
+.gutter-tab{position:relative;z-index:6;cursor:pointer;color:#7fb0e6;background:transparent;border:0;width:100%;padding:8px 0;font-size:10px;line-height:1;display:flex;align-items:center;justify-content:center;transition:color .12s}
+.gutter-tab:hover{color:#fff}
 #sidebar{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 #ws-head{padding:14px 12px 10px;border-bottom:1px solid var(--border);flex-shrink:0}
 .ws-path{font-size:12px;font-weight:600;color:var(--fg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;cursor:pointer}
@@ -268,9 +338,9 @@ button.active{border-color:var(--accent);color:var(--accent)}
 tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
 </style>
 </head>
-<body>
+<body${historyMode ? " class=\"history-mode\"" : ""}>
 <script type="application/json" id="sd-vdiff-data" data-sd-vdiff-data>${json}</script>
-<nav id="sidebar" data-review-stream-left-pane>
+${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-pane>
   <div id="ws-head">
     <div id="ws-path" class="ws-path" data-ws-path></div>
     <div id="ws-ref" class="ws-ref" data-ws-ref></div>
@@ -281,7 +351,7 @@ tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
     <div id="cl-section-title" class="cl-section-head">Changelists</div>
     ${sidebarMarkup}
   </div>
-</nav>
+</nav>${filesRailGutterMarkup}
 <main id="file-pane" data-file-pane>
   <div id="pane-bar">
     <div id="pane-title">
@@ -314,6 +384,7 @@ tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
 <script>
 (function(){
 var perfEnabled=${perfEnabledLiteral};
+var historyMode=${historyModeLiteral};
 var perfEventBatch=[];
 var livePerfUrl=location.protocol.indexOf('http')===0?'/perf'+location.search:'';
 var data=[];
@@ -343,6 +414,11 @@ var ACTION_META={
   rename:{label:'REN',className:'act-rename',title:'Renamed'}
 };
 var liveDataUrl=location.protocol.indexOf('http')===0?'/data'+location.search:'';
+var liveSourcesUrl=location.protocol.indexOf('http')===0?'/sources'+location.search:'';
+var liveSourceUrl=location.protocol.indexOf('http')===0?'/source'+location.search:'';
+var liveLayoutUrl=location.protocol.indexOf('http')===0?'/layout'+location.search:'';
+var sourceGen=0;
+var activeSourceId='';
 var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.search:'';
 var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
 var liveBlameUrl=location.protocol.indexOf('http')===0?'/blame'+location.search:'';
@@ -2293,6 +2369,138 @@ function esc(v){
     return c==='&'?'&amp;':c==='<'?'&lt;':c==='>'?'&gt;':c==='"'?'&quot;':'&#39;';
   });
 }
+function renderSourceList(sources){
+  var listEl=document.getElementById('history-list');
+  if(!listEl)return;
+  if(!sources.length){listEl.innerHTML='<div class="hist-empty">No submitted history</div>';return;}
+  listEl.innerHTML='';
+  sources.forEach(function(src,idx){
+    var id=String(src.id||'');
+    var item=document.createElement('div');
+    item.className='hist-item'+(id===activeSourceId?' active':'');
+    item.setAttribute('data-vdiff-history-item',id);
+    var desc=document.createElement('div');
+    desc.className='hist-item-desc';
+    desc.textContent='#'+idx+'  '+String(src.label||id);
+    var metaEl=document.createElement('div');
+    metaEl.className='hist-item-meta';
+    var shortId=id?id.slice(0,10):'';
+    var when=src.date?String(src.date):'';
+    var who=src.user?String(src.user):'';
+    metaEl.textContent=[shortId,when,who].filter(function(part){return part;}).join('  ');
+    item.appendChild(desc);item.appendChild(metaEl);
+    (function(sid,el){el.addEventListener('click',function(){selectSource(sid,el);});})(id,item);
+    listEl.appendChild(item);
+  });
+}
+function loadSources(){
+  if(!liveSourcesUrl)return;
+  fetch(liveSourcesUrl,{cache:'no-store'})
+    .then(function(res){if(!res.ok)throw new Error('sources failed');return res.json();})
+    .then(function(payload){
+      var list=payload&&payload.ok&&Array.isArray(payload.data)?payload.data:[];
+      renderSourceList(list);
+    })
+    .catch(function(){
+      var listEl=document.getElementById('history-list');
+      if(listEl)listEl.innerHTML='<div class="hist-empty">History unavailable</div>';
+    });
+}
+function selectSource(id,el){
+  if(!liveSourceUrl||!id)return;
+  // A monotonically increasing token so a slow older /source response can never
+  // overwrite the diff pane after a newer selection has been made.
+  var gen=++sourceGen;
+  activeSourceId=String(id);
+  var items=document.querySelectorAll('.hist-item');
+  for(var i=0;i<items.length;i++){items[i].classList.toggle('active',items[i]===el);}
+  showSourceLoading();
+  fetch(liveSourceUrl+'&id='+encodeURIComponent(String(id)),{cache:'no-store'})
+    .then(function(res){return res.json();})
+    .then(function(payload){
+      if(gen!==sourceGen)return;
+      if(!payload||!payload.ok){showSourceError(payload&&payload.error?String(payload.error):'Could not load commit');return;}
+      var records=Array.isArray(payload.data)?payload.data:[];
+      setData(records,{preserveActive:false});
+    })
+    .catch(function(){if(gen===sourceGen)showSourceError('Could not load commit');});
+}
+function showSourceLoading(){
+  var pane=document.getElementById('pane-content');
+  if(pane)pane.innerHTML='<div id="empty" data-source-state="loading">Loading commit\u2026</div>';
+}
+function showSourceError(msg){
+  var pane=document.getElementById('pane-content');
+  if(pane)pane.innerHTML='<div id="empty" data-source-state="error">'+esc(msg||'Could not load commit')+'</div>';
+}
+// ---- collapse + drag-resize + persistence ----
+// Layout persists to a small state file under .sd/ through the /layout endpoint,
+// never to browser storage, so the same collapse state and widths come back on
+// the next launch even in a fresh browser profile.
+var DEFAULT_HIST=240,DEFAULT_FILES=260,MIN_W=130,MAX_W=520,RAIL_W=34,DRAG_THRESH=4;
+var ui={histCollapsed:false,filesCollapsed:false,histW:DEFAULT_HIST,filesW:DEFAULT_FILES};
+function applyUi(){
+  document.body.classList.toggle('hist-collapsed',!!ui.histCollapsed);
+  document.body.classList.toggle('files-collapsed',!!ui.filesCollapsed);
+  document.body.style.setProperty('--histW',(ui.histCollapsed?RAIL_W:ui.histW)+'px');
+  document.body.style.setProperty('--filesW',(ui.filesCollapsed?RAIL_W:ui.filesW)+'px');
+  var ht=document.getElementById('hist-tab');if(ht)ht.textContent=ui.histCollapsed?'\u203a':'\u2039';
+  var ft=document.getElementById('files-tab');if(ft)ft.textContent=ui.filesCollapsed?'\u203a':'\u2039';
+}
+function saveUi(){
+  if(!liveLayoutUrl)return;
+  var body=JSON.stringify(ui);
+  // The layout server is a detached worker, so a plain fetch fired right before
+  // the window closes can be aborted mid-flight and the last collapse/expand is
+  // lost. sendBeacon and keepalive both guarantee delivery during page teardown.
+  if(navigator.sendBeacon){
+    try{if(navigator.sendBeacon(liveLayoutUrl,new Blob([body],{type:'application/json'})))return;}catch(e){}
+  }
+  fetch(liveLayoutUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:body,cache:'no-store',keepalive:true}).catch(function(){});
+}
+function loadLayout(){
+  if(!liveLayoutUrl)return;
+  fetch(liveLayoutUrl,{cache:'no-store'})
+    .then(function(res){return res.json();})
+    .then(function(payload){if(payload&&payload.ok&&payload.data)Object.assign(ui,payload.data);applyUi();})
+    .catch(function(){});
+}
+// The whole gutter is interactive: a plain click collapses the pane, a drag past
+// a small threshold resizes it, so collapse works anywhere on the border and not
+// only on the chevron.
+function bindGutter(which){
+  var gutter=document.getElementById(which==='hist'?'hist-gutter':'files-gutter');
+  if(!gutter)return;
+  gutter.addEventListener('mousedown',function(e){
+    if(which==='hist'?ui.histCollapsed:ui.filesCollapsed)return;
+    e.preventDefault();
+    var startX=e.clientX,dragging=false;
+    var col=document.getElementById(which==='hist'?'col-history':'col-files');
+    var left=col?col.getBoundingClientRect().left:0;
+    function move(ev){
+      if(!dragging&&Math.abs(ev.clientX-startX)>DRAG_THRESH){dragging=true;gutter.classList.add('dragging');}
+      if(!dragging)return;
+      var w=Math.max(MIN_W,Math.min(MAX_W,Math.round(ev.clientX-left)));
+      if(which==='hist')ui.histW=w;else ui.filesW=w;
+      document.body.style.setProperty(which==='hist'?'--histW':'--filesW',w+'px');
+    }
+    function up(){
+      document.removeEventListener('mousemove',move);
+      document.removeEventListener('mouseup',up);
+      if(dragging){gutter.classList.remove('dragging');saveUi();}
+      else{if(which==='hist')ui.histCollapsed=true;else ui.filesCollapsed=true;applyUi();saveUi();}
+    }
+    document.addEventListener('mousemove',move);
+    document.addEventListener('mouseup',up);
+  });
+}
+function bindLayoutControls(){
+  bindGutter('hist');bindGutter('files');
+  var hr=document.getElementById('hist-rail');
+  if(hr)hr.addEventListener('click',function(){ui.histCollapsed=false;applyUi();saveUi();});
+  var fr=document.getElementById('files-rail');
+  if(fr)fr.addEventListener('click',function(){ui.filesCollapsed=false;applyUi();saveUi();});
+}
 function loadInitial(){
   document.getElementById('pane-content').innerHTML='<div id="empty">Loading diff\u2026</div>';
   fetch(liveDataUrl,{cache:'no-store'})
@@ -2310,6 +2518,16 @@ setData(JSON.parse(document.getElementById('sd-vdiff-data').textContent||'[]'),{
 // their data, so files is already populated and the fetch is skipped.
 if(liveDataUrl&&files.length===0){
   loadInitial();
+}
+if(historyMode&&liveSourcesUrl){
+  loadSources();
+}
+if(historyMode||document.getElementById('files-gutter')){
+  bindLayoutControls();
+  applyUi();
+  if(liveLayoutUrl){
+    loadLayout();
+  }
 }
 })();
 </script>

@@ -39,7 +39,7 @@ interface HistoryStream {
   commits: HistoryCommit[];
 }
 
-interface HistorySubmittedChange {
+export interface SubmittedHistoryEntry {
   cl: string;
   date: string;
   user: string;
@@ -109,7 +109,7 @@ export function registerHistory(globals: SdGlobalOpts) {
       }
 
       const max = cmdOpts.m ? parseInt(cmdOpts.m, 10) : 25;
-      const submitted = readSubmittedTail(ctx.repoRoot, max);
+      const submitted = listSubmittedHistory(ctx.repoRoot, max);
 
       return new StructuredResult("history", { streams, submitted });
     });
@@ -168,7 +168,13 @@ function stackCommits(
     });
 }
 
-function readSubmittedTail(repoRoot: string, max: number): HistorySubmittedChange[] {
+/**
+ * Enumerate the bounded tail of submitted (git-committed) changes for a repo,
+ * newest first, in the same shape the `sd history` payload uses. Exported so
+ * the vdiff history source provider can reuse the exact enumeration instead of
+ * duplicating the git log format.
+ */
+export function listSubmittedHistory(repoRoot: string, max = 25): SubmittedHistoryEntry[] {
   const r = pal.commit.logFormat(
     [`-${max}`, "--pretty=format:%H%x09%s%x09%ad%x09%an%x09%ae", "--date=iso-strict"],
     repoRoot,
@@ -176,7 +182,7 @@ function readSubmittedTail(repoRoot: string, max: number): HistorySubmittedChang
   if (r.status !== 0) {
     return [];
   }
-  const submitted: HistorySubmittedChange[] = [];
+  const submitted: SubmittedHistoryEntry[] = [];
   for (const line of r.stdout.split(/\r?\n/)) {
     if (!line) {
       continue;
