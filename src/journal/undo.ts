@@ -29,6 +29,7 @@ const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
   "journal",
   "carry-guard",
   "git-hooks",
+  "vdiff",
   "meta.json",
   "repo-id",
   ".lock",
@@ -230,14 +231,26 @@ export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: 
   const head = readHeadDirect(ctx.repoRoot);
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
   const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
+  const captured: SnapshotEntry[] = [];
   for (const entry of entries) {
     const dest = path.join(file, ...entry.name.split("/"));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(entry.sourcePath, dest);
+    try {
+      fs.copyFileSync(entry.sourcePath, dest);
+    } catch (err) {
+      // A transient present at enumeration can be renamed away by an atomic
+      // write before this copy runs. That vanished sidecar is not undo
+      // evidence, so skip it rather than aborting the whole snapshot.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        continue;
+      }
+      throw err;
+    }
+    captured.push(entry);
   }
   const stateInfo = snapshotStateInfo(ctx);
   const stateHash = hashEntries(
-    entries.map((entry) => ({
+    captured.map((entry) => ({
       name: entry.name,
       sourcePath: path.join(file, ...entry.name.split("/")),
     })),
@@ -252,8 +265,8 @@ export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: 
     head: head.sha,
     ref: head.ref,
     stateHash,
-    workspaceFiles: entries.filter((entry) => entry.name.startsWith(WORKSPACE_PREFIX)).length,
-    worktreeFiles: entries.filter((entry) => entry.name.startsWith(WORKTREE_PREFIX)).length,
+    workspaceFiles: captured.filter((entry) => entry.name.startsWith(WORKSPACE_PREFIX)).length,
+    worktreeFiles: captured.filter((entry) => entry.name.startsWith(WORKTREE_PREFIX)).length,
     sidequests: Object.keys(sidequests.sidequests).length,
   };
   fs.writeFileSync(path.join(file, MANIFEST), JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -500,8 +513,16 @@ function workspaceFiles(workspaceDir: string): string[] {
       // `journal`/`carry-guard` are undo bookkeeping. `git-hooks` is the git
       // interlock install: tooling state managed by bootstrap and `sd doctor`,
       // not undoable changelist state, so its presence must not perturb the
-      // snapshot hash or a redo will falsely see "workspace changed".
-      if (entry.name === "journal" || entry.name === "carry-guard" || entry.name === "git-hooks") {
+      // snapshot hash or a redo will falsely see "workspace changed". `vdiff`
+      // is soda's own transient runtime scratch. Its atomic-write temp sidecars
+      // are renamed between enumeration and copy, so capturing them races the
+      // worker and is never undoable state.
+      if (
+        entry.name === "journal"
+        || entry.name === "carry-guard"
+        || entry.name === "git-hooks"
+        || entry.name === "vdiff"
+      ) {
         continue;
       }
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
