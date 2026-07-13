@@ -277,8 +277,13 @@ cumulative-snapshot loop unless you specifically need per-step isolation.
 
 ## Summary
 
+Repair is preview-first: use `sd repair --preview` to inspect the plan, then run `sd repair` to execute it; add `sd repair --publish` to publish the repaired tip after verification.
+
 | Goal | Command |
 | --- | --- |
+| Preview a safe default-stream repair plan | `sd repair --preview` |
+| Execute a safe default-stream repair transaction | `sd repair` |
+| Publish the repaired tip after verification | `sd repair --publish` |
 | Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
 | Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
 | Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |

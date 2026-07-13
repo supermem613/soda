@@ -349,6 +349,31 @@ const rawCommandSpecs: RawCommandSpec[] = [
     examples: ["doctor", "doctor --fix"],
   },
   {
+    path: ["repair"],
+    summary: "Preview or execute a safe default-stream repair transaction.",
+    effect: "local",
+    input: {
+      positionals: [],
+      flags: [
+        {
+          name: "--preview",
+          type: "boolean",
+          summary: "Preview the repair plan without opening a durable transaction.",
+        },
+        {
+          name: "--publish",
+          type: "boolean",
+          summary: "Publish the repaired tip after verification.",
+        },
+      ],
+    },
+    output: {
+      documented: true,
+      schema: "RepairPreviewResult | RepairExecutionResult",
+    },
+    examples: ["repair --preview", "repair"],
+  },
+  {
     path: ["schema"],
     summary: "Emit the machine-readable command catalog.",
     effect: "read",

@@ -634,6 +634,16 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerRecovery(globals) as CommandAction;
     }));
 
+  program
+    .command("repair")
+    .description("Preview or execute a safe default-stream repair transaction")
+    .option("--preview", "Preview the repair plan without opening a durable transaction.")
+    .option("--publish", "Publish the repaired tip after verification.")
+    .action(lazyAction(async () => {
+      const { registerRepair } = await import("./commands/repair.js");
+      return registerRepair(globals) as CommandAction;
+    }));
+
   const sidequestCmd = program
     .command("sidequest [op] [name]")
     .description("Manage sidequests (disposable local worktrees bound to a stream). Run `sd sidequest` for the subcommand list.")
