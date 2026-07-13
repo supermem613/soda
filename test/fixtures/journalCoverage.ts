@@ -32,6 +32,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["materialize", ["materialize", "README.md"]],
   ["merge", ["merge"]],
   ["recovery", ["recovery", "scan"]],
+  ["repair", ["repair", "--preview"]],
   ["pack", ["pack", "default"]],
   ["print", ["print", "nonexistent"]],
   ["pull", ["pull", "-n"]],

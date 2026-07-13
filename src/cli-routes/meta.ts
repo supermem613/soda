@@ -41,6 +41,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
+    .command("repair")
+    .description("Preview or execute a safe default-stream repair")
+    .option("--preview", "preview the repair plan without opening a durable transaction")
+    .option("--publish", "publish the repaired tip after verification")
+    .action(lazyAction(async () => {
+      const { registerRepair } = await import("../commands/repair.js");
+      return ((...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { preview?: boolean; publish?: boolean };
+        return registerRepair(globals)(undefined, { preview: opts.preview === true, publish: opts.publish === true });
+      }) as CommandAction;
+    }));
+
+  program
     .command("schema [path...]")
     .description("Emit the machine-readable command catalog")
     .option("--summary", "Return only version, command count, and command paths")

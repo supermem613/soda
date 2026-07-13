@@ -17,8 +17,11 @@ export function registerContinue(globals: SdGlobalOpts) {
           hint: "Run a merge, pull, sync, or sidequest refresh that stops at conflicts first.",
         });
       }
-      const finalized = await finalizeMerge(ctx, {});
-      const commit = finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null;
+      let commit: string | null = null;
+      if (txn.origin === "sidequest-refresh" || txn.origin === "sidequest-finish") {
+        const finalized = await finalizeMerge(ctx, {});
+        commit = (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
+      }
       if (txn.origin === "sidequest-refresh") {
         const sidequestName = sidequestNameForTransaction(ctx, txn, "active");
         await completeSidequestRefreshAfterContinue(ctx, sidequestName, txn.incomingCommit);
@@ -48,6 +51,8 @@ export function registerContinue(globals: SdGlobalOpts) {
         );
         return rs;
       }
+      const finalized = await finalizeMerge(ctx, {});
+      commit = (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       if (txn.origin === "sync-step") {
         if (!txn.remote || !commit) {
           throw new SodaError({
@@ -75,6 +80,7 @@ export function registerContinue(globals: SdGlobalOpts) {
         );
         return rs;
       }
+
       const rs = new ResultSet("continue");
       rs.addRecord(
         [
