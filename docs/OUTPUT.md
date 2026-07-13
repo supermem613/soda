@@ -49,9 +49,9 @@ Field rules:
 
 The base envelope key set is **frozen**. Do not add top-level fields outside the
 base success/error shape; usage-error subtypes may add the optional
-`missingParameter` / `schema` / `help` fields above. A future cross-cutting
-field (warnings, etc.) goes in a new `meta` object, not as a loose sibling — and
-that itself is a `schemaVersion` bump.
+`missingParameter` / `schema` / `help` fields above. A cross-cutting field
+(warnings, etc.) belongs in a new `meta` object, not as a loose sibling — and
+that itself requires a `schemaVersion` bump.
 
 ## 2. One chokepoint, no exceptions
 
@@ -84,23 +84,6 @@ The complete set of emit sites (keep this list whole when adding fields):
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
 `sd --version` is the global human-readable text exception.
 
-### Temporary non-help stderr migration inventory
-
-Non-help stderr is not a permanent output contract. Existing direct emitters are
-tracked as migration items until each has a JSON, event, or host-mediated
-replacement:
-
-| Category | Current files | Migration target |
-| --- | --- | --- |
-| Reconcile and discovery diagnostics | `src/context.ts`, `src/reconcile/autoDiscovery.ts`, `src/workspace/pending.ts`, `src/git/indexRefresh.ts`, `src/commands/opened.ts` | structured diagnostics or warnings metadata |
-| Submit and vdiff operational notices | `src/commands/submit.ts`, `src/commands/vdiff.ts` | structured result records or explicit worker diagnostics |
-| Platform stderr seam | `src/platform/host.ts` | keep as the only direct process wrapper for sanctioned text output |
-
-`test/unit/no-stderr-emitters.test.ts` guards the exact file/count inventory
-above, and `eslint.config.js` blocks new direct `process.stderr.write` and
-`console.*` output in production code. When an emitter is migrated, shrink the
-inventory in the test and this table in the same change.
-
 ## 3. `timingMs`
 
 - It is `Math.round(performance.now())` read at the emit site. Because
@@ -113,15 +96,10 @@ inventory in the test and this table in the same change.
 
 ## 4. `schemaVersion`
 
-- Current value: `2` (the `SCHEMA_VERSION` constant in `src/formatters/index.ts`).
 - Bump it on **any** breaking change to the envelope or to any command's `data`
   shape. soda has no backward-compatibility shim — breaking is allowed, but the
   version must move so consumers can gate on it.
 - When you bump it, update every lockstep consumer (§11) and the catalog (§9).
-
-Workspace stream state is separate from the output envelope. `.sd/streams.json`
-uses `schemaVersion: 4` and records the current stream plus the explicit current
-bindings for the default stream and any other bound streams.
 
 ## 5. The three `data` shapes
 

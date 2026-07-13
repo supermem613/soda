@@ -1,5 +1,5 @@
 // Component scenarios for `sd change` — create a named pending CL and `-d` delete.
-// `-d` matches canonical Source Depot semantics: it deletes the named CL.
+// `-d` deletes the named CL.
 // Pending CLs carry no description; the name is the CL's identity, and a
 // commit message is set at submit time (`sd submit -d`).
 

@@ -7,7 +7,7 @@ import { createProgressRenderer } from "../cli/progress.js";
 import { productionHost } from "../platform/host.js";
 import { runReconcile } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { activeSidequestFor } from "../sidequest/active.js";
+import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 
 /**
  * sd sync — reconcile inbound and publish in one step (pull + push).
@@ -33,10 +33,7 @@ export function registerSync(globals: SdGlobalOpts) {
     return runCommand("sync", globals, async (ctx) => {
       const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
       if (sidequest) {
-        throw new SodaError({
-          sdMessage: "soda: sidequests are local-only; sd sync is not allowed from inside the sidequest.",
-          hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
-        });
+        throw new SodaError(remoteCommandBlockedInSidequest(sidequest, "sync"));
       }
 
       // sync no longer carries the @<rev> / <path>@<rev> time-travel forms.
@@ -61,9 +58,9 @@ export function registerSync(globals: SdGlobalOpts) {
 
       const head = readHeadDirect(ctx.repoRoot);
       if (!head.ref) {
-        // On a named stream HEAD is detached at the stream tip. Publishing a
-        // stream maps to the stream-to-PR flow (Phase C), which is not built;
-        // refuse with that reason rather than the generic detached-HEAD message.
+        // On a named stream HEAD is detached at the stream tip. `sd sync` cannot
+        // publish it, so report that reason instead of a generic detached-HEAD
+        // message.
         const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
         if (stream !== DEFAULT_STREAM) {
           throw new SodaError({

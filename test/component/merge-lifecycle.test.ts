@@ -1,8 +1,7 @@
-// Merge lifecycle (Phase 3): `sd merge --abort` backs out of an in-flight merge,
+// Merge lifecycle: `sd merge --abort` backs out of an in-flight merge,
 // restoring the pre-merge worktree and dropping the transaction + conflict
 // records so the user is never trapped. `sd merge --continue` finalizes the merge
-// exactly like `sd submit` does. Both are the executable spec; they stay RED
-// until the lifecycle flags are built.
+// exactly like `sd submit` does. Both are covered by this executable spec.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

@@ -1,18 +1,18 @@
-# Sidequests: disposable worktrees that fold back locally
+# Sidequests: disposable worktrees for local folds and PR iteration
 
 A **sidequest** is a named, disposable git **linked worktree** bound 1:1 to a
-[stream](./STREAMS.md): an isolated unit of work an agent (or you) **starts**,
-builds in its own directory, then **finishes** — folding the work back into the
-origin **local** repo with no remote — or **abandons**. It is soda's answer to
-"send the agent off to do a contained task, then bring it home or throw it away."
-
-Status is marked inline: ✅ shipped today.
+[stream](./STREAMS.md): an isolated unit of work an agent (or you) **starts** and
+builds in its own directory. A local sidequest **finishes** by folding into its
+origin repo or **abandons** its work. A PR-backed sidequest reuses a review stream
+and uses `sync`, `status`, and `close` to iterate remotely. It is soda's answer
+to "send the agent off to do a contained task, then bring it home, iterate on its
+PR, or throw it away."
 
 ---
 
 ## The one-paragraph mental model
 
-`sd sidequest start feature-x` forks a stream off your **current state** and
+`sd sidequest start feature-x` forks a **local** stream off your **current state** and
 checks it out in a **separate directory**. You (or an agent) work there with the
 normal `sd` loop — edit, `sd submit` — building commits on the sidequest stream.
 When the work is done, finish is **refresh-first**. `sd sidequest finish
@@ -65,9 +65,10 @@ jj/jujutsu has "workspaces" (`jj workspace add`/`forget`) — but a jj workspace
 **neutral** parallel checkout: it has no "finish" step, because every workspace's
 commits already live in jj's shared store, so you integrate with ordinary history
 ops. soda's concept is the opposite: it has a real **lifecycle** with terminal
-states — `finish` performs an actual merge and `abandon`/`finish` delete the
-sidequest's stream ref. A lifecycle wants lifecycle verbs, so soda names it a
-**sidequest** with **start / finish / abandon**, not a place-noun.
+states. `finish` performs an actual local merge, `close` retires a PR-backed
+sidequest, and `abandon` discards the work. A lifecycle wants lifecycle verbs,
+so soda names it a **sidequest** with **start / finish / close / abandon**, not a
+place-noun.
 
 It reuses soda's existing primitives:
 
@@ -177,6 +178,10 @@ The good state after repair is no stale checkout marker for the worktree, no
 opened changelist created by the stale checkout, and a clean status against the
 current HEAD. The operator cookbook lives in
 [../.claude/skills/sd/references/recovery.md](../.claude/skills/sd/references/recovery.md).
+
+`sd recovery export --output <file>` writes a portable recovery archive. Use
+`sd recovery import --from <file>` to restore one, then run `sd recovery scan`
+or `sd doctor` to confirm the workspace state.
 
 ---
 
@@ -367,11 +372,11 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 
 ## Stream locks and remote blocking
 
-A sidequest holds the sidequest stream as a local-only lock while the sidequest is
-active. That lock makes the sidequest the authoritative local owner of that line
-of work. While the lock is active, `sd pull`, `sd push`, and `sd sync` run from
-the sidequest worktree are blocked and report that remote work is not allowed
-from this sidequest; they do not mutate the stream or remote state.
+A sidequest lock makes the worktree the authoritative local owner of its stream.
+Raw `sd pull`, `sd push`, and `sd sync` run from the sidequest worktree are
+blocked and do not mutate stream or remote state. A PR-backed sidequest uses
+`sd sidequest sync` for its remote lifecycle; a local sidequest uses refresh and
+finish from its origin workflow.
 
 The origin worktree can still list, path, finish, abandon, and refresh the
 sidequest. The sidequest's `originAhead` value is the number of commits the
@@ -591,10 +596,14 @@ reports `orphaned`, and the directory can be reclaimed later with
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>]` | Fork a stream off the current state and check it out as a linked worktree. Returns the worktree `path`. |
-| `sd sidequest` / `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all]` | Preview or finish a sidequest from its origin worktree or from inside the sidequest. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest start <name> [--root <dir>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `--from-stream`, and check it out as a linked worktree. Returns the worktree `path`. |
+| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
+| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
+| `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
+| `sd sidequest sync <name>` | For a PR-backed sidequest, reconcile the remote review branch, return structured conflicts or a pending merge when needed, then publish local fixes. |
+| `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes. |
+| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
 | `sd sidequest inspect <mergeCommit|name>` | Inspect a finished sidequest by merge commit or by sidequest name. |
@@ -701,7 +710,7 @@ All output is the standard JSON envelope (`{ ok, command, data }`).
 
 ---
 
-## How this serves the north star
+## Related workflow
 
 Sidequests make "every agent task runs in an isolated, foldable workspace" the
 default agent loop: parallel agents each get their own sidequest over one shared

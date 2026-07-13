@@ -1,13 +1,12 @@
-// Phase 3 increment 2 — the resolution cache (rerere, the moat). A conflict
-// resolution is durable, content-addressed data keyed by tripleHash =
+// The resolution cache stores durable, content-addressed conflict resolutions
+// keyed by tripleHash =
 // sha256(base|ours|theirs). Once a triple is resolved, the SAME triple recurring
 // on any later merge auto-applies the cached resolution: no marker is
 // materialized, no conflict record is created, and submit finalizes straight
 // through. The cache is content-addressed, so the recurrence does not need the
 // same file path or the same streams — only the same three side bytes.
 //
-// This is the executable spec for the cache. It stays RED until recordMerge
-// auto-applies a cached resolution and applyResolution writes one.
+// This is the executable spec for the cache.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
