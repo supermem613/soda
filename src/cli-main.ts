@@ -170,6 +170,33 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   dev.addCommand(perf);
   program.addCommand(dev);
 
+  const hooks = new Command("hooks");
+  hooks.description("Manage sd-managed git hooks integration");
+
+  hooks
+    .command("integrate")
+    .description("Preview or install managed git hooks integration")
+    .option("--preview", "Report current and managed hooks routing without mutating core.hooksPath")
+    .option("--yes", "Install managed hooks and adopt the prior core.hooksPath")
+    .option("--rollback", "Restore the captured prior core.hooksPath")
+    .action(lazyAction(async () => {
+      const { registerHooksIntegrate } = await import("./commands/hooks.js");
+      return (...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { preview?: boolean; yes?: boolean; rollback?: boolean };
+        return registerHooksIntegrate(globals)({ preview: opts.preview === true, yes: opts.yes === true, rollback: opts.rollback === true });
+      };
+    }));
+
+  hooks
+    .command("status")
+    .description("Report the current git hooks integration state")
+    .action(lazyAction(async () => {
+      const { registerHooksStatus } = await import("./commands/hooks.js");
+      return registerHooksStatus(globals);
+    }));
+
+  program.addCommand(hooks);
+
   const doctor = new Command("doctor");
   doctor
     .description("Health check: verify environment and configuration")

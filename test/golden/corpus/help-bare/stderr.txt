@@ -175,4 +175,7 @@ Commands:
   - dev [options] [command]
     Developer-only commands.
 
+  - hooks [options] [command]
+    Manage sd-managed git hooks integration.
+
 Run 'sd help <command>' for details on a command.

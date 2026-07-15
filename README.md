@@ -214,6 +214,8 @@ adopted repo.
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
 | `sd doctor [--fix]` | Diagnose the workspace; `--fix` repairs or adopts a git-only repo through the same primitive. |
+| `sd hooks integrate` | Configure the current repo to use soda-managed git hooks integration. |
+| `sd hooks status` | Report whether the current repo has soda-managed git hooks integration enabled. |
 
 ### Changelists & chunks
 
