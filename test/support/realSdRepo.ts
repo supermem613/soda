@@ -58,9 +58,16 @@ export class RealSdRepo {
 
   /** Run real git in the fixture repo with the isolated fixture env. */
   git(args: string[], opts: { input?: Buffer } = {}): RealSdResult {
+    return this.gitIn(this.cwd, args, opts);
+  }
+
+  /** Run real git in an arbitrary directory with the isolated fixture env. Use
+   *  for bare remotes and scratch clones that seed an upstream, so no test file
+   *  has to spawn git itself and developer git config never leaks in. */
+  gitIn(dir: string, args: string[], opts: { input?: Buffer } = {}): RealSdResult {
     try {
       const stdout = execFileSync("git", args, {
-        cwd: this.cwd,
+        cwd: dir,
         env: this.env,
         input: opts.input,
         encoding: "utf8",
