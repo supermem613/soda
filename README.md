@@ -313,6 +313,18 @@ The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — t
 blueprint for the visual diff layer — are documented in
 [`docs/DIFF.md`](./docs/DIFF.md).
 
+### Visual diff
+
+Use `sd vdiff .` to open a live visual diff for the current stream, or
+`sd vdiff --no-window` to start the local worker and print its diagnostics
+without launching a browser. The live result includes `url`, `window`,
+`sessionId`, `workerPid`, `logPath`, and `sessionPath`; it intentionally omits
+`recordCount` because the worker loads file bodies lazily. Use
+`sd vdiff --html vdiff.html` for a static artifact, `sd vdiff --from-diff
+diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
+the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
+behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
+
 Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few
 commands you still run with raw `git`.

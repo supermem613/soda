@@ -50,6 +50,26 @@ function assertUndoMeta(record: JournalRecord, command: string): void {
 }
 
 describe("undo runtime guards", () => {
+  it("records vdiff journal events as non-undoable inspection events", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "# seeded\n", "seed README"]] });
+    try {
+      const result = await repo.runSd(["vdiff", "--html", "vdiff-guard.html"]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const records = readJournalRecords(repo);
+      const begin = records.find((record) => record.type === "begin" && record.command === "vdiff");
+      assert.ok(begin, "vdiff command should create a journal begin record");
+      assert.equal(begin.undo?.eligible, false);
+      assert.match(begin.undo?.reason ?? "", /non-undoable/i);
+      const end = records.find((record) => record.type === "end" && record.eventId === begin.eventId);
+      assert.ok(end, "vdiff command should create a matching journal end record");
+      assert.equal(end.undo?.eligible, false);
+      assert.match(end.undo?.reason ?? "", /non-undoable/i);
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("warns when undo snapshot capture fails and records forensic undo metadata", async () => {
     const repo = new TestRepo({ seed: [["README.md", "# seeded\n", "seed README"]] });
     try {

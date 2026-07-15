@@ -25,6 +25,11 @@ cause fields such as a stable `reason`, current and incoming commit IDs, and the
 comparison inputs that drove the refusal. Add those fields at the command output
 site so the journal captures the same forensic evidence automatically.
 
+Inspection surfaces such as `sd vdiff` are still journaled, including the live
+worker `url`, `sessionId`, `workerPid`, `logPath`, and `sessionPath` details.
+They are recorded as non-undoable events so `sd journal undoable` cannot offer a
+visual inspection as a recovery target.
+
 A journal event is the authoritative event ID used for strict undo/redo. The
 event ID is stable and unambiguous for a captured operation; undo/redo must name
 the event exactly.
