@@ -15,6 +15,14 @@ the safe metadata drift that would otherwise make `sd push` disagree with
 `sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
 workspace when you want the checkout to return to plain Git.
 
+The hooks relationship is a coexistence model rather than a hard replacement. When
+`sd hooks integrate` is used, it installs a managed dispatcher in the repo
+workspace and points `core.hooksPath` at that dispatcher. Existing hooks can
+still be reached through the dispatcher when the repo explicitly allows that
+path to run. See [`docs/GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full
+workflow, preview/install/status/rollback behavior, and the restore/retain
+policy around `sd uninit`.
+
 ## Legend
 
 - ✅ **sd verb** — a first-class `sd` command covers this git workflow. Use it.
