@@ -33,6 +33,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["merge", ["merge"]],
   ["recovery", ["recovery", "scan"]],
   ["repair", ["repair", "--preview"]],
+  ["report", ["report"]],
   ["pack", ["pack", "default"]],
   ["print", ["print", "nonexistent"]],
   ["pull", ["pull", "-n"]],

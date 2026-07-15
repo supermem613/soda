@@ -294,6 +294,7 @@ every active sidequest; use `sd sidequest sync` for the PR-backed workflow. See
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
 | `sd clean [-n] [-x]` | Remove untracked files after first writing a recovery archive. `-n` previews; `-x` includes ignored files. |
 | `sd recovery <scan|export|import|fix>` | Inspect, export, import, or repair soda recovery state. |
+| `sd report [--event <id>|--last-error] [-o <file>]` / `sd report inspect <zip>` | Inspect or export a compact report snapshot for the current workspace, including the selected event or latest error when requested. |
 | `sd help [<command>]` / `sd schema` / `sd doctor` / `sd uninit` / `sd update` | Help text, machine-readable catalog, environment check and repair, clean repo off-ramp, and self-update via `npm`. |
 
 ### Packs & shelves

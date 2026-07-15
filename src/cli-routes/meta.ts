@@ -100,6 +100,20 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
  
   program
+    .command("report [op]")
+    .description("Inspect or export a compact report summary for the current workspace")
+    .option("--event <id>", "filter the report to a specific event id")
+    .option("--last-error", "include the last reported error in the result")
+    .option("-o, --output <file>", "write the report output to a file")
+    .action(lazyAction(async () => {
+      const { registerReport } = await import("../commands/report.js");
+      return ((...args: unknown[]) => {
+        const opts = extractCommandOpts(args) as { event?: string; lastError?: boolean; output?: string };
+        return registerReport(globals)(args[0] as string | undefined, { event: opts.event, lastError: opts.lastError === true, output: opts.output });
+      }) as CommandAction;
+    }));
+
+  program
     .command("recovery [op]")
     .description("Inspect, export, or import soda recovery state")
     .option("-o, --output <file>", "export: output state archive path")
