@@ -23,6 +23,9 @@ interface BundledJournalEntry {
   bytes: number;
 }
 
+const REPORT_JOURNAL_ENTRY_LIMIT = 12;
+const REPORT_JOURNAL_RECORD_LIMIT = 500;
+
 interface ReportLastErrorManifest {
   eventId: string;
   command?: string;
@@ -170,11 +173,11 @@ function readArchiveManifest(archive: unknown): Record<string, unknown> {
 }
 
 function hasErrorJournalRecord(journalRoot: string): boolean {
-  return readRecords(journalRoot).some((record) => record.type === "end" && record.status === "error");
+  return readRecords(journalRoot, REPORT_JOURNAL_RECORD_LIMIT).some((record) => record.type === "end" && record.status === "error");
 }
 
 function deriveLastErrorFromJournal(journalRoot: string): ReportLastErrorManifest | undefined {
-  const records = readRecords(journalRoot);
+  const records = readRecords(journalRoot, REPORT_JOURNAL_RECORD_LIMIT);
   const errorEndRecord = records.find((record): record is JournalEndRecord => record.type === "end" && record.status === "error");
   if (!errorEndRecord) {
     return undefined;
@@ -314,21 +317,16 @@ export function registerReport(globals: SdGlobalOpts) {
 }
 
 function collectJournalEntries(root: string): BundledJournalEntry[] {
-  const out: BundledJournalEntry[] = [];
-  const walk = (dir: string, prefix: string): void => {
-    if (!fs.existsSync(dir)) {
-      return;
-    }
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(abs, rel);
-      } else if (entry.isFile()) {
-        out.push({ name: `journal/${rel.split(path.sep).join("/")}`, abs, bytes: fs.statSync(abs).size });
-      }
-    }
-  };
-  walk(root, "");
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".ndjson"))
+    .sort((a, b) => b.name.localeCompare(a.name))
+    .slice(0, REPORT_JOURNAL_ENTRY_LIMIT)
+    .map((entry) => {
+      const abs = path.join(root, entry.name);
+      return { name: `journal/${entry.name}`, abs, bytes: fs.statSync(abs).size };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
