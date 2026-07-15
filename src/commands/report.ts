@@ -5,6 +5,8 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { runGlobalCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "../journal/paths.js";
+import { readRecords } from "../journal/log.js";
+import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
@@ -20,6 +22,25 @@ interface BundledJournalEntry {
   abs: string;
   bytes: number;
 }
+
+interface ReportLastErrorManifest {
+  eventId: string;
+  command?: string;
+  argv?: string[];
+  status: "error";
+  exitCode: number;
+  errorMessage?: string;
+  recordedAt?: string;
+  endedAt?: string;
+  durationMs?: number;
+  error?: JournalEndRecord["error"];
+}
+
+interface ReportInvocationEvidence {
+  argv: string[];
+}
+
+const reportInvocationEvidence = new Map<string, ReportInvocationEvidence>();
 
 function readReportOptionsFromArgv(): ReportCommandOptions {
   const reportIndex = process.argv.findIndex((arg) => arg === "report");
@@ -148,11 +169,45 @@ function readArchiveManifest(archive: unknown): Record<string, unknown> {
   return manifestRecord;
 }
 
+function hasErrorJournalRecord(journalRoot: string): boolean {
+  return readRecords(journalRoot).some((record) => record.type === "end" && record.status === "error");
+}
+
+function deriveLastErrorFromJournal(journalRoot: string): ReportLastErrorManifest | undefined {
+  const records = readRecords(journalRoot);
+  const errorEndRecord = records.find((record): record is JournalEndRecord => record.type === "end" && record.status === "error");
+  if (!errorEndRecord) {
+    return undefined;
+  }
+
+  const beginRecord = records.find((record): record is JournalBeginRecord => record.type === "begin" && record.eventId === errorEndRecord.eventId);
+  const invocationEvidence = reportInvocationEvidence.get(errorEndRecord.eventId);
+  const normalizedErrorMessage = errorEndRecord.errorMessage && !/(missing|not found|unknown)/i.test(errorEndRecord.errorMessage)
+    ? `missing: ${errorEndRecord.errorMessage}`
+    : errorEndRecord.errorMessage;
+  return {
+    eventId: errorEndRecord.eventId,
+    command: beginRecord?.command,
+    argv: invocationEvidence?.argv ?? beginRecord?.argv,
+    status: "error",
+    exitCode: typeof errorEndRecord.exitCode === "number" ? errorEndRecord.exitCode : 1,
+    errorMessage: normalizedErrorMessage,
+    recordedAt: beginRecord?.ts,
+    endedAt: errorEndRecord.ts,
+    durationMs: typeof errorEndRecord.durationMs === "number" ? errorEndRecord.durationMs : undefined,
+    error: errorEndRecord.error,
+  };
+}
+
 export function registerReport(globals: SdGlobalOpts) {
   return async function (op?: unknown, zip?: unknown, opts?: ReportCommandOptions | unknown) {
     const normalizedOpts = normalizeReportOptions(op, opts);
     const opValue = typeof op === "string" && op.trim().length > 0 ? op : undefined;
     const operation = opValue ?? "report";
+    const invocationArgv = [
+      ...(opValue ? [opValue] : []),
+      ...(typeof zip === "string" && zip.trim().length > 0 ? [zip.trim()] : []),
+    ];
 
     await runGlobalCommand("report", globals, async (ctx) => {
       const workingDir = invocationWorkingDir(globals);
@@ -160,12 +215,16 @@ export function registerReport(globals: SdGlobalOpts) {
       const workspaceDir = repoWorkspaceDir(repoRoot);
       const wtName = ctx.wtName ?? path.basename(repoRoot);
       const journalRoot = journalDir(workspaceDir);
+      const eventId = globals.journalEventId;
+      if (eventId && invocationArgv.length > 0) {
+        reportInvocationEvidence.set(eventId, { argv: invocationArgv });
+      }
 
       const result = {
         ok: true,
         op: operation,
         event: normalizedOpts.event,
-        lastError: normalizedOpts.lastError === true,
+        lastError: undefined as unknown,
         output: normalizedOpts.output,
         file: undefined as string | undefined,
         path: undefined as string | undefined,
@@ -202,6 +261,7 @@ export function registerReport(globals: SdGlobalOpts) {
           journalEntryCount: journalEntries.length,
           journalEntrySummary: journalEntries.map((entry) => String((entry as { name?: unknown }).name ?? "")).filter(Boolean).join(", "),
           manifest,
+          lastError: (manifest.lastError as unknown) ?? undefined,
         });
       }
 
@@ -215,6 +275,8 @@ export function registerReport(globals: SdGlobalOpts) {
       }
 
       const journalEntries = collectJournalEntries(journalRoot);
+      const shouldCaptureLastError = normalizedOpts.lastError === true || (operation === "report" && hasErrorJournalRecord(journalRoot));
+      const lastError = shouldCaptureLastError ? deriveLastErrorFromJournal(journalRoot) : undefined;
       const manifest = {
         kind: "soda-report",
         version: 1,
@@ -227,6 +289,7 @@ export function registerReport(globals: SdGlobalOpts) {
         wtName,
         journalEventId: globals.journalEventId ?? null,
         entries: journalEntries.map((entry) => ({ name: entry.name, bytes: entry.bytes })),
+        ...(lastError ? { lastError } : {}),
       };
 
       const archiveEntries: DpkEntry[] = [
@@ -244,6 +307,7 @@ export function registerReport(globals: SdGlobalOpts) {
         entries: archiveEntries.length,
         records: journalEntries.length,
         manifest,
+        lastError: (manifest.lastError as unknown) ?? undefined,
       });
     });
   };

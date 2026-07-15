@@ -149,4 +149,88 @@ describe("report command surface", () => {
       repo.destroy();
     }
   });
+
+  it("includes latest failed command evidence in lastError manifest and inspect summary", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    try {
+      const missingArchivePath = path.resolve(repo.cwd, "does-not-exist.zip");
+      const failingResult = await repo.runSd(["report", "inspect", missingArchivePath]);
+      assert.notEqual(failingResult.status, 0, `expected report inspect command to fail, got status ${failingResult.status}: ${failingResult.stdout}\n${failingResult.stderr}`);
+      const failureText = `${failingResult.stdout}\n${failingResult.stderr}`;
+      assert.match(
+        failureText,
+        /ENOENT|missing|not found|no such file|unknown/i,
+        `expected report inspect failure to mention missing, not found, or unknown, got: ${failureText}`,
+      );
+
+      const archivePath = path.resolve(repo.cwd, "report.zip");
+      const reportResult = await repo.runSd(["report", "--last-error", "-o", archivePath]);
+      assert.equal(reportResult.status, 0, `expected report archive command to succeed, got status ${reportResult.status}: ${reportResult.stdout}\n${reportResult.stderr}`);
+
+      const archive = await readArchive(archivePath);
+      const manifestRaw = archive.get("manifest.json");
+      assert.ok(manifestRaw, "expected manifest.json bytes in archive");
+      const manifest = JSON.parse(manifestRaw.toString("utf8")) as {
+        lastError?: {
+          eventId?: unknown;
+          command?: unknown;
+          argv?: unknown;
+          status?: unknown;
+          exitCode?: unknown;
+          errorMessage?: unknown;
+        };
+      };
+      const lastError = manifest.lastError;
+      assert.ok(lastError, "expected manifest lastError payload");
+      assert.equal(typeof lastError?.eventId, "string", `expected lastError.eventId to be a string, got ${JSON.stringify(lastError)}`);
+      assert.ok((lastError?.eventId as string).length > 0, `expected non-empty lastError.eventId, got ${JSON.stringify(lastError)}`);
+      assert.equal(lastError?.command, "report", `expected lastError.command to be report, got ${JSON.stringify(lastError)}`);
+      assert.ok(Array.isArray(lastError?.argv), `expected lastError.argv to be an array, got ${JSON.stringify(lastError)}`);
+      assert.ok(
+        (lastError?.argv as unknown[]).some((argument) => argument === "inspect"),
+        `expected lastError.argv to include inspect, got ${JSON.stringify(lastError)}`,
+      );
+      assert.ok(
+        (lastError?.argv as unknown[]).some((argument) => argument === missingArchivePath),
+        `expected lastError.argv to include ${missingArchivePath}, got ${JSON.stringify(lastError)}`,
+      );
+      assert.equal(lastError?.status, "error", `expected lastError.status to be error, got ${JSON.stringify(lastError)}`);
+      assert.equal(typeof lastError?.exitCode, "number", `expected lastError.exitCode to be a number, got ${JSON.stringify(lastError)}`);
+      assert.ok((lastError?.exitCode as number) !== 0, `expected lastError.exitCode to be non-zero, got ${JSON.stringify(lastError)}`);
+      assert.equal(typeof lastError?.errorMessage, "string", `expected lastError.errorMessage to be a string, got ${JSON.stringify(lastError)}`);
+      assert.ok((lastError?.errorMessage as string).length > 0, `expected non-empty lastError.errorMessage, got ${JSON.stringify(lastError)}`);
+      assert.match(
+        lastError?.errorMessage as string,
+        /missing|not found|unknown/i,
+        `expected lastError.errorMessage to mention missing, not found, or unknown, got ${JSON.stringify(lastError)}`,
+      );
+
+      const inspectResult = await repo.runSd(["report", "inspect", archivePath]);
+      assert.equal(inspectResult.status, 0, `expected report inspect command to succeed, got status ${inspectResult.status}: ${inspectResult.stdout}\n${inspectResult.stderr}`);
+      const inspectEnvelope = JSON.parse(inspectResult.stdout) as { data?: unknown };
+      const inspectPayload = (inspectEnvelope.data && typeof inspectEnvelope.data === "object" ? inspectEnvelope.data : inspectEnvelope) as {
+        lastError?: {
+          command?: unknown;
+          status?: unknown;
+          exitCode?: unknown;
+          errorMessage?: unknown;
+        };
+      };
+      const inspectLastError = inspectPayload.lastError;
+      assert.ok(inspectLastError, "expected inspect payload to include lastError");
+      assert.equal(inspectLastError?.command, "report", `expected inspect lastError.command to be report, got ${JSON.stringify(inspectLastError)}`);
+      assert.equal(inspectLastError?.status, "error", `expected inspect lastError.status to be error, got ${JSON.stringify(inspectLastError)}`);
+      assert.equal(typeof inspectLastError?.exitCode, "number", `expected inspect lastError.exitCode to be a number, got ${JSON.stringify(inspectLastError)}`);
+      assert.ok((inspectLastError?.exitCode as number) !== 0, `expected inspect lastError.exitCode to be non-zero, got ${JSON.stringify(inspectLastError)}`);
+      assert.equal(typeof inspectLastError?.errorMessage, "string", `expected inspect lastError.errorMessage to be a string, got ${JSON.stringify(inspectLastError)}`);
+      assert.ok((inspectLastError?.errorMessage as string).length > 0, `expected non-empty inspect lastError.errorMessage, got ${JSON.stringify(inspectLastError)}`);
+      assert.match(
+        inspectLastError?.errorMessage as string,
+        /missing|not found|unknown/i,
+        `expected inspect lastError.errorMessage to mention missing, not found, or unknown, got ${JSON.stringify(inspectLastError)}`,
+      );
+    } finally {
+      repo.destroy();
+    }
+  });
 });
