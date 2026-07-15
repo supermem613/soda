@@ -1,0 +1,59 @@
+import path from "node:path";
+
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+
+import { installGitInterlock } from "../../src/git/interlock.js";
+import { readInterlockMeta } from "../../src/git/interlockMeta.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { TestRepo } from "./harness.js";
+
+function getLocalConfigValue(repo: TestRepo, key: string): string {
+  const out = repo.runGit(["config", "--get", key]);
+  assert.equal(out.status, 0, out.stderr || out.stdout);
+  return out.stdout.trim();
+}
+
+function installWithAdoption(repo: TestRepo) {
+  const install = installGitInterlock as unknown as (
+    repoRoot: string,
+    options?: { adoptPriorHooks?: boolean },
+  ) => { configuredHooksPath: string | null };
+  return install(repo.cwd, { adoptPriorHooks: true });
+}
+
+describe("git interlock install adoption", () => {
+  it("captures a pre-existing hooks path verbatim when adoption is opted in", () => {
+    const repo = new TestRepo();
+    try {
+      const priorHooksPath = ".user-hooks";
+      repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]);
+
+      const inspection = installWithAdoption(repo);
+      const managedHooksDir = path.join(repoWorkspaceDir(repo.cwd), "git-hooks").replace(/\\/g, "/");
+      const recordedMeta = readInterlockMeta(repoWorkspaceDir(repo.cwd));
+
+      assert.equal(inspection.configuredHooksPath, managedHooksDir);
+      assert.ok(recordedMeta, "adoption should write git interlock metadata");
+      assert.equal(recordedMeta?.priorHooksPath, priorHooksPath, "adoption should record the prior path verbatim");
+      assert.equal(getLocalConfigValue(repo, "core.hooksPath"), managedHooksDir);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("leaves an existing user-owned hooks path untouched by default", () => {
+    const repo = new TestRepo();
+    try {
+      const priorHooksPath = ".user-hooks";
+      repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]);
+
+      const inspection = installGitInterlock(repo.cwd);
+
+      assert.equal(inspection.configuredHooksPath, priorHooksPath);
+      assert.equal(getLocalConfigValue(repo, "core.hooksPath"), priorHooksPath);
+    } finally {
+      repo.destroy();
+    }
+  });
+});

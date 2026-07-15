@@ -24,6 +24,16 @@ export interface GitInterlockProvenanceArgs {
   currentConfig: string;
 }
 
+export interface GitInterlockProvenanceBuildArgs {
+  repoRoot: string;
+  priorHooksPath: string;
+  scope: string;
+  generation: number;
+  capturedAt: string;
+  currentConfig: string;
+  restorationToken?: string;
+}
+
 export interface GitInterlockProvenanceReadArgs {
   repoRoot: string;
   workspaceDir: string;
@@ -179,6 +189,22 @@ export function computeRestorationToken(record: GitInterlockProvenanceRecord, cu
   return crypto.createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
+export function buildGitInterlockProvenanceRecord(args: GitInterlockProvenanceBuildArgs): GitInterlockProvenanceRecord {
+  const resolvedHooksPath = path.resolve(args.repoRoot, args.priorHooksPath);
+  const record: GitInterlockProvenanceRecord = {
+    priorHooksPath: args.priorHooksPath,
+    resolvedHooksPath,
+    scope: args.scope,
+    generation: args.generation,
+    capturedAt: args.capturedAt,
+    restorationToken: args.restorationToken ?? "",
+  };
+  return {
+    ...record,
+    restorationToken: record.restorationToken || computeRestorationToken(record, args.currentConfig),
+  };
+}
+
 export function matchesRecordedGeneration(record: GitInterlockProvenanceRecord | DurableGitInterlockMeta, currentConfig: string): boolean {
   if ("currentConfig" in record) {
     return record.currentConfig === currentConfig;
@@ -187,15 +213,15 @@ export function matchesRecordedGeneration(record: GitInterlockProvenanceRecord |
 }
 
 export function recordGitInterlockProvenance(args: GitInterlockProvenanceArgs): GitInterlockProvenanceRecord {
-  const resolvedHooksPath = path.resolve(args.repoRoot, args.priorHooksPath);
-  const record = {
+  const record = buildGitInterlockProvenanceRecord({
+    repoRoot: args.repoRoot,
     priorHooksPath: args.priorHooksPath,
-    resolvedHooksPath,
     scope: args.scope,
     generation: args.generation,
     capturedAt: args.capturedAt,
+    currentConfig: args.currentConfig,
     restorationToken: args.restorationToken,
-  };
+  });
   writeInterlockMeta(args.workspaceDir, record, args.currentConfig);
   return record;
 }
