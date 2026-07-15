@@ -166,7 +166,7 @@ Commands:
     Preview or execute a safe default-stream repair transaction.
 
   - report [options] [op] [zip]
-    Inspect or export a compact report summary for the current workspace.
+    Create or inspect a diagnostic report bundle.
 
   - schema [options] [path...]
     Emit the machine-readable command catalog.

@@ -457,18 +457,13 @@ export function buildProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("report [op] [zip]")
-    .description("Inspect or export a compact report summary for the current workspace")
-    .option("--event <id>", "filter the report to a specific event id")
-    .option("--last-error", "include the last reported error in the result")
-    .option("-o, --output <file>", "write the report output to a file")
+    .description("Create or inspect a diagnostic report bundle")
     .action(lazyAction(async () => {
       const { registerReport } = await import("./commands/report.js");
       return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { event?: string; lastError?: boolean; output?: string };
         return registerReport(globals)(
           args[0] as string | undefined,
           args[1] as string | undefined,
-          { event: opts.event, lastError: opts.lastError === true, output: opts.output },
         );
       }) as CommandAction;
     }));

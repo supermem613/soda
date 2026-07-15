@@ -1,4 +1,5 @@
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { fs } from "../../src/platform/hostFs.js";
@@ -20,7 +21,7 @@ function isUnknownCommandEnvelope(result: { stdout: string; stderr: string }): b
 }
 
 describe("report command surface", () => {
-  it("registers report and report inspect in the schema", async () => {
+  it("registers report create and report inspect in the schema", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     try {
       const result = await repo.runSd(["schema", "report"]);
@@ -39,15 +40,19 @@ describe("report command surface", () => {
         paths.some((path) => Array.isArray(path) && path.length === 2 && path[0] === "report" && path[1] === "inspect"),
         `missing report inspect schema entry: ${JSON.stringify(paths)}`,
       );
+      assert.ok(
+        paths.some((path) => Array.isArray(path) && path.length === 2 && path[0] === "report" && path[1] === "create"),
+        `missing report create schema entry: ${JSON.stringify(paths)}`,
+      );
     } finally {
       repo.destroy();
     }
   });
 
-  it("routes report as a known command", async () => {
+  it("routes report create as a known command", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     try {
-      const result = await repo.runSd(["report"]);
+      const result = await repo.runSd(["report", "create"]);
       assert.equal(result.status, 0, `expected report routing to succeed, got status ${result.status}: ${result.stdout}\n${result.stderr}`);
       assert.equal(
         isUnknownCommandEnvelope(result),
@@ -59,19 +64,22 @@ describe("report command surface", () => {
     }
   });
 
-  it("writes a diagnostic archive bundle for report", async () => {
+  it("writes a diagnostic archive bundle for report create in temp", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    let archivePath: string | undefined;
     try {
       const journalResult = await repo.runSd(["status"]);
       assert.equal(journalResult.status, 0, journalResult.stderr || journalResult.stdout);
 
-      const archivePath = path.resolve(repo.cwd, "report.zip");
-      const result = await repo.runSd(["report", "-o", archivePath]);
+      const result = await repo.runSd(["report", "create"]);
       assert.equal(result.status, 0, `expected report archive command to succeed, got status ${result.status}: ${result.stdout}\n${result.stderr}`);
 
       const envelope = JSON.parse(result.stdout) as { data?: { path?: unknown }; path?: unknown };
       const payload = (envelope.data && typeof envelope.data === "object" ? envelope.data : envelope) as { path?: unknown };
-      assert.equal(payload.path, archivePath, `expected report payload to report ${archivePath}, got ${result.stdout}`);
+      assert.equal(typeof payload.path, "string", `expected report payload to include generated path, got ${result.stdout}`);
+      archivePath = payload.path as string;
+      assert.equal(path.dirname(archivePath), tmpdir(), `expected report archive in temp, got ${archivePath}`);
+      assert.match(path.basename(archivePath), /^soda-report-.+-\d{4}-\d{2}-\d{2}T.+Z-\d+\.zip$/);
 
       assert.equal(fs.existsSync(archivePath), true, `expected report archive to exist at ${archivePath}`);
 
@@ -101,19 +109,26 @@ describe("report command surface", () => {
       assert.ok(Array.isArray(manifest.entries));
       assert.ok((manifest.entries as unknown[]).length > 0);
     } finally {
+      if (archivePath && fs.existsSync(archivePath)) {
+        fs.unlinkSync(archivePath);
+      }
       repo.destroy();
     }
   });
 
   it("reads a report archive and returns a structured inspect summary", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    let archivePath: string | undefined;
     try {
       const journalResult = await repo.runSd(["status"]);
       assert.equal(journalResult.status, 0, journalResult.stderr || journalResult.stdout);
 
-      const archivePath = path.resolve(repo.cwd, "report.zip");
-      const writeResult = await repo.runSd(["report", "-o", archivePath]);
+      const writeResult = await repo.runSd(["report", "create"]);
       assert.equal(writeResult.status, 0, `expected report archive command to succeed, got status ${writeResult.status}: ${writeResult.stdout}\n${writeResult.stderr}`);
+      const writeEnvelope = JSON.parse(writeResult.stdout) as { data?: { path?: unknown }; path?: unknown };
+      const writePayload = (writeEnvelope.data && typeof writeEnvelope.data === "object" ? writeEnvelope.data : writeEnvelope) as { path?: unknown };
+      assert.equal(typeof writePayload.path, "string", `expected report payload to include generated path, got ${writeResult.stdout}`);
+      archivePath = writePayload.path as string;
 
       const result = await repo.runSd(["report", "inspect", archivePath]);
       assert.equal(result.status, 0, `expected report inspect command to succeed, got status ${result.status}: ${result.stdout}\n${result.stderr}`);
@@ -146,12 +161,16 @@ describe("report command surface", () => {
         "expected inspect payload to include journal summary information",
       );
     } finally {
+      if (archivePath && fs.existsSync(archivePath)) {
+        fs.unlinkSync(archivePath);
+      }
       repo.destroy();
     }
   });
 
   it("includes latest failed command evidence in lastError manifest and inspect summary", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    let archivePath: string | undefined;
     try {
       const missingArchivePath = path.resolve(repo.cwd, "does-not-exist.zip");
       const failingResult = await repo.runSd(["report", "inspect", missingArchivePath]);
@@ -163,9 +182,12 @@ describe("report command surface", () => {
         `expected report inspect failure to mention missing, not found, or unknown, got: ${failureText}`,
       );
 
-      const archivePath = path.resolve(repo.cwd, "report.zip");
-      const reportResult = await repo.runSd(["report", "--last-error", "-o", archivePath]);
+      const reportResult = await repo.runSd(["report", "create"]);
       assert.equal(reportResult.status, 0, `expected report archive command to succeed, got status ${reportResult.status}: ${reportResult.stdout}\n${reportResult.stderr}`);
+      const reportEnvelope = JSON.parse(reportResult.stdout) as { data?: { path?: unknown }; path?: unknown };
+      const reportPayload = (reportEnvelope.data && typeof reportEnvelope.data === "object" ? reportEnvelope.data : reportEnvelope) as { path?: unknown };
+      assert.equal(typeof reportPayload.path, "string", `expected report payload to include generated path, got ${reportResult.stdout}`);
+      archivePath = reportPayload.path as string;
 
       const archive = await readArchive(archivePath);
       const manifestRaw = archive.get("manifest.json");
@@ -230,6 +252,9 @@ describe("report command surface", () => {
         `expected inspect lastError.errorMessage to mention missing, not found, or unknown, got ${JSON.stringify(inspectLastError)}`,
       );
     } finally {
+      if (archivePath && fs.existsSync(archivePath)) {
+        fs.unlinkSync(archivePath);
+      }
       repo.destroy();
     }
   });

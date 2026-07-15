@@ -30,7 +30,7 @@ exceptions are `sd help` and `--help` usage screens.
 
 ## Diagnostic bundle workflow
 
-When an `sd` command fails or behaves unexpectedly, collect `sd report --last-error -o <path>.zip` or `sd report -o <path>.zip`, then run `sd report inspect <path>.zip` and use that JSON summary before root-causing or escalating.
+When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.
 
 ## Recovery for stale sidequest checkout markers
 

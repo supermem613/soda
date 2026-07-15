@@ -1,4 +1,5 @@
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { fs } from "../platform/hostFs.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
@@ -10,12 +11,6 @@ import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
-
-interface ReportCommandOptions {
-  event?: string;
-  lastError?: boolean;
-  output?: string;
-}
 
 interface BundledJournalEntry {
   name: string;
@@ -44,87 +39,6 @@ interface ReportInvocationEvidence {
 }
 
 const reportInvocationEvidence = new Map<string, ReportInvocationEvidence>();
-
-function readReportOptionsFromArgv(): ReportCommandOptions {
-  const reportIndex = process.argv.findIndex((arg) => arg === "report");
-  if (reportIndex < 0) {
-    return {};
-  }
-
-  const argv = process.argv.slice(reportIndex + 1);
-  const parsed: ReportCommandOptions = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === "--event") {
-      const value = argv[index + 1];
-      if (value && !value.startsWith("-")) {
-        parsed.event = value;
-        index += 1;
-      }
-    } else if (arg.startsWith("--event=")) {
-      parsed.event = arg.slice("--event=".length);
-    } else if (arg === "--last-error") {
-      parsed.lastError = true;
-    } else if (arg === "-o" || arg === "--output") {
-      const value = argv[index + 1];
-      if (value && !value.startsWith("-")) {
-        parsed.output = value;
-        index += 1;
-      }
-    } else if (arg.startsWith("--output=")) {
-      parsed.output = arg.slice("--output=".length);
-    }
-  }
-
-  return parsed;
-}
-
-function normalizeReportOptions(op: unknown, opts: ReportCommandOptions | unknown): ReportCommandOptions {
-  const readFromCommand = (candidate: unknown): ReportCommandOptions | undefined => {
-    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-      return undefined;
-    }
-
-    const record = candidate as Record<string, unknown> & { opts?: () => Record<string, unknown> };
-    if (typeof record.opts !== "function") {
-      return undefined;
-    }
-
-    const commandOptions = record.opts();
-    if (!commandOptions || typeof commandOptions !== "object" || Array.isArray(commandOptions)) {
-      return undefined;
-    }
-
-    return commandOptions as ReportCommandOptions;
-  };
-
-  const commandOptions = readFromCommand(opts) ?? readFromCommand(op);
-  if (commandOptions) {
-    return {
-      event: typeof commandOptions.event === "string" ? commandOptions.event : undefined,
-      lastError: commandOptions.lastError === true,
-      output: typeof commandOptions.output === "string" ? commandOptions.output : undefined,
-    };
-  }
-
-  const candidate = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : op;
-  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-    return readReportOptionsFromArgv();
-  }
-
-  const record = candidate as Record<string, unknown>;
-  const directOptions = {
-    event: typeof record.event === "string" ? record.event : undefined,
-    lastError: record.lastError === true,
-    output: typeof record.output === "string" ? record.output : undefined,
-  };
-
-  if (directOptions.event || directOptions.lastError || directOptions.output) {
-    return directOptions;
-  }
-
-  return readReportOptionsFromArgv();
-}
 
 function decodeArchiveEntryText(data?: Buffer): string {
   if (!data) {
@@ -202,11 +116,23 @@ function deriveLastErrorFromJournal(journalRoot: string): ReportLastErrorManifes
   };
 }
 
+function formatReportTimestamp(value: string): string {
+  return value.replace(/[:.]/g, "-");
+}
+
+function safeReportNamePart(value: string): string {
+  const normalized = value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return normalized.length > 0 ? normalized : "workspace";
+}
+
+function defaultReportArchivePath(worktree: string, exportedAt: string): string {
+  return path.join(tmpdir(), `soda-report-${safeReportNamePart(worktree)}-${formatReportTimestamp(exportedAt)}-${process.pid}.zip`);
+}
+
 export function registerReport(globals: SdGlobalOpts) {
-  return async function (op?: unknown, zip?: unknown, opts?: ReportCommandOptions | unknown) {
-    const normalizedOpts = normalizeReportOptions(op, opts);
+  return async function (op?: unknown, zip?: unknown) {
     const opValue = typeof op === "string" && op.trim().length > 0 ? op : undefined;
-    const operation = opValue ?? "report";
+    const operation = opValue ?? "summary";
     const invocationArgv = [
       ...(opValue ? [opValue] : []),
       ...(typeof zip === "string" && zip.trim().length > 0 ? [zip.trim()] : []),
@@ -226,9 +152,7 @@ export function registerReport(globals: SdGlobalOpts) {
       const result = {
         ok: true,
         op: operation,
-        event: normalizedOpts.event,
         lastError: undefined as unknown,
-        output: normalizedOpts.output,
         file: undefined as string | undefined,
         path: undefined as string | undefined,
         entries: 0,
@@ -268,23 +192,25 @@ export function registerReport(globals: SdGlobalOpts) {
         });
       }
 
-      const outputValue = normalizedOpts.output?.trim();
-      const outputPath = outputValue
-        ? resolveFilesystemArtifactPath(workingDir, outputValue)
-        : resolveFilesystemArtifactPath(workingDir, "report.zip");
-
-      if (!outputPath) {
-        return new StructuredResult("report", result);
+      if (operation !== "create") {
+        throw new SodaError({ sdMessage: "report requires create or inspect" });
       }
 
+      const zipValue = typeof zip === "string" ? zip.trim() : "";
+      if (zipValue) {
+        throw new SodaError({ sdMessage: "report create writes to a generated temp zip path" });
+      }
+
+      const exportedAt = new Date().toISOString();
+      const outputPath = defaultReportArchivePath(wtName, exportedAt);
       const journalEntries = collectJournalEntries(journalRoot);
-      const shouldCaptureLastError = normalizedOpts.lastError === true || (operation === "report" && hasErrorJournalRecord(journalRoot));
+      const shouldCaptureLastError = hasErrorJournalRecord(journalRoot);
       const lastError = shouldCaptureLastError ? deriveLastErrorFromJournal(journalRoot) : undefined;
       const manifest = {
         kind: "soda-report",
         version: 1,
         command: "report",
-        exportedAt: new Date().toISOString(),
+        exportedAt,
         repository: repoRoot,
         worktree: wtName,
         repoRoot,
