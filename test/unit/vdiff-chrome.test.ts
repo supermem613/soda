@@ -160,6 +160,19 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, /appendChangeOverview\(wrap,rows\)/, "file renderers do not inject rails into table wrappers");
   });
 
+  it("reserves the scrollbar overview lane beside review stream navigation", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /\.review-stream-toolbar\{[^}]*padding:10px 40px 0 16px/, "toolbar controls leave room for the overview rail and native scrollbar");
+    assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content uses the same right-side safe lane");
+  });
+
+  it("colors and coalesces change overview markers from contiguous changed rows", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /function buildChangeOverviewRuns/, "overview markers are built from coalesced change runs");
+    assert.match(html, /marker\.style\.height=/, "large contiguous blocks are represented by marker height, not only repeated dots");
+    assert.match(html, /querySelector\('\.del,\.add'\)/, "split rows derive red or green from their changed half instead of the neutral row class");
+  });
+
   it("renders a blame toggle and wires the client to /blame", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="blame-toggle"/, "a blame toggle control is present");

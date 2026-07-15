@@ -110,6 +110,11 @@ block on all file bodies. The review surface should render incrementally so the
 initial viewport is available while later file bodies resolve. The existing
 offline bundle and static HTML artifact contracts remain unchanged.
 
+The review stream reserves a right-side overview lane for the native scrollbar and
+the change overview rail. Scrollbar overview markers are colored by change kind
+and coalesce contiguous same-kind changes into block-height markers; they are
+not neutral per-row dots.
+
 The blame gutter preserves the continuous review stream and left-pane jump
 navigation: the stream skeleton remains available immediately, and blame
 hydration does not replace the review surface or interrupt jump navigation. Each

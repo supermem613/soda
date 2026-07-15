@@ -11,6 +11,7 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
+import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
@@ -484,6 +485,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkSidequestRoot(globals, fix),
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
+    await checkPhantomDirty(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals, fix),
   ];
@@ -776,6 +778,55 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     detail: `removed ${repair.removed.length} safe stale opened record(s); left ${repair.retained.length} unsafe stale opened record(s) intact`,
     hint: repair.retained.length > 0 ? "unsafe stale opened metadata remains; review it before removing" : undefined,
     records: staleOpenedRecords(repair.removed, true),
+  };
+}
+
+function phantomDirtyRecords(paths: string[], fix: boolean): DoctorRecord[] {
+  return paths.map((rel) => ({
+    recordType: "issue",
+    name: "phantom-dirty",
+    ok: fix,
+    issueKind: "phantom-dirty",
+    path: rel,
+    detail: fix
+      ? "restored a working-tree file that git reported modified but is byte-identical to HEAD after filters"
+      : "git reports this path modified but it is byte-identical to HEAD after filters",
+    action: fix ? "restored" : "run sd doctor --fix",
+    fixStatus: fix ? "restored" : undefined,
+  }));
+}
+
+async function checkPhantomDirty(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "phantom-dirty", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  if (!fix) {
+    const phantoms = phantomDirtyPaths(repoRoot);
+    if (phantoms.length === 0) {
+      return { name: "phantom-dirty", ok: true, detail: "no phantom-dirty working-tree paths found" };
+    }
+    return {
+      name: "phantom-dirty",
+      ok: false,
+      detail: `${phantoms.length} phantom-dirty working-tree path(s)`,
+      hint: "run `sd doctor --fix` to restore them from HEAD",
+      records: phantomDirtyRecords(phantoms, false),
+    };
+  }
+
+  const healed = healPhantomDirtyPaths(repoRoot);
+  if (healed.length === 0) {
+    return { name: "phantom-dirty", ok: true, detail: "no phantom-dirty working-tree paths found" };
+  }
+  return {
+    name: "phantom-dirty",
+    ok: true,
+    detail: `restored ${healed.length} phantom-dirty working-tree path(s) from HEAD`,
+    records: phantomDirtyRecords(healed, true),
   };
 }
 

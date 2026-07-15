@@ -28,6 +28,7 @@ import { writeMergeTransactionDirect, mergeTransactionExists, readMergeTransacti
 import { readResolutionCache, lookupInCache } from "../workspace/resolutionCache.js";
 import { preResolveChunks } from "../merge/chunkRerere.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
+import { healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import {
   readCarryJournal,
   writeCarryJournal,
@@ -48,6 +49,29 @@ import {
   type ReconcileOutcome,
 } from "../git/divergence.js";
 import type { ProgressEvent } from "../cli/progress.js";
+
+/**
+ * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
+ *
+ * Under `core.autocrlf=true` a committed blob normalized to LF can leave the
+ * worktree byte-different while its filtered content still equals HEAD. Native
+ * `git merge --ff-only` refuses to advance across such a path when the incoming
+ * commit also touches it, even though no real edit would be lost. On that
+ * failure, restore only the phantom paths from HEAD and retry the fast-forward
+ * once. When nothing was healed the original git result is returned unchanged so
+ * a genuine obstruction still fails loudly with git's own message.
+ */
+function fastForwardHealingPhantoms(theirs: string, repoRoot: string) {
+  const ff = pal.merge.mergeFfOnly(theirs, repoRoot);
+  if (ff.status === 0) {
+    return ff;
+  }
+  const healed = healPhantomDirtyPaths(repoRoot);
+  if (healed.length === 0) {
+    return ff;
+  }
+  return pal.merge.mergeFfOnly(theirs, repoRoot);
+}
 
 /**
  * Shared reconcile driver for `sd pull` (publish=false) and `sd sync`
@@ -593,7 +617,7 @@ export async function executeDefaultStreamRepair(ctx: SdContext, opts: RepairCom
     ? await publishDefaultStreamBinding(ctx, remote, target, ours)
     : false;
   if (action === "fast-forward") {
-    const ff = pal.merge.mergeFfOnly(theirs, ctx.repoRoot);
+    const ff = fastForwardHealingPhantoms(theirs, ctx.repoRoot);
     if (ff.status !== 0) {
       throw new SodaError({
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
@@ -907,7 +931,7 @@ async function reconcileDefaultStreamBinding(
     });
   }
 
-  const ff = opts.force ? pal.worktree.resetHard(theirs, ctx.repoRoot) : pal.merge.mergeFfOnly(theirs, ctx.repoRoot);
+  const ff = opts.force ? pal.worktree.resetHard(theirs, ctx.repoRoot) : fastForwardHealingPhantoms(theirs, ctx.repoRoot);
   if (ff.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
@@ -1089,7 +1113,7 @@ async function integrateStreamBranch(
     }
     const ff = opts.force
       ? pal.worktree.resetHard(theirs, ctx.repoRoot)
-      : pal.merge.mergeFfOnly(theirs, ctx.repoRoot);
+      : fastForwardHealingPhantoms(theirs, ctx.repoRoot);
     if (ff.status !== 0) {
       throw new SodaError({
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward stream ${stream} to ${upstream}: ${ff.stderr.trim()}`,
