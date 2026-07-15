@@ -17,7 +17,12 @@ const WORKSPACE_PREFIX = "workspace/";
 const WORKTREE_PREFIX = "worktree/";
 const SNAPSHOT_PREFIX = "undo/snapshots";
 const HISTORY_PATH = "undo/history.json";
-const NON_UNDOABLE_COMMANDS = new Set(["undo", "redo", "opened"]);
+const NON_UNDOABLE_COMMANDS = new Map([
+  ["undo", "undo manages the undo stack directly"],
+  ["redo", "redo manages the undo stack directly"],
+  ["opened", "opened manages the undo stack directly"],
+  ["vdiff", "vdiff is a non-undoable visual inspection surface"],
+]);
 
 // Workspace entries that are not undoable changelist state. Capture skips them
 // so their presence never perturbs the snapshot hash, and restore preserves
@@ -38,6 +43,10 @@ const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
 
 function isNonUndoableCommand(command: string): boolean {
   return NON_UNDOABLE_COMMANDS.has(command);
+}
+
+function nonUndoableCommandReason(command: string): string {
+  return NON_UNDOABLE_COMMANDS.get(command) ?? `${command} is non-undoable`;
 }
 
 function isNoopStreamInspection(command: string, beforeStateInfo: string | undefined, ctx: SnapshotContext): boolean {
@@ -109,7 +118,7 @@ interface SnapshotEntry {
 export function beginUndoCapture(ctx: SnapshotContext, command: string, argv: string[], eventId: string): UndoCaptureHandle {
   void argv;
   if (isNonUndoableCommand(command)) {
-    return { eligible: false, reason: `${command} manages the undo stack directly` };
+    return { eligible: false, reason: nonUndoableCommandReason(command) };
   }
   try {
     const before = writeUndoSnapshot(ctx, eventId, "before");
@@ -130,7 +139,7 @@ export function finishUndoCapture(
 ): UndoCaptureOutcome {
   void argv;
   if (isNonUndoableCommand(command)) {
-    return { eligible: false, reason: `${command} manages the undo stack directly` };
+    return { eligible: false, reason: nonUndoableCommandReason(command) };
   }
   if (!handle?.eligible || !handle.before) {
     return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };

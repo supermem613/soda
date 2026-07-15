@@ -29,6 +29,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["label", ["label", "tmp-label"]],
   ["labels", ["labels"]],
   ["history", ["history"]],
+  ["hooks", ["hooks", "status"]],
   ["materialize", ["materialize", "README.md"]],
   ["merge", ["merge"]],
   ["recovery", ["recovery", "scan"]],

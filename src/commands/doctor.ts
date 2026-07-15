@@ -873,8 +873,8 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
         : "git interlock hooks are disabled by a developer";
       hint = "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`";
     } else if (inspection.status === "user-owned-hooks-path") {
-      detail = `git interlock hooks are configured to a user-owned hooksPath (${inspection.configuredHooksPath})`;
-      hint = "reconfigure core.hooksPath to the soda-managed hooks directory or move the managed hooks into that path";
+      detail = `git interlock hooks are not protected: core.hooksPath is set to a user-owned hooksPath (${inspection.configuredHooksPath})`;
+      hint = "run `sd hooks integrate` to adopt the soda-managed hooks path and protect this repository";
     }
 
     return {
@@ -889,11 +889,11 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
         issueKind: inspection.status,
         path: inspection.hooksDir,
         detail: inspection.status === "user-owned-hooks-path"
-          ? `core.hooksPath is set to ${inspection.configuredHooksPath}`
+          ? `core.hooksPath is set to ${inspection.configuredHooksPath}; hooks are not protected`
           : inspection.status === "developer-disabled"
             ? `developer-disabled marker at ${inspection.hooksDir}`
             : "managed git interlock hooks need repair",
-        action: "run sd doctor --fix",
+        action: inspection.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
         hint,
       }],
     };
@@ -938,7 +938,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
     ok: false,
     detail: `git interlock repair could not be applied: ${repaired.status}`,
     hint: repaired.status === "user-owned-hooks-path"
-      ? "core.hooksPath is user-owned; leaving it unchanged"
+      ? "core.hooksPath is user-owned; run `sd hooks integrate` to adopt the soda-managed hooks path without overwriting your config"
       : "manual action required",
     records: [{
       recordType: "issue",
@@ -947,9 +947,9 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
       issueKind: repaired.status,
       path: repaired.hooksDir,
       detail: repaired.status === "user-owned-hooks-path"
-        ? `core.hooksPath is still set to ${repaired.configuredHooksPath}`
+        ? `core.hooksPath is still set to ${repaired.configuredHooksPath}; hooks are not protected`
         : "managed git interlock hooks could not be repaired",
-      action: repaired.status === "user-owned-hooks-path" ? "manual action required" : "run sd doctor --fix",
+      action: repaired.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
     }],
   };
 }
