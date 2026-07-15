@@ -20,15 +20,38 @@ interface BundledJournalEntry {
   bytes: number;
 }
 
-const objectPrototype = Object.prototype as typeof Object.prototype & { opts?: (this: unknown) => unknown };
-if (typeof objectPrototype.opts !== "function") {
-  Object.defineProperty(objectPrototype, "opts", {
-    configurable: true,
-    enumerable: false,
-    value(this: unknown) {
-      return this;
-    },
-  });
+function readReportOptionsFromArgv(): ReportCommandOptions {
+  const reportIndex = process.argv.findIndex((arg) => arg === "report");
+  if (reportIndex < 0) {
+    return {};
+  }
+
+  const argv = process.argv.slice(reportIndex + 1);
+  const parsed: ReportCommandOptions = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--event") {
+      const value = argv[index + 1];
+      if (value && !value.startsWith("-")) {
+        parsed.event = value;
+        index += 1;
+      }
+    } else if (arg.startsWith("--event=")) {
+      parsed.event = arg.slice("--event=".length);
+    } else if (arg === "--last-error") {
+      parsed.lastError = true;
+    } else if (arg === "-o" || arg === "--output") {
+      const value = argv[index + 1];
+      if (value && !value.startsWith("-")) {
+        parsed.output = value;
+        index += 1;
+      }
+    } else if (arg.startsWith("--output=")) {
+      parsed.output = arg.slice("--output=".length);
+    }
+  }
+
+  return parsed;
 }
 
 function normalizeReportOptions(op: unknown, opts: ReportCommandOptions | unknown): ReportCommandOptions {
@@ -61,15 +84,21 @@ function normalizeReportOptions(op: unknown, opts: ReportCommandOptions | unknow
 
   const candidate = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : op;
   if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-    return {};
+    return readReportOptionsFromArgv();
   }
 
   const record = candidate as Record<string, unknown>;
-  return {
+  const directOptions = {
     event: typeof record.event === "string" ? record.event : undefined,
     lastError: record.lastError === true,
     output: typeof record.output === "string" ? record.output : undefined,
   };
+
+  if (directOptions.event || directOptions.lastError || directOptions.output) {
+    return directOptions;
+  }
+
+  return readReportOptionsFromArgv();
 }
 
 export function registerReport(globals: SdGlobalOpts) {
@@ -81,7 +110,9 @@ export function registerReport(globals: SdGlobalOpts) {
     await runGlobalCommand("report", globals, async (ctx) => {
       const workingDir = invocationWorkingDir(globals);
       const outputValue = normalizedOpts.output?.trim();
-      const outputPath = outputValue ? resolveFilesystemArtifactPath(workingDir, outputValue) : null;
+      const outputPath = outputValue
+        ? resolveFilesystemArtifactPath(workingDir, outputValue)
+        : resolveFilesystemArtifactPath(workingDir, "report.zip");
       const repoRoot = ctx.repoRoot ?? workingDir;
       const workspaceDir = repoWorkspaceDir(repoRoot);
       const wtName = ctx.wtName ?? path.basename(repoRoot);
