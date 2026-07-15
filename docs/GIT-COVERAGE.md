@@ -15,6 +15,14 @@ the safe metadata drift that would otherwise make `sd push` disagree with
 `sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
 workspace when you want the checkout to return to plain Git.
 
+The hooks relationship is a coexistence model rather than a hard replacement. When
+`sd hooks integrate` is used, it installs a managed dispatcher in the repo
+workspace and points `core.hooksPath` at that dispatcher. Existing hooks can
+still be reached through the dispatcher when the repo explicitly allows that
+path to run. See [`docs/GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full
+workflow, preview/install/status/rollback behavior, and the restore/retain
+policy around `sd uninit`.
+
 ## Legend
 
 - ✅ **sd verb** — a first-class `sd` command covers this git workflow. Use it.
@@ -317,3 +325,27 @@ Auditing for drift: compare **blob OIDs**, not raw file bytes. Hash the
 working-tree file with the clean filter (`git hash-object --path=<rel> <file>`)
 and compare it to the tree's blob OID (`git rev-parse HEAD:<rel>`). Equal OIDs
 mean the content matches even when the raw on-disk bytes differ by EOL.
+
+## Phantom-dirty paths and fast-forward
+
+A **phantom-dirty** path is one `git status` reports as worktree-modified while
+its content is byte-identical to HEAD once git's clean filters and
+`.gitattributes` are applied. It appears under `core.autocrlf=true` when the
+committed blob is normalized to LF but the worktree holds a byte-different line
+ending: `git status` flags the path, yet `git diff HEAD` is empty. `sd status`
+already treats such a path as clean because soda compares against git's own HEAD
+diff rather than the raw index stat.
+
+Native `git merge --ff-only` does not. When the incoming commit also touches the
+phantom path, git refuses the fast-forward with "would be overwritten by merge",
+even though no real edit exists to lose. `sd pull` and `sd sync` handle this: on
+a fast-forward that fails only because of phantom-dirty paths, soda restores
+those paths from HEAD and retries the fast-forward once. The restore is
+content-preserving because the two forms are equal after filters, and only paths
+with an empty `git diff HEAD` are ever touched, so a genuine local edit is never
+discarded and a real obstruction still fails loudly with git's own message.
+
+`sd doctor` reports phantom-dirty paths as a `phantom-dirty` check, and
+`sd doctor --fix` restores them from HEAD. See the doctor record shape in
+[`OUTPUT.md`](./OUTPUT.md).
+

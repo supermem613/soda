@@ -11,6 +11,7 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
+import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
@@ -484,6 +485,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkSidequestRoot(globals, fix),
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
+    await checkPhantomDirty(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals, fix),
   ];
@@ -779,6 +781,55 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
   };
 }
 
+function phantomDirtyRecords(paths: string[], fix: boolean): DoctorRecord[] {
+  return paths.map((rel) => ({
+    recordType: "issue",
+    name: "phantom-dirty",
+    ok: fix,
+    issueKind: "phantom-dirty",
+    path: rel,
+    detail: fix
+      ? "restored a working-tree file that git reported modified but is byte-identical to HEAD after filters"
+      : "git reports this path modified but it is byte-identical to HEAD after filters",
+    action: fix ? "restored" : "run sd doctor --fix",
+    fixStatus: fix ? "restored" : undefined,
+  }));
+}
+
+async function checkPhantomDirty(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "phantom-dirty", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  if (!fix) {
+    const phantoms = phantomDirtyPaths(repoRoot);
+    if (phantoms.length === 0) {
+      return { name: "phantom-dirty", ok: true, detail: "no phantom-dirty working-tree paths found" };
+    }
+    return {
+      name: "phantom-dirty",
+      ok: false,
+      detail: `${phantoms.length} phantom-dirty working-tree path(s)`,
+      hint: "run `sd doctor --fix` to restore them from HEAD",
+      records: phantomDirtyRecords(phantoms, false),
+    };
+  }
+
+  const healed = healPhantomDirtyPaths(repoRoot);
+  if (healed.length === 0) {
+    return { name: "phantom-dirty", ok: true, detail: "no phantom-dirty working-tree paths found" };
+  }
+  return {
+    name: "phantom-dirty",
+    ok: true,
+    detail: `restored ${healed.length} phantom-dirty working-tree path(s) from HEAD`,
+    records: phantomDirtyRecords(healed, true),
+  };
+}
+
 function describeRecoverySidequest(sq: import("./recoveryScan.js").RecoverySidequest): string {
   if (sq.issue === "missing-worktree") {
     return `sidequest "${sq.name}" (stream ${sq.stream}) has no worktree at ${sq.path}`;
@@ -822,8 +873,8 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
         : "git interlock hooks are disabled by a developer";
       hint = "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`";
     } else if (inspection.status === "user-owned-hooks-path") {
-      detail = `git interlock hooks are configured to a user-owned hooksPath (${inspection.configuredHooksPath})`;
-      hint = "reconfigure core.hooksPath to the soda-managed hooks directory or move the managed hooks into that path";
+      detail = `git interlock hooks are not protected: core.hooksPath is set to a user-owned hooksPath (${inspection.configuredHooksPath})`;
+      hint = "run `sd hooks integrate` to adopt the soda-managed hooks path and protect this repository";
     }
 
     return {
@@ -838,11 +889,11 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
         issueKind: inspection.status,
         path: inspection.hooksDir,
         detail: inspection.status === "user-owned-hooks-path"
-          ? `core.hooksPath is set to ${inspection.configuredHooksPath}`
+          ? `core.hooksPath is set to ${inspection.configuredHooksPath}; hooks are not protected`
           : inspection.status === "developer-disabled"
             ? `developer-disabled marker at ${inspection.hooksDir}`
             : "managed git interlock hooks need repair",
-        action: "run sd doctor --fix",
+        action: inspection.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
         hint,
       }],
     };
@@ -887,7 +938,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
     ok: false,
     detail: `git interlock repair could not be applied: ${repaired.status}`,
     hint: repaired.status === "user-owned-hooks-path"
-      ? "core.hooksPath is user-owned; leaving it unchanged"
+      ? "core.hooksPath is user-owned; run `sd hooks integrate` to adopt the soda-managed hooks path without overwriting your config"
       : "manual action required",
     records: [{
       recordType: "issue",
@@ -896,9 +947,9 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
       issueKind: repaired.status,
       path: repaired.hooksDir,
       detail: repaired.status === "user-owned-hooks-path"
-        ? `core.hooksPath is still set to ${repaired.configuredHooksPath}`
+        ? `core.hooksPath is still set to ${repaired.configuredHooksPath}; hooks are not protected`
         : "managed git interlock hooks could not be repaired",
-      action: repaired.status === "user-owned-hooks-path" ? "manual action required" : "run sd doctor --fix",
+      action: repaired.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
     }],
   };
 }

@@ -24,14 +24,21 @@ describe("platform process seam", () => {
     assert.equal(guardedSpawnSyncCalls, spawnSyncCalls);
   });
 
-  it("runs sd's own git with interlock hooks disabled so no hook subprocess is launched", () => {
-    // sd's own git invocations carry an empty core.hooksPath so git skips hook
-    // lookup entirely. Without it, every ref-updating op still launches the
-    // interlock hook subprocess even though the hook body short-circuits, which
-    // dominated interop runtime on Windows. runGitRaw prepends this via
-    // trustedGitPrefix, so assert the helper mints the empty-hooksPath override.
-    assert.match(procSource, /function trustedGitPrefix\(\): string\[\] \{\s*return \["-c", `core\.hooksPath=\$\{disabledGitHooksPath\(\)\}`/);
-    assert.match(procSource, /spawnSync\("git", \[\.\.\.trustedGitPrefix\(\), \.\.\.args\]/);
+  it("keeps sd's own git on the empty-hooks bypass for non-integrated repos and routes integrated repos through configured hooks", () => {
+    const trustedGitPrefixSource = procSource.match(/function trustedGitPrefix[\s\S]*?^}/m)?.[0];
+
+    assert.ok(trustedGitPrefixSource, "proc.ts should define trustedGitPrefix");
+    assert.match(trustedGitPrefixSource, /readConfiguredGitHooksPath\(cwd\)/);
+    assert.match(trustedGitPrefixSource, /configuredHooksPath/);
+    assert.match(trustedGitPrefixSource, /disabledGitHooksPath\(\)/);
+    assert.match(trustedGitPrefixSource, /soda\.gitInterlock\.allow=true/);
+
+    const configuredHooksPathSource = procSource.match(/function readConfiguredGitHooksPath[\s\S]*?^}/m)?.[0];
+
+    assert.ok(configuredHooksPathSource, "proc.ts should define readConfiguredGitHooksPath");
+    assert.match(configuredHooksPathSource, /\.git/);
+    assert.match(configuredHooksPathSource, /readInterlockMeta/);
+    assert.match(configuredHooksPathSource, /core\.hooksPath/);
   });
 
   it("launches sd vdiff through a named detached-worker seam", () => {

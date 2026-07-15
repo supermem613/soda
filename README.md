@@ -214,6 +214,8 @@ adopted repo.
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
 | `sd doctor [--fix]` | Diagnose the workspace; `--fix` repairs or adopts a git-only repo through the same primitive. |
+| `sd hooks integrate` | Configure the current repo to use soda-managed git hooks integration. |
+| `sd hooks status` | Report whether the current repo has soda-managed git hooks integration enabled. |
 
 ### Changelists & chunks
 
@@ -313,6 +315,18 @@ edit/add/delete actions interop end-to-end). See
 The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — the
 blueprint for the visual diff layer — are documented in
 [`docs/DIFF.md`](./docs/DIFF.md).
+
+### Visual diff
+
+Use `sd vdiff .` to open a live visual diff for the current stream, or
+`sd vdiff --no-window` to start the local worker and print its diagnostics
+without launching a browser. The live result includes `url`, `window`,
+`sessionId`, `workerPid`, `logPath`, and `sessionPath`; it intentionally omits
+`recordCount` because the worker loads file bodies lazily. Use
+`sd vdiff --html vdiff.html` for a static artifact, `sd vdiff --from-diff
+diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
+the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
+behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
 
 Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few

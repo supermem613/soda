@@ -299,14 +299,14 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
-.review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px 0}
+.review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 40px 0 16px}
 .review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;color:var(--muted);font-size:11px}
 .review-stream-nav-pair{display:inline-flex;flex-shrink:0;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;box-sizing:border-box}
 .review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
 .review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
-.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 28px 24px 16px;overflow:auto;min-height:0}
+.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
@@ -1915,22 +1915,55 @@ function renderSplit(f,lang){
   return wrap;
 }
 
+function buildChangeOverviewRuns(changedRows,main){
+  var runs=[];
+  var currentRun=null;
+  var height=Math.max(1,main.scrollHeight);
+  var mainRect=main.getBoundingClientRect();
+  for(var c=0;c<changedRows.length;c++){
+    var row=changedRows[c];
+    var kind='chg';
+    if(row.classList.contains('add'))kind='add';
+    else if(row.classList.contains('del'))kind='del';
+    else if(row.classList.contains('chg')){
+      var half=row.querySelector('.del,.add');
+      if(half){kind=half.classList.contains('del')?'del':'add';}
+    }
+    var rowRect=row.getBoundingClientRect();
+    var rowTop=(rowRect.top-mainRect.top)+main.scrollTop;
+    var rowBottom=(rowRect.bottom-mainRect.top)+main.scrollTop;
+    if(!currentRun||currentRun.kind!==kind){
+      if(currentRun)runs.push(currentRun);
+      currentRun={kind:kind,top:rowTop,bottom:rowBottom};
+    }else{
+      if(rowBottom>currentRun.bottom)currentRun.bottom=rowBottom;
+    }
+  }
+  if(currentRun)runs.push(currentRun);
+  for(var i=0;i<runs.length;i++){
+    var run=runs[i];
+    var topPercent=Math.max(0,Math.min(98,Math.round((run.top/height)*100)));
+    var bottomPercent=Math.max(0,Math.min(100,Math.round((run.bottom/height)*100)));
+    run.topPercent=topPercent;
+    run.heightPercent=Math.max(1,bottomPercent-topPercent);
+  }
+  return runs;
+}
+
 function updateChangeOverview(){
   var rail=document.querySelector('[data-change-overview="scrollbar"]');
   var main=document.querySelector('.review-stream-main');
   if(!rail||!main)return;
   rail.innerHTML='';
-  var rows=main.querySelectorAll('[data-context-menu]');
-  var height=Math.max(1,main.scrollHeight);
-  var mainRect=main.getBoundingClientRect();
-  for(var c=0;c<rows.length;c++){
+  var changedRows=Array.prototype.slice.call(main.querySelectorAll('[data-context-menu]'));
+  var runs=buildChangeOverviewRuns(changedRows,main);
+  for(var c=0;c<runs.length;c++){
     var marker=document.createElement('span');
-    var kind=rows[c].classList.contains('add')?'add':rows[c].classList.contains('del')?'del':'chg';
-    var rowRect=rows[c].getBoundingClientRect();
-    var rowTop=(rowRect.top-mainRect.top)+main.scrollTop;
-    marker.className='change-overview-marker '+kind;
-    marker.setAttribute('data-change-overview-marker',kind);
-    marker.style.top=Math.max(0,Math.min(98,Math.round((rowTop/height)*100)))+'%';
+    var run=runs[c];
+    marker.className='change-overview-marker '+run.kind;
+    marker.setAttribute('data-change-overview-marker',run.kind);
+    marker.style.top=run.topPercent+'%';
+    marker.style.height=run.heightPercent+'%';
     rail.appendChild(marker);
   }
 }

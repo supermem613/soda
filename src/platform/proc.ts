@@ -9,6 +9,8 @@ import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEnc
 import os from "node:os";
 import path from "node:path";
 import { fs } from "./hostFs.js";
+import { readInterlockMeta } from "../git/interlockMeta.js";
+import { gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
 
 interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
@@ -196,23 +198,95 @@ function disabledGitHooksPath(): string {
   return disabledGitHooksDir;
 }
 
+function readConfiguredGitHooksPath(cwd: string): string | null {
+  if (!fs.existsSync(path.join(cwd, ".git"))) {
+    return null;
+  }
+
+  const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
+  if (!interlockMeta) {
+    return null;
+  }
+
+  const result = spawnSync("git", ["config", "--get", "--local", "core.hooksPath"], hiddenSpawnSyncOptions({
+    cwd,
+    encoding: "buffer",
+  }));
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0) {
+    return null;
+  }
+
+  const configuredHooksPath = result.stdout?.toString("utf8").trim() ?? "";
+  return configuredHooksPath.length > 0 ? configuredHooksPath : null;
+}
+
 /**
- * The `-c` prefix that makes a real git invocation bypass soda's git interlock:
- * point core.hooksPath at an empty dir so no hook is found, and set the allow
- * flag so any hook that is still found short-circuits. sd's own trusted git
+ * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
+ * integrated repos route through the managed dispatcher and set the allow flag,
+ * while non-integrated repos keep the empty-hooks bypass. sd's own trusted git
  * calls must carry this, otherwise establishing verbs that run inside an already
  * interlocked repo (for example `sd connect` after `sd init`) trip the
  * reference-transaction hook on their own fetch.
  */
-function trustedGitPrefix(): string[] {
+function trustedGitPrefix(cwd: string): string[] {
+  const configuredHooksPath = readConfiguredGitHooksPath(cwd);
+  if (configuredHooksPath) {
+    return ["-c", `core.hooksPath=${configuredHooksPath}`, "-c", "soda.gitInterlock.allow=true"];
+  }
   return ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true"];
 }
 
+function trustedGitEnv(cwd: string, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const resolvedEnv = env ? { ...process.env, ...env } : { ...process.env };
+  if (readConfiguredGitHooksPath(cwd)) {
+    resolvedEnv.GIT_CONFIG_COUNT = "1";
+    resolvedEnv.GIT_CONFIG_KEY_0 = "soda.gitInterlock.allow";
+    resolvedEnv.GIT_CONFIG_VALUE_0 = "true";
+  }
+  return resolvedEnv;
+}
+
+function capturePriorHooks(cwd: string): void {
+  if (!fs.existsSync(path.join(cwd, ".git"))) {
+    return;
+  }
+
+  const workspaceDir = repoWorkspaceDir(cwd);
+  const interlockMeta = readInterlockMeta(workspaceDir);
+  if (!interlockMeta) {
+    return;
+  }
+
+  const hooksDir = gitInterlockHooksDir(workspaceDir);
+  fs.mkdirSync(hooksDir, { recursive: true });
+  for (const hookName of ["pre-commit", "reference-transaction", "pre-push"]) {
+    const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
+    if (!fs.existsSync(priorHookPath)) {
+      continue;
+    }
+    const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
+    const body = fs.readFileSync(priorHookPath, "utf8");
+    if (fs.existsSync(delegatedHookPath)) {
+      const existing = fs.readFileSync(delegatedHookPath, "utf8");
+      if (existing === body) {
+        continue;
+      }
+    }
+    fs.writeFileSync(delegatedHookPath, body, "utf8");
+    fs.chmodSync(delegatedHookPath, 0o755);
+  }
+}
+
+
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
-  const r = spawnSync("git", [...trustedGitPrefix(), ...args], hiddenSpawnSyncOptions({
+  capturePriorHooks(opts.cwd);
+  const r = spawnSync("git", [...trustedGitPrefix(opts.cwd), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
-    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    env: trustedGitEnv(opts.cwd, opts.env),
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
   }));
@@ -228,10 +302,11 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
 
 /** Run git as a real subprocess without blocking the Node event loop. */
 export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
+  capturePriorHooks(opts.cwd);
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...trustedGitPrefix(), ...args], {
+    const child = spawn("git", [...trustedGitPrefix(opts.cwd), ...args], {
       cwd: opts.cwd,
-      env: opts.env,
+      env: trustedGitEnv(opts.cwd, opts.env),
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -376,7 +451,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }
 
   const env = opts.env ?? process.env;
-  const check = spawnSync("git", [...trustedGitPrefix(), "remote", "get-url", "origin"], hiddenSpawnSyncOptions({
+  const check = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "get-url", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
     input: opts.stdin,
@@ -384,14 +459,14 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }));
   let result: ReturnType<typeof spawnSync>;
   if ((check.status ?? -1) === 0) {
-    result = spawnSync("git", [...trustedGitPrefix(), "remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
+    result = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
       input: opts.stdin,
       maxBuffer: MAX_GIT_BUFFER,
     }));
   } else {
-    result = spawnSync("git", [...trustedGitPrefix(), "remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
+    result = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
       input: opts.stdin,
@@ -401,7 +476,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   if ((result.status ?? -1) !== 0) {
     return commandResult(result);
   }
-  return commandResult(spawnSync("git", [...trustedGitPrefix(), "fetch", "origin"], hiddenSpawnSyncOptions({
+  return commandResult(spawnSync("git", [...trustedGitPrefix(repoRoot), "fetch", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
     input: opts.stdin,

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { runGitRaw } from "../platform/proc.js";
 import { localConfigValue, noteLocalConfigWrite, noteLocalConfigUnset } from "./configCache.js";
+import { buildGitInterlockProvenanceRecord, compareAndSwapGitInterlockProvenance, readGitInterlockProvenance, recordGitInterlockProvenance } from "./interlockMeta.js";
 import { ensureDir, gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 
 const REQUIRED_HOOKS = ["pre-commit", "reference-transaction", "pre-push"] as const;
@@ -52,6 +53,10 @@ export interface GitInterlockUninstallReport {
   items: GitInterlockUninstallItem[];
 }
 
+export interface GitInterlockInstallOptions {
+  adoptPriorHooks?: boolean;
+}
+
 function normalizeHooksPath(hooksPath: string, repoRoot: string): string {
   const trimmed = hooksPath.trim();
   if (!trimmed) {
@@ -94,13 +99,28 @@ function writeManagedHook(hooksDir: string, hookName: string, body: string): voi
   fs.chmodSync(hookPath, 0o755);
 }
 
-function hookBody(blockedVerb: string, guidance: string): string {
+export function hookBody(blockedVerb: string, guidance: string): string {
   return [
     "#!/bin/sh",
     "",
     "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+    "hook_path=$0",
+    "prior_hook_path=\"$hook_path.old\"",
+    "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+    "",
+    "if [ -f \"$guard_path\" ]; then",
+    "  echo 'soda: managed hook recursion detected' >&2",
+    "  exit 1",
+    "fi",
     "",
     "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+    "  if [ -f \"$prior_hook_path\" ]; then",
+    "    : > \"$guard_path\"",
+    "    \"$prior_hook_path\" \"$@\"",
+    "    status=$?",
+    "    rm -f \"$guard_path\"",
+    "    exit \"$status\"",
+    "  fi",
     "  exit 0",
     "fi",
     "",
@@ -247,16 +267,42 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
   const items: GitInterlockUninstallItem[] = [];
 
   const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
+  const provenance = readGitInterlockProvenance({ repoRoot: resolvedRepoRoot, workspaceDir });
   const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
   if (configuredHooksPath && isManaged) {
-    const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
-    if (result.status !== 0 && result.status !== 5) {
-      throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+    const currentConfigMatchesObservedGeneration = Boolean(
+      provenance && compareAndSwapGitInterlockProvenance({
+        repoRoot: resolvedRepoRoot,
+        workspaceDir,
+        currentConfig: configuredHooksPath,
+        replacement: provenance,
+      }),
+    );
+    if (provenance && currentConfigMatchesObservedGeneration) {
+      const restoreResult = runGitRaw(["config", "core.hooksPath", provenance.priorHooksPath], { cwd: resolvedRepoRoot });
+      if (restoreResult.status !== 0) {
+        throw new Error(`could not restore core.hooksPath to ${provenance.priorHooksPath} for ${resolvedRepoRoot}: ${restoreResult.stderr.trim() || restoreResult.stdout.toString("utf8").trim()}`);
+      }
+      noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", provenance.priorHooksPath);
+      items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed", reason: `restored prior hooks path ${provenance.priorHooksPath}` });
+    } else if (provenance) {
+      items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "core.hooksPath diverged from the managed hooks generation recorded during integration" });
+    } else {
+      const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
+      if (result.status !== 0 && result.status !== 5) {
+        throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+      }
+      noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
+      items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed", reason: "removed managed hooks path" });
     }
-    noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
-    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed" });
   } else if (configuredHooksPath) {
-    items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "user-owned hooks path" });
+    items.push({
+      kind: "core.hooksPath",
+      path: configuredHooksPath,
+      status: "retained",
+      reason: provenance ? "core.hooksPath diverged from the managed hooks generation recorded during integration" : "user-owned hooks path",
+    });
   } else {
     items.push({ kind: "core.hooksPath", path: null, status: "skipped", reason: "no configured hooks path" });
   }
@@ -287,7 +333,7 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
   return { repoRoot: resolvedRepoRoot, hooksDir, items };
 }
 
-export function installGitInterlock(repoRoot: string): GitInterlockInspection {
+export function installGitInterlock(repoRoot: string, options?: GitInterlockInstallOptions): GitInterlockInspection {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const hooksDir = managedHooksDir(resolvedRepoRoot);
   ensureDir(hooksDir);
@@ -300,10 +346,33 @@ export function installGitInterlock(repoRoot: string): GitInterlockInspection {
   }
 
   const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
+  const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
+  const shouldAdoptPriorHooks = Boolean(options?.adoptPriorHooks && configuredHooksPath && !isManaged);
   let effectiveHooksPath = configuredHooksPath;
   // The managed core.hooksPath is written only when unset. It is never rewritten when already managed. The follow-up inspection reuses the known value so install issues a single config read on an already managed repo.
-  if (!configuredHooksPath) {
+  if (!configuredHooksPath || shouldAdoptPriorHooks) {
     const managedValue = gitConfigHooksPath(hooksDir);
+    if (shouldAdoptPriorHooks) {
+      const capturedAt = new Date().toISOString();
+      const record = buildGitInterlockProvenanceRecord({
+        repoRoot: resolvedRepoRoot,
+        priorHooksPath: configuredHooksPath!,
+        scope: "install-adopt-prior-hooks",
+        generation: 1,
+        capturedAt,
+        currentConfig: managedValue,
+      });
+      recordGitInterlockProvenance({
+        repoRoot: resolvedRepoRoot,
+        workspaceDir: repoWorkspaceDir(resolvedRepoRoot),
+        priorHooksPath: configuredHooksPath!,
+        scope: "install-adopt-prior-hooks",
+        generation: 1,
+        capturedAt,
+        restorationToken: record.restorationToken,
+        currentConfig: managedValue,
+      });
+    }
     runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
     noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", managedValue);
     effectiveHooksPath = managedValue;

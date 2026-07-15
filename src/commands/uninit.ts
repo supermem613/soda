@@ -2,6 +2,7 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { structured } from "../domain/StructuredResult.js";
+import { resetLocalConfigCache } from "../git/configCache.js";
 import { runGlobalCommand } from "../runtime.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { uninstallGitInterlock } from "../git/interlock.js";
@@ -48,14 +49,15 @@ export function registerUninit(globals: SdGlobalOpts) {
       const workspaceDir = repoWorkspaceDir(repoRoot);
       const homeDir = globals.host?.homeDir?.();
 
+      resetLocalConfigCache();
       const interlockReport = uninstallGitInterlock(repoRoot);
-      const items: UninitItem[] = [...interlockReport.items.map((item) => ({
-        kind: item.kind as UninitItem["kind"],
-        path: item.path,
-        status: item.status as UninitItem["status"],
-        reason: item.reason,
-        error: item.error,
-      }))];
+      const items: UninitItem[] = [...interlockReport.items.map((item) => toItem(
+        item.kind as UninitItem["kind"],
+        item.path,
+        item.status as UninitItem["status"],
+        item.reason,
+        item.error,
+      ))];
 
       let sidequestEntries: RepoSidequestRemovalItem[] = [];
       try {
