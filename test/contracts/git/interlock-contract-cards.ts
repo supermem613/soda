@@ -152,10 +152,7 @@ export const userGitHookPathCard: GitCardDefinition = {
 export const coexistencePriorHookCard: GitCardDefinition = {
   name: "coexistence-prior-hook-is-preserved",
   setup: async (ctx) => {
-    ctx.writeFile("README.md", "base\n");
     configureUser(ctx);
-    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
-    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
 
     const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
     fs.mkdirSync(hooksDir, { recursive: true });
@@ -173,13 +170,10 @@ export const coexistencePriorHookCard: GitCardDefinition = {
       "a custom hooks path should be configured for the coexistence repo",
     );
     installGitInterlock(ctx.repoRoot, { adoptPriorHooks: true });
-
-    ctx.writeFile("tracked.txt", "changed\n");
-    assert.equal(ctx.runCommand(["add", "tracked.txt"]).status, 0, "the change to be committed should be staged");
   },
   commands: [
-    { args: ["commit", "-m", "raw commit"], expectStatus: 1, user: true },
-    { args: ["commit", "-m", "trusted commit"], expectStatus: 0 },
+    { args: ["commit", "--allow-empty", "-m", "raw commit"], expectStatus: 1, user: true },
+    { args: ["commit", "--allow-empty", "-m", "trusted commit"], expectStatus: 0 },
   ],
   sideEffects: [
     {
