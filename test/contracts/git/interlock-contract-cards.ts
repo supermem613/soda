@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { strict as assert } from "node:assert";
-import { uninstallGitInterlock } from "../../../src/git/interlock.js";
+import { installGitInterlock, uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { type GitCardDefinition, type GitCardRunContext } from "./harness.js";
 
@@ -144,6 +144,50 @@ export const userGitHookPathCard: GitCardDefinition = {
           path.normalize(path.join(ctx.repoRoot, "custom-hooks")),
           "the configured hooks path should be preserved",
         );
+      },
+    },
+  ],
+};
+
+export const coexistencePriorHookCard: GitCardDefinition = {
+  name: "coexistence-prior-hook-is-preserved",
+  setup: async (ctx) => {
+    ctx.writeFile("README.md", "base\n");
+    configureUser(ctx);
+    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
+    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+
+    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
+    fs.mkdirSync(hooksDir, { recursive: true });
+    const hookPath = path.join(hooksDir, "pre-commit");
+    fs.writeFileSync(
+      hookPath,
+      "#!/bin/sh\nrepo_root=$(git rev-parse --show-toplevel)\nprintf 'ran\\n' >> \"$repo_root/.hook-marker\"\nexit 0\n",
+      "utf8",
+    );
+    fs.chmodSync(hookPath, 0o755);
+
+    assert.equal(
+      ctx.runUserCommand(["config", "core.hooksPath", hooksDir]).status,
+      0,
+      "a custom hooks path should be configured for the coexistence repo",
+    );
+    installGitInterlock(ctx.repoRoot, { adoptPriorHooks: true });
+
+    ctx.writeFile("tracked.txt", "changed\n");
+    assert.equal(ctx.runCommand(["add", "tracked.txt"]).status, 0, "the change to be committed should be staged");
+  },
+  commands: [
+    { args: ["commit", "-m", "raw commit"], expectStatus: 1, user: true },
+    { args: ["commit", "-m", "trusted commit"], expectStatus: 0 },
+  ],
+  sideEffects: [
+    {
+      name: "trusted git commits delegate to the captured prior hook",
+      assert: (ctx) => {
+        const markerPath = path.join(ctx.repoRoot, ".hook-marker");
+        assert.equal(fs.existsSync(markerPath), true, "the trusted commit should run the captured prior hook");
+        assert.equal(fs.readFileSync(markerPath, "utf8"), "ran\n", "the prior hook should run only for the trusted commit");
       },
     },
   ],
