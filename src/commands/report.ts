@@ -3,8 +3,9 @@ import { fs } from "../platform/hostFs.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { runGlobalCommand } from "../runtime.js";
+import { SodaError } from "../errors.js";
 import { journalDir } from "../journal/paths.js";
-import { writeArchive, type DpkEntry } from "../pack/zip.js";
+import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
 
@@ -101,18 +102,60 @@ function normalizeReportOptions(op: unknown, opts: ReportCommandOptions | unknow
   return readReportOptionsFromArgv();
 }
 
+function decodeArchiveEntryText(data?: Buffer): string {
+  if (!data) {
+    throw new SodaError({ sdMessage: "report inspect archive entry is invalid" });
+  }
+  return data.toString("utf8");
+}
+
+function readArchiveManifest(archive: unknown): Record<string, unknown> {
+  if (!(archive instanceof Map)) {
+    throw new SodaError({ sdMessage: "report inspect requires manifest.json" });
+  }
+
+  const manifestBuffer = archive.get("manifest.json");
+  if (!manifestBuffer) {
+    throw new SodaError({ sdMessage: "report inspect requires manifest.json" });
+  }
+
+  let manifestText: string;
+  try {
+    manifestText = decodeArchiveEntryText(manifestBuffer);
+  } catch (error) {
+    if (error instanceof SodaError) {
+      throw error;
+    }
+    throw new SodaError({ sdMessage: "report inspect archive entry is invalid" });
+  }
+
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
+  }
+
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
+  }
+
+  const manifestRecord = manifest as Record<string, unknown>;
+  if (typeof manifestRecord.kind !== "string" || typeof manifestRecord.version !== "number" || typeof manifestRecord.command !== "string") {
+    throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
+  }
+
+  return manifestRecord;
+}
+
 export function registerReport(globals: SdGlobalOpts) {
-  return async function (op?: unknown, opts?: ReportCommandOptions | unknown) {
+  return async function (op?: unknown, zip?: unknown, opts?: ReportCommandOptions | unknown) {
     const normalizedOpts = normalizeReportOptions(op, opts);
     const opValue = typeof op === "string" && op.trim().length > 0 ? op : undefined;
     const operation = opValue ?? "report";
 
     await runGlobalCommand("report", globals, async (ctx) => {
       const workingDir = invocationWorkingDir(globals);
-      const outputValue = normalizedOpts.output?.trim();
-      const outputPath = outputValue
-        ? resolveFilesystemArtifactPath(workingDir, outputValue)
-        : resolveFilesystemArtifactPath(workingDir, "report.zip");
       const repoRoot = ctx.repoRoot ?? workingDir;
       const workspaceDir = repoWorkspaceDir(repoRoot);
       const wtName = ctx.wtName ?? path.basename(repoRoot);
@@ -124,12 +167,48 @@ export function registerReport(globals: SdGlobalOpts) {
         event: normalizedOpts.event,
         lastError: normalizedOpts.lastError === true,
         output: normalizedOpts.output,
-        file: outputPath,
-        path: outputPath,
+        file: undefined as string | undefined,
+        path: undefined as string | undefined,
         entries: 0,
         records: 0,
         manifest: null as unknown,
       };
+
+      if (operation === "inspect") {
+        const zipValue = typeof zip === "string" ? zip.trim() : "";
+        if (!zipValue) {
+          throw new SodaError({ sdMessage: "report inspect requires a zip archive path" });
+        }
+
+        const archivePath = resolveFilesystemArtifactPath(workingDir, zipValue);
+        if (!archivePath) {
+          throw new SodaError({ sdMessage: "report inspect requires a zip archive path" });
+        }
+
+        const archive = await readArchive(archivePath);
+        const manifest = readArchiveManifest(archive);
+        const archiveEntryNames = Array.from(archive.keys());
+        const journalEntries = Array.isArray(manifest.entries) ? (manifest.entries as Array<Record<string, unknown>>) : [];
+
+        return new StructuredResult("report", {
+          ...result,
+          archivePath,
+          file: archivePath,
+          path: archivePath,
+          entries: archiveEntryNames,
+          entryCount: archiveEntryNames.length,
+          records: journalEntries.length,
+          journalEntries,
+          journalEntryCount: journalEntries.length,
+          journalEntrySummary: journalEntries.map((entry) => String((entry as { name?: unknown }).name ?? "")).filter(Boolean).join(", "),
+          manifest,
+        });
+      }
+
+      const outputValue = normalizedOpts.output?.trim();
+      const outputPath = outputValue
+        ? resolveFilesystemArtifactPath(workingDir, outputValue)
+        : resolveFilesystemArtifactPath(workingDir, "report.zip");
 
       if (!outputPath) {
         return new StructuredResult("report", result);

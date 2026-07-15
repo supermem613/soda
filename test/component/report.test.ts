@@ -104,4 +104,49 @@ describe("report command surface", () => {
       repo.destroy();
     }
   });
+
+  it("reads a report archive and returns a structured inspect summary", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    try {
+      const journalResult = await repo.runSd(["status"]);
+      assert.equal(journalResult.status, 0, journalResult.stderr || journalResult.stdout);
+
+      const archivePath = path.resolve(repo.cwd, "report.zip");
+      const writeResult = await repo.runSd(["report", "-o", archivePath]);
+      assert.equal(writeResult.status, 0, `expected report archive command to succeed, got status ${writeResult.status}: ${writeResult.stdout}\n${writeResult.stderr}`);
+
+      const result = await repo.runSd(["report", "inspect", archivePath]);
+      assert.equal(result.status, 0, `expected report inspect command to succeed, got status ${result.status}: ${result.stdout}\n${result.stderr}`);
+
+      const envelope = JSON.parse(result.stdout) as { data?: unknown };
+      const payload = (envelope.data && typeof envelope.data === "object" ? envelope.data : envelope) as {
+        archivePath?: unknown;
+        manifest?: { kind?: unknown; version?: unknown; command?: unknown };
+        entryCount?: unknown;
+        entries?: unknown[];
+        journalEntryCount?: unknown;
+        journalEntrySummary?: unknown;
+      };
+
+      assert.equal(payload.archivePath, archivePath, `expected inspect payload to report ${archivePath}, got ${result.stdout}`);
+      assert.ok(payload.manifest, "expected inspect payload to include manifest metadata");
+      assert.equal(payload.manifest?.kind, "soda-report");
+      assert.equal(payload.manifest?.version, 1);
+      assert.equal(payload.manifest?.command, "report");
+      assert.ok(Array.isArray(payload.entries), "expected inspect payload to include an entry list");
+      assert.ok((payload.entries as unknown[]).length > 0, "expected inspect payload to include at least one archive entry");
+      assert.ok(
+        (typeof payload.entryCount === "number" && (payload.entryCount as number) > 0) ||
+          (Array.isArray(payload.entries) && (payload.entries as unknown[]).length > 0),
+        "expected inspect payload to include a positive entry count",
+      );
+      assert.ok(
+        (typeof payload.journalEntryCount === "number" && (payload.journalEntryCount as number) > 0) ||
+          (typeof payload.journalEntrySummary === "string" && (payload.journalEntrySummary as string).length > 0),
+        "expected inspect payload to include journal summary information",
+      );
+    } finally {
+      repo.destroy();
+    }
+  });
 });
