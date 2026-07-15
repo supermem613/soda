@@ -481,6 +481,19 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { registerJournal } = await import("./commands/journal.js");
       return registerJournal(globals) as CommandAction;
     }));
+
+  program
+    .command("report [op] [zip]")
+    .description("Create or inspect a diagnostic report bundle")
+    .action(lazyAction(async () => {
+      const { registerReport } = await import("./commands/report.js");
+      return ((...args: unknown[]) => {
+        return registerReport(globals)(
+          args[0] as string | undefined,
+          args[1] as string | undefined,
+        );
+      }) as CommandAction;
+    }));
   // Workspace / metadata surface.
   program
     .command("sync")

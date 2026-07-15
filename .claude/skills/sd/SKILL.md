@@ -28,6 +28,10 @@ adopt the repo once with `sd init` and retry.
 soda command output is **JSON-only** — parse the `data` field. The only text
 exceptions are `sd help` and `--help` usage screens.
 
+## Diagnostic bundle workflow
+
+When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.
+
 ## Recovery for stale sidequest checkout markers
 
 If a sidequest checkout marker is stale, use the sd-only recovery flow in

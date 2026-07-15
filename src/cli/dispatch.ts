@@ -47,6 +47,7 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["doctor", "meta"],
   ["repair", "meta"],
   ["journal", "meta"],
+  ["report", "meta"],
   ["recovery", "meta"],
   ["schema", "meta"],
   ["update", "meta"],

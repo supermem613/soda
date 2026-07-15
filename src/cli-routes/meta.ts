@@ -100,6 +100,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
  
   program
+    .command("report [op] [zip]")
+    .description("Create or inspect a diagnostic report bundle")
+    .action(lazyAction(async () => {
+      const { registerReport } = await import("../commands/report.js");
+      return ((...args: unknown[]) => {
+        return registerReport(globals)(
+          args[0] as string | undefined,
+          args[1] as string | undefined,
+        );
+      }) as CommandAction;
+    }));
+
+  program
     .command("recovery [op]")
     .description("Inspect, export, or import soda recovery state")
     .option("-o, --output <file>", "export: output state archive path")

@@ -72,6 +72,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "apply", reason: "Apply needs a generated .dpk artifact and the current harness did not yield a stable undo/redo cycle for the workflow in this task." },
       { command: "recovery", reason: "Recovery import/export manages recovery artifacts and is not part of the current undo/redo cycle." },
       { command: "repair", reason: "Repair opens a durable merge-conflict transaction and is not part of the current undo/redo cycle." },
+      { command: "report", reason: "Report packages local diagnostic artifacts and is not part of the current undo/redo cycle." },
       { command: "sidequest", reason: "Sidequest worktree orchestration is a separate lifecycle workflow and is not part of the current undo/redo cycle." },
       { command: "uninit", reason: "Uninit tears down the repo workspace and git interlock state and is not part of the current undo/redo cycle." },
       { command: "hooks", reason: "Hooks integrate and status inspect or mutate local git hook configuration outside the current undo/redo cycle." },
