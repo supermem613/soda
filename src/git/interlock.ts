@@ -94,13 +94,28 @@ function writeManagedHook(hooksDir: string, hookName: string, body: string): voi
   fs.chmodSync(hookPath, 0o755);
 }
 
-function hookBody(blockedVerb: string, guidance: string): string {
+export function hookBody(blockedVerb: string, guidance: string): string {
   return [
     "#!/bin/sh",
     "",
     "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+    "hook_path=$0",
+    "prior_hook_path=\"$hook_path.old\"",
+    "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+    "",
+    "if [ -f \"$guard_path\" ]; then",
+    "  echo 'soda: managed hook recursion detected' >&2",
+    "  exit 1",
+    "fi",
     "",
     "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+    "  if [ -f \"$prior_hook_path\" ]; then",
+    "    : > \"$guard_path\"",
+    "    \"$prior_hook_path\" \"$@\"",
+    "    status=$?",
+    "    rm -f \"$guard_path\"",
+    "    exit \"$status\"",
+    "  fi",
     "  exit 0",
     "fi",
     "",
