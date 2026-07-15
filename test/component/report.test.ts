@@ -1,5 +1,8 @@
+import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
+import { fs } from "../../src/platform/hostFs.js";
+import { readArchive } from "../../src/pack/zip.js";
 import { TestRepo } from "./harness.js";
 
 function parseCatalog(stdout: string): { commands?: unknown[] } {
@@ -51,6 +54,52 @@ describe("report command surface", () => {
         false,
         `expected report routing to succeed, got unknown-command envelope: ${result.stdout}\n${result.stderr}`,
       );
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("writes a diagnostic archive bundle for report", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+    try {
+      const journalResult = await repo.runSd(["status"]);
+      assert.equal(journalResult.status, 0, journalResult.stderr || journalResult.stdout);
+
+      const archivePath = path.resolve(repo.cwd, "report.zip");
+      const result = await repo.runSd(["report", "-o", archivePath]);
+      assert.equal(result.status, 0, `expected report archive command to succeed, got status ${result.status}: ${result.stdout}\n${result.stderr}`);
+
+      const envelope = JSON.parse(result.stdout) as { data?: { path?: unknown }; path?: unknown };
+      const payload = (envelope.data && typeof envelope.data === "object" ? envelope.data : envelope) as { path?: unknown };
+      assert.equal(payload.path, archivePath, `expected report payload to report ${archivePath}, got ${result.stdout}`);
+
+      assert.equal(fs.existsSync(archivePath), true, `expected report archive to exist at ${archivePath}`);
+
+      const archive = await readArchive(archivePath);
+      const entries = [...archive.keys()];
+      assert.ok(entries.includes("manifest.json"), `missing manifest.json in ${entries.join(", ")}`);
+      assert.ok(entries.some((entry) => entry.startsWith("journal/")), `missing journal/ entry in ${entries.join(", ")}`);
+
+      const manifestRaw = archive.get("manifest.json");
+      assert.ok(manifestRaw, "expected manifest.json bytes in archive");
+      const manifest = JSON.parse(manifestRaw.toString("utf8")) as {
+        kind?: unknown;
+        version?: unknown;
+        command?: unknown;
+        repository?: unknown;
+        worktree?: unknown;
+        entries?: unknown;
+      };
+
+      assert.equal(manifest.kind, "soda-report");
+      assert.equal(manifest.version, 1);
+      assert.equal(manifest.command, "report");
+      assert.equal(typeof manifest.repository, "string");
+      assert.ok((manifest.repository as string).length > 0);
+      assert.equal(typeof manifest.worktree, "string");
+      assert.ok((manifest.worktree as string).length > 0);
+      assert.ok(Array.isArray(manifest.entries));
+      assert.ok((manifest.entries as unknown[]).length > 0);
     } finally {
       repo.destroy();
     }
