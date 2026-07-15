@@ -187,15 +187,35 @@ export function requireGitBackend(): GitBackend {
 let disabledGitHooksDir: string | null = null;
 function disabledGitHooksPath(): string {
   if (disabledGitHooksDir === null) {
-    const dir = path.join(os.tmpdir(), "soda-no-git-hooks");
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-    } catch {
-      /* directory already exists or is otherwise usable */
-    }
-    disabledGitHooksDir = dir.replace(/\\/g, "/");
+    disabledGitHooksDir = path.join(os.tmpdir(), "soda-no-git-hooks").replace(/\\/g, "/");
   }
-  return disabledGitHooksDir;
+  const dir = disabledGitHooksDir;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    /* directory already exists or is otherwise usable */
+  }
+  // Guarantee the directory is actually empty before every git call. git
+  // executes any hook script it finds in core.hooksPath, so a stray file here
+  // defeats the whole bypass. This is not hypothetical: `git lfs install` drops
+  // post-checkout, post-commit, post-merge, and pre-push hooks into hooks
+  // directories, and once those land in this shared temp dir every internal sd
+  // git call pays the git-lfs fan-out on each checkout. The directory is
+  // soda-owned and must hold no files, so clear anything present. Clearing on
+  // each call, not once per process, keeps the guarantee even when pollution is
+  // reintroduced between calls; an empty-dir scan is trivial next to a spawn.
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      try {
+        fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+      } catch {
+        /* best effort: a concurrent sd process may have removed it already */
+      }
+    }
+  } catch {
+    /* directory not readable; the mkdir above is already best-effort */
+  }
+  return dir;
 }
 
 function readConfiguredGitHooksPath(cwd: string): string | null {
