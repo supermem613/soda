@@ -69,6 +69,8 @@ describe("git interlock doctor", () => {
       const unhealthyRecord = findInterlock(doctorData(unhealthy.stdout));
       assert.equal(unhealthyRecord.ok, false);
       assert.equal(unhealthyRecord.issueKind, "user-owned-hooks-path");
+      const remediationText = [unhealthyRecord.detail, unhealthyRecord.hint, unhealthyRecord.action].filter((entry): entry is string => Boolean(entry)).join(" ");
+      assert.match(remediationText, /sd hooks integrate/i, "doctor should include an sd hooks integrate remediation hint");
 
       const fixed = await repo.runSd(["doctor", "--fix"]);
       assert.equal(fixed.status, 1, `doctor --fix should not overwrite a user-owned hooksPath: ${combineOutput(fixed)}`);
