@@ -10,6 +10,10 @@ work and current workspace state. `sd journal` is the lower-level view on the ra
 event timeline. Undo and redo target explicitly identified journal events; they do
 not fall back to an implicit "last event" or stack pointer.
 
+## Diagnostic report bundles
+
+When an `sd` command fails or behaves unexpectedly, package local diagnostic evidence from the journal into a zip with `sd report --last-error -o <zip>` for the latest failed command or `sd report -o <zip>` for the current workspace. Then run `sd report inspect <zip>` to summarize the archive as JSON for processing. Keep the journal local-only privacy boundary intact.
+
 ## What lives in the journal
 
 Each captured command writes a begin and end record. The journal stores:
