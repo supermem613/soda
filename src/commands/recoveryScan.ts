@@ -3,7 +3,7 @@ import path from "node:path";
 import { pal } from "../git/pal.js";
 import { mainGitDir } from "../git/head.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
-import { listShelves } from "../workspace/shelves-list.js";
+import { listShelfEntries } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { statePath, worktreesRoot } from "../workspace/paths.js";
 import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
@@ -41,7 +41,7 @@ export interface RecoveryStaleCheckoutMarker {
 
 export interface RecoveryArtifacts {
   sidequests: RecoverySidequest[];
-  shelves: Array<{ kind: "shelf"; name: string }>;
+  shelves: Array<{ kind: "shelf"; id: string; sourceCl: string }>;
   carryJournals: Array<{ kind: "carry-journal"; worktree: string }>;
   staleCheckouts: RecoveryStaleCheckoutMarker[];
   lockCompromises: RecoveryLockCompromise[];
@@ -83,7 +83,11 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
         mergedCommit: entry.mergedCommit,
       };
     });
-  const shelves = listShelves(ctx.workspaceDir).map((name) => ({ kind: "shelf" as const, name }));
+  const shelves = listShelfEntries(ctx.workspaceDir).map((entry) => ({
+    kind: "shelf" as const,
+    id: entry.id,
+    sourceCl: entry.sourceCl,
+  }));
   const carryJournals = listWorktreeNames(ctx.workspaceDir)
     .filter((wtName) => carryJournalExists(ctx.workspaceDir, wtName))
     .map((wtName) => ({ kind: "carry-journal" as const, worktree: wtName }));
