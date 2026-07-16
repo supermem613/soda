@@ -118,7 +118,7 @@ Examples in-tree:
 - `status` → `{ summary: { ..., mainRepo: { root, name, repository, remoteUrl }, blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
-- `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor --fix` restores it from HEAD and reports `fixStatus: "restored"`.
+- `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. Worktree-ledger records use `name: "worktree-ledger"` and `issueKind: "orphaned-worktree-ledger"`; `fixStatus` is `removed` when `sd doctor --fix` reclaimed the ledger, `retained` when pending changelist files require manual inspection, and `failed` when cleanup could not complete. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor --fix` restores it from HEAD and reports `fixStatus: "restored"`.
 
 `vdiff` is a flat `ResultSet`. In live mode the foreground process returns after
 the detached worker is ready and emits one record with `url`, `window`,

@@ -100,6 +100,12 @@ git worktree add --detach <root>/<name> refs/sd/streams/<name>
   sidequest submits are instantly visible to the origin worktree.
 - The only real disk cost is the **working-tree checkout** in the new directory.
 
+A Soda worktree-ledger is the per-worktree state record under `.sd/worktrees/<name>/`;
+it is not the Git worktree directory itself. `sd doctor` checks that ledger against
+live stream bindings and Git worktrees, and it can flag orphaned ledgers that are
+safe to reclaim. `sd doctor --fix` removes reclaimable orphaned ledgers, while
+ledgers with pending changelist files are retained for manual inspection.
+
 The sidequest name is one identity across four layers: the registry key, the
 stream name, the git worktree dir basename, and soda's per-worktree state key.
 The name is **globally unique**: `start` refuses a name already used by any

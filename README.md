@@ -126,9 +126,11 @@ Everything `soda` needs that git cannot express lives in a single gitignored
 agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
 inspection still works. `sd doctor` compares the managed sidecar metadata with the
 live Git repo state for the repo path, origin URL, first commit, stream identity,
-and hook path. It reports persistent-state problems without mutating them;
-`sd doctor --fix` repairs supported state and metadata problems so `sd status`,
-`sd push`, and the managed hooks stay aligned.
+and hook path. It cross-references each per-worktree ledger with live stream
+bindings and Git worktrees, flags orphaned worktree ledger issues, and retains
+ledgers with pending changelist files for manual inspection. `sd doctor --fix`
+removes reclaimable orphan ledgers so `sd status`, `sd push`, and the managed
+hooks stay aligned.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
 ---
