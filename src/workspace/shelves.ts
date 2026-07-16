@@ -43,6 +43,15 @@ export async function writeShelfArchive(
     try {
       await writeArchive(tempPath, [manifestEntry, ...entries]);
 
+      // Reread-verify the freshly written archive before it replaces the live
+      // copy and before any caller consumes the working tree. A corrupt or
+      // truncated write is caught here while the previous archive and the
+      // shelved working files are both still intact.
+      const verify = await readArchive(tempPath);
+      if (!verify.has("_MANIFEST")) {
+        throw new SodaError({ sdMessage: `soda: shelf archive ${finalPath} failed reread verification (missing _MANIFEST).` });
+      }
+
       if (fs.existsSync(finalPath)) {
         backupPath = path.join(root, `${path.basename(finalPath)}.${process.pid}.${crypto.randomUUID()}.bak`);
         fs.renameSync(finalPath, backupPath);

@@ -173,11 +173,17 @@ describe("undo/redo operation history", () => {
       assert.equal(undoEnvelope.data.eventId, undoEventId);
       assert.equal(undoEnvelope.data.dryRun, false);
       const listAfterUndo = parseEnvelope<Array<{ id: string; sourceCl: string; fileCount: number; description: string }>>((await repo.runSd(["shelf", "list"])).stdout);
-      assert.ok(listAfterUndo.data.some((entry) => entry.sourceCl === "default"), "expected shelf to remain available after undo");
-      const idAfterUndo = listAfterUndo.data.find((entry) => entry.sourceCl === "default")?.id;
-      assert.ok(idAfterUndo, "expected shelf id after undo");
-      const showAfterUndo = await repo.runSd(["shelf", "show", idAfterUndo]);
-      assert.equal(showAfterUndo.status, 0, showAfterUndo.stderr || showAfterUndo.stdout);
+      assert.equal(
+        listAfterUndo.data.some((entry) => entry.sourceCl === "default"),
+        false,
+        "undo of a one-way save must remove the shelf, not leave it behind",
+      );
+      const openedAfterUndo = parseEnvelope<{ changelists: Array<{ cl: string; files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(
+        openedAfterUndo.data.changelists.some((c) => c.cl === "default" && c.files.some((f) => f.path === "a.txt")),
+        "undo must restore the shelved CL back to pending",
+      );
+      assert.equal(repo.readFile("a.txt"), "pending\n", "undo must restore the shelved working-tree edit");
 
       const redoEventId = latestRedoEventId(repo);
       const redo = await repo.runSd(["redo", redoEventId]);

@@ -7,19 +7,20 @@ import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
-import { drainPendingChangelist, writeJsonAtomic } from "../workspace/pending.js";
-import { pendingPath } from "../workspace/paths.js";
+import { revertOpenedFiles } from "./revert.js";
 import { mintShelfId } from "../workspace/shelfId.js";
 import { manifestEntry, readManifest, removeManifestEntry, upsertManifestEntry } from "../workspace/shelfManifest.js";
 
 /**
- * `sd shelf save <cl>` — back a pending CL up to a workspace DPK.
+ * `sd shelf save <cl>` — move a pending CL into a workspace DPK.
  *
- * Pack all opened files in the CL into <repo>/.sd/shelves/<cl>.dpk.
- * The working tree stays intact, and once the archive is durably written the
- * source CL is drained from pending state so the shelf is an inspectable
- * snapshot the user can later restore or delete.
- * soda never writes to git stash.
+ * Pack all opened files in the CL into <repo>/.sd/shelves/<id>.dpk, then consume
+ * the source CL: the shelved working files are restored to their have-rev and
+ * the pending record is drained, so save is a one-way transform that leaves a
+ * clean workspace and prints the minted shelf id. The archive is published and
+ * verified before the working tree is touched, so an archive-write failure
+ * aborts without leaving the tree half-transformed. soda never writes to git
+ * stash.
  */
 export function registerShelveSave(globals: SdGlobalOpts) {
   return async (cl: string) => {
@@ -38,12 +39,18 @@ export function registerShelveSave(globals: SdGlobalOpts) {
         }
         void readManifest(ctx.workspaceDir);
         const id = mintShelfId((candidate) => manifestEntry(ctx.workspaceDir, candidate) !== null);
+        // Publish the archive and its manifest entry FIRST. writeShelfArchive
+        // reread-verifies the archive before it goes live, so if anything here
+        // throws we abort before the working tree is touched below.
         await writeShelfArchive(ctx.workspaceDir, id, b.manifestText, b.entries);
         upsertManifestEntry(ctx.workspaceDir, { id, sourceCl: target, name: target, timestamp: new Date().toISOString() });
-        drainPendingChangelist(b.pending, target, b.records.map((record) => record.depotSpec));
-        writeJsonAtomic(pendingPath(ctx.workspaceDir, ctx.wtName), b.pending);
         return { b, id };
       });
+      // Consume the source CL: restore the shelved working files to have-rev and
+      // drain the pending record, leaving a clean workspace. Runs outside the
+      // save lock because revertOpenedFiles takes the workspace lock through its
+      // own carry-guarded mutation, and proper-lockfile is not re-entrant.
+      await revertOpenedFiles(ctx, [], { a: true, c: target });
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },
