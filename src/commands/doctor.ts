@@ -4,7 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { formatResult } from "../formatters/index.js";
 import { writeJournalEnd } from "../runtime.js";
-import { auditBrokenSidequests, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
+import { auditBrokenSidequests, auditOrphanedWorktreeLedgers, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
 import { auditSidequestIdentity, repairSidequestIdentity } from "../doctor/identityBackfill.js";
 import { worktreeName } from "../git/head.js";
@@ -171,6 +171,142 @@ function staleOpenedRecords(
     action: fix ? "removed" : "run sd doctor --fix",
     fixStatus: fix ? "removed" : undefined,
   }));
+}
+
+async function checkWorktreeLedgers(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "worktree-ledger", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  let inspection: ReturnType<typeof inspectStreamsFile>;
+  try {
+    inspection = inspectStreamsFile(workspaceDir);
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    return {
+      name: "worktree-ledger",
+      ok: true,
+      detail: `worktree-ledger audit skipped: workspace stream store could not be inspected; persistent-state diagnostics own this error (${errorMessage})`,
+    };
+  }
+  if (inspection.legacySchemaVersion !== null) {
+    return {
+      name: "worktree-ledger",
+      ok: true,
+      detail: `worktree-ledger audit skipped: streams.json uses legacy schema version ${inspection.legacySchemaVersion}; ledger audit waits for stream schema repair`,
+    };
+  }
+
+  const audit = auditOrphanedWorktreeLedgers(repoRoot);
+  if (audit.reclaimable.length === 0 && audit.retained.length === 0) {
+    return { name: "worktree-ledger", ok: true, detail: "no orphan worktree ledgers" };
+  }
+
+  if (!fix) {
+    const records: DoctorRecord[] = [
+      ...audit.reclaimable.map((entry) => ({
+        recordType: "issue",
+        name: "worktree-ledger",
+        ok: false,
+        issueKind: "orphaned-worktree-ledger",
+        path: entry.path,
+        detail: `reclaimable orphan worktree ledger at ${entry.path}; remove it with sd doctor --fix`,
+        action: "run sd doctor --fix to remove this reclaimable ledger",
+      })),
+      ...audit.retained.map((entry) => ({
+        recordType: "issue",
+        name: "worktree-ledger",
+        ok: false,
+        issueKind: "orphaned-worktree-ledger",
+        path: entry.path,
+        detail: `retained orphan worktree ledger at ${entry.path}; pending changelist files remain and it requires manual inspection`,
+        action: "inspect the pending changelist work and remove this ledger manually",
+        hint: entry.reason,
+      })),
+    ];
+    return {
+      name: "worktree-ledger",
+      ok: false,
+      detail: `${audit.reclaimable.length} reclaimable orphan worktree ledger(s); ${audit.retained.length} retained pending-bearing ledger(s)`,
+      hint: "run `sd doctor --fix` to remove reclaimable orphan ledgers; retained ledgers need manual inspection",
+      records,
+    };
+  }
+
+  const records: DoctorRecord[] = [];
+  let removed = 0;
+  let failed = 0;
+  for (const entry of audit.reclaimable) {
+    try {
+      fs.rmSync(entry.path, { recursive: true, force: true });
+      removed += 1;
+      records.push({
+        recordType: "fix",
+        name: "worktree-ledger",
+        ok: true,
+        issueKind: "orphaned-worktree-ledger",
+        path: entry.path,
+        detail: `removed orphan worktree ledger at ${entry.path}`,
+        action: "removed",
+        fixStatus: "removed",
+      });
+    } catch (error) {
+      failed += 1;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      records.push({
+        recordType: "fix",
+        name: "worktree-ledger",
+        ok: false,
+        issueKind: "orphaned-worktree-ledger",
+        path: entry.path,
+        detail: `failed to remove orphan worktree ledger at ${entry.path}: ${errorMessage}`,
+        action: "manual action required",
+        fixStatus: "failed",
+        error: errorMessage,
+      });
+    }
+  }
+
+  for (const entry of audit.retained) {
+    records.push({
+      recordType: "fix",
+      name: "worktree-ledger",
+      ok: false,
+      issueKind: "orphaned-worktree-ledger",
+      path: entry.path,
+      detail: `retained orphan worktree ledger at ${entry.path}; pending changelist files remain so it was not removed`,
+      action: "manual inspection required; retain pending work",
+      fixStatus: "retained",
+      hint: entry.reason,
+    });
+  }
+
+  const ok = removed === audit.reclaimable.length && failed === 0 && audit.retained.length === 0;
+  const detailParts: string[] = [];
+  if (removed > 0) {
+    detailParts.push(`removed ${removed} reclaimable ledger(s)`);
+  }
+  if (audit.retained.length > 0) {
+    detailParts.push(`retained ${audit.retained.length} pending-bearing ledger(s)`);
+  }
+  if (failed > 0) {
+    detailParts.push(`failed ${failed} removal(s)`);
+  }
+  const detail = detailParts.length > 0 ? detailParts.join("; ") : "no orphan worktree ledgers";
+  const hint = audit.retained.length > 0 || failed > 0
+    ? "some orphan worktree ledgers still require manual inspection or retry after a filesystem error"
+    : undefined;
+  return {
+    name: "worktree-ledger",
+    ok,
+    detail,
+    hint,
+    records,
+  };
 }
 
 function checkNode(): CheckResult {
@@ -482,6 +618,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkRepoIdentity(globals, fix),
     await checkSidequestIdentity(globals, fix),
     await checkSidequestIntegrity(globals, fix),
+    await checkWorktreeLedgers(globals, fix),
     await checkSidequestRoot(globals, fix),
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
