@@ -307,8 +307,8 @@ every active sidequest; use `sd sidequest sync` for the PR-backed workflow. See
 | --- | --- |
 | `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack --from-diff <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack --inspect <file.dpk>` and `--verify <file.dpk>` inspect or validate an archive. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
-| `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <cl>` / `sd shelf delete <cl>` | Backs a pending CL up to a `.dpk` in the `.sd/` workspace (non-destructive; never touches git stash), lists shelves, inspects shelf contents, or deletes a shelf. |
-| `sd shelf restore <cl> [-c <target>]` | Restores a previously saved shelf into the workspace. |
+| `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <id>` / `sd shelf delete <id>` | Moves a pending CL into a `.dpk` in the `.sd/` workspace (never touches git stash) and prints an immutable shelf id (`s-…`); `save` is a one-way transform that drains the change and restores the working tree to have-rev. `list` shows each shelf's id, source change, and file count; `show`/`delete` address a shelf by its id, with the source change name kept only as metadata. |
+| `sd shelf restore <id> [-c <target>] [--keep]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`); pass `--keep` to apply the shelf without consuming it (like `git stash apply`). |
 
 The DPK format is validated against 5598 real archives (100% parse rate,
 edit/add/delete actions interop end-to-end). See
@@ -357,7 +357,7 @@ gracefully to a git-only snapshot with `"initialized": false`).
   streams.json           # schemaVersion 3: current stream + explicit current bindings
   cl-counter             # monotonically incrementing pending CL number
   git-hooks/            # managed hooks that block raw git commit and push
-  shelves/<cl>.dpk      # DPK archive per shelved CL (no git stash, no refs)
+  shelves/<id>.dpk      # DPK archive per shelf, keyed by immutable shelf id (no git stash, no refs)
   worktrees/<wt>/
     pending.json         # named pending CLs (default + numbered)
     state.json           # lastKnownHEAD for D8 lazy reconciliation

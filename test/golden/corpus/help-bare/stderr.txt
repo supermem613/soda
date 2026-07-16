@@ -50,7 +50,8 @@ Commands:
     CL.
 
   - shelf [options] [command]
-    Create, restore, or inspect shelf archives for a pending CL.
+    Save, restore, list, show, or delete shelf archives. shelf save consumes a pending CL and
+    mints a shelf id; show, restore, and delete address that id.
 
   - submit [options]
     Submit a pending changelist as a git commit.

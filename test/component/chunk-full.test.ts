@@ -74,20 +74,22 @@ describe("chunk-full / shelve", () => {
     try {
       const a = await r.newCl("cl-a");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      assert.equal((await r.runSd(["shelf", "save", a])).status, 0);
+      const saved = await r.runSd(["shelf", "save", a]);
+      assert.equal(saved.status, 0, saved.stderr);
+      const shelfId = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
 
-      const show = await r.runSd(["shelf", "show", a]);
+      const show = await r.runSd(["shelf", "show", shelfId]);
       assert.equal(show.status, 0, show.stderr);
       const shown = JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
       assert.deepEqual(shown.data.map((file) => [file.path, file.action, file.type]), [["f.txt", "edit", "text"]]);
 
-      const shelf = await readShelf(repoWorkspaceDir(r.cwd), a);
+      const shelf = await readShelf(repoWorkspaceDir(r.cwd), shelfId);
       assert.equal(shelf?.files.length, 1);
       assert.equal(shelf.files[0].content?.toString("utf8"), "1\nB\n3\n4\n5\n6\n7\n");
 
       r.runGit(["checkout", "--", "f.txt"]);
       const dst = await r.newCl("cl-restore");
-      const restore = await r.runSd(["shelf", "restore", a, "-c", dst]);
+      const restore = await r.runSd(["shelf", "restore", shelfId, "-c", dst]);
       assert.equal(restore.status, 0, restore.stderr);
       assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
     } finally {

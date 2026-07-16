@@ -6,6 +6,10 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Ar
   return JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
 }
 
+function shelfId(res: { stdout: string }): string {
+  return json(res).data[0].id as string;
+}
+
 describe("sd shelf surface", () => {
   it("shelf save creates an inspectable shelf and drains the source CL from opened", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
@@ -16,11 +20,12 @@ describe("sd shelf surface", () => {
 
       const created = await r.runSd(["shelf", "save", src]);
       assert.equal(created.status, 0, created.stderr);
+      const id = shelfId(created);
 
-      const shown = await r.runSd(["shelf", "show", src]);
+      const shown = await r.runSd(["shelf", "show", id]);
       assert.equal(shown.status, 0, shown.stderr);
       const showRows = json(shown).data;
-      assert.ok(showRows.some((row) => row.cl === src && row.path === "a.txt"), `expected a.txt in show output: ${shown.stdout}`);
+      assert.ok(showRows.some((row) => row.id === id && row.sourceCl === src && row.path === "a.txt"), `expected a.txt in show output: ${shown.stdout}`);
 
       const openedAfter = await r.runSd(["opened"]);
       assert.equal(openedAfter.status, 0, openedAfter.stderr);
@@ -39,24 +44,25 @@ describe("sd shelf surface", () => {
       await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
       const created = await r.runSd(["shelf", "save", src]);
       assert.equal(created.status, 0, created.stderr);
+      const id = shelfId(created);
 
       const listed = await r.runSd(["shelf", "list"]);
       assert.equal(listed.status, 0, listed.stderr);
       const listedRows = json(listed).data;
-      assert.ok(listedRows.some((row) => row.cl === src), `expected ${src} in list output: ${listed.stdout}`);
+      assert.ok(listedRows.some((row) => row.id === id && row.sourceCl === src), `expected ${id} in list output: ${listed.stdout}`);
 
-      const shown = await r.runSd(["shelf", "show", src]);
+      const shown = await r.runSd(["shelf", "show", id]);
       assert.equal(shown.status, 0, shown.stderr);
       const showRows = json(shown).data;
-      assert.ok(showRows.some((row) => row.cl === src && row.path === "a.txt"), `expected a.txt in show output: ${shown.stdout}`);
+      assert.ok(showRows.some((row) => row.id === id && row.sourceCl === src && row.path === "a.txt"), `expected a.txt in show output: ${shown.stdout}`);
 
-      const deleted = await r.runSd(["shelf", "delete", src]);
+      const deleted = await r.runSd(["shelf", "delete", id]);
       assert.equal(deleted.status, 0, deleted.stderr);
 
       const listedAgain = await r.runSd(["shelf", "list"]);
       assert.equal(listedAgain.status, 0, listedAgain.stderr);
       const remaining = json(listedAgain).data;
-      assert.equal(remaining.some((row) => row.cl === src), false, `expected ${src} to be deleted: ${listedAgain.stdout}`);
+      assert.equal(remaining.some((row) => row.id === id), false, `expected ${id} to be deleted: ${listedAgain.stdout}`);
     } finally {
       r.destroy();
     }

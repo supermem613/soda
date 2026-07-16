@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeShelfArchive, readShelf, shelfExists } from "../../src/workspace/shelves.js";
+import { writeShelfArchive, readShelf, shelfPath } from "../../src/workspace/shelves.js";
 import { encodeManifest } from "../../src/pack/manifest.js";
 
 describe("shelf archive replacement", () => {
@@ -31,7 +31,7 @@ describe("shelf archive replacement", () => {
         await writeShelfArchive(workspaceDir, cl, manifestText, [{ name: "missing.txt", sourcePath: path.join(workspaceDir, "missing-file.txt") }]);
       }, /soda:/);
 
-      assert.equal(shelfExists(workspaceDir, cl), true);
+      assert.equal(fs.existsSync(shelfPath(workspaceDir, cl)), true);
       const afterFailure = await readShelf(workspaceDir, cl);
       assert.deepEqual(afterFailure, original);
     } finally {

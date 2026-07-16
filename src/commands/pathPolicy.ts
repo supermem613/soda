@@ -9,6 +9,7 @@ export const PATH_POLICY_FAMILY_NAMES = [
   "repo-worktree-path",
   "stream-name-alias",
   "identifier",
+  "shelf-id",
 ] as const;
 
 export type PathPolicyFamily = typeof PATH_POLICY_FAMILY_NAMES[number];
@@ -88,6 +89,11 @@ export const PATH_POLICY_FAMILIES: Record<PathPolicyFamily, PathPolicyFamilySpec
     dotMeaning: "literal identifier",
     ellipsisMeaning: "literal identifier",
   },
+  "shelf-id": {
+    family: "shelf-id",
+    dotMeaning: "literal shelf id",
+    ellipsisMeaning: "literal shelf id",
+  },
 };
 
 export const COMMAND_PATH_POLICIES: CommandPathPolicy[] = [
@@ -143,8 +149,8 @@ export const COMMAND_PATH_POLICIES: CommandPathPolicy[] = [
   { command: ["sidequest"], argument: "--owner", family: "identifier" },
   { command: ["sidequest"], argument: "--to", family: "identifier" },
   { command: ["shelf", "save"], argument: "cl", family: "identifier" },
-  { command: ["shelf", "show"], argument: "cl", family: "identifier" },
-  { command: ["shelf", "restore"], argument: "cl", family: "identifier" },
+  { command: ["shelf", "show"], argument: "id", family: "shelf-id" },
+  { command: ["shelf", "restore"], argument: "id", family: "shelf-id" },
   { command: ["shelf", "restore"], argument: "-c", family: "identifier" },
-  { command: ["shelf", "delete"], argument: "cl", family: "identifier" },
+  { command: ["shelf", "delete"], argument: "id", family: "shelf-id" },
 ];

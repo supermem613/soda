@@ -394,10 +394,11 @@ export const scenarios: GoldenScenario[] = [
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       const cl = await repo.newCl("to-shelve");
       await repo.open("edit", ["a.txt"], { cl, content: "shelved\n" });
-      await repo.runSd(["shelf", "save", cl]);
+      const saved = await repo.runSd(["shelf", "save", cl]);
+      const shelfId = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
       await repo.runSd(["revert", "a.txt"]);
       repo.runGit(["checkout", "--", "a.txt"]);
-      return { repo, result: await repo.runSd(["shelf", "restore", cl]) };
+      return { repo, result: await repo.runSd(["shelf", "restore", shelfId]) };
     },
   },
 

@@ -37,6 +37,10 @@ const expectedFamilyMeanings: Record<PathPolicyFamily, { dotMeaning: string; ell
     dotMeaning: "literal identifier",
     ellipsisMeaning: "literal identifier",
   },
+  "shelf-id": {
+    dotMeaning: "literal shelf id",
+    ellipsisMeaning: "literal shelf id",
+  },
 };
 
 const expectedPolicies: CommandPathPolicy[] = [
@@ -92,10 +96,10 @@ const expectedPolicies: CommandPathPolicy[] = [
   { command: ["sidequest"], argument: "--owner", family: "identifier" },
   { command: ["sidequest"], argument: "--to", family: "identifier" },
   { command: ["shelf", "save"], argument: "cl", family: "identifier" },
-  { command: ["shelf", "show"], argument: "cl", family: "identifier" },
-  { command: ["shelf", "restore"], argument: "cl", family: "identifier" },
+  { command: ["shelf", "show"], argument: "id", family: "shelf-id" },
+  { command: ["shelf", "restore"], argument: "id", family: "shelf-id" },
   { command: ["shelf", "restore"], argument: "-c", family: "identifier" },
-  { command: ["shelf", "delete"], argument: "cl", family: "identifier" },
+  { command: ["shelf", "delete"], argument: "id", family: "shelf-id" },
 ];
 
 function policyKey(policy: Pick<CommandPathPolicy, "command" | "argument">): string {
@@ -109,7 +113,7 @@ function commandSpec(path: string) {
 }
 
 describe("path policy inventory", () => {
-  it("declares the seven prepared path policy families and selector meanings", () => {
+  it("declares the eight prepared path policy families and selector meanings", () => {
     assert.deepEqual(Object.keys(PATH_POLICY_FAMILIES).sort(), Object.keys(expectedFamilyMeanings).sort());
     for (const [family, expected] of Object.entries(expectedFamilyMeanings) as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string }]>) {
       assert.equal(PATH_POLICY_FAMILIES[family].dotMeaning, expected.dotMeaning);

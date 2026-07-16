@@ -3,45 +3,52 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runMutatingCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending } from "../workspace/pending.js";
-import { readShelf, type ShelfFile } from "../workspace/shelves.js";
+import { readShelf, deleteShelf, type ShelfFile } from "../workspace/shelves.js";
 import { catBlob, lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
+import { removeManifestEntry } from "../workspace/shelfManifest.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
 import type { PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd shelf restore <source-cl> [-c <target-cl>] — restore a shelf DPK.
+ * sd shelf restore <id> [-c <target-cl>] [--keep] — restore a shelf by id.
  *
- * Reads <repo>/.sd/shelves/<source>.dpk, writes each shelved file's
- * content back into the workspace, and adds entries to the target pending CL.
+ * Reads <repo>/.sd/shelves/<id>.dpk, writes each shelved file's content back
+ * into the workspace, and adds entries to the target pending CL. Restore is a
+ * one-way transform by default: once the content is safely reopened in the
+ * target CL, the shelf is consumed (popped) so nothing is left behind. Pass
+ * --keep to apply the shelf without consuming it.
  *
  * Safety guard: refuses to overwrite a workspace file only when it carries
  * real WIP (workspace differs from have-rev AND from shelf). A pristine
  * workspace file at have-rev is safe to overwrite even when its content
  * happens to differ from the shelved version. This avoids spurious refusals
  * for the common case of unshelving onto a clean workspace.
+ *
+ * The pop runs only after the restore mutation fully succeeds, so any refusal
+ * or failure leaves the shelf intact and the workspace untouched.
  */
 export function registerShelfRestore(globals: SdGlobalOpts) {
-  return async (sourceCl: string, cmdOpts: { c?: string }) => {
-    return restoreShelf(globals, sourceCl, cmdOpts.c);
+  return async (id: string, cmdOpts: { c?: string; keep?: boolean }) => {
+    return restoreShelf(globals, id, cmdOpts.c, cmdOpts.keep === true);
   };
 }
 
-function restoreShelf(globals: SdGlobalOpts, sourceCl: string | undefined, targetCl: string | undefined) {
+function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: string | undefined, keep: boolean) {
   return runMutatingCommand("shelf", globals, "restoring shelf", async (ctx) => {
-    if (!sourceCl) {
-      throw new SodaError({ sdMessage: "soda: -s <source-cl> is required." });
+    if (!id) {
+      throw new SodaError({ sdMessage: "soda: a shelf id is required." });
     }
-    const src = sourceCl;
+    const src = id;
     const dst = targetCl ?? DEFAULT_CL;
     if (!isValidPendingClName(dst)) {
       throw invalidPendingClName(dst);
     }
     const shelf = await readShelf(ctx.workspaceDir, src);
     if (!shelf) {
-      throw new SodaError({ sdMessage: `soda: no shelf for change ${src}.` });
+      throw new SodaError({ sdMessage: `soda: no shelf ${src}.` });
     }
     const head = readHeadDirect(ctx.repoRoot);
 
@@ -105,6 +112,17 @@ function restoreShelf(globals: SdGlobalOpts, sourceCl: string | undefined, targe
         );
       }
     });
+
+    // Pop by default: the content is now safely reopened in the target CL, so
+    // consume the shelf as a one-way transform. Runs only after mutatePending
+    // returns, so a preflight refusal or a mutation failure leaves the shelf
+    // intact. Skipped when --keep asks to retain the shelf. deleteShelf locks
+    // the shelves dir, a different target from the workspace lock this mutation
+    // already holds, so it does not re-enter.
+    if (!keep) {
+      await deleteShelf(ctx.workspaceDir, src);
+      removeManifestEntry(ctx.workspaceDir, src);
+    }
 
     return rs;
   });

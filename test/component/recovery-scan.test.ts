@@ -23,11 +23,12 @@ describe("sd recovery scan", () => {
       assert.equal(scan.status, 0, scan.stderr || scan.stdout);
       const data = JSON.parse(scan.stdout).data as {
         sidequests: Array<{ name: string; worktreeExists: boolean; streamTip: string | null }>;
-        shelves: Array<{ name: string }>;
+        shelves: Array<{ id: string; sourceCl: string }>;
         count: number;
       };
       assert.ok(data.sidequests.some((entry) => entry.name === "feat" && entry.worktreeExists && entry.streamTip));
       assert.ok(data.shelves.length >= 1);
+      assert.ok(data.shelves.every((entry) => entry.id.startsWith("s-")));
       assert.ok(data.count >= 2);
     } finally {
       repo.destroy();
