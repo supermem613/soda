@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { VdiffContractRepo } from "./harness.js";
 
@@ -58,7 +59,44 @@ describe("vdiff subprocess smoke", () => {
         await Promise.all(workerPids.map((pid) => waitForWorkerExit(pid)));
       } finally {
         await Promise.all(workerPids.map((pid) => terminateWorkerIfRunning(pid)));
-        repo.destroy();
+        await repo.destroy();
+      }
+    }
+  });
+
+  it("reaps a detached worker discovered on disk when its pid was never recorded", async () => {
+    const repo = new VdiffContractRepo();
+    let discoveredPid: number | undefined;
+    try {
+      repo.commit("alpha.txt", "base\n", "seed");
+      const init = repo.runSd(["init"]);
+      assert.equal(init.status, 0, init.stderr || init.stdout);
+      repo.writeFile("alpha.txt", "changed\n");
+      const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
+      assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
+
+      const first = repo.runSd(["vdiff", "--no-window"]);
+      assert.equal(first.status, 0, first.stderr || first.stdout);
+
+      discoveredPid = readWorkerPidFromDisk(repo.cwd);
+      assert.ok(discoveredPid > 0);
+
+      const firstRecord = parseFirstRecord(first.stdout);
+      assert.equal(await healthz(firstRecord.url), true);
+
+      let destroyError: unknown;
+      try {
+        await repo.destroy();
+      } catch (err) {
+        destroyError = err;
+      }
+
+      assert.equal(destroyError, undefined, `expected destroy not to throw, got ${String(destroyError)}`);
+      await waitForWorkerExit(discoveredPid);
+      assert.equal(fs.existsSync(repo.cwd), false, `expected temp cwd to be removed after destroy, but ${repo.cwd} still exists`);
+    } finally {
+      if (discoveredPid !== undefined) {
+        await terminateWorkerIfRunning(discoveredPid);
       }
     }
   });
@@ -74,6 +112,22 @@ function parseFirstRecord(stdout: string): Record<string, string> {
     out[key] = String(value);
   }
   return out;
+}
+
+function readWorkerPidFromDisk(repoCwd: string): number {
+  const sessionDir = path.join(repoCwd, ".sd", "vdiff");
+  assert.equal(fs.existsSync(sessionDir), true, `expected session directory ${sessionDir} to exist`);
+  const sessionFiles = fs.readdirSync(sessionDir)
+    .filter((entry) => entry.startsWith(".sd-vdiff-") && entry.endsWith(".json"))
+    .sort();
+  assert.ok(sessionFiles.length > 0, `expected a session file in ${sessionDir}`);
+
+  const sessionFile = sessionFiles[0];
+  const sessionPath = path.join(sessionDir, sessionFile);
+  const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as { pid?: unknown };
+  const pid = Number(parsed.pid);
+  assert.ok(pid > 0, `expected a positive process pid in ${sessionPath}`);
+  return pid;
 }
 
 async function healthz(url: string): Promise<boolean> {

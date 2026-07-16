@@ -45,9 +45,87 @@ export class VdiffContractRepo {
     return realRunCheck(process.execPath, [DIST_CLI, ...args], this.cwd, timeoutMs, this.childEnv());
   }
 
-  destroy(): void {
+  async destroy(): Promise<void> {
+    await this.reapDetachedWorkers();
     removeTempDir(this.cwd);
     removeTempDir(this.home);
+  }
+
+  private async reapDetachedWorkers(): Promise<void> {
+    const sessionDir = path.join(this.cwd, ".sd", "vdiff");
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(sessionDir);
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.startsWith(".sd-vdiff-") || !entry.endsWith(".json")) {
+        continue;
+      }
+
+      const sessionPath = path.join(sessionDir, entry);
+      try {
+        const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as {
+          workerPid?: unknown;
+          pid?: unknown;
+          url?: unknown;
+        };
+        const pid = Number(parsed.workerPid ?? parsed.pid);
+        if (!Number.isInteger(pid) || pid <= 0) {
+          continue;
+        }
+
+        const url = typeof parsed.url === "string" && parsed.url.length > 0 ? parsed.url : undefined;
+        if (url) {
+          await this.bestEffortShutdown(url);
+        }
+
+        if (this.isProcessAlive(pid)) {
+          try {
+            process.kill(pid);
+          } catch {
+            // ignore
+          }
+        }
+
+        await this.waitForWorkerExit(pid);
+      } catch {
+        // ignore malformed or inaccessible session records
+      }
+    }
+  }
+
+  private async bestEffortShutdown(url: string): Promise<void> {
+    const serverUrl = new URL(url);
+    const shutdownUrl = new URL("/shutdown", serverUrl);
+    shutdownUrl.search = serverUrl.search;
+
+    try {
+      await fetch(shutdownUrl, { method: "POST", signal: AbortSignal.timeout(1_000) });
+    } catch {
+      // ignore
+    }
+  }
+
+  private async waitForWorkerExit(pid: number): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (!this.isProcessAlive(pid)) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
+  private isProcessAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private runGit(args: string[]): void {
