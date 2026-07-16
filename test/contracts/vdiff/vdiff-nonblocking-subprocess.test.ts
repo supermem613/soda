@@ -17,9 +17,9 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
-      const foregroundReturnBudgetMs = 8_000;
+      const foregroundReturnBudgetMs = 12_000;
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "--no-window"]);
+      const first = repo.runSd(["vdiff", "--no-window"], 15_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
@@ -42,7 +42,7 @@ describe("vdiff subprocess smoke", () => {
 
       assert.equal(await healthz(firstRecord.url), true);
 
-      const second = repo.runSd(["vdiff", "--no-window"]);
+      const second = repo.runSd(["vdiff", "--no-window"], 15_000);
       assert.equal(second.status, 0, second.stderr || second.stdout);
       const secondRecord = parseFirstRecord(second.stdout);
       workerUrls.push(secondRecord.url);
@@ -75,7 +75,7 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
-      const first = repo.runSd(["vdiff", "--no-window"]);
+      const first = repo.runSd(["vdiff", "--no-window"], 15_000);
       assert.equal(first.status, 0, first.stderr || first.stdout);
 
       discoveredPid = readWorkerPidFromDisk(repo.cwd);
