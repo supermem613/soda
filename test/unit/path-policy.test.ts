@@ -96,10 +96,10 @@ const expectedPolicies: CommandPathPolicy[] = [
   { command: ["sidequest"], argument: "--owner", family: "identifier" },
   { command: ["sidequest"], argument: "--to", family: "identifier" },
   { command: ["shelf", "save"], argument: "cl", family: "identifier" },
-  { command: ["shelf", "show"], argument: "cl", family: "shelf-id" },
-  { command: ["shelf", "restore"], argument: "cl", family: "shelf-id" },
+  { command: ["shelf", "show"], argument: "id", family: "shelf-id" },
+  { command: ["shelf", "restore"], argument: "id", family: "shelf-id" },
   { command: ["shelf", "restore"], argument: "-c", family: "identifier" },
-  { command: ["shelf", "delete"], argument: "cl", family: "shelf-id" },
+  { command: ["shelf", "delete"], argument: "id", family: "shelf-id" },
 ];
 
 function policyKey(policy: Pick<CommandPathPolicy, "command" | "argument">): string {
