@@ -119,6 +119,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("restore <cl>")
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
+    .option("--keep", "keep the shelf after restoring instead of consuming it")
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("../commands/shelfRestore.js");
       return registerShelfRestore(globals) as CommandAction;

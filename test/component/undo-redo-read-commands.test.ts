@@ -62,7 +62,7 @@ describe("undo/redo read-only command matrix", () => {
       if (showCase) {
         showCase.args = ["shelf", "show", shelfIdDefault];
       }
-      const restored = await repo.runSd(["shelf", "restore", shelfIdDefault]);
+      const restored = await repo.runSd(["shelf", "restore", shelfIdDefault, "--keep"]);
       assert.equal(restored.status, 0, restored.stderr || restored.stdout);
       const submitted = await repo.runSd(["submit", "-d", "edit read-preserves-redo"]);
       assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
