@@ -1,7 +1,6 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending, readPending } from "../workspace/pending.js";
-import { shelfExists } from "../workspace/shelves.js";
 import { dropAllAssignmentsForCl } from "../chunks/ownership.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
@@ -152,12 +151,6 @@ async function deleteChange(workspaceDir: string, wtName: string, cl: string): P
     throw new SodaError({
       sdMessage: `Change ${cl} has ${n} opened file(s) associated with it and can't be deleted.`,
       hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
-    });
-  }
-  if (shelfExists(workspaceDir, cl)) {
-    throw new SodaError({
-      sdMessage: `Change ${cl} has shelved files associated with it and can't be deleted.`,
-      hint: `Run 'sd shelf delete ${cl}' to remove the shelf first.`,
     });
   }
   await mutatePending(workspaceDir, wtName, (state) => {

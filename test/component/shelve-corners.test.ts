@@ -18,6 +18,13 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
+async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
+  const listed = json(await r.runSd(["shelf", "list"]));
+  const row = listed.data.find((e) => e.sourceCl === sourceCl);
+  assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
+  return row.id as string;
+}
+
 describe("shelf / action round-trips", () => {
   it("shelf save of an add restores the file", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -30,7 +37,7 @@ describe("shelf / action round-trips", () => {
       await r.runSd(["revert", "new.txt"]);
       fs.rmSync(path.join(r.cwd, "new.txt"), { force: true });
       const dst = await r.newCl("add-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       assert.equal(r.readFile("new.txt"), "fresh\n");
       const files = openedFiles(await r.runSd(["opened", "-c", dst]));
@@ -51,7 +58,7 @@ describe("shelf / action round-trips", () => {
       await r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
       const dst = await r.newCl("del-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       const files = openedFiles(await r.runSd(["opened", "-c", dst]));
       assert.ok(files.some((f) => f.path === "a.txt" && f.action === "delete"));
@@ -75,7 +82,7 @@ describe("shelve / binary", () => {
       await r.runSd(["revert", "bin.dat"]);
       r.runGit(["checkout", "--", "bin.dat"]);
       const dst = await r.newCl("bin-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       assert.deepEqual(r.readBytes("bin.dat"), payload, "binary content not byte-exact");
     } finally {
@@ -104,7 +111,7 @@ describe("shelf restore / atomicity", () => {
       r.runGit(["checkout", "--", "a.txt", "b.txt"]);
       r.writeFile("b.txt", "concurrent local change\n");
       const dst = await r.newCl("multi-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       // SD shelf restore is non-atomic. We pin the safer behavior:
       // if b.txt collided, it must NOT have been silently overwritten and
       // must NOT appear in opened of dst.
@@ -145,7 +152,7 @@ describe("shelf restore / overwrite refusal", () => {
       // Now make a fresh edit (real WIP) in a separate CL and try to restore the shelf.
       const dst = await r.newCl("wip-dst");
       await r.open("edit", ["a.txt"], { cl: dst, content: "real-local-wip\n" });
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.notEqual(u.status, 0, "shelf restore overwrote real WIP");
       assert.equal(r.readFile("a.txt"), "real-local-wip\n", "WIP file was modified");
     } finally {
@@ -165,7 +172,7 @@ describe("shelf restore / three-way guard", () => {
       r.runGit(["checkout", "--", "a.txt"]);
       // Workspace is pristine at have-rev ("a\n"); shelf has "shelf-content".
       const dst = await r.newCl("pristine-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, `pristine shelf restore refused: ${u.stderr}`);
       assert.equal(r.readFile("a.txt"), "shelf-content\n");
     } finally {
@@ -181,7 +188,7 @@ describe("shelf restore / three-way guard", () => {
       await r.runSd(["shelf", "save", src]);
       // Don't revert — leave workspace == shelf.
       const dst = await r.newCl("match-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, `matching-shelf restore refused: ${u.stderr}`);
       assert.equal(r.readFile("a.txt"), "twin\n");
     } finally {
@@ -200,7 +207,7 @@ describe("shelf restore / three-way guard", () => {
       // Dirty workspace that doesn't match shelf and doesn't match have.
       r.writeFile("a.txt", "diverged-third-thing\n");
       const dst = await r.newCl("dirty-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.notEqual(u.status, 0, "dirty shelf restore should refuse");
       assert.equal(r.readFile("a.txt"), "diverged-third-thing\n");
     } finally {
@@ -224,7 +231,7 @@ describe("shelf restore / HEAD advanced past basis", () => {
       r.runGit(["commit", "-qm", "advance head"]);
       // Workspace pristine at NEW have. Pristine-guard should allow.
       const dst = await r.newCl("head-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, `shelf restore after HEAD-advance refused: ${u.stderr}`);
       assert.equal(r.readFile("a.txt"), "shelved\n");
     } finally {
@@ -243,7 +250,7 @@ describe("shelve / file added since shelf", () => {
       await r.runSd(["revert", "newshelf.txt"]);
       fs.rmSync(path.join(r.cwd, "newshelf.txt"), { force: true });
       const dst = await r.newCl("addshelf-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       assert.equal(r.readFile("newshelf.txt"), "fresh-add\n");
     } finally {
@@ -278,7 +285,7 @@ describe("shelve / symlink", () => {
       await r.runSd(["revert", "link"]);
       r.runGit(["checkout", "--", "link"]);
       const dst = await r.newCl("sym-dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
       const lst = fs.lstatSync(path.join(r.cwd, "link"));
       assert.ok(lst.isSymbolicLink(), "symlink-ness lost across shelf save/restore");

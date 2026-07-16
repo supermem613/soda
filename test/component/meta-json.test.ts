@@ -83,6 +83,23 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
+  it("nested subcommand parse errors emit JSON error envelopes on stdout without stderr", async () => {
+    // A parse error on a nested subcommand (shelf restore) must funnel through
+    // the JSON envelope path, not commander's default handler that hard-calls
+    // process.exit and bypasses the envelope. Guards the recursive exitOverride.
+    const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
+    try {
+      const res = await r.runSdRaw(["shelf", "restore", "--bogus"]);
+      assert.notEqual(res.status, 0, "a nested subcommand parse error should fail");
+      const parsed = JSON.parse(res.stdout) as { ok: boolean; error?: string };
+      assert.equal(parsed.ok, false, "nested parse errors surface an error envelope");
+      assert.match(parsed.error ?? "", /unknown option|--bogus/i);
+      assert.equal(res.stderr, "", "nested parse errors are JSON on stdout, not text on stderr");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("sd --version stays a text exception", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {

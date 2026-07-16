@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -28,17 +28,9 @@ export function prepareCompiledTests(root = process.cwd(), { log } = {}) {
     }
   }
 
-  function sourceMtime(file) {
+  function sameContent(destPath, srcBytes) {
     try {
-      return statSync(file).mtimeMs;
-    } catch {
-      return Number.POSITIVE_INFINITY;
-    }
-  }
-
-  function upToDate(destPath, srcMtime) {
-    try {
-      return statSync(destPath).mtimeMs >= srcMtime;
+      return readFileSync(destPath).equals(srcBytes);
     } catch {
       return false;
     }
@@ -58,8 +50,8 @@ export function prepareCompiledTests(root = process.cwd(), { log } = {}) {
         continue;
       }
       if (entry.isSymbolicLink()) {
-        const srcMtime = sourceMtime(srcPath);
-        if (!upToDate(destPath, srcMtime)) {
+        const srcBytes = readFileSync(srcPath);
+        if (!sameContent(destPath, srcBytes)) {
           copyFileSync(srcPath, destPath);
         }
         countPreparedFile(destPath);
@@ -74,11 +66,10 @@ export function prepareCompiledTests(root = process.cwd(), { log } = {}) {
         countPreparedFile(destPath);
         countPreparedFile(jsPath);
         countPreparedFile(mapPath);
-        const srcMtime = sourceMtime(srcPath);
-        if (upToDate(destPath, srcMtime) && upToDate(jsPath, srcMtime)) {
+        const source = readFileSync(srcPath, "utf8");
+        if (sameContent(destPath, Buffer.from(source, "utf8")) && existsSync(jsPath)) {
           continue;
         }
-        const source = readFileSync(srcPath, "utf8");
         writeFileSync(destPath, source, "utf8");
         let output;
         try {
@@ -102,8 +93,8 @@ export function prepareCompiledTests(root = process.cwd(), { log } = {}) {
           expected.delete(mapPath);
         }
       } else {
-        const srcMtime = sourceMtime(srcPath);
-        if (!upToDate(destPath, srcMtime)) {
+        const srcBytes = readFileSync(srcPath);
+        if (!sameContent(destPath, srcBytes)) {
           copyFileSync(srcPath, destPath);
         }
         countPreparedFile(destPath);

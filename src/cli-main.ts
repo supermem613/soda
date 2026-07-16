@@ -6,6 +6,7 @@ import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
+import { applyExitOverride } from "./cli/route-runner.js";
 
 const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
 const VERSION = (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -598,22 +599,23 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerShelveList(globals) as CommandAction;
     }));
   shelf
-    .command("show <cl>")
+    .command("show <id>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("./commands/shelve.js");
       return registerShelveShow(globals) as CommandAction;
     }));
   shelf
-    .command("restore <cl>")
+    .command("restore <id>")
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
+    .option("--keep", "keep the shelf after restoring instead of consuming it")
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("./commands/shelfRestore.js");
       return registerShelfRestore(globals) as CommandAction;
     }));
   shelf
-    .command("delete <cl>")
+    .command("delete <id>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {
       const { registerShelveDelete } = await import("./commands/shelve.js");
@@ -742,15 +744,10 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     writeErr: () => {},
   };
   // exitOverride / configureOutput are per-command and are NOT inherited by
-  // subcommands, so apply them to the root and every subcommand. Otherwise a
-  // subcommand parse error from a removed format flag would exit silently instead
-  // of surfacing the JSON error envelope.
-  program.exitOverride();
-  program.configureOutput(jsonOutput);
-  for (const sub of program.commands) {
-    sub.exitOverride();
-    sub.configureOutput(jsonOutput);
-  }
+  // subcommands, so apply them across the whole command tree. Otherwise a parse
+  // error on a command or nested subcommand from a removed format flag would
+  // exit silently instead of surfacing the JSON error envelope.
+  applyExitOverride(program, jsonOutput);
 
   // Splice the cleaned argv back together (node + script + remaining).
   await program.parseAsync(["node", "sd", ...remaining]).catch((err) => {

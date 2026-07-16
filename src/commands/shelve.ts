@@ -7,17 +7,21 @@ import { SodaError } from "../errors.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
-import { drainPendingChangelist, writeJsonAtomic } from "../workspace/pending.js";
-import { pendingPath } from "../workspace/paths.js";
+import { revertOpenedFiles } from "./revert.js";
+import { mintShelfId } from "../workspace/shelfId.js";
+import { manifestEntry, readManifest, removeManifestEntry, upsertManifestEntry } from "../workspace/shelfManifest.js";
+import { collectUnrestoredPaths } from "../workspace/shelfSaveVerify.js";
 
 /**
- * `sd shelf save <cl>` — back a pending CL up to a workspace DPK.
+ * `sd shelf save <cl>` — move a pending CL into a workspace DPK.
  *
- * Pack all opened files in the CL into <repo>/.sd/shelves/<cl>.dpk.
- * The working tree stays intact, and once the archive is durably written the
- * source CL is drained from pending state so the shelf is an inspectable
- * snapshot the user can later restore or delete.
- * soda never writes to git stash.
+ * Pack all opened files in the CL into <repo>/.sd/shelves/<id>.dpk, then consume
+ * the source CL: the shelved working files are restored to their have-rev and
+ * the pending record is drained, so save is a one-way transform that leaves a
+ * clean workspace and prints the minted shelf id. The archive is published and
+ * verified before the working tree is touched, so an archive-write failure
+ * aborts without leaving the tree half-transformed. soda never writes to git
+ * stash.
  */
 export function registerShelveSave(globals: SdGlobalOpts) {
   return async (cl: string) => {
@@ -34,18 +38,40 @@ export function registerShelveSave(globals: SdGlobalOpts) {
         if (b.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: no opened files in change ${target}.` });
         }
-        await writeShelfArchive(ctx.workspaceDir, target, b.manifestText, b.entries);
-        drainPendingChangelist(b.pending, target, b.records.map((record) => record.depotSpec));
-        writeJsonAtomic(pendingPath(ctx.workspaceDir, ctx.wtName), b.pending);
-        return b;
+        void readManifest(ctx.workspaceDir);
+        const id = mintShelfId((candidate) => manifestEntry(ctx.workspaceDir, candidate) !== null);
+        // Publish the archive and its manifest entry FIRST. writeShelfArchive
+        // reread-verifies the archive before it goes live, so if anything here
+        // throws we abort before the working tree is touched below.
+        await writeShelfArchive(ctx.workspaceDir, id, b.manifestText, b.entries);
+        upsertManifestEntry(ctx.workspaceDir, { id, sourceCl: target, name: target, timestamp: new Date().toISOString() });
+        return { b, id };
       });
+      // Consume the source CL: restore the shelved working files to have-rev and
+      // drain the pending record, leaving a clean workspace. Runs outside the
+      // save lock because revertOpenedFiles takes the workspace lock through its
+      // own carry-guarded mutation, and proper-lockfile is not re-entrant.
+      await revertOpenedFiles(ctx, [], { a: true, c: target });
+      // Defense in depth: save promises a clean one-way transform, so every
+      // whole-file path it touched must sit at its have-rev now. If a restore
+      // write was reported as applied while the worktree kept the shelved bytes,
+      // fail loudly instead of returning a false clean result. The archive
+      // already holds the work, so this is recoverable via shelf restore.
+      const unrestored = collectUnrestoredPaths(built.b.pending, target, ctx.repoRoot);
+      if (unrestored.length > 0) {
+        throw new SodaError({
+          sdMessage: `soda: shelf ${built.id} was saved but the working tree was not fully restored: ${unrestored.join(", ")}.`,
+          hint: `Your work is safe in shelf ${built.id}. Run 'sd shelf restore ${built.id}' to re-materialize it, then retry, or reset the listed path(s) to their committed version.`,
+        });
+      }
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },
-          { tag: "cl", value: target },
-          { tag: "fileCount", value: built.records.length },
+          { tag: "id", value: built.id },
+          { tag: "sourceCl", value: target },
+          { tag: "fileCount", value: built.b.records.length },
         ],
-        `Change ${target} files shelved (${built.records.length}).`,
+        `Change ${target} shelved as ${built.id} (${built.b.records.length} file(s)).`,
       );
       return rs;
     });
@@ -57,14 +83,15 @@ export function registerShelveList(globals: SdGlobalOpts) {
     return runCommand("shelf", globals, async (ctx) => {
       const rs = new ResultSet("shelf list");
       for (const entry of listShelfEntries(ctx.workspaceDir)) {
-        const summary = await summarizeShelf(ctx.workspaceDir, entry.cl);
+        const summary = await summarizeShelf(ctx.workspaceDir, entry.id);
         rs.addRecord(
           [
-            { tag: "cl", value: entry.cl },
+            { tag: "id", value: entry.id },
+            { tag: "sourceCl", value: entry.sourceCl },
             { tag: "fileCount", value: summary?.fileCount ?? 0 },
             { tag: "description", value: summary?.description ?? "" },
           ],
-          `${entry.cl} - ${summary?.fileCount ?? 0} file(s)`,
+          `${entry.id} - ${summary?.fileCount ?? 0} file(s)`,
         );
       }
       return rs;
@@ -73,17 +100,19 @@ export function registerShelveList(globals: SdGlobalOpts) {
 }
 
 export function registerShelveShow(globals: SdGlobalOpts) {
-  return async (cl: string) => {
+  return async (id: string) => {
     return runCommand("shelf", globals, async (ctx) => {
-      const shelf = await readShelf(ctx.workspaceDir, cl);
+      const shelf = await readShelf(ctx.workspaceDir, id);
       if (!shelf) {
-        throw new SodaError({ sdMessage: `soda: no shelf for change ${cl}.` });
+        throw new SodaError({ sdMessage: `soda: no shelf ${id}.` });
       }
       const rs = new ResultSet("shelf show");
+      const meta = manifestEntry(ctx.workspaceDir, id);
       for (const file of shelf.files) {
         rs.addRecord(
           [
-            { tag: "cl", value: cl },
+            { tag: "id", value: id },
+            { tag: "sourceCl", value: meta?.sourceCl ?? "" },
             { tag: "path", value: depotToRepoRel(file.depotPath) },
             { tag: "action", value: file.action },
             { tag: "type", value: file.type },
@@ -97,15 +126,17 @@ export function registerShelveShow(globals: SdGlobalOpts) {
 }
 
 export function registerShelveDelete(globals: SdGlobalOpts) {
-  return async (cl: string) => {
+  return async (id: string) => {
     return runCommand("shelf", globals, async (ctx) => {
       const rs = new ResultSet("shelf delete");
-      const exists = await readShelf(ctx.workspaceDir, cl);
+      const exists = await readShelf(ctx.workspaceDir, id);
       if (!exists) {
-        throw new SodaError({ sdMessage: `soda: no shelf for change ${cl}.` });
+        throw new SodaError({ sdMessage: `soda: no shelf ${id}.` });
       }
-      await deleteShelf(ctx.workspaceDir, cl);
-      rs.addRecord([{ tag: "cl", value: cl }, { tag: "deleted", value: true }], `Shelf for change ${cl} deleted.`);
+      const meta = manifestEntry(ctx.workspaceDir, id);
+      await deleteShelf(ctx.workspaceDir, id);
+      removeManifestEntry(ctx.workspaceDir, id);
+      rs.addRecord([{ tag: "id", value: id }, { tag: "sourceCl", value: meta?.sourceCl ?? "" }, { tag: "deleted", value: true }], `Shelf ${id} deleted.`);
       return rs;
     });
   };

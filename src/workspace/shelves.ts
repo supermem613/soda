@@ -10,7 +10,7 @@ import type { OpenAction } from "../domain/types.js";
 export { listShelves } from "./shelves-list.js";
 
 /**
- * Shelves are DPK archives under <repo>/.sd/shelves/<cl>.dpk. soda uses
+ * Shelves are DPK archives under <repo>/.sd/shelves/<id>.dpk. soda uses
  * the same archive format for pack/apply and shelf save/restore so there is one
  * encoder and one round-trip contract. shelf save is a local, workspace-backed
  * backup that never touches git stash: refs/stash collides with the user's own
@@ -18,17 +18,13 @@ export { listShelves } from "./shelves-list.js";
  * DPK side-steps both and survives any repo wipe.
  */
 
-export function shelfPath(workspaceDir: string, cl: string): string {
-  return path.join(shelvesRoot(workspaceDir), `${cl}.dpk`);
-}
-
-export function shelfExists(workspaceDir: string, cl: string): boolean {
-  return fs.existsSync(shelfPath(workspaceDir, cl));
+export function shelfPath(workspaceDir: string, id: string): string {
+  return path.join(shelvesRoot(workspaceDir), `${id}.dpk`);
 }
 
 export async function writeShelfArchive(
   workspaceDir: string,
-  cl: string,
+  id: string,
   manifestText: string,
   entries: DpkEntry[],
 ): Promise<void> {
@@ -36,12 +32,21 @@ export async function writeShelfArchive(
     const root = shelvesRoot(workspaceDir);
     ensureDir(root);
     const manifestEntry: DpkEntry = { name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") };
-    const finalPath = shelfPath(workspaceDir, cl);
+    const finalPath = shelfPath(workspaceDir, id);
     const tempPath = path.join(root, `${path.basename(finalPath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
     let backupPath: string | null = null;
 
     try {
       await writeArchive(tempPath, [manifestEntry, ...entries]);
+
+      // Reread-verify the freshly written archive before it replaces the live
+      // copy and before any caller consumes the working tree. A corrupt or
+      // truncated write is caught here while the previous archive and the
+      // shelved working files are both still intact.
+      const verify = await readArchive(tempPath);
+      if (!verify.has("_MANIFEST")) {
+        throw new SodaError({ sdMessage: `soda: shelf archive ${finalPath} failed reread verification (missing _MANIFEST).` });
+      }
 
       if (fs.existsSync(finalPath)) {
         backupPath = path.join(root, `${path.basename(finalPath)}.${process.pid}.${crypto.randomUUID()}.bak`);
@@ -70,9 +75,9 @@ export async function writeShelfArchive(
   });
 }
 
-export async function deleteShelf(workspaceDir: string, cl: string): Promise<void> {
+export async function deleteShelf(workspaceDir: string, id: string): Promise<void> {
   return withLock(shelvesRoot(workspaceDir), async () => {
-    const p = shelfPath(workspaceDir, cl);
+    const p = shelfPath(workspaceDir, id);
     if (fs.existsSync(p)) {
       fs.rmSync(p, { force: true });
     }
@@ -105,8 +110,8 @@ export interface ShelfSummary {
  * snapshot the old plain-copy store kept, so the restore path's three-way
  * overwrite guard is unchanged.
  */
-export async function readShelf(workspaceDir: string, cl: string): Promise<ShelfView | null> {
-  const p = shelfPath(workspaceDir, cl);
+export async function readShelf(workspaceDir: string, id: string): Promise<ShelfView | null> {
+  const p = shelfPath(workspaceDir, id);
   if (!fs.existsSync(p)) {
     return null;
   }
@@ -125,8 +130,8 @@ export async function readShelf(workspaceDir: string, cl: string): Promise<Shelf
   return { description: decoded.meta.description, files, provenance: decoded.meta.provenance ?? {} };
 }
 
-export async function summarizeShelf(workspaceDir: string, cl: string): Promise<ShelfSummary | null> {
-  const shelf = await readShelf(workspaceDir, cl);
+export async function summarizeShelf(workspaceDir: string, id: string): Promise<ShelfSummary | null> {
+  const shelf = await readShelf(workspaceDir, id);
   if (!shelf) {
     return null;
   }

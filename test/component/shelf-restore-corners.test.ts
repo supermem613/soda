@@ -9,6 +9,13 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
   return JSON.parse(res.stdout);
 }
 
+async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
+  const listed = json(await r.runSd(["shelf", "list"]));
+  const row = listed.data.find((e) => e.sourceCl === sourceCl);
+  assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
+  return row.id as string;
+}
+
 function openedFiles(res: { stdout: string }): JsonRecord[] {
   const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
@@ -37,7 +44,7 @@ describe("sd shelf restore", () => {
       r.runGit(["checkout", "--", "a.txt"]);
 
       const dst = await r.newCl("dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, u.stderr);
 
       assert.equal(r.readFile("a.txt"), "shelved\n");
@@ -62,7 +69,7 @@ describe("sd shelf restore", () => {
       r.runGit(["checkout", "--", "a.txt"]);
 
       const dst = await r.newCl("protected-dst");
-      const restored = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const restored = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(restored.status, 0, restored.stderr);
 
       assert.ok(openedChangelist(await r.runSd(["opened", "-c", dst]), dst)?.blockedOperations?.includes("submit"));
@@ -94,7 +101,7 @@ describe("sd shelf restore", () => {
       r.runGit(["checkout", "--", "a.txt", "b.txt"]);
 
       const dst = await r.newCl("protected-all-dst");
-      const restored = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const restored = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(restored.status, 0, restored.stderr);
 
       const restoredCl = openedChangelist(await r.runSd(["opened", "-c", dst]), dst);
@@ -121,7 +128,7 @@ describe("sd shelf restore", () => {
 
       r.writeFile("a.txt", "local-edit\n");
       const dst = await r.newCl("dst");
-      const u = await r.runSd(["shelf", "restore", src, "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.notEqual(u.status, 0, "shelf restore should refuse dirty workspace");
       assert.match(json(u).error ?? "", /differs from shelf|local edits|refusing/i);
       assert.equal(r.readFile("a.txt"), "local-edit\n");
