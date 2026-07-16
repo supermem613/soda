@@ -22,10 +22,6 @@ export function shelfPath(workspaceDir: string, id: string): string {
   return path.join(shelvesRoot(workspaceDir), `${id}.dpk`);
 }
 
-export function shelfExists(workspaceDir: string, id: string): boolean {
-  return fs.existsSync(shelfPath(workspaceDir, id));
-}
-
 export async function writeShelfArchive(
   workspaceDir: string,
   id: string,

@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import { Command, type OutputConfiguration } from "commander";
 import { fs } from "../platform/hostFs.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +78,20 @@ function buildUsageErrorDetails(remaining: readonly string[], message: string): 
   return details;
 }
 
+// exitOverride and configureOutput are per-command and are NOT inherited by
+// subcommands. A parse error raised on a nested subcommand, for example an
+// unknown flag passed to a shelf subcommand, would otherwise reach commander's
+// default handler and hard-call process.exit, bypassing the JSON error
+// envelope. Walk the whole command tree so an error at any depth surfaces the
+// envelope instead.
+export function applyExitOverride(command: Command, output: OutputConfiguration): void {
+  command.exitOverride();
+  command.configureOutput(output);
+  for (const sub of command.commands) {
+    applyExitOverride(sub, output);
+  }
+}
+
 export async function parseRouteProgram(program: Command, remaining: string[], globals: SdGlobalOpts): Promise<void> {
   const host = globals.host ?? productionHost;
   const helpRequest = isHelpRequest(remaining);
@@ -91,12 +105,7 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
     writeErr: () => {},
   };
 
-  program.exitOverride();
-  program.configureOutput(jsonOutput);
-  for (const sub of program.commands) {
-    sub.exitOverride();
-    sub.configureOutput(jsonOutput);
-  }
+  applyExitOverride(program, jsonOutput);
 
   await program.parseAsync(["node", "sd", ...remaining]).catch((err) => {
     // An ExitSignal means a command funnel already emitted its result and
