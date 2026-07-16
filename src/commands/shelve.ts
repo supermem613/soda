@@ -10,6 +10,7 @@ import { listShelfEntries } from "../workspace/shelves-list.js";
 import { revertOpenedFiles } from "./revert.js";
 import { mintShelfId } from "../workspace/shelfId.js";
 import { manifestEntry, readManifest, removeManifestEntry, upsertManifestEntry } from "../workspace/shelfManifest.js";
+import { collectUnrestoredPaths } from "../workspace/shelfSaveVerify.js";
 
 /**
  * `sd shelf save <cl>` — move a pending CL into a workspace DPK.
@@ -51,6 +52,18 @@ export function registerShelveSave(globals: SdGlobalOpts) {
       // save lock because revertOpenedFiles takes the workspace lock through its
       // own carry-guarded mutation, and proper-lockfile is not re-entrant.
       await revertOpenedFiles(ctx, [], { a: true, c: target });
+      // Defense in depth: save promises a clean one-way transform, so every
+      // whole-file path it touched must sit at its have-rev now. If a restore
+      // write was reported as applied while the worktree kept the shelved bytes,
+      // fail loudly instead of returning a false clean result. The archive
+      // already holds the work, so this is recoverable via shelf restore.
+      const unrestored = collectUnrestoredPaths(built.b.pending, target, ctx.repoRoot);
+      if (unrestored.length > 0) {
+        throw new SodaError({
+          sdMessage: `soda: shelf ${built.id} was saved but the working tree was not fully restored: ${unrestored.join(", ")}.`,
+          hint: `Your work is safe in shelf ${built.id}. Run 'sd shelf restore ${built.id}' to re-materialize it, then retry, or reset the listed path(s) to their committed version.`,
+        });
+      }
       rs.addRecord(
         [
           { tag: "action", value: "shelved" },
