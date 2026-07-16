@@ -124,4 +124,68 @@ describe("doctor worktree ledger component tests", () => {
       repo.destroy();
     }
   });
+
+  it("reports a worktree-ledger record for a prunable Git worktree registration", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+      const worktreeDir = path.join(repo.cwd, "linked-worktree");
+      const worktreeAdd = await repo.runGit(["worktree", "add", "--detach", worktreeDir]);
+      assert.equal(worktreeAdd.status, 0, `${worktreeAdd.stdout}\n${worktreeAdd.stderr}`);
+
+      const ledgerDir = path.join(repo.workspaceRepoDir(), "worktrees", "linked-worktree");
+      fs.mkdirSync(ledgerDir, { recursive: true });
+
+      fs.rmSync(worktreeDir, { recursive: true, force: true });
+
+      const read = await repo.runSd(["doctor"]);
+      assert.equal(read.status, 1, read.stdout);
+      const records = doctorData(read.stdout);
+      const issueRecords = records.filter((record) => record.name === "worktree-ledger" && record.recordType !== "fix");
+      const issue = issueRecords.find((record) => record.path === ledgerDir);
+      assert.ok(issue, "doctor reports a structured worktree-ledger record for the prunable worktree registration");
+      assert.equal(issue!.ok, false);
+      const detail = `${issue!.detail ?? ""} ${issue!.hint ?? ""}`.toLowerCase();
+      assert.match(detail, /prune|prunable|missing|worktree|registration|git/i);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("retains a corrupt worktree-ledger pending state under doctor and doctor --fix", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+      const ledgerDir = path.join(repo.workspaceRepoDir(), "worktrees", "corrupt-pending");
+      fs.mkdirSync(ledgerDir, { recursive: true });
+      const pendingPath = path.join(ledgerDir, "pending.json");
+      const corruptBody = "{not valid json";
+      fs.writeFileSync(pendingPath, corruptBody, "utf8");
+
+      const read = await repo.runSd(["doctor"]);
+      assert.equal(read.status, 1, read.stdout);
+      const records = doctorData(read.stdout);
+      const issueRecords = records.filter((record) => record.name === "worktree-ledger" && record.recordType !== "fix");
+      const issue = issueRecords.find((record) => record.path === ledgerDir);
+      assert.ok(issue, "doctor reports a structured worktree-ledger record for unreadable pending.json");
+      assert.equal(issue!.ok, false);
+      const detail = `${issue!.detail ?? ""} ${issue!.hint ?? ""}`.toLowerCase();
+      assert.match(detail, /corrupt|unreadable|pending|json/i);
+
+      assert.ok(fs.existsSync(ledgerDir), "plain doctor keeps the ledger directory");
+      assert.ok(fs.existsSync(pendingPath), "plain doctor keeps corrupt pending.json");
+
+      const fix = await repo.runSd(["doctor", "--fix"]);
+      assert.equal(fix.status, 1, fix.stdout);
+      const fixRecords = doctorData(fix.stdout).filter((record) => record.name === "worktree-ledger" && record.recordType === "fix");
+      const retainedFix = fixRecords.find((record) => record.path === ledgerDir);
+      assert.ok(retainedFix, "doctor --fix emits a retained worktree-ledger fix record");
+      assert.equal(retainedFix!.ok, false);
+      assert.equal(fs.readFileSync(pendingPath, "utf8"), corruptBody, "doctor --fix leaves corrupt pending.json unchanged");
+    } finally {
+      repo.destroy();
+    }
+  });
 });

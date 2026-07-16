@@ -255,10 +255,18 @@ export function auditOrphanedWorktreeLedgers(repoRoot: string): OrphanedWorktree
     liveNames.add(name);
   }
   for (const worktreePath of readGitWorktreePaths(repoRoot)) {
-    liveNames.add(worktreeName(worktreePath));
+    try {
+      liveNames.add(worktreeName(worktreePath));
+    } catch {
+      continue;
+    }
   }
   if (fs.existsSync(path.join(repoRoot, ".git"))) {
-    liveNames.add(worktreeName(repoRoot));
+    try {
+      liveNames.add(worktreeName(repoRoot));
+    } catch {
+      // Ignore unresolved repo root names so one broken registration cannot abort the audit.
+    }
   }
 
   const entries = fs.readdirSync(worktreesDir, { withFileTypes: true })
@@ -273,12 +281,17 @@ export function auditOrphanedWorktreeLedgers(repoRoot: string): OrphanedWorktree
       continue;
     }
     const ledgerPath = path.resolve(path.join(worktreesDir, name));
-    const pending = readPending(workspaceDir, name);
-    const hasPendingFiles = Object.values(pending.changelists).some((changelist) => (changelist.files?.length ?? 0) > 0);
-    if (hasPendingFiles) {
-      retained.push({ name, path: ledgerPath, reason: "Pending changelist files remain in this ledger." });
-    } else {
-      reclaimable.push({ name, path: ledgerPath });
+    try {
+      const pending = readPending(workspaceDir, name);
+      const hasPendingFiles = Object.values(pending.changelists).some((changelist) => (changelist.files?.length ?? 0) > 0);
+      if (hasPendingFiles) {
+        retained.push({ name, path: ledgerPath, reason: "Pending changelist files remain in this ledger." });
+      } else {
+        reclaimable.push({ name, path: ledgerPath });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      retained.push({ name, path: ledgerPath, reason: `Unreadable or corrupt pending state: ${message}` });
     }
   }
 
