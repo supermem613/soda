@@ -3,9 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { profileDir } from "../config/paths.js";
 import { worktreeListPorcelain } from "../git/ops.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { worktreeName } from "../git/head.js";
+import { findRepoRoot, repoWorkspaceDir, worktreesRoot } from "../workspace/paths.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listPersistentStoreDescriptors } from "../workspace/persistentStores.js";
+import { readPending } from "../workspace/pending.js";
+import { readStreams } from "../workspace/streams.js";
 import type { PersistentStoreContext } from "../workspace/schemaRegistry.js";
 import type { SidequestEntry } from "../domain/types.js";
 
@@ -37,6 +40,20 @@ export interface SidequestIntegrityIssue extends AuditIssue {
 export interface SidequestIntegrityAudit {
   homeDir?: string;
   issues: SidequestIntegrityIssue[];
+}
+
+export interface OrphanedWorktreeLedgerEntry {
+  name: string;
+  path: string;
+}
+
+export interface RetainedOrphanedWorktreeLedgerEntry extends OrphanedWorktreeLedgerEntry {
+  reason: string;
+}
+
+export interface OrphanedWorktreeLedgersAudit {
+  reclaimable: OrphanedWorktreeLedgerEntry[];
+  retained: RetainedOrphanedWorktreeLedgerEntry[];
 }
 
 export interface BrokenSidequestsAuditOptions {
@@ -219,6 +236,64 @@ function readGitWorktreePaths(repoRoot: string): Set<string> {
     worktrees.add(path.resolve(trimmed.substring("worktree ".length).trim()));
   }
   return worktrees;
+}
+
+export function auditOrphanedWorktreeLedgers(repoRoot: string): OrphanedWorktreeLedgersAudit {
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+
+  const worktreesDir = worktreesRoot(workspaceDir);
+  if (!fs.existsSync(worktreesDir)) {
+    return { reclaimable: [], retained: [] };
+  }
+  const stat = fs.statSync(worktreesDir);
+  if (!stat.isDirectory()) {
+    return { reclaimable: [], retained: [] };
+  }
+
+  const liveNames = new Set<string>();
+  for (const name of Object.keys(readStreams(workspaceDir).current)) {
+    liveNames.add(name);
+  }
+  for (const worktreePath of readGitWorktreePaths(repoRoot)) {
+    liveNames.add(worktreeName(worktreePath));
+  }
+  if (fs.existsSync(path.join(repoRoot, ".git"))) {
+    liveNames.add(worktreeName(repoRoot));
+  }
+
+  const entries = fs.readdirSync(worktreesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right));
+
+  const reclaimable: OrphanedWorktreeLedgerEntry[] = [];
+  const retained: RetainedOrphanedWorktreeLedgerEntry[] = [];
+  for (const name of entries) {
+    if (liveNames.has(name)) {
+      continue;
+    }
+    const ledgerPath = path.resolve(path.join(worktreesDir, name));
+    const pending = readPending(workspaceDir, name);
+    const hasPendingFiles = Object.values(pending.changelists).some((changelist) => (changelist.files?.length ?? 0) > 0);
+    if (hasPendingFiles) {
+      retained.push({ name, path: ledgerPath, reason: "Pending changelist files remain in this ledger." });
+    } else {
+      reclaimable.push({ name, path: ledgerPath });
+    }
+  }
+
+  const compareEntries = (left: OrphanedWorktreeLedgerEntry, right: OrphanedWorktreeLedgerEntry): number => {
+    const byPath = normalizeComparablePath(left.path).localeCompare(normalizeComparablePath(right.path));
+    if (byPath !== 0) {
+      return byPath;
+    }
+    return left.name.localeCompare(right.name);
+  };
+
+  return {
+    reclaimable: reclaimable.sort(compareEntries),
+    retained: retained.sort(compareEntries),
+  };
 }
 
 export function auditProfileSd(homeDir?: string): ProfileSdAudit {
