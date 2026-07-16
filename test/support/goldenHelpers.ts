@@ -44,6 +44,7 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   out = out.replace(/^(Server date:)\s+.+$/m, "$1 <TS>");
   out = out.replace(/"serverDate":"[^"]+"/g, '"serverDate":"<TS>"');
   out = out.replace(/"timingMs":\d+/g, '"timingMs":<MS>');
+  out = out.replace(/"id":"s-[0-9a-hjkmnp-tv-z]{10}"/g, '"id":"<SHELFID>"');
   out = out.replace(/"cliVersion":"\d+\.\d+\.\d+[^"]*"/g, '"cliVersion":"<VER>"');
   out = out.replace(/Node \d+\.\d+\.\d+/g, "Node <VER>");
   out = out.replace(/"(snapshotToken|gitStateToken|sodaStateToken)":"[0-9a-f]+"/g, '"$1":"<TOKEN>"');

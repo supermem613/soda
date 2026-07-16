@@ -1,1 +1,1 @@
-{"ok":true,"command":"shelf save","schemaVersion":2,"timingMs":<MS>,"data":[{"action":"shelved","cl":"to-shelve-1","fileCount":1}]}
+{"ok":true,"command":"shelf save","schemaVersion":2,"timingMs":<MS>,"data":[{"action":"shelved","id":"<SHELFID>","sourceCl":"to-shelve-1","fileCount":1}]}

@@ -151,11 +151,12 @@ describe("shelf save + restore", () => {
 
       const shelve = await r.runSd(["shelf", "save", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
+      const shelfId = (JSON.parse(shelve.stdout) as { data: Array<{ id: string }> }).data[0].id;
       // revert local changes
       await r.runSd(["revert", "a.txt"]);
       r.writeFile("a.txt", "hello\n");
 
-      const restore = await r.runSd(["shelf", "restore", cl]);
+      const restore = await r.runSd(["shelf", "restore", shelfId]);
       assert.equal(restore.status, 0, restore.stderr);
       assert.match(r.readFile("a.txt"), /shelved version/);
     } finally {
