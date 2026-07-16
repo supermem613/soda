@@ -108,7 +108,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   shelf
-    .command("show <cl>")
+    .command("show <id>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("../commands/shelve.js");
@@ -116,7 +116,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   shelf
-    .command("restore <cl>")
+    .command("restore <id>")
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
     .option("--keep", "keep the shelf after restoring instead of consuming it")
@@ -126,7 +126,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   shelf
-    .command("delete <cl>")
+    .command("delete <id>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {
       const { registerShelveDelete } = await import("../commands/shelve.js");
