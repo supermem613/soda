@@ -103,6 +103,19 @@ describe("vdiff worker seam", () => {
     assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
   });
 
+  it("closes the parent readiness channel before returning a successful worker record", () => {
+    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+    const blockStart = source.indexOf("if (readiness?.ok) {");
+
+    assert.notEqual(blockStart, -1);
+
+    const successBlockStart = source.indexOf("{", blockStart) + 1;
+    const successBlockEnd = source.indexOf("}", successBlockStart);
+    const successBlock = source.slice(successBlockStart, successBlockEnd);
+
+    assert.match(successBlock, /launch\.closeReadyChannel\?\.\(\);[\s\S]*?return windowResult\(/);
+  });
+
   it("routes live stream foreground launch through the same detached worker path", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 

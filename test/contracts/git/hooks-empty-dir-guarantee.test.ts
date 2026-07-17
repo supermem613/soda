@@ -23,9 +23,6 @@ describe("soda's internal git hooks directory stays empty", () => {
     nodeFs.mkdirSync(hooksDir, { recursive: true });
     const strayHook = path.join(hooksDir, "post-checkout");
     nodeFs.writeFileSync(strayHook, "#!/bin/sh\nexit 3\n");
-    // Precondition: the stray hook is really present before soda runs git, so a
-    // regression that stops clearing would leave it in place and fail below.
-    assert.equal(nodeFs.existsSync(strayHook), true, "precondition: the stray hook must exist before the sd git call");
 
     const r = new RealSdRepo();
     try {

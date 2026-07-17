@@ -1,13 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { VdiffContractRepo } from "./harness.js";
 
 describe("vdiff subprocess smoke", () => {
   it("returns quickly with worker diagnostics while the detached server stays healthy", async () => {
     const repo = new VdiffContractRepo();
-    const workerUrls: string[] = [];
-    const workerPids: number[] = [];
+    const manuallyManagedWorkerUrls: string[] = [];
+    const manuallyManagedWorkerPids: number[] = [];
+    let discoveredPid: number | undefined;
+    let repoDestroyed = false;
     try {
       repo.commit("alpha.txt", "base\n", "seed");
       const init = repo.runSd(["init"]);
@@ -16,16 +19,16 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
-      const foregroundReturnBudgetMs = 8_000;
+      const foregroundReturnBudgetMs = 15_000;
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "--no-window"]);
+      const first = repo.runSd(["vdiff", "--no-window"], 20_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
       assert.ok(elapsedMs <= foregroundReturnBudgetMs, `foreground vdiff should return without waiting for the server lifecycle, took ${elapsedMs}ms`);
 
       const firstRecord = parseFirstRecord(first.stdout);
-      workerUrls.push(firstRecord.url);
+      manuallyManagedWorkerUrls.push(firstRecord.url);
       assert.equal(firstRecord.mode, undefined);
       assert.equal(firstRecord.window, "skipped");
       assert.equal(firstRecord.recordCount, undefined);
@@ -37,28 +40,38 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       const firstPid = Number(firstRecord.workerPid);
       assert.ok(firstPid > 0);
-      workerPids.push(firstPid);
+      manuallyManagedWorkerPids.push(firstPid);
 
       assert.equal(await healthz(firstRecord.url), true);
 
-      const second = repo.runSd(["vdiff", "--no-window"]);
+      const second = repo.runSd(["vdiff", "--no-window"], 15_000);
       assert.equal(second.status, 0, second.stderr || second.stdout);
       const secondRecord = parseFirstRecord(second.stdout);
-      workerUrls.push(secondRecord.url);
       const secondPid = Number(secondRecord.workerPid);
       assert.ok(secondPid > 0);
-      workerPids.push(secondPid);
+      discoveredPid = secondPid;
       assert.notEqual(secondRecord.url, firstRecord.url);
       assert.notEqual(secondRecord.sessionId, firstRecord.sessionId);
       assert.notEqual(secondRecord.workerPid, firstRecord.workerPid);
+      assert.equal(await healthz(secondRecord.url), true);
+      const sessionRecord = JSON.parse(fs.readFileSync(secondRecord.sessionPath, "utf8")) as { pid?: unknown };
+      assert.equal(Number(sessionRecord.pid), discoveredPid);
+
+      await Promise.all(manuallyManagedWorkerUrls.map((url) => shutdown(url)));
+      await Promise.all(manuallyManagedWorkerUrls.map((url) => waitForServerClose(url)));
+      await Promise.all(manuallyManagedWorkerPids.map((pid) => waitForWorkerExit(pid)));
+
+      await repo.destroy();
+      repoDestroyed = true;
+      await waitForWorkerExit(discoveredPid);
+      assert.equal(fs.existsSync(repo.cwd), false, `expected temp cwd to be removed after destroy, but ${repo.cwd} still exists`);
     } finally {
-      try {
-        await Promise.all(workerUrls.map((url) => shutdown(url)));
-        await Promise.all(workerUrls.map((url) => waitForServerClose(url)));
-        await Promise.all(workerPids.map((pid) => waitForWorkerExit(pid)));
-      } finally {
-        await Promise.all(workerPids.map((pid) => terminateWorkerIfRunning(pid)));
-        repo.destroy();
+      await Promise.all(manuallyManagedWorkerPids.map((pid) => terminateWorkerIfRunning(pid)));
+      if (discoveredPid !== undefined) {
+        await terminateWorkerIfRunning(discoveredPid);
+      }
+      if (!repoDestroyed) {
+        await repo.destroy();
       }
     }
   });

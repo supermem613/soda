@@ -136,6 +136,7 @@ async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = pr
 
   const readiness = state.readiness;
   if (readiness?.ok) {
+    launch.closeReadyChannel?.();
     return windowResult(
       readiness.url,
       { ok: readiness.window === "launched", launcher: readiness.launcher, pid: readiness.browserPid, error: readiness.error },
