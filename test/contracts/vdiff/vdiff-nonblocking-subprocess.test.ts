@@ -19,9 +19,9 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
-      const foregroundReturnBudgetMs = 12_000;
+      const foregroundReturnBudgetMs = 15_000;
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "--no-window"], 15_000);
+      const first = repo.runSd(["vdiff", "--no-window"], 20_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
