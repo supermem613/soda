@@ -1,7 +1,9 @@
+import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
+import { mutateStreams } from "../../../src/workspace/streams.js";
 
 // These tests run only under the production PAL (real git). They live under
 // test/contracts/ so run.mjs routes them to the real backend even in the
@@ -37,17 +39,22 @@ describe("worktree materialization matches a native git checkout under autocrlf"
     try {
       // Base commit on the default stream. autocrlf=true stores an LF blob; the
       // native checkout form is CRLF.
-      r.commit("conf.txt", "orig\r\nkeep\r\n", "seed");
+      const base = r.commit("conf.txt", "orig\r\nkeep\r\n", "seed");
 
-      // feature-a changes conf.txt and submits, moving that stream's tip.
-      assert.equal((await r.runSd(["stream", "feature-a"])).status, 0);
+      // Seed feature-a directly in git so its stream tip exists without using sd
+      // stream/submit; then reset back to the base commit for the merge fixture.
       r.writeFile("conf.txt", "AAA\r\nkeep\r\n");
-      const submitA = await r.runSd(["submit", "-d", "a edit"]);
-      assert.equal(submitA.status, 0, submitA.stderr || submitA.stdout);
+      r.git(["add", "conf.txt"]);
+      r.git(["commit", "-qm", "feature-a edit"]);
+      const featureA = r.git(["rev-parse", "HEAD"]).stdout.trim();
+      r.git(["update-ref", "refs/sd/streams/feature-a", featureA]);
+      r.git(["reset", "--hard", base]);
 
       // Move to a second stream forked from the base; it does not touch conf.txt.
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
       assert.equal((await r.runSd(["stream", "feature-b"])).status, 0);
+      await mutateStreams(path.join(r.cwd, ".sd"), (state) => {
+        state.streams["feature-a"] = { name: "feature-a", createdAt: new Date(0).toISOString(), tip: featureA };
+      });
 
       // Merge feature-a into feature-b, then abort. Abort restores every
       // merge-touched path (conf.txt) to feature-b's tip via the committed blob.
