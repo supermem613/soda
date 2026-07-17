@@ -19,7 +19,7 @@ import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { readMeta } from "../workspace/repoMeta.js";
-import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore } from "../workspace/persistentStores.js";
+import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
@@ -523,7 +523,7 @@ function recordsForRegisteredTempResidue(residues: Array<{ path: string }>): Doc
   }));
 }
 
-async function checkRegisteredTempResidue(globals: SdGlobalOpts, _fix: boolean): Promise<CheckResult> {
+async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
   let repoRoot: string | undefined;
   let workspaceDir: string | undefined;
@@ -537,15 +537,82 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, _fix: boolean):
     workspaceDir = undefined;
     wtName = undefined;
   }
-  const residues = discoverRegisteredTempResidue({ homeDir, repoRoot, workspaceDir, wtName });
+  const ctx = { homeDir, repoRoot, workspaceDir, wtName };
+  const residues = discoverRegisteredTempResidue(ctx);
   if (residues.length === 0) {
     return { name: "registered-temp-residue", ok: true, detail: "no registered atomic temp residue" };
   }
+  if (!fix) {
+    return {
+      name: "registered-temp-residue",
+      ok: false,
+      detail: `${residues.length} registered atomic temp residue file(s) found`,
+      records: recordsForRegisteredTempResidue(residues),
+    };
+  }
+  const records: DoctorRecord[] = [];
+  let removed = 0;
+  let failed = 0;
+  let pruneEligible = 0;
+  for (const residue of residues) {
+    const descriptor = persistentStoreDescriptor(residue.descriptorId);
+    if (descriptor.doctorAction !== "prune") {
+      continue;
+    }
+    pruneEligible += 1;
+    const ownsPath = descriptor.ownsPath;
+    if (!ownsPath || !ownsPath(residue.path, ctx)) {
+      failed += 1;
+      records.push({
+        recordType: "fix",
+        name: "registered-temp-residue",
+        ok: false,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `failed to remove registered atomic temp residue at ${residue.path}: ownership check rejected the path`,
+        action: "manual action required",
+        fixStatus: "failed",
+        error: "ownership check rejected the path",
+      });
+      continue;
+    }
+    try {
+      fs.unlinkSync(residue.path);
+      removed += 1;
+      records.push({
+        recordType: "fix",
+        name: "registered-temp-residue",
+        ok: true,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `removed registered atomic temp residue at ${residue.path}`,
+        action: "removed",
+        fixStatus: "removed",
+      });
+    } catch (error) {
+      failed += 1;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      records.push({
+        recordType: "fix",
+        name: "registered-temp-residue",
+        ok: false,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `failed to remove registered atomic temp residue at ${residue.path}: ${errorMessage}`,
+        action: "manual action required",
+        fixStatus: "failed",
+        error: errorMessage,
+      });
+    }
+  }
+  const ok = pruneEligible === 0 ? true : removed === pruneEligible && failed === 0;
   return {
     name: "registered-temp-residue",
-    ok: false,
-    detail: `${residues.length} registered atomic temp residue file(s) found`,
-    records: recordsForRegisteredTempResidue(residues),
+    ok,
+    detail: ok
+      ? (removed > 0 ? `removed ${removed} registered atomic temp residue file(s)` : "no registered atomic temp residue required pruning")
+      : `removed ${removed} of ${pruneEligible} registered atomic temp residue file(s); ${failed} failed`,
+    records,
   };
 }
 
