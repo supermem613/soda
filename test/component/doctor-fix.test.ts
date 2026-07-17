@@ -13,6 +13,9 @@ interface DoctorRecord {
   ok: boolean;
   detail: string;
   hint?: string;
+  issueKind?: string;
+  path?: string;
+  fixStatus?: string;
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
@@ -288,6 +291,26 @@ describe("sd doctor health checks", () => {
       r.destroy();
     }
   });
+});
+
+it("removes registered atomic temp residue", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
+    fs.mkdirSync(path.dirname(residuePath), { recursive: true });
+    fs.writeFileSync(residuePath, "stale\n", "utf8");
+
+    const fix = await r.runSd(["doctor", "--fix"]);
+    assert.ok(!fs.existsSync(residuePath), "doctor --fix removes registered atomic temp residue");
+
+    const residueRecord = doctorData(fix.stdout).find((record) => record.issueKind === "registered-temp-residue" && record.path === residuePath);
+    assert.ok(residueRecord, "doctor --fix removes registered atomic temp residue");
+    assert.equal(residueRecord!.fixStatus, "removed", "doctor --fix removes registered atomic temp residue");
+  } finally {
+    r.destroy();
+  }
 });
 
 describe("sd doctor stale opened repair", () => {

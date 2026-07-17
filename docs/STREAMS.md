@@ -89,6 +89,11 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
   `default` stream on the attached branch.
 - **Storage.** `.sd/streams.json` stores the current stream and its bindings.
   The refs are the source of truth for commits; `streams.json` caches each tip.
+  Atomic writes may leave `streams.json.tmp.<pid>.<timestamp>` or equivalent
+  registered temporary files; `sd doctor` detects them as `registered-temp-residue`
+  findings, plain `sd doctor` reports them without mutation, and `sd doctor --fix`
+  removes only registry-owned residue with `fixStatus: "removed"` or
+  `fixStatus: "failed"`. These residue files are excluded from undo snapshots.
 
 > **Why detached HEAD is fine here.** Detached HEAD normally scares git/VS Code
 > users. soda tracks the named stream ref, so the detached worktree remains a

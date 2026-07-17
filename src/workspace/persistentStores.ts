@@ -50,8 +50,76 @@ const CARRY_JOURNAL_VERSION = 1;
 const PERF_TOGGLE_VERSION = 1;
 const UNDO_HISTORY_VERSION = 1;
 
+export interface RegisteredTempResidue {
+  path: string;
+  descriptorId: string;
+}
+
 function firstPath(paths: string[]): string | null {
   return paths[0] ?? null;
+}
+
+type GroupedPersistentStoreDescriptor = {
+  descriptor: PersistentStoreDescriptor;
+  ownsPath: (candidatePath: string, ctx: PersistentStoreContext) => boolean;
+};
+
+export function discoverRegisteredTempResidue(ctx: PersistentStoreContext): RegisteredTempResidue[] {
+  const residues = new Map<string, RegisteredTempResidue>();
+  const parentGroups = new Map<string, { parentDir: string; descriptors: GroupedPersistentStoreDescriptor[] }>();
+
+  for (const descriptor of persistentStoreDescriptors) {
+    if (descriptor.classification !== "ephemeral" || descriptor.doctorAction === "none") {
+      continue;
+    }
+    if (descriptor.matchMode !== "custom") {
+      continue;
+    }
+    const ownsPath = descriptor.ownsPath;
+    if (!ownsPath) {
+      continue;
+    }
+    const representativePaths = descriptor.resolvePaths(ctx);
+    const representativePath = firstPath(representativePaths);
+    if (!representativePath) {
+      continue;
+    }
+    const parentDir = path.dirname(representativePath);
+    if (!fs.existsSync(parentDir)) {
+      continue;
+    }
+    const normalizedParentDir = normalizeComparablePath(parentDir);
+    const existingGroup = parentGroups.get(normalizedParentDir);
+    const groupedDescriptor: GroupedPersistentStoreDescriptor = {
+      descriptor,
+      ownsPath,
+    };
+    if (existingGroup) {
+      existingGroup.descriptors.push(groupedDescriptor);
+    } else {
+      parentGroups.set(normalizedParentDir, { parentDir, descriptors: [groupedDescriptor] });
+    }
+  }
+
+  for (const { parentDir, descriptors } of parentGroups.values()) {
+    const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) {
+        continue;
+      }
+      const candidatePath = path.join(parentDir, entry.name);
+      for (const groupedDescriptor of descriptors) {
+        if (!groupedDescriptor.ownsPath(candidatePath, ctx)) {
+          continue;
+        }
+        const normalizedPath = normalizeComparablePath(candidatePath);
+        if (!residues.has(normalizedPath)) {
+          residues.set(normalizedPath, { path: candidatePath, descriptorId: groupedDescriptor.descriptor.id });
+        }
+      }
+    }
+  }
+  return Array.from(residues.values());
 }
 
 function workspaceRepoIdPath(workspaceDir: string): string {
@@ -664,13 +732,35 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsExactPath(candidatePath, path.join(ctx.workspaceDir, ".lock.lock")) : false),
   }),
   customOpaqueDescriptor({
+    id: "workspace-meta-temp",
+    title: "workspace meta temp",
+    scope: "workspace",
+    pathKind: "json-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "prune",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(path.dirname(metaPath(ctx.workspaceDir)), `${path.basename(metaPath(ctx.workspaceDir))}.tmp.0.0`)] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsAtomicTempFile(candidatePath, metaPath(ctx.workspaceDir)) : false),
+  }),
+  customOpaqueDescriptor({
+    id: "workspace-repo-identity-temp",
+    title: "workspace repo identity temp",
+    scope: "workspace",
+    pathKind: "plain-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "prune",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(path.dirname(workspaceRepoIdPath(ctx.workspaceDir)), `${path.basename(workspaceRepoIdPath(ctx.workspaceDir))}.tmp.0.0`)] : []),
+    ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsAtomicTempFile(candidatePath, workspaceRepoIdPath(ctx.workspaceDir)) : false),
+  }),
+  customOpaqueDescriptor({
     id: "workspace-streams-temp",
     title: "workspace streams temp",
     scope: "workspace",
     pathKind: "json-file",
     lockDomain: "workspace",
     classification: "ephemeral",
-    doctorAction: "manual",
+    doctorAction: "prune",
     resolvePaths: (ctx) => (ctx.workspaceDir ? [path.join(path.dirname(streamsPath(ctx.workspaceDir)), "streams.json.tmp.0.0")] : []),
     ownsPath: (candidatePath, ctx) => (ctx.workspaceDir ? ownsAtomicTempFile(candidatePath, streamsPath(ctx.workspaceDir)) : false),
   }),
