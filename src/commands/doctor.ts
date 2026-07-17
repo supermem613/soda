@@ -19,7 +19,7 @@ import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspace/streams.js";
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { readMeta } from "../workspace/repoMeta.js";
-import { inspectSchemaTrackedStores, migratePersistentStore } from "../workspace/persistentStores.js";
+import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
@@ -511,6 +511,44 @@ function schemaHint(descriptor: { doctorAction: string }, status: string, fix: b
   return "manual repair is required for this store";
 }
 
+function recordsForRegisteredTempResidue(residues: Array<{ path: string }>): DoctorRecord[] {
+  return residues.map((residue) => ({
+    recordType: "issue",
+    name: "registered-temp-residue",
+    ok: false,
+    issueKind: "stray/temp-residue",
+    path: residue.path,
+    detail: `registered atomic temp residue at ${residue.path}`,
+    action: "no action (report-only)",
+  }));
+}
+
+async function checkRegisteredTempResidue(globals: SdGlobalOpts, _fix: boolean): Promise<CheckResult> {
+  const homeDir = globals.host?.homeDir?.();
+  let repoRoot: string | undefined;
+  let workspaceDir: string | undefined;
+  let wtName: string | undefined;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    workspaceDir = repoWorkspaceDir(repoRoot);
+    wtName = worktreeName(repoRoot);
+  } catch {
+    repoRoot = undefined;
+    workspaceDir = undefined;
+    wtName = undefined;
+  }
+  const residues = discoverRegisteredTempResidue({ homeDir, repoRoot, workspaceDir, wtName });
+  if (residues.length === 0) {
+    return { name: "registered-temp-residue", ok: true, detail: "no registered atomic temp residue" };
+  }
+  return {
+    name: "registered-temp-residue",
+    ok: false,
+    detail: `${residues.length} registered atomic temp residue file(s) found`,
+    records: recordsForRegisteredTempResidue(residues),
+  };
+}
+
 async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
   let repoRoot: string | undefined;
@@ -613,6 +651,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
+    await checkRegisteredTempResidue(globals, fix),
     await checkPersistentStateSchemas(globals, fix),
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),

@@ -10,6 +10,8 @@ interface DoctorStreamRecord {
   ok: boolean;
   detail: string;
   hint?: string;
+  issueKind?: string;
+  path?: string;
 }
 
 interface StreamsFixture {
@@ -326,6 +328,41 @@ describe("sd doctor stream diagnostics", () => {
       const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string>; defaultBranch?: string };
       assert.equal(persisted.current.main, "default", "doctor --fix rebinds the worktree to the default stream");
       assert.equal(persisted.defaultBranch, "main");
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("reports registered atomic temp residue", async () => {
+    const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      const workspaceRoot = path.join(repo.cwd, ".sd");
+      fs.mkdirSync(workspaceRoot, { recursive: true });
+
+      const residuePaths = [
+        path.join(workspaceRoot, "streams.json.tmp.12345.1700000000000"),
+        path.join(workspaceRoot, "meta.json.tmp.12345.1700000000000"),
+      ];
+
+      for (const residuePath of residuePaths) {
+        fs.writeFileSync(residuePath, "residue\n", "utf8");
+      }
+
+      const read = await repo.runSd(["doctor"]);
+      assert.ok(read.status === 0 || read.status === 1, read.stdout);
+
+      const records = parseDoctorStreamData(read.stdout);
+      const streamResidue = records.find((record) => {
+        const recordPath = record.path ? (path.isAbsolute(record.path) ? record.path : path.join(repo.cwd, record.path)) : undefined;
+        return recordPath === residuePaths[0] && (record.issueKind === "stray" || record.issueKind?.toLowerCase().includes("temp") || record.issueKind?.toLowerCase().includes("residue"));
+      });
+      assert.ok(streamResidue, "doctor reports registered atomic temp residue");
+
+      const metaResidue = records.find((record) => {
+        const recordPath = record.path ? (path.isAbsolute(record.path) ? record.path : path.join(repo.cwd, record.path)) : undefined;
+        return recordPath === residuePaths[1] && (record.issueKind === "stray" || record.issueKind?.toLowerCase().includes("temp") || record.issueKind?.toLowerCase().includes("residue"));
+      });
+      assert.ok(metaResidue, "doctor reports registered atomic temp residue");
     } finally {
       repo.destroy();
     }
