@@ -313,6 +313,42 @@ it("removes registered atomic temp residue", async () => {
   }
 });
 
+it("removes registered atomic temp residue across profile, journal, and worktree stores", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const undoDir = path.join(r.workspaceRepoDir(), "journal", "undo");
+    fs.mkdirSync(undoDir, { recursive: true });
+    const worktreeDir = r.workspaceWorktreeDir();
+    const homeSdDir = path.join(r.home, ".sd");
+
+    const residuePaths = [
+      path.join(homeSdDir, "sidequests.json.tmp.12345.1700000000000"),
+      path.join(undoDir, "history.json.tmp.12345.1700000000000"),
+      path.join(worktreeDir, "pending.json.tmp.12345.1700000000000"),
+      path.join(worktreeDir, "scratch.idx.tmp.12345.1700000000000"),
+    ];
+    for (const residuePath of residuePaths) {
+      fs.mkdirSync(path.dirname(residuePath), { recursive: true });
+      fs.writeFileSync(residuePath, "stale\n", "utf8");
+    }
+
+    const fix = await r.runSd(["doctor", "--fix"]);
+    const records = doctorData(fix.stdout);
+    for (const residuePath of residuePaths) {
+      assert.ok(!fs.existsSync(residuePath), `doctor --fix removes ${residuePath}`);
+      const record = records.find(
+        (rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath,
+      );
+      assert.ok(record, `doctor --fix reports pruning ${residuePath}`);
+      assert.equal(record!.fixStatus, "removed", `doctor --fix marks ${residuePath} removed`);
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
 describe("sd doctor stale opened repair", () => {
   it("reports safe stale opened metadata without mutating it and repairs only the safe entries under --fix", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
