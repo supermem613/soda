@@ -32,6 +32,21 @@ exceptions are `sd help` and `--help` usage screens.
 
 When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.
 
+## Undo storage hygiene
+
+Undo history is bounded oldest-first by `journal.undo.maxEntries` (default 50)
+and `journal.undo.maxBytes` (default 1 GiB), while
+`journal.undo.minEntries` preserves at least the newest 10 operations. Use
+`sd config set journal.undo.maxEntries <count>` and the matching `maxBytes` or
+`minEntries` keys to override the defaults.
+
+`sd doctor` reports unreachable undo snapshots, stale undo-history temp files,
+pending in-grace objects, reclaimable bytes, and truncation. `sd doctor --fix`
+revalidates under the undo writer and reclamation lease before deleting only
+grace-expired unreachable objects within bounded file, byte, and time limits.
+It preserves reachable and in-grace objects and removes nothing when the lease
+is busy.
+
 ## Recovery for stale sidequest checkout markers
 
 If a sidequest checkout marker is stale, use the sd-only recovery flow in

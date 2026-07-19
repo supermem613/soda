@@ -53,6 +53,34 @@ Journal retention is controlled by `journal.*` settings:
 - `journal.ringMaxBytes`: total retained bytes.
 - `journal.segmentMaxBytes`: per-segment size before rotation.
 - `journal.outputPreviewCapBytes`: maximum stored output preview.
+- `journal.undo.maxEntries`: maximum retained undo operations. Default: `50`.
+- `journal.undo.maxBytes`: maximum measured undo snapshot bytes. Default:
+  `1073741824` (1 GiB).
+- `journal.undo.minEntries`: minimum newest undo operations preserved. Default:
+  `10`.
+
+Undo retention is count and byte based, with no age limit. After a successful
+capture, soda evicts the oldest operations first while preserving at least
+`journal.undo.minEntries`. History is published before an evicted operation's
+snapshot pair is deleted, so an interrupted cleanup can leave reclaimable
+residue but cannot leave history pointing at a deleted snapshot.
+
+`sd doctor` reports grace-expired unreachable snapshot directories, stale undo
+history temp files, pending in-grace objects, reclaimable bytes, and scan
+truncation. `sd doctor --fix` revalidates under the shared undo writer and
+reclamation lease, then removes only fully measured grace-expired unreachable
+objects within the file, byte, and time caps. Reachable snapshots and in-grace
+objects are preserved. If the lease is busy, the fix fails closed and removes
+nothing.
+
+For bounded local measurement without changing the workspace, run:
+
+```bash
+node scripts/undo-measure.mjs --max-files 10000 --max-bytes 1073741824 --max-ms 1000 <repo>/.sd/journal/undo
+```
+
+The opt-in command walks iteratively and emits a JSON report with file, byte,
+elapsed-time, RSS, and truncation fields. It is not part of `npm test`.
 
 ## Public commands
 

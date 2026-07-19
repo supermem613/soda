@@ -34,6 +34,7 @@ sd config set user.email me@example.com --profile
 sd config set pack.client MY-CLIENT
 sd config set sidequest.setup off
 sd config set sidequest.sparse src,docs
+sd config set journal.undo.maxEntries 100
 sd config unset pack.client
 sd config path
 sd config migrate --profile
@@ -55,6 +56,9 @@ Known keys:
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `--setup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `--sparse` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `--sparse <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.finishCheck` | Gate `sd sidequest finish` on a check that must pass before the fold touches the origin: unset/`off` (default; no gate), `auto` (run the detected package-manager test script; skip loudly if none), or an explicit command split on whitespace (for example `npm run ci`). The repository also provides `npm run perf-gate` as an opt-in performance-gate example; it compares the sidequest candidate with its origin tip at the default 1.05 ratio. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `journal.undo.maxEntries` | Maximum retained undo operations before oldest-first eviction. Default: `50`. |
+| `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
+| `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
 to see whether a value came from built-in defaults, profile config, workspace
