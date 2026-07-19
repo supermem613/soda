@@ -16,6 +16,7 @@ interface DoctorRecord {
   issueKind?: string;
   path?: string;
   fixStatus?: string;
+  action?: string;
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
@@ -301,6 +302,8 @@ it("removes registered atomic temp residue", async () => {
     const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
     fs.mkdirSync(path.dirname(residuePath), { recursive: true });
     fs.writeFileSync(residuePath, "stale\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(residuePath, stale, stale);
 
     const fix = await r.runSd(["doctor", "--fix"]);
     assert.ok(!fs.existsSync(residuePath), "doctor --fix removes registered atomic temp residue");
@@ -313,7 +316,7 @@ it("removes registered atomic temp residue", async () => {
   }
 });
 
-it("removes registered atomic temp residue across profile, journal, and worktree stores", async () => {
+it("removes stale registered atomic temp residue across profile, journal, and worktree stores", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
     assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
@@ -329,9 +332,11 @@ it("removes registered atomic temp residue across profile, journal, and worktree
       path.join(worktreeDir, "pending.json.tmp.12345.1700000000000"),
       path.join(worktreeDir, "scratch.idx.tmp.12345.1700000000000"),
     ];
+    const staleMtime = new Date(Date.now() - 60 * 60_000);
     for (const residuePath of residuePaths) {
       fs.mkdirSync(path.dirname(residuePath), { recursive: true });
       fs.writeFileSync(residuePath, "stale\n", "utf8");
+      fs.utimesSync(residuePath, staleMtime, staleMtime);
     }
 
     const fix = await r.runSd(["doctor", "--fix"]);
@@ -344,6 +349,47 @@ it("removes registered atomic temp residue across profile, journal, and worktree
       assert.ok(record, `doctor --fix reports pruning ${residuePath}`);
       assert.equal(record!.fixStatus, "removed", `doctor --fix marks ${residuePath} removed`);
     }
+  } finally {
+    r.destroy();
+  }
+});
+
+it("preserves registered atomic temp residue within the grace window", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const freshPath = path.join(r.workspaceRepoDir(), "streams.json.tmp.777.1700000000000");
+    fs.mkdirSync(path.dirname(freshPath), { recursive: true });
+    fs.writeFileSync(freshPath, "in-flight\n", "utf8");
+    const now = new Date();
+    fs.utimesSync(freshPath, now, now);
+
+    await r.runSd(["doctor", "--fix"]);
+    assert.ok(fs.existsSync(freshPath), "doctor --fix leaves an in-flight atomic temp in place");
+  } finally {
+    r.destroy();
+  }
+});
+
+it("reports manual registered atomic temp residue under --fix instead of passing silently", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const shelfResidue = path.join(r.workspaceRepoDir(), "shelves", "default.dpk.123.tmp");
+    fs.mkdirSync(path.dirname(shelfResidue), { recursive: true });
+    fs.writeFileSync(shelfResidue, "stale shelf\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(shelfResidue, stale, stale);
+
+    const fix = await r.runSd(["doctor", "--fix"]);
+    assert.notEqual(fix.status, 0, "doctor --fix stays non-green while manual residue remains");
+    const record = doctorData(fix.stdout).find(
+      (rec) => rec.issueKind === "registered-temp-residue" && rec.path === shelfResidue,
+    );
+    assert.ok(record, "doctor --fix reports the manual residue it will not auto-delete");
+    assert.equal(record!.action, "manual action required", "doctor --fix marks the manual residue for manual action");
   } finally {
     r.destroy();
   }
