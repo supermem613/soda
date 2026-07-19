@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runSidequestSetup } from "../../src/sidequest/setup.js";
+import { finishCheckTimeoutMs, runSidequestSetup } from "../../src/sidequest/setup.js";
 import type { CommandResult, SetupTool } from "../../src/platform/proc.js";
 
 function withTempDir(fn: (dir: string) => void) {
@@ -21,6 +21,12 @@ function recordingSetup(calls: Array<{ tool: SetupTool; args: string[]; cwd: str
     return { status: 0, stdout: "", stderr: "" };
   };
 }
+
+test("performance finish checks get a longer timeout", () => {
+  assert.equal(finishCheckTimeoutMs("npm", ["run", "perf-gate"]), 1_800_000);
+  assert.equal(finishCheckTimeoutMs("npm", ["test"]), 600_000);
+  assert.equal(finishCheckTimeoutMs("node", ["scripts/perf-gate.mjs"]), 600_000);
+});
 
 test("mode off skips and does not run setup", () => {
   withTempDir((dir) => {

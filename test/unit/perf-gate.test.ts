@@ -10,6 +10,7 @@ const {
   parseElapsedMs,
   resolveGateConfig,
   runGate,
+  sdCommand,
   selectEntryForCwd,
 } = await import(pathToFileURL(path.resolve("scripts", "perf-gate.mjs")).href);
 
@@ -24,12 +25,30 @@ describe("perf gate helpers", () => {
       "npm-cli.js"
     );
 
-    assert.deepStrictEqual(npmCommand("win32", win32NodeExecutable), {
+    assert.deepStrictEqual(npmCommand("win32", win32NodeExecutable, path.posix), {
       executable: win32NodeExecutable,
       args: [expectedCliPath],
     });
     assert.deepStrictEqual(npmCommand("linux", "/usr/bin/node"), {
       executable: "npm",
+      args: [],
+    });
+  });
+
+  it("selects the shell-free sd command by platform", () => {
+    assert.deepStrictEqual(
+      sdCommand(
+        "win32",
+        "C:\\Program Files\\nodejs\\node.exe",
+        "C:\\Users\\marcusm\\AppData\\Roaming\\npm\\sd.cmd"
+      ),
+      {
+        executable: "C:\\Program Files\\nodejs\\node.exe",
+        args: ["C:\\Users\\marcusm\\AppData\\Roaming\\npm\\node_modules\\soda\\dist\\cli.js"],
+      }
+    );
+    assert.deepStrictEqual(sdCommand("linux", "/usr/bin/node"), {
+      executable: "sd",
       args: [],
     });
   });
@@ -165,7 +184,7 @@ describe("perf gate orchestration", () => {
     assert.strictEqual(exitA, 0);
     assert.strictEqual(caseA.provisionCount, 1);
     assert.strictEqual(caseA.buildCount, 2);
-    assert.deepStrictEqual(caseA.measureOrder, ["base", "candidate", "base", "candidate", "base", "candidate"]);
+    assert.deepStrictEqual(caseA.measureOrder, ["base", "candidate", "candidate", "base", "base", "candidate"]);
     assert.strictEqual(caseA.cleanupCount, 1);
 
     const caseB = createAdapters({

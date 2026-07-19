@@ -504,7 +504,8 @@ same machine in one execution window. It provisions and cleans a temporary
 baseline worktree, builds each side once, interleaves measurements, uses one
 warmup and three timed runs per side at concurrency 8, compares the
 minimum elapsed time, and blocks when the candidate exceeds 1.05 times
-baseline. No timing baseline is stored.
+baseline. Finish gives this check a 30-minute timeout instead of the normal
+10-minute check timeout. No timing baseline is stored.
 
 CLI-only overrides are:
 

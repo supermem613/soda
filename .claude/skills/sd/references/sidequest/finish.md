@@ -84,9 +84,10 @@ same machine in one execution window. It provisions and cleans a temporary
 baseline worktree, builds each side once, interleaves measurements, uses one
 warmup and three timed runs per side at concurrency 8, compares the
 minimum elapsed time, and blocks when the candidate is slower than 1.05x
-baseline. No timing baseline is stored. CLI-only overrides are `--base
-<ref>`, `--tolerance <ratio>`, `--warmups <count>`, `--runs <count>`, and
-`--concurrency <count>`. Normal sidequest finish flows auto-resolve the
+baseline. Finish gives this check a 30-minute timeout instead of the normal
+10-minute check timeout. No timing baseline is stored. CLI-only overrides are
+`--base <ref>`, `--tolerance <ratio>`, `--warmups <count>`, `--runs <count>`,
+and `--concurrency <count>`. Normal sidequest finish flows auto-resolve the
 origin tip for the baseline.
 
 ## Standard path

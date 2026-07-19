@@ -4,15 +4,29 @@ import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export function npmCommand(platform = process.platform, nodeExecutable = process.execPath) {
+export function npmCommand(platform = process.platform, nodeExecutable = process.execPath, hostPath = path) {
+  const commandPath = platform === 'win32' ? path.win32 : hostPath;
+
   if (platform === 'win32') {
     return {
       executable: nodeExecutable,
-      args: [path.join(path.dirname(nodeExecutable), 'node_modules', 'npm', 'bin', 'npm-cli.js')],
+      args: [commandPath.join(commandPath.dirname(nodeExecutable), 'node_modules', 'npm', 'bin', 'npm-cli.js')],
     };
   }
 
   return { executable: 'npm', args: [] };
+}
+
+export function sdCommand(platform = process.platform, nodeExecutable = process.execPath, shimPath = 'sd') {
+  if (platform === 'win32') {
+    const shimDirectory = path.win32.dirname(shimPath);
+    return {
+      executable: nodeExecutable,
+      args: [path.win32.join(shimDirectory, 'node_modules', 'soda', 'dist', 'cli.js')],
+    };
+  }
+
+  return { executable: 'sd', args: [] };
 }
 
 export function parseElapsedMs(text) {
@@ -242,7 +256,19 @@ export function createDefaultAdapters() {
         };
       }
 
-      const diagnoseResult = await runProcess('sd', ['sidequest', 'diagnose'], { cwd: resolvedRepoRoot });
+      let command = sdCommand();
+      if (process.platform === 'win32') {
+        const whereResult = await runProcess('where.exe', ['sd'], { cwd: resolvedRepoRoot });
+        const shimPath = whereResult.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find((line) => line.length > 0);
+        if (!shimPath) {
+          throw new Error('Unable to locate the sd executable');
+        }
+        command = sdCommand(process.platform, process.execPath, shimPath);
+      }
+      const diagnoseResult = await runProcess(command.executable, [...command.args, 'sidequest', 'diagnose'], { cwd: resolvedRepoRoot });
       const parsed = JSON.parse(diagnoseResult.stdout);
       const entries = Array.isArray(parsed)
         ? parsed
@@ -427,19 +453,35 @@ export async function runGate({
     await builder('base', baseDirectory);
     await builder('candidate', candidateDirectory);
 
+    let measurePairIndex = 0;
+    const measurePair = async () => {
+      const baseFirst = measurePairIndex % 2 === 0;
+      measurePairIndex += 1;
+
+      if (baseFirst) {
+        return {
+          base: await measurer('base', baseDirectory, gateConfig.concurrency),
+          candidate: await measurer('candidate', candidateDirectory, gateConfig.concurrency),
+        };
+      }
+
+      return {
+        candidate: await measurer('candidate', candidateDirectory, gateConfig.concurrency),
+        base: await measurer('base', baseDirectory, gateConfig.concurrency),
+      };
+    };
+
     for (let warmup = 0; warmup < gateConfig.warmups; warmup += 1) {
-      await measurer('base', baseDirectory, gateConfig.concurrency);
-      await measurer('candidate', candidateDirectory, gateConfig.concurrency);
+      await measurePair();
     }
 
     const baseSamples = [];
     const candidateSamples = [];
 
     for (let run = 0; run < gateConfig.runs; run += 1) {
-      const firstMeasure = await measurer('base', baseDirectory, gateConfig.concurrency);
-      const secondMeasure = await measurer('candidate', candidateDirectory, gateConfig.concurrency);
-      baseSamples.push(firstMeasure);
-      candidateSamples.push(secondMeasure);
+      const pair = await measurePair();
+      baseSamples.push(pair.base);
+      candidateSamples.push(pair.candidate);
     }
 
     const baseMin = minSample(baseSamples.map((sample) => extractElapsedMs(sample)));

@@ -88,7 +88,7 @@ export interface GitBackend {
   /** Run a package-manager install/build. Optional; defaults real. */
   runSetup?(tool: SetupTool, args: string[], cwd: string): CommandResult;
   /** Run an arbitrary user-configured check command in a worktree. Optional; defaults real. */
-  runCheck?(tool: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): CommandResult;
+  runCheck?(tool: string, args: string[], cwd: string, timeoutMs?: number, env?: NodeJS.ProcessEnv): CommandResult;
   /** Open a vdiff browser window for url. Optional; defaults real. */
   launchWindow?(url: string): WindowLaunch;
 }
@@ -638,7 +638,7 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
 export function runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000, env?: NodeJS.ProcessEnv): CommandResult {
   const backend = requireGitBackend();
   if (backend.runCheck) {
-    return backend.runCheck(tool, args, cwd, env);
+    return backend.runCheck(tool, args, cwd, timeoutMs, env);
   }
   return realRunCheck(tool, args, cwd, timeoutMs, env);
 }

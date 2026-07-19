@@ -185,6 +185,12 @@ function truncateCheckOutput(text: string): string {
   return trimmed.length > cap ? trimmed.slice(-cap) : trimmed;
 }
 
+export function finishCheckTimeoutMs(tool: string, args: string[]): number {
+  return tool === "npm" && args[0] === "run" && args[1] === "perf-gate"
+    ? 1_800_000
+    : 600_000;
+}
+
 // Run the configured sidequest.finishCheck in the refreshed sidequest worktree
 // before finish folds it into origin. off/unset skips; auto resolves a real
 // test script via detectCheckPlan and skips loudly when there is none; any
@@ -212,7 +218,7 @@ export function runSidequestCheck(worktreePath: string, configured: string | und
   }
   const command = [tool, ...args].join(" ");
   const started = Date.now();
-  const result = runCheck(tool, args, worktreePath);
+  const result = runCheck(tool, args, worktreePath, finishCheckTimeoutMs(tool, args));
   const durationMs = Date.now() - started;
   if (result.status === 0) {
     return { status: "passed", reason: "finish check passed", command, manager, exitCode: 0, timedOut: false, durationMs };
