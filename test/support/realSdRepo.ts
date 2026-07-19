@@ -49,6 +49,14 @@ export class RealSdRepo {
       GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
     };
     this.git(["init", "-q"]);
+    // Detached Git housekeeping can keep fixture directories open on Windows
+    // after the parent command returns. Persist the test-only settings without
+    // adding subprocesses or per-command argument overhead.
+    nodeFs.appendFileSync(
+      path.join(this.cwd, ".git", "config"),
+      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+      "utf8",
+    );
     this.git(["config", "user.email", "fixture@soda.test"]);
     this.git(["config", "user.name", "soda fixture"]);
     for (const [key, value] of Object.entries(opts.gitConfig ?? {})) {
@@ -166,7 +174,8 @@ export class RealSdRepo {
   }
 
   destroy(): void {
-    nodeFs.rmSync(this.cwd, { recursive: true, force: true });
-    nodeFs.rmSync(this.home, { recursive: true, force: true });
+    const removeOptions = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
+    nodeFs.rmSync(this.cwd, removeOptions);
+    nodeFs.rmSync(this.home, removeOptions);
   }
 }

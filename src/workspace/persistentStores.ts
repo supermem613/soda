@@ -975,6 +975,21 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     doctorAction: "manual",
     resolvePaths: (ctx) => (ctx.workspaceDir ? [workspaceUndoHistoryPath(ctx.workspaceDir)] : []),
   }),
+  customOpaqueDescriptor({
+    id: "journal-undo-history-temp",
+    title: "undo history temp",
+    scope: "workspace",
+    pathKind: "json-file",
+    lockDomain: "workspace",
+    classification: "ephemeral",
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (
+      ctx.workspaceDir ? [`${workspaceUndoHistoryPath(ctx.workspaceDir)}.tmp.0.0`] : []
+    ),
+    ownsPath: (candidatePath, ctx) => (
+      ctx.workspaceDir ? ownsAtomicTempFile(candidatePath, workspaceUndoHistoryPath(ctx.workspaceDir)) : false
+    ),
+  }),
   opaqueDescriptor({
     id: "journal-undo-snapshots",
     title: "undo snapshots",

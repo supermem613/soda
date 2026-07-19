@@ -23,6 +23,7 @@ import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersi
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
+import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -45,6 +46,13 @@ interface DoctorRecord {
   action?: string;
   fixStatus?: string;
   error?: string;
+  orphanDirs?: number;
+  pendingOrphanDirs?: number;
+  staleTempFiles?: number;
+  pendingTempFiles?: number;
+  reclaimableBytes?: number;
+  reclaimedBytes?: number;
+  truncated?: boolean;
 }
 
 export interface DoctorOptions {
@@ -616,6 +624,57 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
   };
 }
 
+async function checkUndoHygiene(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let workspaceDir: string;
+  try {
+    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    workspaceDir = repoWorkspaceDir(repoRoot);
+  } catch {
+    return { name: "undo-hygiene", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (fix) {
+    const reclaim = reclaimUndoHygiene(workspaceDir);
+    const ok = reclaim.acquired && reclaim.errors.length === 0 && !reclaim.truncated;
+    const record: DoctorRecord = {
+      recordType: "fix",
+      name: "undo-hygiene",
+      ok,
+      issueKind: ok ? undefined : "undo-hygiene",
+      detail: reclaim.acquired
+        ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
+        : "undo hygiene: writer lease is active; no objects removed",
+      action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor --fix",
+      fixStatus: ok ? "fixed" : "blocked",
+      orphanDirs: reclaim.scan.orphanSnapshotDirs,
+      pendingOrphanDirs: reclaim.scan.pendingOrphanSnapshotDirs,
+      staleTempFiles: reclaim.scan.staleTempFiles,
+      pendingTempFiles: reclaim.scan.pendingTempFiles,
+      reclaimableBytes: reclaim.scan.reclaimableBytes,
+      reclaimedBytes: reclaim.reclaimedBytes,
+      truncated: reclaim.truncated,
+      ...(reclaim.errors.length > 0 ? { error: reclaim.errors.join("; ") } : {}),
+    };
+    return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
+  }
+  const scan = scanUndoHygiene(workspaceDir);
+  const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0 && !scan.truncated;
+  const record: DoctorRecord = {
+    recordType: ok ? "status" : "issue",
+    name: "undo-hygiene",
+    ok,
+    issueKind: ok ? undefined : "undo-hygiene",
+    detail: `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s), ${scan.reclaimableBytes} reclaimable byte(s)`,
+    action: ok ? "no action" : "no action (report-only)",
+    orphanDirs: scan.orphanSnapshotDirs,
+    pendingOrphanDirs: scan.pendingOrphanSnapshotDirs,
+    staleTempFiles: scan.staleTempFiles,
+    pendingTempFiles: scan.pendingTempFiles,
+    reclaimableBytes: scan.reclaimableBytes,
+    truncated: scan.truncated,
+  };
+  return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
+}
+
 async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
   let repoRoot: string | undefined;
@@ -719,6 +778,7 @@ export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
     await checkRegisteredTempResidue(globals, fix),
+    await checkUndoHygiene(globals, fix),
     await checkPersistentStateSchemas(globals, fix),
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
@@ -1500,6 +1560,13 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
         ...(record.action ? [{ tag: "action", value: record.action }] : []),
         ...(record.fixStatus ? [{ tag: "fixStatus", value: record.fixStatus }] : []),
         ...(record.error ? [{ tag: "error", value: record.error }] : []),
+        ...(record.orphanDirs !== undefined ? [{ tag: "orphanDirs", value: record.orphanDirs }] : []),
+        ...(record.pendingOrphanDirs !== undefined ? [{ tag: "pendingOrphanDirs", value: record.pendingOrphanDirs }] : []),
+        ...(record.staleTempFiles !== undefined ? [{ tag: "staleTempFiles", value: record.staleTempFiles }] : []),
+        ...(record.pendingTempFiles !== undefined ? [{ tag: "pendingTempFiles", value: record.pendingTempFiles }] : []),
+        ...(record.reclaimableBytes !== undefined ? [{ tag: "reclaimableBytes", value: record.reclaimableBytes }] : []),
+        ...(record.reclaimedBytes !== undefined ? [{ tag: "reclaimedBytes", value: record.reclaimedBytes }] : []),
+        ...(record.truncated !== undefined ? [{ tag: "truncated", value: record.truncated }] : []),
       ];
       if (record.hint) {
         fields.push({ tag: "hint", value: record.hint });

@@ -16,6 +16,9 @@ export const CONFIG_KEYS = [
   "journal.ringMaxBytes",
   "journal.segmentMaxBytes",
   "journal.outputPreviewCapBytes",
+  "journal.undo.maxEntries",
+  "journal.undo.maxBytes",
+  "journal.undo.minEntries",
 ] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
@@ -49,6 +52,11 @@ export interface SodaConfigFile {
     ringMaxBytes?: string;
     segmentMaxBytes?: string;
     outputPreviewCapBytes?: string;
+    undo?: {
+      maxEntries?: string;
+      maxBytes?: string;
+      minEntries?: string;
+    };
   };
 }
 
@@ -100,6 +108,12 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.journal?.segmentMaxBytes;
     case "journal.outputPreviewCapBytes":
       return config.journal?.outputPreviewCapBytes;
+    case "journal.undo.maxEntries":
+      return config.journal?.undo?.maxEntries;
+    case "journal.undo.maxBytes":
+      return config.journal?.undo?.maxBytes;
+    case "journal.undo.minEntries":
+      return config.journal?.undo?.minEntries;
   }
 }
 
@@ -135,6 +149,24 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "journal.outputPreviewCapBytes":
       next.journal = { ...(next.journal ?? {}), outputPreviewCapBytes: value };
+      break;
+    case "journal.undo.maxEntries":
+      next.journal = {
+        ...(next.journal ?? {}),
+        undo: { ...(next.journal?.undo ?? {}), maxEntries: value },
+      };
+      break;
+    case "journal.undo.maxBytes":
+      next.journal = {
+        ...(next.journal ?? {}),
+        undo: { ...(next.journal?.undo ?? {}), maxBytes: value },
+      };
+      break;
+    case "journal.undo.minEntries":
+      next.journal = {
+        ...(next.journal ?? {}),
+        undo: { ...(next.journal?.undo ?? {}), minEntries: value },
+      };
       break;
   }
   return pruneConfig(next);
@@ -191,6 +223,21 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
     case "journal.outputPreviewCapBytes":
       if (next.journal) {
         delete next.journal.outputPreviewCapBytes;
+      }
+      break;
+    case "journal.undo.maxEntries":
+      if (next.journal?.undo) {
+        delete next.journal.undo.maxEntries;
+      }
+      break;
+    case "journal.undo.maxBytes":
+      if (next.journal?.undo) {
+        delete next.journal.undo.maxBytes;
+      }
+      break;
+    case "journal.undo.minEntries":
+      if (next.journal?.undo) {
+        delete next.journal.undo.minEntries;
       }
       break;
   }
@@ -278,7 +325,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     if (!isRecord(raw.journal)) {
       throw new Error(`config file ${sourcePath} field "journal" must be an object.`);
     }
-    const allowedJournal = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes"]);
+    const allowedJournal = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes", "undo"]);
     for (const key of Object.keys(raw.journal)) {
       if (!allowedJournal.has(key)) {
         throw new Error(`config file ${sourcePath} has unknown journal key "${key}".`);
@@ -301,6 +348,35 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
         sourcePath,
         "journal.outputPreviewCapBytes",
       );
+    }
+    if (raw.journal.undo !== undefined) {
+      if (!isRecord(raw.journal.undo)) {
+        throw new Error(`config file ${sourcePath} field "journal.undo" must be an object.`);
+      }
+      const allowedUndo = new Set(["maxEntries", "maxBytes", "minEntries"]);
+      for (const key of Object.keys(raw.journal.undo)) {
+        if (!allowedUndo.has(key)) {
+          throw new Error(`config file ${sourcePath} has unknown journal.undo key "${key}".`);
+        }
+      }
+      out.journal.undo = {};
+      if (raw.journal.undo.maxEntries !== undefined) {
+        out.journal.undo.maxEntries = parseString(
+          raw.journal.undo.maxEntries,
+          sourcePath,
+          "journal.undo.maxEntries",
+        );
+      }
+      if (raw.journal.undo.maxBytes !== undefined) {
+        out.journal.undo.maxBytes = parseString(raw.journal.undo.maxBytes, sourcePath, "journal.undo.maxBytes");
+      }
+      if (raw.journal.undo.minEntries !== undefined) {
+        out.journal.undo.minEntries = parseString(
+          raw.journal.undo.minEntries,
+          sourcePath,
+          "journal.undo.minEntries",
+        );
+      }
     }
   }
   return pruneConfig(out);
@@ -361,7 +437,10 @@ function cloneConfig(config: SodaConfigFile): SodaConfigFile {
     next.sidequest = config.sidequest ? { ...config.sidequest } : undefined;
   }
   if (config.journal !== undefined) {
-    next.journal = config.journal ? { ...config.journal } : undefined;
+    next.journal = { ...config.journal };
+    if (config.journal.undo !== undefined) {
+      next.journal.undo = { ...config.journal.undo };
+    }
   }
   return next;
 }
@@ -387,9 +466,20 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
     next.journal &&
     next.journal.ringMaxBytes === undefined &&
     next.journal.segmentMaxBytes === undefined &&
-    next.journal.outputPreviewCapBytes === undefined
+    next.journal.outputPreviewCapBytes === undefined &&
+    next.journal.undo?.maxEntries === undefined &&
+    next.journal.undo?.maxBytes === undefined &&
+    next.journal.undo?.minEntries === undefined
   ) {
     delete next.journal;
+  }
+  if (
+    next.journal?.undo &&
+    next.journal.undo.maxEntries === undefined &&
+    next.journal.undo.maxBytes === undefined &&
+    next.journal.undo.minEntries === undefined
+  ) {
+    delete next.journal.undo;
   }
   return next;
 }

@@ -294,6 +294,15 @@ class MemFsCore {
     this.roots.delete(key);
   }
 
+  rmdirSync(p: nodeFs.PathLike): void {
+    const key = toKey(String(p));
+    if (!this.isMemory(key)) {
+      nodeFs.rmdirSync(p);
+      return;
+    }
+    this.rmSync(p);
+  }
+
   unlinkSync(p: nodeFs.PathLike): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
@@ -434,6 +443,19 @@ class MemFsCore {
       throw fsError("ENOENT", "chmod", String(p));
     }
     node.mode = Number(mode);
+  }
+
+  utimesSync(p: nodeFs.PathLike, _atime: nodeFs.TimeLike, mtime: nodeFs.TimeLike): void {
+    const key = toKey(String(p));
+    if (!this.isMemory(key)) {
+      nodeFs.utimesSync(p, _atime, mtime);
+      return;
+    }
+    const node = this.nodes.get(key);
+    if (!node) {
+      throw fsError("ENOENT", "utime", String(p));
+    }
+    node.mtimeMs = mtime instanceof Date ? mtime.getTime() : Number(mtime) * 1000;
   }
 
   realpathSync(p: nodeFs.PathLike, opts?: unknown): string {
@@ -625,20 +647,7 @@ class MemFsCore {
 
   rmdir(p: nodeFs.PathLike, cb: (err: Error | null) => void): void {
     try {
-      const key = toKey(String(p));
-      if (this.isMemory(key)) {
-        const node = this.nodes.get(key);
-        if (!node) {
-          throw fsError("ENOENT", "rmdir", String(p));
-        }
-        if (this.childKeys(key).length > 0) {
-          throw fsError("ENOTEMPTY", "rmdir", String(p));
-        }
-        this.nodes.delete(key);
-        this.roots.delete(key);
-      } else {
-        nodeFs.rmdirSync(p);
-      }
+      this.rmdirSync(p);
       cb(null);
     } catch (err) {
       cb(err as Error);

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
+import { atomicWriteFileSync } from "../platform/atomicWrite.js";
 import path from "node:path";
 import { readHeadDirect, mainGitDir } from "../git/head.js";
 import { pal } from "../git/pal.js";
@@ -9,6 +10,9 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
+import { tryWithUndoWriterLease, withUndoWriterLease } from "../workspace/undoBarrier.js";
+import { ConfigResolver } from "../config/resolver.js";
+import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -54,11 +58,18 @@ function isNoopStreamInspection(command: string, beforeStateInfo: string | undef
   return command === "stream" && beforeStateInfo !== undefined && beforeStateInfo === snapshotStateInfo(ctx);
 }
 
+function cleanupEventSnapshots(ctx: SnapshotContext, eventId: string): void {
+  const snapshotRoot = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX);
+  fs.rmSync(path.join(snapshotRoot, `${eventId}-before`), { recursive: true, force: true });
+  fs.rmSync(path.join(snapshotRoot, `${eventId}-after`), { recursive: true, force: true });
+}
+
 export interface UndoCaptureHandle {
   eligible: boolean;
   reason?: string;
   before?: UndoSnapshotRef;
   stateInfo?: string;
+  semanticFingerprint?: string;
 }
 
 export interface UndoCaptureOutcome {
@@ -88,6 +99,41 @@ export interface UndoHistory {
   version: typeof INDEX_VERSION;
   undo: UndoOperation[];
   redo: UndoOperation[];
+}
+
+export interface UndoHygieneScanOptions {
+  nowMs?: number;
+  graceMs?: number;
+  caps?: {
+    maxFiles?: number;
+    maxBytes?: number;
+    maxMs?: number;
+  };
+}
+
+export interface UndoHygieneScan {
+  graceMs: number;
+  orphanSnapshotDirs: number;
+  pendingOrphanSnapshotDirs: number;
+  staleTempFiles: number;
+  pendingTempFiles: number;
+  reclaimableBytes: number;
+  truncated: boolean;
+}
+
+export interface UndoHygieneReclaim {
+  acquired: boolean;
+  scan: UndoHygieneScan;
+  removedObjects: number;
+  reclaimedBytes: number;
+  truncated: boolean;
+  errors: string[];
+}
+
+interface UndoHygieneCandidate {
+  path: string;
+  kind: "snapshot-dir" | "temp-file";
+  bytes: number;
 }
 
 interface SnapshotContext {
@@ -123,8 +169,14 @@ export function beginUndoCapture(ctx: SnapshotContext, command: string, argv: st
   }
   try {
     const before = writeUndoSnapshot(ctx, eventId, "before");
-    return { eligible: true, before, stateInfo: snapshotStateInfo(ctx) };
+    return {
+      eligible: true,
+      before,
+      stateInfo: snapshotStateInfo(ctx),
+      semanticFingerprint: semanticFingerprint(ctx),
+    };
   } catch (err) {
+    cleanupEventSnapshots(ctx, eventId);
     return { eligible: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -148,26 +200,50 @@ export function finishUndoCapture(
   try {
     const after = writeUndoSnapshot(ctx, eventId, "after");
     if (isNoopStreamInspection(command, handle.stateInfo, ctx)) {
+      cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "read-only no-op stream inspection" };
     }
+    if (handle.semanticFingerprint === semanticFingerprint(ctx)) {
+      cleanupEventSnapshots(ctx, eventId);
+      return { eligible: false, reason: "no undo record because semantic state did not change" };
+    }
     if (after.stateHash === handle.before?.stateHash) {
+      cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
     }
-    mutateUndoHistory(ctx.workspaceDir, (history) => {
-      history.undo.push({
-        eventId,
-        command,
-        argv,
-        worktree,
-        status,
-        recordedAt: new Date().toISOString(),
-        before: handle.before!,
-        after,
-      });
-      history.redo = [];
+    const resolver = new ConfigResolver({
+      repoRoot: ctx.repoRoot,
+      workspaceDir: ctx.workspaceDir,
+      homeDir: ctx.homeDir,
     });
-    return { eligible: true, snapshot: after };
+    const retention = undoRetentionFromConfig((key) => resolver.resolve(key)?.value);
+    let cleanupReason: string | undefined;
+    withUndoWriterLease(ctx.workspaceDir, () => {
+      const evicted = mutateUndoHistory(ctx.workspaceDir, (history) => {
+        history.undo.push({
+          eventId,
+          command,
+          argv,
+          worktree,
+          status,
+          recordedAt: new Date().toISOString(),
+          before: handle.before!,
+          after,
+        });
+        history.redo = [];
+        return evictUndoHistory(ctx.workspaceDir, history, retention);
+      });
+      for (const operation of evicted) {
+        try {
+          cleanupEventSnapshots(ctx, operation.eventId);
+        } catch (err) {
+          cleanupReason ??= `undo retention left reclaimable snapshots: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+    });
+    return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
   } catch (err) {
+    cleanupEventSnapshots(ctx, eventId);
     return { eligible: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -186,6 +262,163 @@ export function readUndoHistory(workspaceDir: string): UndoHistory {
     throw new SodaError({ sdMessage: `soda: undo history version ${parsed.version} is not supported.` });
   }
   return parsed;
+}
+
+export function scanUndoHygiene(
+  workspaceDir: string,
+  options: UndoHygieneScanOptions = {},
+): UndoHygieneScan {
+  return inspectUndoHygiene(workspaceDir, options).scan;
+}
+
+export function reclaimUndoHygiene(
+  workspaceDir: string,
+  options: UndoHygieneScanOptions = {},
+): UndoHygieneReclaim {
+  const attempt = tryWithUndoWriterLease(workspaceDir, () => {
+    const inspection = inspectUndoHygiene(workspaceDir, options);
+    let removedObjects = 0;
+    let reclaimedBytes = 0;
+    const errors: string[] = [];
+    let truncated = inspection.scan.truncated;
+    for (const candidate of inspection.candidates) {
+      if (Date.now() > inspection.deadline) {
+        truncated = true;
+        break;
+      }
+      try {
+        if (candidate.kind === "snapshot-dir") {
+          fs.rmSync(candidate.path, { recursive: true, force: true });
+        } else {
+          fs.rmSync(candidate.path, { force: true });
+        }
+        removedObjects += 1;
+        reclaimedBytes += candidate.bytes;
+      } catch (err) {
+        errors.push(`${candidate.path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return {
+      acquired: true,
+      scan: inspection.scan,
+      removedObjects,
+      reclaimedBytes,
+      truncated,
+      errors,
+    } satisfies UndoHygieneReclaim;
+  });
+  if (attempt.acquired) {
+    return attempt.value;
+  }
+  return {
+    acquired: false,
+    scan: scanUndoHygiene(workspaceDir, options),
+    removedObjects: 0,
+    reclaimedBytes: 0,
+    truncated: false,
+    errors: [],
+  };
+}
+
+function inspectUndoHygiene(
+  workspaceDir: string,
+  options: UndoHygieneScanOptions,
+): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[]; deadline: number } {
+  const nowMs = options.nowMs ?? Date.now();
+  const graceMs = options.graceMs ?? 5 * 60_000;
+  const maxFiles = options.caps?.maxFiles ?? 10_000;
+  const maxBytes = options.caps?.maxBytes ?? 1024 * 1024 * 1024;
+  const maxMs = options.caps?.maxMs ?? 1_000;
+  if (![nowMs, graceMs, maxBytes, maxMs].every((value) => Number.isFinite(value) && value >= 0)) {
+    throw new Error("undo hygiene time and byte caps must be finite non-negative numbers");
+  }
+  if (!Number.isInteger(maxFiles) || maxFiles <= 0) {
+    throw new Error("undo hygiene maxFiles must be a positive integer");
+  }
+
+  const result: UndoHygieneScan = {
+    graceMs,
+    orphanSnapshotDirs: 0,
+    pendingOrphanSnapshotDirs: 0,
+    staleTempFiles: 0,
+    pendingTempFiles: 0,
+    reclaimableBytes: 0,
+    truncated: false,
+  };
+  const candidates: UndoHygieneCandidate[] = [];
+  const deadline = Date.now() + maxMs;
+  const budget = { files: 0, bytes: 0, maxFiles, maxBytes, deadline, truncated: false };
+  const history = readUndoHistory(workspaceDir);
+  const reachable = new Set<string>();
+  for (const operation of history.undo) {
+    reachable.add(path.basename(operation.before.rel));
+    reachable.add(path.basename(operation.after.rel));
+  }
+  for (const operation of history.redo) {
+    reachable.add(path.basename(operation.before.rel));
+    reachable.add(path.basename(operation.after.rel));
+  }
+  const undoDir = path.dirname(undoHistoryPath(workspaceDir));
+  const snapshotRoot = path.join(undoDir, "snapshots");
+
+  if (fs.existsSync(snapshotRoot)) {
+    for (const entry of fs.readdirSync(snapshotRoot, { withFileTypes: true })) {
+      if (Date.now() > deadline) {
+        budget.truncated = true;
+        break;
+      }
+      if (!entry.isDirectory() || reachable.has(entry.name)) {
+        continue;
+      }
+      const snapshotPath = path.join(snapshotRoot, entry.name);
+      const createdAtMs = snapshotCreatedAtMs(snapshotPath);
+      if (nowMs - createdAtMs < graceMs) {
+        result.pendingOrphanSnapshotDirs += 1;
+        continue;
+      }
+      result.orphanSnapshotDirs += 1;
+      const bytesBefore = budget.bytes;
+      measureTree(snapshotPath, budget);
+      if (!budget.truncated) {
+        candidates.push({ path: snapshotPath, kind: "snapshot-dir", bytes: budget.bytes - bytesBefore });
+      }
+      if (budget.truncated) {
+        break;
+      }
+    }
+  }
+
+  if (!budget.truncated && fs.existsSync(undoDir)) {
+    for (const entry of fs.readdirSync(undoDir, { withFileTypes: true })) {
+      if (Date.now() > deadline) {
+        budget.truncated = true;
+        break;
+      }
+      const match = /^history\.json\.tmp\.\d+\.(\d+)$/.exec(entry.name);
+      if (!entry.isFile() || !match) {
+        continue;
+      }
+      const tempPath = path.join(undoDir, entry.name);
+      const stat = fs.statSync(tempPath);
+      const createdAtMs = Number(match[1]);
+      if (nowMs - createdAtMs < graceMs) {
+        result.pendingTempFiles += 1;
+        continue;
+      }
+      result.staleTempFiles += 1;
+      addMeasuredFile(stat.size, budget);
+      if (!budget.truncated) {
+        candidates.push({ path: tempPath, kind: "temp-file", bytes: stat.size });
+      }
+      if (budget.truncated) {
+        break;
+      }
+    }
+  }
+
+  result.reclaimableBytes = budget.bytes;
+  result.truncated = budget.truncated;
+  return { scan: result, candidates, deadline };
 }
 
 export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
@@ -337,6 +570,26 @@ function hashEntries(entries: SnapshotEntry[], stateInfo?: string): string {
   return hash.digest("hex");
 }
 
+function semanticFingerprint(ctx: SnapshotContext): string {
+  const hash = crypto.createHash("sha256");
+  for (const entry of snapshotEntries(ctx).sort((a, b) => a.name.localeCompare(b.name))) {
+    hash.update(entry.name, "utf8");
+    hash.update("\0");
+    if (entry.name === `${WORKSPACE_PREFIX}streams.json`) {
+      const streams = JSON.parse(fs.readFileSync(entry.sourcePath, "utf8")) as unknown;
+      hash.update(stableStringify(normalizeStateValue(streams)), "utf8");
+    } else {
+      hash.update(fs.readFileSync(entry.sourcePath));
+    }
+    hash.update("\0");
+  }
+  hash.update("state", "utf8");
+  hash.update("\0");
+  hash.update(snapshotStateInfo(ctx), "utf8");
+  hash.update("\0");
+  return hash.digest("hex");
+}
+
 function snapshotStateInfo(ctx: SnapshotContext): string {
   const head = readHeadDirect(ctx.repoRoot);
   const streams = normalizeStateValue(safeReadStreams(ctx.workspaceDir));
@@ -374,6 +627,59 @@ function stableStringify(value: unknown): string {
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function snapshotCreatedAtMs(snapshotPath: string): number {
+  const manifestPath = path.join(snapshotPath, MANIFEST);
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { createdAt?: unknown };
+      const createdAtMs = typeof manifest.createdAt === "string" ? Date.parse(manifest.createdAt) : Number.NaN;
+      if (Number.isFinite(createdAtMs)) {
+        return createdAtMs;
+      }
+    } catch {
+      // A malformed orphan is still measurable and reportable using filesystem time.
+    }
+  }
+  return fs.statSync(snapshotPath).mtimeMs;
+}
+
+function measureTree(
+  root: string,
+  budget: { files: number; bytes: number; maxFiles: number; maxBytes: number; deadline: number; truncated: boolean },
+): void {
+  const stack = [root];
+  while (stack.length > 0 && !budget.truncated) {
+    if (Date.now() > budget.deadline) {
+      budget.truncated = true;
+      return;
+    }
+    const current = stack.pop()!;
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const absolute = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(absolute);
+      } else if (entry.isFile()) {
+        addMeasuredFile(fs.statSync(absolute).size, budget);
+        if (budget.truncated) {
+          return;
+        }
+      }
+    }
+  }
+}
+
+function addMeasuredFile(
+  size: number,
+  budget: { files: number; bytes: number; maxFiles: number; maxBytes: number; truncated: boolean },
+): void {
+  if (budget.files === budget.maxFiles || budget.bytes + size > budget.maxBytes) {
+    budget.truncated = true;
+    return;
+  }
+  budget.files += 1;
+  budget.bytes += size;
 }
 
 async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<void> {
@@ -583,18 +889,78 @@ function scopedSidequests(homeDir: string, repoRoot: string): ReturnType<typeof 
   return { version: registry.version, sidequests };
 }
 
-function mutateUndoHistory(workspaceDir: string, fn: (history: UndoHistory) => void): void {
+function evictUndoHistory(workspaceDir: string, history: UndoHistory, retention: UndoRetention): UndoOperation[] {
+  const countKeepFrom = Math.max(0, history.undo.length - retention.maxEntries);
+  const floorKeepFrom = Math.max(0, history.undo.length - retention.minEntries);
+  let byteKeepFrom = 0;
+  let bytes = 0;
+  const budget = { files: 100_000 };
+
+  for (let index = history.undo.length - 1; index >= 0; index -= 1) {
+    const measured = measureOperationSnapshotBytes(workspaceDir, history.undo[index]!, retention.maxBytes - bytes, budget);
+    if (measured.exceeded) {
+      byteKeepFrom = Math.max(index + 1, floorKeepFrom);
+      break;
+    }
+    bytes += measured.bytes;
+  }
+
+  const evictCount = Math.min(
+    Math.max(countKeepFrom, byteKeepFrom),
+    Math.max(0, history.undo.length - retention.minEntries),
+  );
+  return history.undo.splice(0, evictCount);
+}
+
+function measureOperationSnapshotBytes(
+  workspaceDir: string,
+  operation: UndoOperation,
+  remainingBytes: number,
+  budget: { files: number },
+): { bytes: number; exceeded: boolean } {
+  if (remainingBytes < 0) {
+    return { bytes: 0, exceeded: true };
+  }
+  let bytes = 0;
+  const snapshotRoot = path.join(journalDir(workspaceDir), SNAPSHOT_PREFIX);
+  const stack = [
+    path.join(snapshotRoot, `${operation.eventId}-before`),
+    path.join(snapshotRoot, `${operation.eventId}-after`),
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!fs.existsSync(current)) {
+      continue;
+    }
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(entryPath);
+      } else if (entry.isFile()) {
+        budget.files -= 1;
+        if (budget.files < 0) {
+          return { bytes, exceeded: true };
+        }
+        bytes += fs.statSync(entryPath).size;
+        if (bytes > remainingBytes) {
+          return { bytes, exceeded: true };
+        }
+      }
+    }
+  }
+  return { bytes, exceeded: false };
+}
+
+function mutateUndoHistory<T>(workspaceDir: string, fn: (history: UndoHistory) => T): T {
   const history = readUndoHistory(workspaceDir);
-  fn(history);
+  const result = fn(history);
   writeUndoHistory(workspaceDir, history);
+  return result;
 }
 
 function writeUndoHistory(workspaceDir: string, history: UndoHistory): void {
   const p = undoHistoryPath(workspaceDir);
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(history, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, p);
+  atomicWriteFileSync(p, JSON.stringify(history, null, 2) + "\n");
 }
 
 function emptyHistory(): UndoHistory {
