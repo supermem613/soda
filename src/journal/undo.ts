@@ -10,7 +10,7 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
-import { withUndoWriterLease } from "../workspace/undoBarrier.js";
+import { tryWithUndoWriterLease, withUndoWriterLease } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 
@@ -119,6 +119,21 @@ export interface UndoHygieneScan {
   pendingTempFiles: number;
   reclaimableBytes: number;
   truncated: boolean;
+}
+
+export interface UndoHygieneReclaim {
+  acquired: boolean;
+  scan: UndoHygieneScan;
+  removedObjects: number;
+  reclaimedBytes: number;
+  truncated: boolean;
+  errors: string[];
+}
+
+interface UndoHygieneCandidate {
+  path: string;
+  kind: "snapshot-dir" | "temp-file";
+  bytes: number;
 }
 
 interface SnapshotContext {
@@ -253,6 +268,62 @@ export function scanUndoHygiene(
   workspaceDir: string,
   options: UndoHygieneScanOptions = {},
 ): UndoHygieneScan {
+  return inspectUndoHygiene(workspaceDir, options).scan;
+}
+
+export function reclaimUndoHygiene(
+  workspaceDir: string,
+  options: UndoHygieneScanOptions = {},
+): UndoHygieneReclaim {
+  const attempt = tryWithUndoWriterLease(workspaceDir, () => {
+    const inspection = inspectUndoHygiene(workspaceDir, options);
+    let removedObjects = 0;
+    let reclaimedBytes = 0;
+    const errors: string[] = [];
+    let truncated = inspection.scan.truncated;
+    for (const candidate of inspection.candidates) {
+      if (Date.now() > inspection.deadline) {
+        truncated = true;
+        break;
+      }
+      try {
+        if (candidate.kind === "snapshot-dir") {
+          fs.rmSync(candidate.path, { recursive: true, force: true });
+        } else {
+          fs.rmSync(candidate.path, { force: true });
+        }
+        removedObjects += 1;
+        reclaimedBytes += candidate.bytes;
+      } catch (err) {
+        errors.push(`${candidate.path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return {
+      acquired: true,
+      scan: inspection.scan,
+      removedObjects,
+      reclaimedBytes,
+      truncated,
+      errors,
+    } satisfies UndoHygieneReclaim;
+  });
+  if (attempt.acquired) {
+    return attempt.value;
+  }
+  return {
+    acquired: false,
+    scan: scanUndoHygiene(workspaceDir, options),
+    removedObjects: 0,
+    reclaimedBytes: 0,
+    truncated: false,
+    errors: [],
+  };
+}
+
+function inspectUndoHygiene(
+  workspaceDir: string,
+  options: UndoHygieneScanOptions,
+): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[]; deadline: number } {
   const nowMs = options.nowMs ?? Date.now();
   const graceMs = options.graceMs ?? 5 * 60_000;
   const maxFiles = options.caps?.maxFiles ?? 10_000;
@@ -274,6 +345,7 @@ export function scanUndoHygiene(
     reclaimableBytes: 0,
     truncated: false,
   };
+  const candidates: UndoHygieneCandidate[] = [];
   const deadline = Date.now() + maxMs;
   const budget = { files: 0, bytes: 0, maxFiles, maxBytes, deadline, truncated: false };
   const history = readUndoHistory(workspaceDir);
@@ -305,7 +377,11 @@ export function scanUndoHygiene(
         continue;
       }
       result.orphanSnapshotDirs += 1;
+      const bytesBefore = budget.bytes;
       measureTree(snapshotPath, budget);
+      if (!budget.truncated) {
+        candidates.push({ path: snapshotPath, kind: "snapshot-dir", bytes: budget.bytes - bytesBefore });
+      }
       if (budget.truncated) {
         break;
       }
@@ -331,6 +407,9 @@ export function scanUndoHygiene(
       }
       result.staleTempFiles += 1;
       addMeasuredFile(stat.size, budget);
+      if (!budget.truncated) {
+        candidates.push({ path: tempPath, kind: "temp-file", bytes: stat.size });
+      }
       if (budget.truncated) {
         break;
       }
@@ -339,7 +418,7 @@ export function scanUndoHygiene(
 
   result.reclaimableBytes = budget.bytes;
   result.truncated = budget.truncated;
-  return result;
+  return { scan: result, candidates, deadline };
 }
 
 export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {

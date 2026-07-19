@@ -23,7 +23,7 @@ import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersi
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
-import { scanUndoHygiene } from "../journal/undo.js";
+import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -51,6 +51,7 @@ interface DoctorRecord {
   staleTempFiles?: number;
   pendingTempFiles?: number;
   reclaimableBytes?: number;
+  reclaimedBytes?: number;
   truncated?: boolean;
 }
 
@@ -623,13 +624,37 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
   };
 }
 
-async function checkUndoHygiene(globals: SdGlobalOpts, _fix: boolean): Promise<CheckResult> {
+async function checkUndoHygiene(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   let workspaceDir: string;
   try {
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
     workspaceDir = repoWorkspaceDir(repoRoot);
   } catch {
     return { name: "undo-hygiene", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (fix) {
+    const reclaim = reclaimUndoHygiene(workspaceDir);
+    const ok = reclaim.acquired && reclaim.errors.length === 0 && !reclaim.truncated;
+    const record: DoctorRecord = {
+      recordType: "fix",
+      name: "undo-hygiene",
+      ok,
+      issueKind: ok ? undefined : "undo-hygiene",
+      detail: reclaim.acquired
+        ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
+        : "undo hygiene: writer lease is active; no objects removed",
+      action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor --fix",
+      fixStatus: ok ? "fixed" : "blocked",
+      orphanDirs: reclaim.scan.orphanSnapshotDirs,
+      pendingOrphanDirs: reclaim.scan.pendingOrphanSnapshotDirs,
+      staleTempFiles: reclaim.scan.staleTempFiles,
+      pendingTempFiles: reclaim.scan.pendingTempFiles,
+      reclaimableBytes: reclaim.scan.reclaimableBytes,
+      reclaimedBytes: reclaim.reclaimedBytes,
+      truncated: reclaim.truncated,
+      ...(reclaim.errors.length > 0 ? { error: reclaim.errors.join("; ") } : {}),
+    };
+    return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
   }
   const scan = scanUndoHygiene(workspaceDir);
   const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0 && !scan.truncated;
@@ -1540,6 +1565,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
         ...(record.staleTempFiles !== undefined ? [{ tag: "staleTempFiles", value: record.staleTempFiles }] : []),
         ...(record.pendingTempFiles !== undefined ? [{ tag: "pendingTempFiles", value: record.pendingTempFiles }] : []),
         ...(record.reclaimableBytes !== undefined ? [{ tag: "reclaimableBytes", value: record.reclaimableBytes }] : []),
+        ...(record.reclaimedBytes !== undefined ? [{ tag: "reclaimedBytes", value: record.reclaimedBytes }] : []),
         ...(record.truncated !== undefined ? [{ tag: "truncated", value: record.truncated }] : []),
       ];
       if (record.hint) {
