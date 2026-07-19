@@ -11,6 +11,8 @@ import { findPersistentStoreDescriptorForPath } from "../workspace/persistentSto
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
 import { withUndoWriterLease } from "../workspace/undoBarrier.js";
+import { ConfigResolver } from "../config/resolver.js";
+import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -194,8 +196,15 @@ export function finishUndoCapture(
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
     }
+    const resolver = new ConfigResolver({
+      repoRoot: ctx.repoRoot,
+      workspaceDir: ctx.workspaceDir,
+      homeDir: ctx.homeDir,
+    });
+    const retention = undoRetentionFromConfig((key) => resolver.resolve(key)?.value);
+    let cleanupReason: string | undefined;
     withUndoWriterLease(ctx.workspaceDir, () => {
-      mutateUndoHistory(ctx.workspaceDir, (history) => {
+      const evicted = mutateUndoHistory(ctx.workspaceDir, (history) => {
         history.undo.push({
           eventId,
           command,
@@ -207,9 +216,17 @@ export function finishUndoCapture(
           after,
         });
         history.redo = [];
+        return evictUndoHistory(ctx.workspaceDir, history, retention);
       });
+      for (const operation of evicted) {
+        try {
+          cleanupEventSnapshots(ctx, operation.eventId);
+        } catch (err) {
+          cleanupReason ??= `undo retention left reclaimable snapshots: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
     });
-    return { eligible: true, snapshot: after };
+    return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
   } catch (err) {
     cleanupEventSnapshots(ctx, eventId);
     return { eligible: false, reason: err instanceof Error ? err.message : String(err) };
@@ -793,10 +810,73 @@ function scopedSidequests(homeDir: string, repoRoot: string): ReturnType<typeof 
   return { version: registry.version, sidequests };
 }
 
-function mutateUndoHistory(workspaceDir: string, fn: (history: UndoHistory) => void): void {
+function evictUndoHistory(workspaceDir: string, history: UndoHistory, retention: UndoRetention): UndoOperation[] {
+  const countKeepFrom = Math.max(0, history.undo.length - retention.maxEntries);
+  const floorKeepFrom = Math.max(0, history.undo.length - retention.minEntries);
+  let byteKeepFrom = 0;
+  let bytes = 0;
+  const budget = { files: 100_000 };
+
+  for (let index = history.undo.length - 1; index >= 0; index -= 1) {
+    const measured = measureOperationSnapshotBytes(workspaceDir, history.undo[index]!, retention.maxBytes - bytes, budget);
+    if (measured.exceeded) {
+      byteKeepFrom = Math.max(index + 1, floorKeepFrom);
+      break;
+    }
+    bytes += measured.bytes;
+  }
+
+  const evictCount = Math.min(
+    Math.max(countKeepFrom, byteKeepFrom),
+    Math.max(0, history.undo.length - retention.minEntries),
+  );
+  return history.undo.splice(0, evictCount);
+}
+
+function measureOperationSnapshotBytes(
+  workspaceDir: string,
+  operation: UndoOperation,
+  remainingBytes: number,
+  budget: { files: number },
+): { bytes: number; exceeded: boolean } {
+  if (remainingBytes < 0) {
+    return { bytes: 0, exceeded: true };
+  }
+  let bytes = 0;
+  const snapshotRoot = path.join(journalDir(workspaceDir), SNAPSHOT_PREFIX);
+  const stack = [
+    path.join(snapshotRoot, `${operation.eventId}-before`),
+    path.join(snapshotRoot, `${operation.eventId}-after`),
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!fs.existsSync(current)) {
+      continue;
+    }
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(entryPath);
+      } else if (entry.isFile()) {
+        budget.files -= 1;
+        if (budget.files < 0) {
+          return { bytes, exceeded: true };
+        }
+        bytes += fs.statSync(entryPath).size;
+        if (bytes > remainingBytes) {
+          return { bytes, exceeded: true };
+        }
+      }
+    }
+  }
+  return { bytes, exceeded: false };
+}
+
+function mutateUndoHistory<T>(workspaceDir: string, fn: (history: UndoHistory) => T): T {
   const history = readUndoHistory(workspaceDir);
-  fn(history);
+  const result = fn(history);
   writeUndoHistory(workspaceDir, history);
+  return result;
 }
 
 function writeUndoHistory(workspaceDir: string, history: UndoHistory): void {
