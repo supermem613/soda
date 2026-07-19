@@ -59,6 +59,7 @@ describe("persistent state registry", () => {
       "workspace-vdiff-server-state",
       "workspace-vdiff-diagnostics",
       "journal-undo-history",
+      "journal-undo-history-temp",
       "journal-undo-snapshots",
       "worktree-pending",
       "worktree-pending-temp",

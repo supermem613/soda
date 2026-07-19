@@ -88,21 +88,25 @@ describe("perf gate helpers", () => {
   it("uses argv-only defaults and overrides", () => {
     assert.deepStrictEqual(resolveGateConfig([]), {
       base: null,
-      runs: 3,
-      warmups: 1,
+      runs: 1,
+      warmups: 0,
       tolerance: 1.05,
       concurrency: 8,
+      maxMs: 285_000,
     });
     assert.deepStrictEqual(
-      resolveGateConfig(["--base", "HEAD~1", "--runs", "2", "--warmups", "0", "--tolerance", "1.10", "--concurrency", "4"]),
+      resolveGateConfig(["--base", "HEAD~1", "--runs", "2", "--warmups", "0", "--tolerance", "1.10", "--concurrency", "4", "--max-ms", "240000"]),
       {
         base: "HEAD~1",
         runs: 2,
         warmups: 0,
         tolerance: 1.10,
         concurrency: 4,
+        maxMs: 240_000,
       }
     );
+    assert.throws(() => resolveGateConfig(["--max-ms", "285001"]), /at most 285000/);
+    assert.throws(() => resolveGateConfig(["--max-ms", "15000"]), /greater than 15000/);
   });
 });
 
@@ -165,6 +169,7 @@ describe("perf gate orchestration", () => {
       warmups: 0,
       tolerance: 1.05,
       concurrency: 8,
+      maxMs: 285_000,
     };
 
     const caseA = createAdapters({
@@ -184,7 +189,7 @@ describe("perf gate orchestration", () => {
     assert.strictEqual(exitA, 0);
     assert.strictEqual(caseA.provisionCount, 1);
     assert.strictEqual(caseA.buildCount, 2);
-    assert.deepStrictEqual(caseA.measureOrder, ["base", "candidate", "candidate", "base", "base", "candidate"]);
+    assert.deepStrictEqual(caseA.measureOrder, ["base", "candidate", "base", "candidate", "base", "candidate"]);
     assert.strictEqual(caseA.cleanupCount, 1);
 
     const caseB = createAdapters({

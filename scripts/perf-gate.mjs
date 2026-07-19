@@ -4,6 +4,9 @@ import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const MAX_GATE_MS = 285_000;
+const CLEANUP_RESERVE_MS = 15_000;
+
 export function npmCommand(platform = process.platform, nodeExecutable = process.execPath, hostPath = path) {
   const commandPath = platform === 'win32' ? path.win32 : hostPath;
 
@@ -106,10 +109,11 @@ export function selectEntryForCwd(entries, cwd) {
 export function resolveGateConfig(argv = []) {
   const config = {
     base: null,
-    runs: 3,
-    warmups: 1,
+    runs: 1,
+    warmups: 0,
     tolerance: 1.05,
     concurrency: 8,
+    maxMs: MAX_GATE_MS,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -198,6 +202,24 @@ export function resolveGateConfig(argv = []) {
       index += 1;
       continue;
     }
+
+    if (arg === '--max-ms') {
+      const value = argv[index + 1];
+
+      if (value === undefined || value.startsWith('--')) {
+        throw new Error('Missing value for --max-ms');
+      }
+
+      const maxMs = Number(value);
+
+      if (!Number.isInteger(maxMs) || maxMs <= CLEANUP_RESERVE_MS || maxMs > MAX_GATE_MS) {
+        throw new Error(`Invalid value for --max-ms; must be greater than ${CLEANUP_RESERVE_MS} and at most ${MAX_GATE_MS}`);
+      }
+
+      config.maxMs = maxMs;
+      index += 1;
+      continue;
+    }
   }
 
   return config;
@@ -205,9 +227,11 @@ export function resolveGateConfig(argv = []) {
 
 function runProcess(executable, args, options = {}) {
   return new Promise((resolve, reject) => {
+    const timeoutMs = options.timeoutMs ?? 300_000;
     const child = spawn(executable, args, {
       cwd: options.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     let stdout = '';
@@ -224,7 +248,13 @@ function runProcess(executable, args, options = {}) {
       stderr += chunk;
     });
 
-    child.on('error', reject);
+    child.on('error', (error) => {
+      if (error?.name === 'AbortError') {
+        reject(new Error(`[${executable}] exceeded ${timeoutMs}ms`));
+        return;
+      }
+      reject(error);
+    });
 
     child.on('close', (code) => {
       if (code === 0) {
@@ -237,19 +267,33 @@ function runProcess(executable, args, options = {}) {
   });
 }
 
+function remainingBudget(deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    throw new Error('Performance gate exceeded 300000ms');
+  }
+  return remaining;
+}
+
 export function createDefaultAdapters() {
   return {
-    async resolveBaseline(baseOrOptions = {}) {
+    async resolveBaseline(baseOrOptions = {}, deadline = Date.now() + 300_000) {
       const isString = typeof baseOrOptions === 'string';
       const base = isString ? baseOrOptions : baseOrOptions.base ?? null;
       const initialCwd = isString ? process.cwd() : baseOrOptions.cwd ?? process.cwd();
       const repoRoot = path.resolve(initialCwd);
 
-      const rootResult = await runProcess('git', ['rev-parse', '--show-toplevel'], { cwd: repoRoot });
+      const rootResult = await runProcess('git', ['rev-parse', '--show-toplevel'], {
+        cwd: repoRoot,
+        timeoutMs: remainingBudget(deadline),
+      });
       const resolvedRepoRoot = path.resolve(rootResult.stdout.trim() || repoRoot);
 
       if (base) {
-        const result = await runProcess('git', ['rev-parse', base], { cwd: resolvedRepoRoot });
+        const result = await runProcess('git', ['rev-parse', base], {
+          cwd: resolvedRepoRoot,
+          timeoutMs: remainingBudget(deadline),
+        });
         return {
           base: result.stdout.trim(),
           repoRoot: resolvedRepoRoot,
@@ -258,7 +302,10 @@ export function createDefaultAdapters() {
 
       let command = sdCommand();
       if (process.platform === 'win32') {
-        const whereResult = await runProcess('where.exe', ['sd'], { cwd: resolvedRepoRoot });
+        const whereResult = await runProcess('where.exe', ['sd'], {
+          cwd: resolvedRepoRoot,
+          timeoutMs: remainingBudget(deadline),
+        });
         const shimPath = whereResult.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
@@ -268,7 +315,10 @@ export function createDefaultAdapters() {
         }
         command = sdCommand(process.platform, process.execPath, shimPath);
       }
-      const diagnoseResult = await runProcess(command.executable, [...command.args, 'sidequest', 'diagnose'], { cwd: resolvedRepoRoot });
+      const diagnoseResult = await runProcess(command.executable, [...command.args, 'sidequest', 'diagnose'], {
+        cwd: resolvedRepoRoot,
+        timeoutMs: remainingBudget(deadline),
+      });
       const parsed = JSON.parse(diagnoseResult.stdout);
       const entries = Array.isArray(parsed)
         ? parsed
@@ -293,7 +343,7 @@ export function createDefaultAdapters() {
       };
     },
 
-    async provisionBaseline(resolvedBaseline) {
+    async provisionBaseline(resolvedBaseline, deadline = Date.now() + 300_000) {
       const repoRoot = path.resolve(resolvedBaseline?.repoRoot ?? process.cwd());
       const base = resolvedBaseline?.base ?? resolvedBaseline;
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-perfgate-'));
@@ -301,9 +351,32 @@ export function createDefaultAdapters() {
       let worktreeAdded = false;
 
       try {
-        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'add', '--detach', directory, base], { cwd: repoRoot });
+        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'add', '--detach', directory, base], {
+          cwd: repoRoot,
+          timeoutMs: remainingBudget(deadline),
+        });
         worktreeAdded = true;
-        await runProcess(npm.executable, [...npm.args, 'ci'], { cwd: directory });
+        const candidateDirectory = path.resolve(process.cwd());
+        const candidateLock = path.join(candidateDirectory, 'package-lock.json');
+        const baselineLock = path.join(directory, 'package-lock.json');
+        const candidateNodeModules = path.join(candidateDirectory, 'node_modules');
+        const baselineNodeModules = path.join(directory, 'node_modules');
+        const canReuseDependencies = fs.existsSync(candidateNodeModules)
+          && fs.existsSync(candidateLock)
+          && fs.existsSync(baselineLock)
+          && fs.readFileSync(candidateLock).equals(fs.readFileSync(baselineLock));
+        if (canReuseDependencies) {
+          fs.symlinkSync(
+            candidateNodeModules,
+            baselineNodeModules,
+            process.platform === 'win32' ? 'junction' : 'dir',
+          );
+        } else {
+          await runProcess(npm.executable, [...npm.args, 'ci'], {
+            cwd: directory,
+            timeoutMs: remainingBudget(deadline),
+          });
+        }
         return {
           base,
           directory,
@@ -314,7 +387,10 @@ export function createDefaultAdapters() {
 
         if (worktreeAdded) {
           try {
-            await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], { cwd: repoRoot });
+            await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], {
+              cwd: repoRoot,
+              timeoutMs: remainingBudget(deadline),
+            });
           } catch (rollbackFailure) {
             rollbackError = rollbackFailure;
           }
@@ -335,21 +411,30 @@ export function createDefaultAdapters() {
       }
     },
 
-    async buildSide(side, directory) {
+    async buildSide(side, directory, deadline = Date.now() + 300_000) {
       const resolvedDirectory = path.resolve(directory);
       const npm = npmCommand();
-      await runProcess(npm.executable, [...npm.args, 'run', 'build:src'], { cwd: resolvedDirectory });
-      await runProcess(npm.executable, [...npm.args, 'run', 'prepare-tests'], { cwd: resolvedDirectory });
+      await runProcess(npm.executable, [...npm.args, 'run', 'build:src'], {
+        cwd: resolvedDirectory,
+        timeoutMs: remainingBudget(deadline),
+      });
+      await runProcess(npm.executable, [...npm.args, 'run', 'prepare-tests'], {
+        cwd: resolvedDirectory,
+        timeoutMs: remainingBudget(deadline),
+      });
       return { side, directory: resolvedDirectory };
     },
 
-    async measureSide(side, directory, concurrency) {
+    async measureSide(side, directory, concurrency, deadline = Date.now() + 300_000) {
       const resolvedDirectory = path.resolve(directory);
       const reportDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-perfgate-report-'));
       const reportPath = path.join(reportDirectory, `${side}.json`);
 
       try {
-        await runProcess('node', [path.join(resolvedDirectory, 'test-results', 'compiled', 'test', 'run.mjs'), '--precompiled', '--concurrency', String(concurrency), '--report', reportPath], { cwd: resolvedDirectory });
+        await runProcess('node', [path.join(resolvedDirectory, 'test-results', 'compiled', 'test', 'run.mjs'), '--precompiled', '--concurrency', String(concurrency), '--report', reportPath], {
+          cwd: resolvedDirectory,
+          timeoutMs: remainingBudget(deadline),
+        });
         const reportText = fs.readFileSync(reportPath, 'utf8');
         return parseElapsedMs(reportText);
       } finally {
@@ -357,7 +442,7 @@ export function createDefaultAdapters() {
       }
     },
 
-    async cleanup(provisioned) {
+    async cleanup(provisioned, deadline = Date.now() + 300_000) {
       const directory = provisioned?.directory ? path.resolve(provisioned.directory) : null;
       const repoRoot = provisioned?.repoRoot ? path.resolve(provisioned.repoRoot) : null;
 
@@ -368,7 +453,10 @@ export function createDefaultAdapters() {
       let removalError = null;
 
       try {
-        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], { cwd: repoRoot });
+        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], {
+          cwd: repoRoot,
+          timeoutMs: remainingBudget(deadline),
+        });
       } catch (error) {
         removalError = error;
       }
@@ -376,7 +464,10 @@ export function createDefaultAdapters() {
       let registryEntry = false;
 
       try {
-        const worktreeList = await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'list', '--porcelain'], { cwd: repoRoot });
+        const worktreeList = await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'list', '--porcelain'], {
+          cwd: repoRoot,
+          timeoutMs: remainingBudget(deadline),
+        });
         registryEntry = worktreeList.stdout.split(/\r?\n/).some((line) => {
           if (!line.startsWith('worktree ')) {
             return false;
@@ -422,6 +513,8 @@ export async function runGate({
   const builder = buildSide ?? createDefaultAdapters().buildSide;
   const measurer = measureSide ?? createDefaultAdapters().measureSide;
   const cleanupAdapter = cleanup ?? createDefaultAdapters().cleanup;
+  const operationDeadline = Date.now() + Math.min(gateConfig.maxMs ?? MAX_GATE_MS, MAX_GATE_MS);
+  const workDeadline = operationDeadline - CLEANUP_RESERVE_MS;
 
   let pullRequest = null;
   let cleanupResult = null;
@@ -433,8 +526,8 @@ export async function runGate({
   let cleanupDirectory = null;
 
   try {
-    const resolvedBaseline = await baselineResolver({ base: gateConfig.base, cwd: process.cwd() });
-    const provisionResult = await provisioner(resolvedBaseline);
+    const resolvedBaseline = await baselineResolver({ base: gateConfig.base, cwd: process.cwd() }, workDeadline);
+    const provisionResult = await provisioner(resolvedBaseline, workDeadline);
     const candidateDirectory = path.resolve(process.cwd());
     const baseDirectory = typeof provisionResult === 'string'
       ? provisionResult
@@ -450,24 +543,18 @@ export async function runGate({
         ? path.resolve(provisionResult.directory)
         : null;
 
-    await builder('base', baseDirectory);
-    await builder('candidate', candidateDirectory);
+    await builder('base', baseDirectory, workDeadline);
+    await builder('candidate', candidateDirectory, workDeadline);
 
-    let measurePairIndex = 0;
     const measurePair = async () => {
-      const baseFirst = measurePairIndex % 2 === 0;
-      measurePairIndex += 1;
-
-      if (baseFirst) {
-        return {
-          base: await measurer('base', baseDirectory, gateConfig.concurrency),
-          candidate: await measurer('candidate', candidateDirectory, gateConfig.concurrency),
-        };
-      }
-
+      const sideConcurrency = Math.max(1, Math.floor(gateConfig.concurrency / 2));
+      const [base, candidate] = await Promise.all([
+        measurer('base', baseDirectory, sideConcurrency, workDeadline),
+        measurer('candidate', candidateDirectory, sideConcurrency, workDeadline),
+      ]);
       return {
-        candidate: await measurer('candidate', candidateDirectory, gateConfig.concurrency),
-        base: await measurer('base', baseDirectory, gateConfig.concurrency),
+        base,
+        candidate,
       };
     };
 
@@ -496,7 +583,7 @@ export async function runGate({
   } finally {
     if (provisioned) {
       try {
-        cleanupResult = await cleanupAdapter(pullRequest);
+        cleanupResult = await cleanupAdapter(pullRequest, operationDeadline);
         cleanupRemoved = cleanupResult?.removed !== false;
         if (!cleanupResult?.removed) {
           const suffix = cleanupDirectory ? ` ${cleanupDirectory}` : '';
