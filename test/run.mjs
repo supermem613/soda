@@ -272,16 +272,14 @@ function loadBudgets(path) {
 }
 
 function defaultConcurrency(_patterns, env = process.env) {
-  // The cap is min(cpus, 12) so low-core machines keep their core count and
-  // four-core CI still runs at four. Only machines with more than eight cores
-  // change. Twelve balances total wall time against git subprocess contention.
-  // Measured warm on a 22-core machine the whole suite drops from about 68s at
-  // eight workers to about 47s at twelve while every file still passes and the
-  // slowest contract file falls from about 30s to about 23s. Sixteen shaves a
-  // little more wall time but intermittently fails the perf-cap tests under
-  // contention, so twelve is the safe ceiling. Set SODA_TEST_CONCURRENCY to
-  // override locally.
-  const cpuLimit = Math.min(cpus().length, 12);
+  // The cap is min(cpus, 8) so low-core machines keep their core count and
+  // four-core CI still runs at four. Eight balances total wall time against
+  // contention. The git-heavy contract files do inflate under contention as
+  // more workers spawn git subprocesses. Measured on a 22-core machine the
+  // whole suite still drops from about 52s at four workers to about 41s at
+  // eight, while sixteen nearly doubles the slowest contract files for a
+  // fragile gain. Set SODA_TEST_CONCURRENCY to override locally.
+  const cpuLimit = Math.min(cpus().length, 8);
   const raw = env.SODA_TEST_CONCURRENCY ?? String(cpuLimit);
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : cpuLimit;
