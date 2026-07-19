@@ -93,11 +93,11 @@ class RecordingGitBackend implements GitBackend {
     return this.inner.runSetup(tool, args, cwd);
   }
 
-  runCheck(tool: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): CommandResult {
+  runCheck(tool: string, args: string[], cwd: string, timeoutMs = 600000, env?: NodeJS.ProcessEnv): CommandResult {
     if (this.inner.runCheck) {
-      return this.inner.runCheck(tool, args, cwd, env);
+      return this.inner.runCheck(tool, args, cwd, timeoutMs, env);
     }
-    return realRunCheck(tool, args, cwd, 600000, env);
+    return realRunCheck(tool, args, cwd, timeoutMs, env);
   }
 
   drainCalls(): string[][] {

@@ -11,6 +11,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -18,6 +20,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test
+      - name: Check test performance regression
+        if: github.event_name == 'pull_request'
+        run: npm run perf-gate -- --base ${{ github.event.pull_request.base.sha }}
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@v4
