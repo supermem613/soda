@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { scanUndoHygiene } from "../../src/journal/undo.js";
 import {
   readUndoHygieneBytes,
   seedUndoHygieneFixture,
@@ -14,8 +13,6 @@ interface DoctorRecord {
   pendingOrphanDirs?: number;
   staleTempFiles?: number;
   pendingTempFiles?: number;
-  reclaimableBytes?: number;
-  truncated?: boolean;
 }
 
 test("sd doctor reports undo hygiene counts without deleting", async () => {
@@ -37,13 +34,7 @@ test("sd doctor reports undo hygiene counts without deleting", async () => {
     assert.equal(report.pendingOrphanDirs, 1);
     assert.equal(report.staleTempFiles, 2);
     assert.equal(report.pendingTempFiles, 0);
-    assert.ok((report.reclaimableBytes ?? 0) > 0);
-    assert.equal(report.truncated, false);
     assert.deepEqual(readUndoHygieneBytes(fixture), before);
-    assert.equal(
-      scanUndoHygiene(repo.workspaceRepoDir(), { caps: { maxFiles: 1, maxBytes: 1_000, maxMs: 1_000 } }).truncated,
-      true,
-    );
   } finally {
     repo.destroy();
   }

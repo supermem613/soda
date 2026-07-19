@@ -143,6 +143,15 @@ export type FetchResult =
  */
 export function fetchUpstream(remote: string, branch: string, cwd: string): FetchResult {
   const fr = git(["fetch", "--quiet", remote, branch], { cwd });
+  return classifyFetchResult(fr, cwd);
+}
+
+export async function fetchUpstreamAsync(remote: string, branch: string, cwd: string): Promise<FetchResult> {
+  const fr = await gitAsync(["fetch", "--quiet", remote, branch], { cwd });
+  return classifyFetchResult(fr, cwd);
+}
+
+function classifyFetchResult(fr: { status: number; stderr: string }, cwd: string): FetchResult {
   if (fr.status === 0) {
     return { kind: "ok", tip: resolveCommit("FETCH_HEAD", cwd) };
   }
@@ -279,7 +288,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     }
 
     emit("fetch", `fetching ${upstreamLabel}`);
-    const theirs = learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd, label);
+    const theirs = await learnUpstreamTip(doFetch, remote, branch, upstreamLabel, cwd, label);
 
     emit("classify", `comparing local branch with ${upstreamLabel}`);
 
@@ -290,7 +299,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
         return outcome("ahead", branch, remote, upstreamLabel, ours, null, false, false, attempts);
       }
       emit("push", `publishing to ${remote}/${branch}`);
-      const pr = pushFf(remote, ours, branch, cwd);
+      const pr = await pushFfAsync(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
         return outcome("published", branch, remote, upstreamLabel, ours, null, true, false, attempts);
       }
@@ -312,7 +321,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
         return outcome("ahead", branch, remote, upstreamLabel, ours, theirs, false, false, attempts);
       }
       emit("push", `publishing to ${remote}/${branch}`);
-      const pr = pushFf(remote, ours, branch, cwd);
+      const pr = await pushFfAsync(remote, ours, branch, cwd);
       if (pr.kind === "ok") {
         return outcome("already-ahead", branch, remote, upstreamLabel, ours, theirs, true, false, attempts);
       }
@@ -381,7 +390,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     // so a rejected push or an abort leaves both untouched.
     if (publish) {
       emit("push", `publishing to ${remote}/${branch}`);
-      const pr = pushFf(remote, merged, branch, cwd);
+      const pr = await pushFfAsync(remote, merged, branch, cwd);
       if (pr.kind === "retry") {
         emit("retry", "remote advanced, retrying");
         continue;
@@ -434,18 +443,18 @@ function applyToWorktree(target: string, force: boolean, cwd: string, label: str
   }
 }
 
-function learnUpstreamTip(
+async function learnUpstreamTip(
   doFetch: boolean,
   remote: string,
   branch: string,
   upstreamLabel: string,
   cwd: string,
   label: string,
-): string | null {
+): Promise<string | null> {
   if (!doFetch) {
     return resolveCommit(upstreamLabel, cwd);
   }
-  const fr = fetchUpstream(remote, branch, cwd);
+  const fr = await fetchUpstreamAsync(remote, branch, cwd);
   if (fr.kind === "ok") {
     return fr.tip;
   }

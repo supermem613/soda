@@ -104,11 +104,13 @@ export interface UndoHistory {
 export interface UndoHygieneScanOptions {
   nowMs?: number;
   graceMs?: number;
-  caps?: {
-    maxFiles?: number;
-    maxBytes?: number;
-    maxMs?: number;
-  };
+  onProgress?: (update: UndoHygieneProgress) => void;
+}
+
+export interface UndoHygieneProgress {
+  phase: "scan" | "cleanup";
+  current: number;
+  total: number;
 }
 
 export interface UndoHygieneScan {
@@ -117,8 +119,6 @@ export interface UndoHygieneScan {
   pendingOrphanSnapshotDirs: number;
   staleTempFiles: number;
   pendingTempFiles: number;
-  reclaimableBytes: number;
-  truncated: boolean;
 }
 
 export interface UndoHygieneReclaim {
@@ -126,14 +126,12 @@ export interface UndoHygieneReclaim {
   scan: UndoHygieneScan;
   removedObjects: number;
   reclaimedBytes: number;
-  truncated: boolean;
   errors: string[];
 }
 
 interface UndoHygieneCandidate {
   path: string;
   kind: "snapshot-dir" | "temp-file";
-  bytes: number;
 }
 
 interface SnapshotContext {
@@ -280,30 +278,34 @@ export function reclaimUndoHygiene(
     let removedObjects = 0;
     let reclaimedBytes = 0;
     const errors: string[] = [];
-    let truncated = inspection.scan.truncated;
+    // Cleanup is never time-bounded. Every grace-expired unreachable candidate
+    // the scan found is removed in this one pass so sd doctor --fix always
+    // converges instead of leaving residue for the next run.
+    const pump = makeUndoProgress(options.onProgress, "cleanup", inspection.candidates.length);
+    let processed = 0;
     for (const candidate of inspection.candidates) {
-      if (Date.now() > inspection.deadline) {
-        truncated = true;
-        break;
-      }
       try {
-        if (candidate.kind === "snapshot-dir") {
-          fs.rmSync(candidate.path, { recursive: true, force: true });
-        } else {
-          fs.rmSync(candidate.path, { force: true });
-        }
+        // Bytes are tallied here, at deletion time, not during the scan.
+        // Measuring every snapshot tree upfront to report a total walks
+        // gigabytes of residue on a large backlog and stalls the report. The
+        // freed count instead comes from the objects we actually remove.
+        const bytes =
+          candidate.kind === "snapshot-dir" ? measureTree(candidate.path) : fileByteSize(candidate.path);
+        fs.rmSync(candidate.path, { recursive: candidate.kind === "snapshot-dir", force: true });
         removedObjects += 1;
-        reclaimedBytes += candidate.bytes;
+        reclaimedBytes += bytes;
       } catch (err) {
         errors.push(`${candidate.path}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      processed += 1;
+      pump(processed);
     }
+    pump(processed, true);
     return {
       acquired: true,
       scan: inspection.scan,
       removedObjects,
       reclaimedBytes,
-      truncated,
       errors,
     } satisfies UndoHygieneReclaim;
   });
@@ -315,7 +317,6 @@ export function reclaimUndoHygiene(
     scan: scanUndoHygiene(workspaceDir, options),
     removedObjects: 0,
     reclaimedBytes: 0,
-    truncated: false,
     errors: [],
   };
 }
@@ -323,17 +324,11 @@ export function reclaimUndoHygiene(
 function inspectUndoHygiene(
   workspaceDir: string,
   options: UndoHygieneScanOptions,
-): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[]; deadline: number } {
+): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[] } {
   const nowMs = options.nowMs ?? Date.now();
   const graceMs = options.graceMs ?? 5 * 60_000;
-  const maxFiles = options.caps?.maxFiles ?? 10_000;
-  const maxBytes = options.caps?.maxBytes ?? 1024 * 1024 * 1024;
-  const maxMs = options.caps?.maxMs ?? 1_000;
-  if (![nowMs, graceMs, maxBytes, maxMs].every((value) => Number.isFinite(value) && value >= 0)) {
-    throw new Error("undo hygiene time and byte caps must be finite non-negative numbers");
-  }
-  if (!Number.isInteger(maxFiles) || maxFiles <= 0) {
-    throw new Error("undo hygiene maxFiles must be a positive integer");
+  if (![nowMs, graceMs].every((value) => Number.isFinite(value) && value >= 0)) {
+    throw new Error("undo hygiene nowMs and graceMs must be finite non-negative numbers");
   }
 
   const result: UndoHygieneScan = {
@@ -342,12 +337,8 @@ function inspectUndoHygiene(
     pendingOrphanSnapshotDirs: 0,
     staleTempFiles: 0,
     pendingTempFiles: 0,
-    reclaimableBytes: 0,
-    truncated: false,
   };
   const candidates: UndoHygieneCandidate[] = [];
-  const deadline = Date.now() + maxMs;
-  const budget = { files: 0, bytes: 0, maxFiles, maxBytes, deadline, truncated: false };
   const history = readUndoHistory(workspaceDir);
   const reachable = new Set<string>();
   for (const operation of history.undo) {
@@ -361,64 +352,48 @@ function inspectUndoHygiene(
   const undoDir = path.dirname(undoHistoryPath(workspaceDir));
   const snapshotRoot = path.join(undoDir, "snapshots");
 
-  if (fs.existsSync(snapshotRoot)) {
-    for (const entry of fs.readdirSync(snapshotRoot, { withFileTypes: true })) {
-      if (Date.now() > deadline) {
-        budget.truncated = true;
-        break;
-      }
-      if (!entry.isDirectory() || reachable.has(entry.name)) {
-        continue;
-      }
-      const snapshotPath = path.join(snapshotRoot, entry.name);
-      const createdAtMs = snapshotCreatedAtMs(snapshotPath);
-      if (nowMs - createdAtMs < graceMs) {
-        result.pendingOrphanSnapshotDirs += 1;
-        continue;
-      }
-      result.orphanSnapshotDirs += 1;
-      const bytesBefore = budget.bytes;
-      measureTree(snapshotPath, budget);
-      if (!budget.truncated) {
-        candidates.push({ path: snapshotPath, kind: "snapshot-dir", bytes: budget.bytes - bytesBefore });
-      }
-      if (budget.truncated) {
-        break;
-      }
+  const snapshotEntries = fs.existsSync(snapshotRoot)
+    ? fs.readdirSync(snapshotRoot, { withFileTypes: true })
+    : [];
+  const undoEntries = fs.existsSync(undoDir) ? fs.readdirSync(undoDir, { withFileTypes: true }) : [];
+  const pump = makeUndoProgress(options.onProgress, "scan", snapshotEntries.length + undoEntries.length);
+  let scanned = 0;
+
+  for (const entry of snapshotEntries) {
+    scanned += 1;
+    pump(scanned);
+    if (!entry.isDirectory() || reachable.has(entry.name)) {
+      continue;
     }
+    const snapshotPath = path.join(snapshotRoot, entry.name);
+    const createdAtMs = snapshotCreatedAtMs(snapshotPath);
+    if (nowMs - createdAtMs < graceMs) {
+      result.pendingOrphanSnapshotDirs += 1;
+      continue;
+    }
+    result.orphanSnapshotDirs += 1;
+    candidates.push({ path: snapshotPath, kind: "snapshot-dir" });
   }
 
-  if (!budget.truncated && fs.existsSync(undoDir)) {
-    for (const entry of fs.readdirSync(undoDir, { withFileTypes: true })) {
-      if (Date.now() > deadline) {
-        budget.truncated = true;
-        break;
-      }
-      const match = /^history\.json\.tmp\.\d+\.(\d+)$/.exec(entry.name);
-      if (!entry.isFile() || !match) {
-        continue;
-      }
-      const tempPath = path.join(undoDir, entry.name);
-      const stat = fs.statSync(tempPath);
-      const createdAtMs = Number(match[1]);
-      if (nowMs - createdAtMs < graceMs) {
-        result.pendingTempFiles += 1;
-        continue;
-      }
-      result.staleTempFiles += 1;
-      addMeasuredFile(stat.size, budget);
-      if (!budget.truncated) {
-        candidates.push({ path: tempPath, kind: "temp-file", bytes: stat.size });
-      }
-      if (budget.truncated) {
-        break;
-      }
+  for (const entry of undoEntries) {
+    scanned += 1;
+    pump(scanned);
+    const match = /^history\.json\.tmp\.\d+\.(\d+)$/.exec(entry.name);
+    if (!entry.isFile() || !match) {
+      continue;
     }
+    const tempPath = path.join(undoDir, entry.name);
+    const createdAtMs = Number(match[1]);
+    if (nowMs - createdAtMs < graceMs) {
+      result.pendingTempFiles += 1;
+      continue;
+    }
+    result.staleTempFiles += 1;
+    candidates.push({ path: tempPath, kind: "temp-file" });
   }
+  pump(scanned, true);
 
-  result.reclaimableBytes = budget.bytes;
-  result.truncated = budget.truncated;
-  return { scan: result, candidates, deadline };
+  return { scan: result, candidates };
 }
 
 export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
@@ -645,41 +620,70 @@ function snapshotCreatedAtMs(snapshotPath: string): number {
   return fs.statSync(snapshotPath).mtimeMs;
 }
 
-function measureTree(
-  root: string,
-  budget: { files: number; bytes: number; maxFiles: number; maxBytes: number; deadline: number; truncated: boolean },
-): void {
+function measureTree(root: string): number {
+  let bytes = 0;
   const stack = [root];
-  while (stack.length > 0 && !budget.truncated) {
-    if (Date.now() > budget.deadline) {
-      budget.truncated = true;
-      return;
-    }
+  while (stack.length > 0) {
     const current = stack.pop()!;
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const absolute = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(absolute);
-      } else if (entry.isFile()) {
-        addMeasuredFile(fs.statSync(absolute).size, budget);
-        if (budget.truncated) {
-          return;
+    let names: string[];
+    try {
+      names = fs.readdirSync(current);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const absolute = path.join(current, name);
+      try {
+        const stat = fs.lstatSync(absolute);
+        // lstat keeps the walk on the link itself. A symlink or Windows
+        // junction inside a snapshot could point back up its own tree, so never
+        // descend through one or the measurement could loop forever.
+        if (stat.isSymbolicLink()) {
+          continue;
         }
+        if (stat.isDirectory()) {
+          stack.push(absolute);
+        } else if (stat.isFile()) {
+          bytes += stat.size;
+        }
+      } catch {
+        // An entry that vanished mid-walk frees nothing measurable.
       }
     }
   }
+  return bytes;
 }
 
-function addMeasuredFile(
-  size: number,
-  budget: { files: number; bytes: number; maxFiles: number; maxBytes: number; truncated: boolean },
-): void {
-  if (budget.files === budget.maxFiles || budget.bytes + size > budget.maxBytes) {
-    budget.truncated = true;
-    return;
+function fileByteSize(target: string): number {
+  try {
+    return fs.lstatSync(target).size;
+  } catch {
+    return 0;
   }
-  budget.files += 1;
-  budget.bytes += size;
+}
+
+const UNDO_PROGRESS_INTERVAL_MS = 80;
+
+function makeUndoProgress(
+  onProgress: ((update: UndoHygieneProgress) => void) | undefined,
+  phase: "scan" | "cleanup",
+  total: number,
+): (current: number, final?: boolean) => void {
+  if (!onProgress) {
+    return () => {};
+  }
+  let lastEmitMs = 0;
+  return (current, final = false) => {
+    const nowMs = Date.now();
+    // Throttle to a fixed cadence so the stderr spinner advances smoothly under
+    // a synchronous scan that blocks the event loop, without flooding the
+    // stream. The final tick always emits so the last frame shows the total.
+    if (!final && nowMs - lastEmitMs < UNDO_PROGRESS_INTERVAL_MS) {
+      return;
+    }
+    lastEmitMs = nowMs;
+    onProgress({ phase, current, total });
+  };
 }
 
 async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<void> {

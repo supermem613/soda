@@ -24,6 +24,8 @@ import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
+import type { UndoHygieneProgress } from "../journal/undo.js";
+import { createProgressRenderer } from "../cli/progress.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -50,9 +52,7 @@ interface DoctorRecord {
   pendingOrphanDirs?: number;
   staleTempFiles?: number;
   pendingTempFiles?: number;
-  reclaimableBytes?: number;
   reclaimedBytes?: number;
-  truncated?: boolean;
 }
 
 export interface DoctorOptions {
@@ -624,7 +624,11 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
   };
 }
 
-async function checkUndoHygiene(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+async function checkUndoHygiene(
+  globals: SdGlobalOpts,
+  fix: boolean,
+  onProgress?: (update: UndoHygieneProgress) => void,
+): Promise<CheckResult> {
   let workspaceDir: string;
   try {
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
@@ -633,8 +637,8 @@ async function checkUndoHygiene(globals: SdGlobalOpts, fix: boolean): Promise<Ch
     return { name: "undo-hygiene", ok: true, detail: "not in a repo; skipped" };
   }
   if (fix) {
-    const reclaim = reclaimUndoHygiene(workspaceDir);
-    const ok = reclaim.acquired && reclaim.errors.length === 0 && !reclaim.truncated;
+    const reclaim = reclaimUndoHygiene(workspaceDir, { onProgress });
+    const ok = reclaim.acquired && reclaim.errors.length === 0;
     const record: DoctorRecord = {
       recordType: "fix",
       name: "undo-hygiene",
@@ -649,28 +653,24 @@ async function checkUndoHygiene(globals: SdGlobalOpts, fix: boolean): Promise<Ch
       pendingOrphanDirs: reclaim.scan.pendingOrphanSnapshotDirs,
       staleTempFiles: reclaim.scan.staleTempFiles,
       pendingTempFiles: reclaim.scan.pendingTempFiles,
-      reclaimableBytes: reclaim.scan.reclaimableBytes,
       reclaimedBytes: reclaim.reclaimedBytes,
-      truncated: reclaim.truncated,
       ...(reclaim.errors.length > 0 ? { error: reclaim.errors.join("; ") } : {}),
     };
     return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
   }
-  const scan = scanUndoHygiene(workspaceDir);
-  const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0 && !scan.truncated;
+  const scan = scanUndoHygiene(workspaceDir, { onProgress });
+  const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0;
   const record: DoctorRecord = {
     recordType: ok ? "status" : "issue",
     name: "undo-hygiene",
     ok,
     issueKind: ok ? undefined : "undo-hygiene",
-    detail: `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s), ${scan.reclaimableBytes} reclaimable byte(s)`,
+    detail: `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s) to reclaim`,
     action: ok ? "no action" : "no action (report-only)",
     orphanDirs: scan.orphanSnapshotDirs,
     pendingOrphanDirs: scan.pendingOrphanSnapshotDirs,
     staleTempFiles: scan.staleTempFiles,
     pendingTempFiles: scan.pendingTempFiles,
-    reclaimableBytes: scan.reclaimableBytes,
-    truncated: scan.truncated,
   };
   return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
 }
@@ -772,13 +772,17 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
   };
 }
 
-export async function runChecks(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult[]> {
+export async function runChecks(
+  globals: SdGlobalOpts,
+  fix: boolean,
+  onProgress?: (update: UndoHygieneProgress) => void,
+): Promise<CheckResult[]> {
   const checks = [
     checkNode(),
     await checkProfileSdStructure(globals, fix),
     await checkRepoSdStructure(globals, fix),
     await checkRegisteredTempResidue(globals, fix),
-    await checkUndoHygiene(globals, fix),
+    await checkUndoHygiene(globals, fix, onProgress),
     await checkPersistentStateSchemas(globals, fix),
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
@@ -1533,7 +1537,35 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   // state it is removing, especially retired journal trees that caused bloat.
   const capture = null;
 
-  const results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix)];
+  // Undo-hygiene scan and cleanup walk the whole snapshot backlog with no time
+  // budget, so a live spinner on stderr shows the run is making progress while
+  // the JSON envelope stays on stdout.
+  const renderer = createProgressRenderer({
+    err: {
+      write: (chunk: string) => {
+        io.err(chunk);
+        return true;
+      },
+    },
+    isTTY: process.stderr.isTTY,
+    columns: process.stderr.columns,
+  });
+  const onProgress = (update: UndoHygieneProgress): void => {
+    renderer.emit({
+      command: "doctor",
+      phase: update.phase,
+      message: update.phase === "scan" ? "scanning undo residue" : "reclaiming undo residue",
+      current: update.current,
+      total: update.total,
+    });
+  };
+
+  let results: CheckResult[];
+  try {
+    results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, onProgress)];
+  } finally {
+    renderer.done();
+  }
 
   // JSON-only, on the shared { ok, command, data } envelope. One record per
   // check so a generic agent consumer parses doctor like any other command.
@@ -1564,9 +1596,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
         ...(record.pendingOrphanDirs !== undefined ? [{ tag: "pendingOrphanDirs", value: record.pendingOrphanDirs }] : []),
         ...(record.staleTempFiles !== undefined ? [{ tag: "staleTempFiles", value: record.staleTempFiles }] : []),
         ...(record.pendingTempFiles !== undefined ? [{ tag: "pendingTempFiles", value: record.pendingTempFiles }] : []),
-        ...(record.reclaimableBytes !== undefined ? [{ tag: "reclaimableBytes", value: record.reclaimableBytes }] : []),
         ...(record.reclaimedBytes !== undefined ? [{ tag: "reclaimedBytes", value: record.reclaimedBytes }] : []),
-        ...(record.truncated !== undefined ? [{ tag: "truncated", value: record.truncated }] : []),
       ];
       if (record.hint) {
         fields.push({ tag: "hint", value: record.hint });

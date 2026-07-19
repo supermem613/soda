@@ -1,4 +1,4 @@
-export type ProgressPhase = "fetch" | "classify" | "merge" | "push" | "retry" | "worktree";
+export type ProgressPhase = "fetch" | "classify" | "merge" | "push" | "retry" | "worktree" | "scan" | "cleanup";
 
 export interface ProgressEvent {
   command: string;
