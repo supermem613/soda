@@ -73,6 +73,22 @@ sd config unset sidequest.finishCheck
   complete only after the finish command returns a successful terminal result
   and `sd sidequest list` confirms the sidequest is no longer `active`.
 
+### Performance gate (opt-in)
+
+```text
+sd config set sidequest.finishCheck "npm run perf-gate"
+```
+
+This gate compares the sidequest candidate to its origin tip on the
+same machine in one execution window. It provisions and cleans a temporary
+baseline worktree, builds each side once, interleaves measurements, uses one
+warmup and three timed runs per side at concurrency 8, compares the
+minimum elapsed time, and blocks when the candidate is slower than 1.05x
+baseline. No timing baseline is stored. CLI-only overrides are `--base
+<ref>`, `--tolerance <ratio>`, `--warmups <count>`, `--runs <count>`, and
+`--concurrency <count>`. Normal sidequest finish flows auto-resolve the
+origin tip for the baseline.
+
 ## Standard path
 
 ```text

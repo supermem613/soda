@@ -487,8 +487,32 @@ Set it like any other config:
 ```bash
 sd config set sidequest.finishCheck auto
 sd config set sidequest.finishCheck "npm run ci"
+sd config set sidequest.finishCheck "npm run perf-gate"
 sd config unset sidequest.finishCheck   # back to off
 ```
+
+### Test performance gate
+
+To opt in to the repository performance gate, set:
+
+```bash
+sd config set sidequest.finishCheck "npm run perf-gate"
+```
+
+The runner compares the sidequest candidate to its origin tip on the
+same machine in one execution window. It provisions and cleans a temporary
+baseline worktree, builds each side once, interleaves measurements, uses one
+warmup and three timed runs per side at concurrency 8, compares the
+minimum elapsed time, and blocks when the candidate exceeds 1.05 times
+baseline. No timing baseline is stored.
+
+CLI-only overrides are:
+
+```bash
+npm run perf-gate -- --base <ref> --tolerance <ratio> --warmups <count> --runs <count> --concurrency <count>
+```
+
+Normal sidequest finish flows auto-resolve the origin tip for the baseline.
 
 Where and when the check runs:
 
