@@ -6,7 +6,7 @@ import { pal } from "../git/pal.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { readPending } from "../workspace/pending.js";
 import { readStreams } from "../workspace/streams.js";
-import { discoverRegisteredTempResidue } from "../workspace/persistentStores.js";
+import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
 
@@ -293,17 +293,9 @@ function computeCurrentStateHash(ctx: SnapshotContext): string {
 }
 
 function snapshotEntries(ctx: SnapshotContext): SnapshotEntry[] {
-  const registeredResiduePaths = new Set(
-    discoverRegisteredTempResidue({
-      repoRoot: ctx.repoRoot,
-      workspaceDir: ctx.workspaceDir,
-      wtName: ctx.wtName,
-      homeDir: ctx.homeDir,
-    }).map((entry) => normalizeComparablePath(entry.path)),
-  );
   const workspaceEntries = workspaceFiles(ctx.workspaceDir).flatMap((rel): SnapshotEntry[] => {
     const sourcePath = path.join(ctx.workspaceDir, rel);
-    if (registeredResiduePaths.has(normalizeComparablePath(sourcePath))) {
+    if (isExcludedRegisteredTempResidue(sourcePath, ctx)) {
       return [];
     }
     return [{
@@ -314,9 +306,17 @@ function snapshotEntries(ctx: SnapshotContext): SnapshotEntry[] {
   return [...workspaceEntries, ...pendingWorktreeFiles(ctx.workspaceDir, ctx.wtName)];
 }
 
-function normalizeComparablePath(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+function isExcludedRegisteredTempResidue(sourcePath: string, ctx: SnapshotContext): boolean {
+  const descriptor = findPersistentStoreDescriptorForPath(sourcePath, {
+    repoRoot: ctx.repoRoot,
+    workspaceDir: ctx.workspaceDir,
+    wtName: ctx.wtName,
+    homeDir: ctx.homeDir,
+  });
+  if (!descriptor) {
+    return false;
+  }
+  return descriptor.classification === "ephemeral" && descriptor.doctorAction !== "none" && descriptor.matchMode === "custom";
 }
 
 function hashEntries(entries: SnapshotEntry[], stateInfo?: string): string {

@@ -716,18 +716,42 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const startedAtIso = new Date(startedAt).toISOString();
 
     try {
-      const queue = [...allFiles];
+      const queues = { memory: [], production: [] };
+      for (const file of allFiles) {
+        queues[routing.palFor(file)].push(file);
+      }
+      const mixedPalRun = queues.memory.length > 0 && queues.production.length > 0;
+      // Keep real Git work at four workers while memory tests are active.
+      // Additional production workers slow both pools on Windows.
+      const productionConcurrency = mixedPalRun
+        ? Math.min(4, Math.max(1, Math.floor(fileConcurrency / 2)))
+        : fileConcurrency;
       let running = 0;
+      const runningByPal = { memory: 0, production: 0 };
       let stopScheduling = false;
       let startedFiles = 0;
+      const pendingFiles = () => queues.memory.length + queues.production.length;
+      const nextFile = () => {
+        if (queues.production.length > 0 && runningByPal.production < productionConcurrency) {
+          return { file: queues.production.shift(), pal: "production" };
+        }
+        if (queues.memory.length > 0) {
+          return { file: queues.memory.shift(), pal: "memory" };
+        }
+        return null;
+      };
 
       await new Promise((resolveAll) => {
         const tryStart = () => {
-          while (!stopScheduling && running < fileConcurrency && queue.length > 0) {
-            const file = queue.shift();
+          while (!stopScheduling && running < fileConcurrency && pendingFiles() > 0) {
+            const next = nextFile();
+            if (!next) {
+              break;
+            }
+            const { file, pal } = next;
             startedFiles++;
             running++;
-            const pal = routing.palFor(file);
+            runningByPal[pal] += 1;
             palCounts[pal] += 1;
             if (fileConcurrency === 1) {
               writeStderr(`\r\x1b[2K# running ${startedFiles}/${allFiles.length} ${normalizeOutputPath(file)}`);
@@ -761,7 +785,8 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
                 }
               }
               running--;
-              if ((queue.length === 0 || stopScheduling) && running === 0) {
+              runningByPal[pal] -= 1;
+              if ((pendingFiles() === 0 || stopScheduling) && running === 0) {
                 resolveAll();
               } else {
                 tryStart();

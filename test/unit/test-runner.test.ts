@@ -251,6 +251,59 @@ describe("test runner", () => {
     assert.equal(routing.palFor("test/golden/runner.test.js"), "memory");
   });
 
+  it("reserves half of the global worker cap for production contracts until they drain", async () => {
+    const memoryFiles = Array.from({ length: 6 }, (_, index) => `test/unit/memory-${index}.test.ts`);
+    const productionFiles = Array.from({ length: 4 }, (_, index) => `test/contracts/git/production-${index}.test.ts`);
+    const files = [...memoryFiles, ...productionFiles];
+    const active = new Map<string, () => void>();
+    const started: string[] = [];
+    const waitUntil = async (predicate: () => boolean) => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (predicate()) {
+          return;
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      assert.fail("scheduler did not reach the expected state");
+    };
+    const runFileInProcess = (file: string) => new Promise<SyntheticRunResult>((resolve) => {
+      started.push(file);
+      active.set(file, () => {
+        active.delete(file);
+        resolve(passResult(file, file));
+      });
+    });
+    const runPromise = runRunner(["--concurrency", "4", ...files], { SODA_TEST_PAL: "memory" }, {
+      discoverFiles: () => files,
+      runFileInProcess,
+    });
+
+    try {
+      await waitUntil(() => active.size === 4);
+      assert.equal([...active.keys()].filter((file) => file.startsWith("test/contracts/")).length, 2);
+      assert.equal([...active.keys()].filter((file) => file.startsWith("test/unit/")).length, 2);
+
+      for (const file of [...active.keys()].filter((candidate) => candidate.startsWith("test/contracts/"))) {
+        active.get(file)?.();
+      }
+      await waitUntil(() => started.filter((file) => file.startsWith("test/contracts/")).length === 4);
+      for (const file of [...active.keys()].filter((candidate) => candidate.startsWith("test/contracts/"))) {
+        active.get(file)?.();
+      }
+      await waitUntil(() => active.size === 4 && [...active.keys()].every((file) => file.startsWith("test/unit/")));
+    } finally {
+      while (active.size > 0) {
+        for (const resolve of [...active.values()]) {
+          resolve();
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+
+    const run = await runPromise;
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+  });
+
   it("routes direct no-mode unit slices to memory by default", () => {
     const routing = resolveRouting({ mode: null, precompiled: false }, {});
 

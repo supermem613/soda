@@ -29,8 +29,15 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
 
       // Commit the sidequest's change so it lives in a real commit.
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\r\nkeep\r\n");
-      const submit = await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"]);
-      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+      const allow = await r.gitIn(sqPath, ["config", "soda.gitInterlock.allow", "true"]);
+      assert.equal(allow.status, 0, allow.stderr || allow.stdout);
+      const add = await r.gitIn(sqPath, ["add", "conf.txt"]);
+      assert.equal(add.status, 0, add.stderr || add.stdout);
+      const commit = await r.gitIn(sqPath, ["commit", "-m", "sidequest work"]);
+      assert.equal(commit.status, 0, commit.stderr || commit.stdout);
+      const tipCommit = (await r.gitIn(sqPath, ["rev-parse", "HEAD"])).stdout.trim();
+      assert.match(tipCommit, /^[0-9a-f]{40}$/, "resolved the sidequest commit");
+      r.git(["update-ref", "refs/sd/streams/feat", tipCommit]);
 
       // The committed tip blob for the path: this is the content finish must fold.
       const tipOid = r.git(["rev-parse", "refs/sd/streams/feat:conf.txt"]).stdout.trim();
