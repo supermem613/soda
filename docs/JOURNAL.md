@@ -65,9 +65,9 @@ capture, soda evicts the oldest operations first while preserving at least
 snapshot pair is deleted, so an interrupted cleanup can leave reclaimable
 residue but cannot leave history pointing at a deleted snapshot.
 
-`sd doctor` reports grace-expired unreachable snapshot directories, stale undo
-history temp files, pending in-grace objects, reclaimable bytes, and scan
-truncation. `sd doctor --fix` revalidates under the shared undo writer and
+`sd doctor` emits an `undo-hygiene` record with grace-expired unreachable
+snapshot directories, stale undo history temp files, pending in-grace objects,
+reclaimable bytes, and scan truncation. `sd doctor --fix` revalidates under the shared undo writer and
 reclamation lease, then removes only fully measured grace-expired unreachable
 objects within the file, byte, and time caps. Reachable snapshots and in-grace
 objects are preserved. If the lease is busy, the fix fails closed and removes
