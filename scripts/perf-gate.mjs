@@ -1,4 +1,19 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export function npmCommand(platform = process.platform, nodeExecutable = process.execPath) {
+  if (platform === 'win32') {
+    return {
+      executable: nodeExecutable,
+      args: [path.join(path.dirname(nodeExecutable), 'node_modules', 'npm', 'bin', 'npm-cli.js')],
+    };
+  }
+
+  return { executable: 'npm', args: [] };
+}
 
 export function parseElapsedMs(text) {
   const parsed = JSON.parse(text);
@@ -172,4 +187,332 @@ export function resolveGateConfig(argv = []) {
   }
 
   return config;
+}
+
+function runProcess(executable, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, {
+      cwd: options.cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+
+    child.on('error', reject);
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+
+      reject(new Error(`[${executable}] exited with code ${code}: ${stderr || stdout}`));
+    });
+  });
+}
+
+export function createDefaultAdapters() {
+  return {
+    async resolveBaseline(baseOrOptions = {}) {
+      const isString = typeof baseOrOptions === 'string';
+      const base = isString ? baseOrOptions : baseOrOptions.base ?? null;
+      const initialCwd = isString ? process.cwd() : baseOrOptions.cwd ?? process.cwd();
+      const repoRoot = path.resolve(initialCwd);
+
+      const rootResult = await runProcess('git', ['rev-parse', '--show-toplevel'], { cwd: repoRoot });
+      const resolvedRepoRoot = path.resolve(rootResult.stdout.trim() || repoRoot);
+
+      if (base) {
+        const result = await runProcess('git', ['rev-parse', base], { cwd: resolvedRepoRoot });
+        return {
+          base: result.stdout.trim(),
+          repoRoot: resolvedRepoRoot,
+        };
+      }
+
+      const diagnoseResult = await runProcess('sd', ['sidequest', 'diagnose'], { cwd: resolvedRepoRoot });
+      const parsed = JSON.parse(diagnoseResult.stdout);
+      const entries = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.data)
+          ? parsed.data
+          : Array.isArray(parsed?.entries)
+            ? parsed.entries
+            : Array.isArray(parsed?.sidequests)
+              ? parsed.sidequests
+              : [];
+
+      const entry = selectEntryForCwd(entries, process.cwd());
+
+      if (!entry || typeof entry.originTip !== 'string' || entry.originTip.length === 0) {
+        const currentCwd = path.resolve(process.cwd());
+        throw new Error(`Unable to resolve baseline from sidequest diagnose output for ${currentCwd}`);
+      }
+
+      return {
+        base: entry.originTip,
+        repoRoot: path.resolve(entry.repoRoot ?? resolvedRepoRoot),
+      };
+    },
+
+    async provisionBaseline(resolvedBaseline) {
+      const repoRoot = path.resolve(resolvedBaseline?.repoRoot ?? process.cwd());
+      const base = resolvedBaseline?.base ?? resolvedBaseline;
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-perfgate-'));
+      const npm = npmCommand();
+      let worktreeAdded = false;
+
+      try {
+        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'add', '--detach', directory, base], { cwd: repoRoot });
+        worktreeAdded = true;
+        await runProcess(npm.executable, [...npm.args, 'ci'], { cwd: directory });
+        return {
+          base,
+          directory,
+          repoRoot,
+        };
+      } catch (error) {
+        let rollbackError = null;
+
+        if (worktreeAdded) {
+          try {
+            await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], { cwd: repoRoot });
+          } catch (rollbackFailure) {
+            rollbackError = rollbackFailure;
+          }
+        }
+
+        fs.rmSync(directory, { recursive: true, force: true });
+
+        if (rollbackError) {
+          const primaryError = error instanceof Error ? error : new Error(String(error));
+          const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          throw new AggregateError(
+            [primaryError, rollbackError],
+            `${primaryError.message}; rollback: ${rollbackMessage}`,
+          );
+        }
+
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+    },
+
+    async buildSide(side, directory) {
+      const resolvedDirectory = path.resolve(directory);
+      const npm = npmCommand();
+      await runProcess(npm.executable, [...npm.args, 'run', 'build:src'], { cwd: resolvedDirectory });
+      await runProcess(npm.executable, [...npm.args, 'run', 'prepare-tests'], { cwd: resolvedDirectory });
+      return { side, directory: resolvedDirectory };
+    },
+
+    async measureSide(side, directory, concurrency) {
+      const resolvedDirectory = path.resolve(directory);
+      const reportDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-perfgate-report-'));
+      const reportPath = path.join(reportDirectory, `${side}.json`);
+
+      try {
+        await runProcess('node', [path.join(resolvedDirectory, 'test-results', 'compiled', 'test', 'run.mjs'), '--precompiled', '--concurrency', String(concurrency), '--report', reportPath], { cwd: resolvedDirectory });
+        const reportText = fs.readFileSync(reportPath, 'utf8');
+        return parseElapsedMs(reportText);
+      } finally {
+        fs.rmSync(reportDirectory, { recursive: true, force: true });
+      }
+    },
+
+    async cleanup(provisioned) {
+      const directory = provisioned?.directory ? path.resolve(provisioned.directory) : null;
+      const repoRoot = provisioned?.repoRoot ? path.resolve(provisioned.repoRoot) : null;
+
+      if (!directory || !repoRoot) {
+        return { removed: true };
+      }
+
+      let removalError = null;
+
+      try {
+        await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'remove', '--force', directory], { cwd: repoRoot });
+      } catch (error) {
+        removalError = error;
+      }
+
+      let registryEntry = false;
+
+      try {
+        const worktreeList = await runProcess('git', ['-c', 'soda.gitInterlock.allow=true', 'worktree', 'list', '--porcelain'], { cwd: repoRoot });
+        registryEntry = worktreeList.stdout.split(/\r?\n/).some((line) => {
+          if (!line.startsWith('worktree ')) {
+            return false;
+          }
+
+          const worktreePath = path.resolve(line.slice('worktree '.length).trim());
+          return worktreePath === directory;
+        });
+      } catch {
+        registryEntry = true;
+      }
+
+      if (fs.existsSync(directory)) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+
+      const directoryRemoved = !fs.existsSync(directory);
+      const removed = !removalError && !registryEntry && directoryRemoved;
+
+      return {
+        removed,
+        error: removalError ?? (registryEntry || !directoryRemoved ? new Error('Cleanup verification failed') : null),
+      };
+    },
+  };
+}
+
+export async function runGate({
+  config,
+  resolveBaseline,
+  provisionBaseline,
+  buildSide,
+  measureSide,
+  cleanup,
+  logger,
+}) {
+  const gateConfig = config ?? resolveGateConfig([]);
+  const log = typeof logger === 'function' ? logger : (line) => {
+    console.log(line);
+  };
+  const baselineResolver = resolveBaseline ?? createDefaultAdapters().resolveBaseline;
+  const provisioner = provisionBaseline ?? createDefaultAdapters().provisionBaseline;
+  const builder = buildSide ?? createDefaultAdapters().buildSide;
+  const measurer = measureSide ?? createDefaultAdapters().measureSide;
+  const cleanupAdapter = cleanup ?? createDefaultAdapters().cleanup;
+
+  let pullRequest = null;
+  let cleanupResult = null;
+  let provisioned = false;
+  let mainError = null;
+  let cleanupError = null;
+  let regression = false;
+  let cleanupRemoved = true;
+  let cleanupDirectory = null;
+
+  try {
+    const resolvedBaseline = await baselineResolver({ base: gateConfig.base, cwd: process.cwd() });
+    const provisionResult = await provisioner(resolvedBaseline);
+    const candidateDirectory = path.resolve(process.cwd());
+    const baseDirectory = typeof provisionResult === 'string'
+      ? provisionResult
+      : provisionResult && typeof provisionResult.directory === 'string'
+        ? provisionResult.directory
+        : candidateDirectory;
+
+    provisioned = true;
+    pullRequest = provisionResult;
+    cleanupDirectory = typeof provisionResult === 'string'
+      ? path.resolve(provisionResult)
+      : provisionResult && typeof provisionResult.directory === 'string'
+        ? path.resolve(provisionResult.directory)
+        : null;
+
+    await builder('base', baseDirectory);
+    await builder('candidate', candidateDirectory);
+
+    for (let warmup = 0; warmup < gateConfig.warmups; warmup += 1) {
+      await measurer('base', baseDirectory, gateConfig.concurrency);
+      await measurer('candidate', candidateDirectory, gateConfig.concurrency);
+    }
+
+    const baseSamples = [];
+    const candidateSamples = [];
+
+    for (let run = 0; run < gateConfig.runs; run += 1) {
+      const firstMeasure = await measurer('base', baseDirectory, gateConfig.concurrency);
+      const secondMeasure = await measurer('candidate', candidateDirectory, gateConfig.concurrency);
+      baseSamples.push(firstMeasure);
+      candidateSamples.push(secondMeasure);
+    }
+
+    const baseMin = minSample(baseSamples.map((sample) => extractElapsedMs(sample)));
+    const candidateMin = minSample(candidateSamples.map((sample) => extractElapsedMs(sample)));
+    const decision = decideRegression({ baseMin, candMin: candidateMin, tolerance: gateConfig.tolerance });
+    regression = decision.regressed;
+    const overPercent = (decision.ratio - gateConfig.tolerance) * 100;
+
+    log(`SUITE-PERF base=${decision.baseMin} candidate=${decision.candMin} ratio=${decision.ratio} limit=${decision.tolerance} over=${overPercent}%`);
+  } catch (error) {
+    mainError = error;
+  } finally {
+    if (provisioned) {
+      try {
+        cleanupResult = await cleanupAdapter(pullRequest);
+        cleanupRemoved = cleanupResult?.removed !== false;
+        if (!cleanupResult?.removed) {
+          const suffix = cleanupDirectory ? ` ${cleanupDirectory}` : '';
+          log(`SUITE-PERF-CLEANUP-FAILED${suffix}`);
+        }
+      } catch (error) {
+        cleanupError = error;
+        const suffix = cleanupDirectory ? ` ${cleanupDirectory}` : '';
+        log(`SUITE-PERF-CLEANUP-FAILED${suffix}`);
+      }
+    }
+  }
+
+  if (mainError) {
+    throw mainError;
+  }
+
+  if (cleanupError) {
+    throw cleanupError;
+  }
+
+  return regression ? 1 : cleanupRemoved ? 0 : 3;
+}
+
+function extractElapsedMs(result) {
+  if (typeof result === 'number') {
+    return result;
+  }
+
+  if (result && typeof result.elapsedMs === 'number') {
+    return result.elapsedMs;
+  }
+
+  throw new Error('Measurement result must be numeric or contain elapsedMs');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const run = async () => {
+    try {
+      const config = resolveGateConfig(process.argv.slice(2));
+      const adapters = createDefaultAdapters();
+      const exitCode = await runGate({
+        config,
+        resolveBaseline: adapters.resolveBaseline,
+        provisionBaseline: adapters.provisionBaseline,
+        buildSide: adapters.buildSide,
+        measureSide: adapters.measureSide,
+        cleanup: adapters.cleanup,
+        logger: (line) => {
+          console.log(line);
+        },
+      });
+      process.exitCode = exitCode;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  };
+
+  run();
 }
