@@ -1,15 +1,12 @@
 import { Command } from "commander";
-import { fs } from "./platform/hostFs.js";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 import { applyExitOverride } from "./cli/route-runner.js";
+import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
 
-const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
-const VERSION = (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string }).version;
+const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
 type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];

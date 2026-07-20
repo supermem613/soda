@@ -1,8 +1,8 @@
 import { fs } from "../platform/hostFs.js";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { successEnvelope, formatRawError } from "../formatters/index.js";
 import { runGitRaw, runNpm } from "../platform/proc.js";
+import { findSodaRoot, moduleDir } from "../platform/installRoot.js";
 
 type CommandResult = {
   stdout: string;
@@ -30,7 +30,7 @@ function defaultIsGitRepo(dir: string): boolean {
 }
 
 function repoRootFromModule(): string {
-  return dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+  return findSodaRoot(moduleDir(import.meta.url));
 }
 
 async function defaultExecCommand(command: string, args: string[], cwd: string): Promise<CommandResult> {
