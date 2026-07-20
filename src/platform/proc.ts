@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
+import { localConfigValue } from "../git/configCache.js";
 import { gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
 
@@ -218,12 +219,25 @@ function disabledGitHooksPath(): string {
   return dir;
 }
 
-// Resolving the trusted hooks path can spawn `git config` in an integrated
-// repo. That subprocess bypasses runGitRaw, so record a span here to keep perf
-// traces honest about the git work a single operation performs.
+// Resolving the trusted hooks path needs the repo's local core.hooksPath in an
+// integrated repo. Serve it from the per-repo config snapshot so a command that
+// runs many git ops pays at most one `git config` spawn for the whole repo
+// instead of one extra spawn per op. The span documents the resolution and lets
+// a regression guard lock the one-resolution-per-op contract.
+//
+// The snapshot is loaded by a `git config --list` op that itself flows through
+// realGitRun, which re-enters this resolver. A config read fires no hooks, so
+// the reentrancy guard short-circuits that nested call to the empty-hooks
+// bypass and breaks the recursion. The whole path is synchronous, so a single
+// module flag is safe against interleaving.
+let resolvingHooksPath = false;
 function readConfiguredGitHooksPath(cwd: string): string | null {
+  if (resolvingHooksPath) {
+    return null;
+  }
   const perf = getActivePerf();
   perf?.startSpan("git-hooks-path");
+  resolvingHooksPath = true;
   try {
     if (!fs.existsSync(path.join(cwd, ".git"))) {
       return null;
@@ -234,20 +248,9 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
       return null;
     }
 
-    const result = spawnSync("git", ["config", "--get", "--local", "core.hooksPath"], hiddenSpawnSyncOptions({
-      cwd,
-      encoding: "buffer",
-    }));
-    if (result.error) {
-      throw result.error;
-    }
-    if (result.status !== 0) {
-      return null;
-    }
-
-    const configuredHooksPath = result.stdout?.toString("utf8").trim() ?? "";
-    return configuredHooksPath.length > 0 ? configuredHooksPath : null;
+    return localConfigValue(cwd, "core.hooksPath");
   } finally {
+    resolvingHooksPath = false;
     perf?.endSpan("git-hooks-path");
   }
 }
