@@ -40,13 +40,15 @@ and `journal.undo.maxBytes` (default 1 GiB), while
 `sd config set journal.undo.maxEntries <count>` and the matching `maxBytes` or
 `minEntries` keys to override the defaults.
 
-`sd doctor` reports counts of unreachable undo snapshots, stale undo-history
-temp files, and pending in-grace objects. The scan is count-only and never
-walks snapshot trees for an upfront byte total. `sd doctor --fix` revalidates
-under the undo writer and reclamation lease, then deletes every grace-expired
-unreachable object in a single uncapped pass, reporting the freed total as
-`reclaimedBytes` as it deletes. It preserves reachable and in-grace objects and
-removes nothing when the lease is busy.
+`sd doctor` reports counts of unreachable undo snapshots and stale undo-history
+temp files only when there is grace-expired residue to reclaim; a clean scan
+emits no undo-hygiene record at all, and benign in-grace objects are never
+flagged. The scan is count-only and never walks snapshot trees for an upfront
+byte total. `sd doctor --fix` revalidates under the undo writer and reclamation
+lease, then deletes every grace-expired unreachable object in a single uncapped
+pass, reporting the freed total as `reclaimedBytes` as it deletes. It emits a
+record only when it reclaims something or the lease is busy, preserves reachable
+and in-grace objects, and removes nothing when the lease is busy.
 
 ## Recovery for stale sidequest checkout markers
 

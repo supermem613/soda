@@ -65,14 +65,17 @@ capture, soda evicts the oldest operations first while preserving at least
 snapshot pair is deleted, so an interrupted cleanup can leave reclaimable
 residue but cannot leave history pointing at a deleted snapshot.
 
-`sd doctor` emits an `undo-hygiene` record counting grace-expired unreachable
-snapshot directories, stale undo history temp files, and pending in-grace
-objects. The scan reports counts only and never walks snapshot trees to produce
-an upfront reclaimable-byte total. `sd doctor --fix` revalidates under the
-shared undo writer and reclamation lease, then removes every grace-expired
-unreachable object in a single uncapped pass, tallying freed bytes as
-`reclaimedBytes` while it deletes. Reachable snapshots and in-grace objects are
-preserved. If the lease is busy, the fix fails closed and removes nothing.
+`sd doctor` emits an `undo-hygiene` record only when it finds grace-expired
+unreachable snapshot directories or stale undo history temp files to reclaim; the
+record also carries the counts of pending in-grace objects. A clean scan with
+nothing to reclaim emits no record at all. The scan reports counts only and never
+walks snapshot trees to produce an upfront reclaimable-byte total. `sd doctor
+--fix` revalidates under the shared undo writer and reclamation lease, then
+removes every grace-expired unreachable object in a single uncapped pass,
+tallying freed bytes as `reclaimedBytes` while it deletes. It emits a record only
+when it reclaims something or the writer lease is busy. Reachable snapshots and
+in-grace objects are preserved. If the lease is busy, the fix fails closed and
+removes nothing.
 
 For bounded local measurement without changing the workspace, run:
 

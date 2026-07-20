@@ -519,17 +519,11 @@ function schemaHint(descriptor: { doctorAction: string }, status: string, fix: b
   return "manual repair is required for this store";
 }
 
-function recordsForRegisteredTempResidue(residues: Array<{ path: string }>): DoctorRecord[] {
-  return residues.map((residue) => ({
-    recordType: "issue",
-    name: "registered-temp-residue",
-    ok: false,
-    issueKind: "stray/temp-residue",
-    path: residue.path,
-    detail: `registered atomic temp residue at ${residue.path}`,
-    action: "no action (report-only)",
-  }));
-}
+// Registered atomic-write temps younger than this may still be in-flight writes
+// rather than settled residue. Doctor skips them so a prune never races a live
+// writer between its temp write and its rename. Matches the undo-hygiene grace
+// window.
+const REGISTERED_TEMP_RESIDUE_GRACE_MS = 5 * 60_000;
 
 async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
@@ -550,37 +544,79 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
   if (residues.length === 0) {
     return { name: "registered-temp-residue", ok: true, detail: "no registered atomic temp residue" };
   }
-  if (!fix) {
-    return {
-      name: "registered-temp-residue",
-      ok: false,
-      detail: `${residues.length} registered atomic temp residue file(s) found`,
-      records: recordsForRegisteredTempResidue(residues),
-    };
-  }
+  const nowMs = Date.now();
   const records: DoctorRecord[] = [];
-  let removed = 0;
+  let stale = 0;
+  let manual = 0;
   let failed = 0;
-  let pruneEligible = 0;
+  let removed = 0;
   for (const residue of residues) {
     const descriptor = persistentStoreDescriptor(residue.descriptorId);
-    if (descriptor.doctorAction !== "prune") {
-      continue;
-    }
-    pruneEligible += 1;
     const ownsPath = descriptor.ownsPath;
-    if (!ownsPath || !ownsPath(residue.path, ctx)) {
-      failed += 1;
+
+    // Residue whose descriptor is not auto-prunable, or that fails its ownership
+    // guard, is a real issue a human must resolve. Plain doctor and --fix surface
+    // it identically. Neither deletes it, so --fix never claims it was fixed.
+    if (descriptor.doctorAction !== "prune" || !ownsPath || !ownsPath(residue.path, ctx)) {
+      manual += 1;
       records.push({
-        recordType: "fix",
+        recordType: "issue",
         name: "registered-temp-residue",
         ok: false,
         issueKind: "registered-temp-residue",
         path: residue.path,
-        detail: `failed to remove registered atomic temp residue at ${residue.path}: ownership check rejected the path`,
+        detail: `registered atomic temp residue at ${residue.path} requires manual action`,
         action: "manual action required",
-        fixStatus: "failed",
-        error: "ownership check rejected the path",
+      });
+      continue;
+    }
+
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(residue.path).mtimeMs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        // The temp vanished between discovery and now, so a concurrent writer
+        // renamed or removed it. There is nothing to report.
+        continue;
+      }
+      // The temp is present but unreadable, so its age cannot be judged. Surface
+      // it as an issue in both modes rather than silently passing.
+      failed += 1;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      records.push({
+        recordType: "issue",
+        name: "registered-temp-residue",
+        ok: false,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `failed to inspect registered atomic temp residue at ${residue.path}: ${errorMessage}`,
+        action: "manual action required",
+      });
+      continue;
+    }
+
+    if (nowMs - mtimeMs < REGISTERED_TEMP_RESIDUE_GRACE_MS) {
+      // Younger than the grace window, so it may still be an in-flight atomic
+      // write rather than settled residue. That is not a problem, so it is
+      // reported in neither mode. A genuine orphan ages past the window and is
+      // reclaimed on a later run.
+      continue;
+    }
+
+    // Settled, owned, prune-eligible residue is a real problem. Plain doctor
+    // reports it, --fix removes it and reports only what it actually deleted.
+    if (!fix) {
+      stale += 1;
+      records.push({
+        recordType: "issue",
+        name: "registered-temp-residue",
+        ok: false,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `registered atomic temp residue at ${residue.path}`,
+        action: "run sd doctor --fix",
       });
       continue;
     }
@@ -598,6 +634,25 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
         fixStatus: "removed",
       });
     } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        // A concurrent doctor already removed this same settled residue between
+        // our stat and unlink. The desired end state, the temp being gone, holds,
+        // so this is convergence rather than a failure. Count it as removed so
+        // the check stays green instead of falsely reporting an error.
+        removed += 1;
+        records.push({
+          recordType: "fix",
+          name: "registered-temp-residue",
+          ok: true,
+          issueKind: "registered-temp-residue",
+          path: residue.path,
+          detail: `registered atomic temp residue at ${residue.path} was already removed`,
+          action: "removed",
+          fixStatus: "removed",
+        });
+        continue;
+      }
       failed += 1;
       const errorMessage = error instanceof Error ? error.message : String(error);
       records.push({
@@ -613,13 +668,26 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
       });
     }
   }
-  const ok = pruneEligible === 0 ? true : removed === pruneEligible && failed === 0;
+  const ok = stale === 0 && manual === 0 && failed === 0;
+  const summaryParts: string[] = [];
+  if (removed > 0) {
+    summaryParts.push(`removed ${removed} registered atomic temp residue file(s)`);
+  }
+  if (stale > 0) {
+    summaryParts.push(`${stale} registered atomic temp residue file(s) to reclaim`);
+  }
+  if (manual > 0) {
+    summaryParts.push(`${manual} require manual action`);
+  }
+  if (failed > 0) {
+    summaryParts.push(`${failed} could not be removed`);
+  }
   return {
     name: "registered-temp-residue",
     ok,
-    detail: ok
-      ? (removed > 0 ? `removed ${removed} registered atomic temp residue file(s)` : "no registered atomic temp residue required pruning")
-      : `removed ${removed} of ${pruneEligible} registered atomic temp residue file(s); ${failed} failed`,
+    detail: summaryParts.length > 0
+      ? summaryParts.join("; ")
+      : "no registered atomic temp residue requires action",
     records,
   };
 }
@@ -639,14 +707,22 @@ async function checkUndoHygiene(
   if (fix) {
     const reclaim = reclaimUndoHygiene(workspaceDir, { onProgress });
     const ok = reclaim.acquired && reclaim.errors.length === 0;
+    const reclaimedSomething = reclaim.removedObjects > 0 || reclaim.reclaimedBytes > 0;
+    const detail = reclaim.acquired
+      ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
+      : "undo hygiene: writer lease is active; no objects removed";
+    // A clean run that reclaimed nothing is not a finding, so doctor stays
+    // silent instead of printing a green no-op record. It reports only when it
+    // actually removed residue or could not do its job.
+    if (ok && !reclaimedSomething) {
+      return { name: "undo-hygiene", ok: true, detail };
+    }
     const record: DoctorRecord = {
       recordType: "fix",
       name: "undo-hygiene",
       ok,
       issueKind: ok ? undefined : "undo-hygiene",
-      detail: reclaim.acquired
-        ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
-        : "undo hygiene: writer lease is active; no objects removed",
+      detail,
       action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor --fix",
       fixStatus: ok ? "fixed" : "blocked",
       orphanDirs: reclaim.scan.orphanSnapshotDirs,
@@ -660,19 +736,26 @@ async function checkUndoHygiene(
   }
   const scan = scanUndoHygiene(workspaceDir, { onProgress });
   const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0;
+  const detail = `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s) to reclaim`;
+  // Nothing to reclaim is not a problem, so doctor emits no record. In-grace
+  // pending objects are benign and likewise stay silent. A record appears only
+  // when there is genuine unreachable residue to reclaim.
+  if (ok) {
+    return { name: "undo-hygiene", ok: true, detail };
+  }
   const record: DoctorRecord = {
-    recordType: ok ? "status" : "issue",
+    recordType: "issue",
     name: "undo-hygiene",
-    ok,
-    issueKind: ok ? undefined : "undo-hygiene",
-    detail: `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s) to reclaim`,
-    action: ok ? "no action" : "no action (report-only)",
+    ok: false,
+    issueKind: "undo-hygiene",
+    detail,
+    action: "run `sd doctor --fix`",
     orphanDirs: scan.orphanSnapshotDirs,
     pendingOrphanDirs: scan.pendingOrphanSnapshotDirs,
     staleTempFiles: scan.staleTempFiles,
     pendingTempFiles: scan.pendingTempFiles,
   };
-  return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
+  return { name: "undo-hygiene", ok: false, detail: record.detail, records: [record] };
 }
 
 async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {

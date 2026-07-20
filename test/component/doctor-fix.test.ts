@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { fs } from "../../src/platform/hostFs.js";
+import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -16,6 +16,7 @@ interface DoctorRecord {
   issueKind?: string;
   path?: string;
   fixStatus?: string;
+  action?: string;
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
@@ -82,6 +83,21 @@ describe("sd doctor health checks", () => {
       assert.equal(read.status, 0, read.stdout);
       const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
       assert.equal(semantic, undefined, "doctor omits healthy semantic recovery diagnostics");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("emits no records at all when every check is healthy", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 0, read.stdout);
+      const data = doctorData(read.stdout);
+      const undoHygiene = data.find((record) => record.name === "undo-hygiene");
+      assert.equal(undoHygiene, undefined, "doctor emits no undo-hygiene record when there is nothing to reclaim");
+      assert.equal(data.length, 0, `a fully healthy doctor emits an empty report, got ${read.stdout}`);
     } finally {
       r.destroy();
     }
@@ -293,7 +309,7 @@ describe("sd doctor health checks", () => {
   });
 });
 
-it("removes registered atomic temp residue", async () => {
+it("flags settled registered atomic temp residue under doctor and removes it under --fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
     assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
@@ -301,6 +317,14 @@ it("removes registered atomic temp residue", async () => {
     const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
     fs.mkdirSync(path.dirname(residuePath), { recursive: true });
     fs.writeFileSync(residuePath, "stale\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(residuePath, stale, stale);
+
+    const report = await r.runSd(["doctor"]);
+    const reportRecord = doctorData(report.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath);
+    assert.ok(reportRecord, "sd doctor flags settled registered atomic temp residue");
+    assert.equal(reportRecord!.ok, false, "sd doctor flags settled residue as a problem");
+    assert.ok(fs.existsSync(residuePath), "sd doctor reports residue without deleting it");
 
     const fix = await r.runSd(["doctor", "--fix"]);
     assert.ok(!fs.existsSync(residuePath), "doctor --fix removes registered atomic temp residue");
@@ -308,6 +332,148 @@ it("removes registered atomic temp residue", async () => {
     const residueRecord = doctorData(fix.stdout).find((record) => record.issueKind === "registered-temp-residue" && record.path === residuePath);
     assert.ok(residueRecord, "doctor --fix removes registered atomic temp residue");
     assert.equal(residueRecord!.fixStatus, "removed", "doctor --fix removes registered atomic temp residue");
+  } finally {
+    r.destroy();
+  }
+});
+
+it("treats a concurrent unlink race as convergence under doctor --fix", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  const memFs = getHostFs();
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
+    fs.mkdirSync(path.dirname(residuePath), { recursive: true });
+    fs.writeFileSync(residuePath, "stale\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(residuePath, stale, stale);
+
+    let raced = false;
+    const racingFs = new Proxy(memFs, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== "function") {
+          return value;
+        }
+        return (...args: unknown[]) => {
+          if (prop === "unlinkSync" && typeof args[0] === "string" && path.resolve(args[0]) === path.resolve(residuePath) && !raced) {
+            raced = true;
+            // A concurrent doctor wins the race and removes the file first, so
+            // this process observes ENOENT on its own unlink of the same temp.
+            (Reflect.get(target, "unlinkSync") as (...a: unknown[]) => unknown).apply(target, args);
+            const err = new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as HostFs;
+
+    setHostFs(racingFs);
+    const fix = await r.runSd(["doctor", "--fix"]);
+    setHostFs(memFs);
+
+    assert.ok(raced, "the injected unlink race fired");
+    assert.equal(fix.status, 0, `doctor --fix converges green after a concurrent unlink race: ${fix.stdout}`);
+    assert.ok(!fs.existsSync(residuePath), "the settled residue is gone after the race");
+    const record = doctorData(fix.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath);
+    assert.ok(record, "doctor --fix reports the raced residue");
+    assert.equal(record!.ok, true, "doctor --fix reports the raced residue as converged, not failed");
+    assert.equal(record!.fixStatus, "removed", "doctor --fix reports the raced residue as removed");
+  } finally {
+    setHostFs(memFs);
+    r.destroy();
+  }
+});
+
+it("removes stale registered atomic temp residue across profile, journal, and worktree stores", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const undoDir = path.join(r.workspaceRepoDir(), "journal", "undo");
+    fs.mkdirSync(undoDir, { recursive: true });
+    const worktreeDir = r.workspaceWorktreeDir();
+    const homeSdDir = path.join(r.home, ".sd");
+
+    const residuePaths = [
+      path.join(homeSdDir, "sidequests.json.tmp.12345.1700000000000"),
+      path.join(undoDir, "history.json.tmp.12345.1700000000000"),
+      path.join(worktreeDir, "pending.json.tmp.12345.1700000000000"),
+      path.join(worktreeDir, "scratch.idx.tmp.12345.1700000000000"),
+    ];
+    const staleMtime = new Date(Date.now() - 60 * 60_000);
+    for (const residuePath of residuePaths) {
+      fs.mkdirSync(path.dirname(residuePath), { recursive: true });
+      fs.writeFileSync(residuePath, "stale\n", "utf8");
+      fs.utimesSync(residuePath, staleMtime, staleMtime);
+    }
+
+    const fix = await r.runSd(["doctor", "--fix"]);
+    const records = doctorData(fix.stdout);
+    for (const residuePath of residuePaths) {
+      assert.ok(!fs.existsSync(residuePath), `doctor --fix removes ${residuePath}`);
+      const record = records.find(
+        (rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath,
+      );
+      assert.ok(record, `doctor --fix reports pruning ${residuePath}`);
+      assert.equal(record!.fixStatus, "removed", `doctor --fix marks ${residuePath} removed`);
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
+it("does not flag an in-grace atomic temp under either doctor or doctor --fix", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const freshPath = path.join(r.workspaceRepoDir(), "streams.json.tmp.777.1700000000000");
+    fs.mkdirSync(path.dirname(freshPath), { recursive: true });
+    fs.writeFileSync(freshPath, "in-flight\n", "utf8");
+    const now = new Date();
+    fs.utimesSync(freshPath, now, now);
+
+    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+      const run = await r.runSd(args);
+      assert.equal(run.status, 0, `sd ${args.join(" ")} stays green for an in-flight atomic temp`);
+      assert.equal(
+        doctorData(run.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === freshPath),
+        undefined,
+        `sd ${args.join(" ")} does not report an in-flight atomic temp as residue`,
+      );
+      assert.ok(fs.existsSync(freshPath), `sd ${args.join(" ")} leaves an in-flight atomic temp in place`);
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
+it("flags manual atomic temp residue identically under doctor and doctor --fix without deleting it", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const shelfResidue = path.join(r.workspaceRepoDir(), "shelves", "default.dpk.123.tmp");
+    fs.mkdirSync(path.dirname(shelfResidue), { recursive: true });
+    fs.writeFileSync(shelfResidue, "stale shelf\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(shelfResidue, stale, stale);
+
+    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+      const run = await r.runSd(args);
+      assert.notEqual(run.status, 0, `sd ${args.join(" ")} stays non-green while manual residue remains`);
+      const record = doctorData(run.stdout).find(
+        (rec) => rec.issueKind === "registered-temp-residue" && rec.path === shelfResidue,
+      );
+      assert.ok(record, `sd ${args.join(" ")} reports the manual residue`);
+      assert.equal(record!.ok, false, `sd ${args.join(" ")} marks the manual residue as a problem`);
+      assert.equal(record!.action, "manual action required", `sd ${args.join(" ")} marks the manual residue for manual action`);
+      assert.ok(fs.existsSync(shelfResidue), `sd ${args.join(" ")} does not delete the manual residue`);
+    }
   } finally {
     r.destroy();
   }
