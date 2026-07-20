@@ -53,7 +53,67 @@ export function noteLocalConfigUnset(repoRoot: string, key: string): void {
   }
 }
 
+// Per-process, per-repo snapshot of CROSS-SCOPE git config (system, global, and
+// local) with origins. soda bootstraps several keys per invocation via
+// `git config --show-origin --get <key>`, one cold spawn each, including
+// soda-internal keys that are never in git and always miss. Serving them from a
+// single `git config --list --show-origin -z` collapses those per-key spawns
+// into one per process. In --list output git emits scopes system, then global,
+// then local, so a last-wins map matches `git config --get` precedence. Keys are
+// lowercased to match git's --list normalization.
+const bootstrapSnapshots = new Map<string, Map<string, { value: string; origin: string }>>();
+
+function loadBootstrapSnapshot(repoRoot: string): Map<string, { value: string; origin: string }> {
+  const existing = bootstrapSnapshots.get(repoRoot);
+  if (existing) {
+    return existing;
+  }
+  const snap = new Map<string, { value: string; origin: string }>();
+  const r = runGitRaw(["config", "--list", "--show-origin", "-z"], { cwd: repoRoot });
+  if (r.status === 0) {
+    // Real git with -z --show-origin emits, per variable, the origin as its own
+    // NUL-terminated field followed by a `key\nvalue` NUL-terminated field:
+    //   <origin>\0<key>\n<value>\0 ...
+    // The in-memory test backend ignores --show-origin and emits only the
+    // `key\nvalue` field. Both are handled: a NUL field with no newline is an
+    // origin that applies to the next field, and a field with a newline is a
+    // key/value whose origin is whatever origin field preceded it, if any.
+    let pendingOrigin = "";
+    for (const token of r.stdout.toString("utf8").split("\0")) {
+      if (token.length === 0) {
+        continue;
+      }
+      const nl = token.indexOf("\n");
+      if (nl === -1) {
+        pendingOrigin = token;
+        continue;
+      }
+      const key = token.slice(0, nl).toLowerCase();
+      const value = token.slice(nl + 1);
+      snap.set(key, { value, origin: pendingOrigin });
+      pendingOrigin = "";
+    }
+  }
+  bootstrapSnapshots.set(repoRoot, snap);
+  return snap;
+}
+
+/**
+ * Read one git-bootstrapped config value across all scopes, loading the per-repo
+ * cross-scope snapshot on first access. Returns the raw value and the origin
+ * file path with git's `file:` prefix stripped, or null when the key is absent
+ * from every scope. The caller applies its own empty-value policy.
+ */
+export function bootstrapConfigEntry(repoRoot: string, key: string): { value: string; sourcePath: string } | null {
+  const hit = loadBootstrapSnapshot(repoRoot).get(key.toLowerCase());
+  if (!hit) {
+    return null;
+  }
+  return { value: hit.value, sourcePath: hit.origin.replace(/^file:/, "") };
+}
+
 /** Clear the whole cache. Tests use this to simulate a fresh process. */
 export function resetLocalConfigCache(): void {
   snapshots.clear();
+  bootstrapSnapshots.clear();
 }

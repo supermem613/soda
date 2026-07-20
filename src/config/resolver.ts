@@ -2,7 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 
 import { SodaError } from "../errors.js";
-import { pal } from "../git/pal.js";
+import { bootstrapConfigEntry } from "../git/configCache.js";
 import { ensureDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { matchRepoDefaults, matchingRepoDefaults } from "./repoDefaults.js";
@@ -342,20 +342,14 @@ export class ConfigResolver {
       return null;
     }
     const gitKey = key === "pack.client" ? "soda.client" : key;
-    const r = pal.diff.configShowOrigin(gitKey, this.repoRoot);
-    if (r.status !== 0) {
+    const entry = bootstrapConfigEntry(this.repoRoot, gitKey);
+    if (!entry) {
       return null;
     }
-    const line = r.stdout.replace(/\r?\n$/, "");
-    const tab = line.indexOf("\t");
-    if (tab < 0) {
+    if (entry.value.trim().length === 0) {
       return null;
     }
-    const value = line.slice(tab + 1);
-    if (value.trim().length === 0) {
-      return null;
-    }
-    return { sourcePath: line.slice(0, tab).replace(/^file:/, ""), value };
+    return { value: entry.value, sourcePath: entry.sourcePath };
   }
 }
 
