@@ -294,7 +294,7 @@ describe("sd doctor health checks", () => {
   });
 });
 
-it("removes registered atomic temp residue", async () => {
+it("flags settled registered atomic temp residue under doctor and removes it under --fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
     assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
@@ -304,6 +304,12 @@ it("removes registered atomic temp residue", async () => {
     fs.writeFileSync(residuePath, "stale\n", "utf8");
     const stale = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(residuePath, stale, stale);
+
+    const report = await r.runSd(["doctor"]);
+    const reportRecord = doctorData(report.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath);
+    assert.ok(reportRecord, "sd doctor flags settled registered atomic temp residue");
+    assert.equal(reportRecord!.ok, false, "sd doctor flags settled residue as a problem");
+    assert.ok(fs.existsSync(residuePath), "sd doctor reports residue without deleting it");
 
     const fix = await r.runSd(["doctor", "--fix"]);
     assert.ok(!fs.existsSync(residuePath), "doctor --fix removes registered atomic temp residue");
@@ -354,7 +360,7 @@ it("removes stale registered atomic temp residue across profile, journal, and wo
   }
 });
 
-it("preserves registered atomic temp residue within the grace window", async () => {
+it("does not flag an in-grace atomic temp under either doctor or doctor --fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
     assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
@@ -365,14 +371,22 @@ it("preserves registered atomic temp residue within the grace window", async () 
     const now = new Date();
     fs.utimesSync(freshPath, now, now);
 
-    await r.runSd(["doctor", "--fix"]);
-    assert.ok(fs.existsSync(freshPath), "doctor --fix leaves an in-flight atomic temp in place");
+    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+      const run = await r.runSd(args);
+      assert.equal(run.status, 0, `sd ${args.join(" ")} stays green for an in-flight atomic temp`);
+      assert.equal(
+        doctorData(run.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === freshPath),
+        undefined,
+        `sd ${args.join(" ")} does not report an in-flight atomic temp as residue`,
+      );
+      assert.ok(fs.existsSync(freshPath), `sd ${args.join(" ")} leaves an in-flight atomic temp in place`);
+    }
   } finally {
     r.destroy();
   }
 });
 
-it("reports manual registered atomic temp residue under --fix instead of passing silently", async () => {
+it("flags manual atomic temp residue identically under doctor and doctor --fix without deleting it", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
     assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
@@ -383,13 +397,17 @@ it("reports manual registered atomic temp residue under --fix instead of passing
     const stale = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(shelfResidue, stale, stale);
 
-    const fix = await r.runSd(["doctor", "--fix"]);
-    assert.notEqual(fix.status, 0, "doctor --fix stays non-green while manual residue remains");
-    const record = doctorData(fix.stdout).find(
-      (rec) => rec.issueKind === "registered-temp-residue" && rec.path === shelfResidue,
-    );
-    assert.ok(record, "doctor --fix reports the manual residue it will not auto-delete");
-    assert.equal(record!.action, "manual action required", "doctor --fix marks the manual residue for manual action");
+    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+      const run = await r.runSd(args);
+      assert.notEqual(run.status, 0, `sd ${args.join(" ")} stays non-green while manual residue remains`);
+      const record = doctorData(run.stdout).find(
+        (rec) => rec.issueKind === "registered-temp-residue" && rec.path === shelfResidue,
+      );
+      assert.ok(record, `sd ${args.join(" ")} reports the manual residue`);
+      assert.equal(record!.ok, false, `sd ${args.join(" ")} marks the manual residue as a problem`);
+      assert.equal(record!.action, "manual action required", `sd ${args.join(" ")} marks the manual residue for manual action`);
+      assert.ok(fs.existsSync(shelfResidue), `sd ${args.join(" ")} does not delete the manual residue`);
+    }
   } finally {
     r.destroy();
   }

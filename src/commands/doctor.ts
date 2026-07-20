@@ -525,18 +525,6 @@ function schemaHint(descriptor: { doctorAction: string }, status: string, fix: b
 // window.
 const REGISTERED_TEMP_RESIDUE_GRACE_MS = 5 * 60_000;
 
-function recordsForRegisteredTempResidue(residues: Array<{ path: string }>): DoctorRecord[] {
-  return residues.map((residue) => ({
-    recordType: "issue",
-    name: "registered-temp-residue",
-    ok: false,
-    issueKind: "stray/temp-residue",
-    path: residue.path,
-    detail: `registered atomic temp residue at ${residue.path}`,
-    action: "no action (report-only)",
-  }));
-}
-
 async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   const homeDir = globals.host?.homeDir?.();
   let repoRoot: string | undefined;
@@ -556,26 +544,20 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
   if (residues.length === 0) {
     return { name: "registered-temp-residue", ok: true, detail: "no registered atomic temp residue" };
   }
-  if (!fix) {
-    return {
-      name: "registered-temp-residue",
-      ok: false,
-      detail: `${residues.length} registered atomic temp residue file(s) found`,
-      records: recordsForRegisteredTempResidue(residues),
-    };
-  }
-  const records: DoctorRecord[] = [];
   const nowMs = Date.now();
-  let removed = 0;
-  let failed = 0;
+  const records: DoctorRecord[] = [];
+  let stale = 0;
   let manual = 0;
-  let pruneEligible = 0;
+  let failed = 0;
+  let removed = 0;
   for (const residue of residues) {
     const descriptor = persistentStoreDescriptor(residue.descriptorId);
-    if (descriptor.doctorAction !== "prune") {
-      // Discovered residue doctor will not auto-delete. Surface it under --fix so
-      // the fix run stays consistent with report mode instead of returning ok
-      // while the file is still on disk.
+    const ownsPath = descriptor.ownsPath;
+
+    // Residue whose descriptor is not auto-prunable, or that fails its ownership
+    // guard, is a real issue a human must resolve. Plain doctor and --fix surface
+    // it identically. Neither deletes it, so --fix never claims it was fixed.
+    if (descriptor.doctorAction !== "prune" || !ownsPath || !ownsPath(residue.path, ctx)) {
       manual += 1;
       records.push({
         recordType: "issue",
@@ -588,38 +570,56 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
       });
       continue;
     }
-    const ownsPath = descriptor.ownsPath;
-    if (!ownsPath || !ownsPath(residue.path, ctx)) {
+
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(residue.path).mtimeMs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        // The temp vanished between discovery and now, so a concurrent writer
+        // renamed or removed it. There is nothing to report.
+        continue;
+      }
+      // The temp is present but unreadable, so its age cannot be judged. Surface
+      // it as an issue in both modes rather than silently passing.
       failed += 1;
-      pruneEligible += 1;
+      const errorMessage = error instanceof Error ? error.message : String(error);
       records.push({
-        recordType: "fix",
+        recordType: "issue",
         name: "registered-temp-residue",
         ok: false,
         issueKind: "registered-temp-residue",
         path: residue.path,
-        detail: `failed to remove registered atomic temp residue at ${residue.path}: ownership check rejected the path`,
+        detail: `failed to inspect registered atomic temp residue at ${residue.path}: ${errorMessage}`,
         action: "manual action required",
-        fixStatus: "failed",
-        error: "ownership check rejected the path",
       });
       continue;
     }
-    let mtimeMs: number;
-    try {
-      mtimeMs = fs.statSync(residue.path).mtimeMs;
-    } catch {
-      // The temp vanished between discovery and now, so a concurrent writer
-      // renamed or removed it. There is nothing left to reclaim.
-      continue;
-    }
+
     if (nowMs - mtimeMs < REGISTERED_TEMP_RESIDUE_GRACE_MS) {
-      // Too new to be a settled orphan. Ownership alone cannot tell an in-flight
-      // atomic write apart from crash residue, so leave it until it ages past the
-      // grace window. A genuine orphan is reclaimed on a later run.
+      // Younger than the grace window, so it may still be an in-flight atomic
+      // write rather than settled residue. That is not a problem, so it is
+      // reported in neither mode. A genuine orphan ages past the window and is
+      // reclaimed on a later run.
       continue;
     }
-    pruneEligible += 1;
+
+    // Settled, owned, prune-eligible residue is a real problem. Plain doctor
+    // reports it, --fix removes it and reports only what it actually deleted.
+    if (!fix) {
+      stale += 1;
+      records.push({
+        recordType: "issue",
+        name: "registered-temp-residue",
+        ok: false,
+        issueKind: "registered-temp-residue",
+        path: residue.path,
+        detail: `registered atomic temp residue at ${residue.path}`,
+        action: "run sd doctor --fix",
+      });
+      continue;
+    }
     try {
       fs.unlinkSync(residue.path);
       removed += 1;
@@ -649,23 +649,26 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
       });
     }
   }
-  const ok = failed === 0 && manual === 0 && (pruneEligible === 0 || removed === pruneEligible);
+  const ok = stale === 0 && manual === 0 && failed === 0;
   const summaryParts: string[] = [];
   if (removed > 0) {
-    summaryParts.push(`removed ${removed} of ${pruneEligible} prunable registered atomic temp residue file(s)`);
+    summaryParts.push(`removed ${removed} registered atomic temp residue file(s)`);
   }
-  if (failed > 0) {
-    summaryParts.push(`${failed} failed`);
+  if (stale > 0) {
+    summaryParts.push(`${stale} registered atomic temp residue file(s) to reclaim`);
   }
   if (manual > 0) {
     summaryParts.push(`${manual} require manual action`);
+  }
+  if (failed > 0) {
+    summaryParts.push(`${failed} could not be removed`);
   }
   return {
     name: "registered-temp-residue",
     ok,
     detail: summaryParts.length > 0
       ? summaryParts.join("; ")
-      : "no registered atomic temp residue required pruning",
+      : "no registered atomic temp residue requires action",
     records,
   };
 }

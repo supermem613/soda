@@ -344,8 +344,10 @@ describe("sd doctor stream diagnostics", () => {
         path.join(workspaceRoot, "meta.json.tmp.12345.1700000000000"),
       ];
 
+      const stale = new Date(Date.now() - 60 * 60_000);
       for (const residuePath of residuePaths) {
         fs.writeFileSync(residuePath, "residue\n", "utf8");
+        fs.utimesSync(residuePath, stale, stale);
       }
 
       const read = await repo.runSd(["doctor"]);
