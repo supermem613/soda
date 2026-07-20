@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { fs } from "../../src/platform/hostFs.js";
+import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -318,6 +318,57 @@ it("flags settled registered atomic temp residue under doctor and removes it und
     assert.ok(residueRecord, "doctor --fix removes registered atomic temp residue");
     assert.equal(residueRecord!.fixStatus, "removed", "doctor --fix removes registered atomic temp residue");
   } finally {
+    r.destroy();
+  }
+});
+
+it("treats a concurrent unlink race as convergence under doctor --fix", async () => {
+  const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+  const memFs = getHostFs();
+  try {
+    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+
+    const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
+    fs.mkdirSync(path.dirname(residuePath), { recursive: true });
+    fs.writeFileSync(residuePath, "stale\n", "utf8");
+    const stale = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(residuePath, stale, stale);
+
+    let raced = false;
+    const racingFs = new Proxy(memFs, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== "function") {
+          return value;
+        }
+        return (...args: unknown[]) => {
+          if (prop === "unlinkSync" && typeof args[0] === "string" && path.resolve(args[0]) === path.resolve(residuePath) && !raced) {
+            raced = true;
+            // A concurrent doctor wins the race and removes the file first, so
+            // this process observes ENOENT on its own unlink of the same temp.
+            (Reflect.get(target, "unlinkSync") as (...a: unknown[]) => unknown).apply(target, args);
+            const err = new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as HostFs;
+
+    setHostFs(racingFs);
+    const fix = await r.runSd(["doctor", "--fix"]);
+    setHostFs(memFs);
+
+    assert.ok(raced, "the injected unlink race fired");
+    assert.equal(fix.status, 0, `doctor --fix converges green after a concurrent unlink race: ${fix.stdout}`);
+    assert.ok(!fs.existsSync(residuePath), "the settled residue is gone after the race");
+    const record = doctorData(fix.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath);
+    assert.ok(record, "doctor --fix reports the raced residue");
+    assert.equal(record!.ok, true, "doctor --fix reports the raced residue as converged, not failed");
+    assert.equal(record!.fixStatus, "removed", "doctor --fix reports the raced residue as removed");
+  } finally {
+    setHostFs(memFs);
     r.destroy();
   }
 });

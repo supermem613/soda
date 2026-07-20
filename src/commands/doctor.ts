@@ -634,6 +634,25 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
         fixStatus: "removed",
       });
     } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        // A concurrent doctor already removed this same settled residue between
+        // our stat and unlink. The desired end state, the temp being gone, holds,
+        // so this is convergence rather than a failure. Count it as removed so
+        // the check stays green instead of falsely reporting an error.
+        removed += 1;
+        records.push({
+          recordType: "fix",
+          name: "registered-temp-residue",
+          ok: true,
+          issueKind: "registered-temp-residue",
+          path: residue.path,
+          detail: `registered atomic temp residue at ${residue.path} was already removed`,
+          action: "removed",
+          fixStatus: "removed",
+        });
+        continue;
+      }
       failed += 1;
       const errorMessage = error instanceof Error ? error.message : String(error);
       records.push({
