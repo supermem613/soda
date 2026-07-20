@@ -88,6 +88,21 @@ describe("sd doctor health checks", () => {
     }
   });
 
+  it("emits no records at all when every check is healthy", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 0, read.stdout);
+      const data = doctorData(read.stdout);
+      const undoHygiene = data.find((record) => record.name === "undo-hygiene");
+      assert.equal(undoHygiene, undefined, "doctor emits no undo-hygiene record when there is nothing to reclaim");
+      assert.equal(data.length, 0, `a fully healthy doctor emits an empty report, got ${read.stdout}`);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("flags an active sidequest whose worktree is not a valid git worktree without mutating the registry or filesystem", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {

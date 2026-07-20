@@ -707,14 +707,22 @@ async function checkUndoHygiene(
   if (fix) {
     const reclaim = reclaimUndoHygiene(workspaceDir, { onProgress });
     const ok = reclaim.acquired && reclaim.errors.length === 0;
+    const reclaimedSomething = reclaim.removedObjects > 0 || reclaim.reclaimedBytes > 0;
+    const detail = reclaim.acquired
+      ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
+      : "undo hygiene: writer lease is active; no objects removed";
+    // A clean run that reclaimed nothing is not a finding, so doctor stays
+    // silent instead of printing a green no-op record. It reports only when it
+    // actually removed residue or could not do its job.
+    if (ok && !reclaimedSomething) {
+      return { name: "undo-hygiene", ok: true, detail };
+    }
     const record: DoctorRecord = {
       recordType: "fix",
       name: "undo-hygiene",
       ok,
       issueKind: ok ? undefined : "undo-hygiene",
-      detail: reclaim.acquired
-        ? `undo hygiene: removed ${reclaim.removedObjects} object(s), reclaimed ${reclaim.reclaimedBytes} byte(s)`
-        : "undo hygiene: writer lease is active; no objects removed",
+      detail,
       action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor --fix",
       fixStatus: ok ? "fixed" : "blocked",
       orphanDirs: reclaim.scan.orphanSnapshotDirs,
@@ -728,19 +736,26 @@ async function checkUndoHygiene(
   }
   const scan = scanUndoHygiene(workspaceDir, { onProgress });
   const ok = scan.orphanSnapshotDirs === 0 && scan.staleTempFiles === 0;
+  const detail = `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s) to reclaim`;
+  // Nothing to reclaim is not a problem, so doctor emits no record. In-grace
+  // pending objects are benign and likewise stay silent. A record appears only
+  // when there is genuine unreachable residue to reclaim.
+  if (ok) {
+    return { name: "undo-hygiene", ok: true, detail };
+  }
   const record: DoctorRecord = {
-    recordType: ok ? "status" : "issue",
+    recordType: "issue",
     name: "undo-hygiene",
-    ok,
-    issueKind: ok ? undefined : "undo-hygiene",
-    detail: `undo hygiene: ${scan.orphanSnapshotDirs} orphan snapshot dir(s), ${scan.staleTempFiles} stale temp file(s) to reclaim`,
-    action: ok ? "no action" : "no action (report-only)",
+    ok: false,
+    issueKind: "undo-hygiene",
+    detail,
+    action: "run `sd doctor --fix`",
     orphanDirs: scan.orphanSnapshotDirs,
     pendingOrphanDirs: scan.pendingOrphanSnapshotDirs,
     staleTempFiles: scan.staleTempFiles,
     pendingTempFiles: scan.pendingTempFiles,
   };
-  return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
+  return { name: "undo-hygiene", ok: false, detail: record.detail, records: [record] };
 }
 
 async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
