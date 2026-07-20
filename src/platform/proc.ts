@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
+import { localConfigValue } from "../git/configCache.js";
 import { gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
 
@@ -218,29 +219,40 @@ function disabledGitHooksPath(): string {
   return dir;
 }
 
+// Resolving the trusted hooks path needs the repo's local core.hooksPath in an
+// integrated repo. Serve it from the per-repo config snapshot so a command that
+// runs many git ops pays at most one `git config` spawn for the whole repo
+// instead of one extra spawn per op. The span documents the resolution and lets
+// a regression guard lock the one-resolution-per-op contract.
+//
+// The snapshot is loaded by a `git config --list` op that itself flows through
+// realGitRun, which re-enters this resolver. A config read fires no hooks, so
+// the reentrancy guard short-circuits that nested call to the empty-hooks
+// bypass and breaks the recursion. The whole path is synchronous, so a single
+// module flag is safe against interleaving.
+let resolvingHooksPath = false;
 function readConfiguredGitHooksPath(cwd: string): string | null {
-  if (!fs.existsSync(path.join(cwd, ".git"))) {
+  if (resolvingHooksPath) {
     return null;
   }
+  const perf = getActivePerf();
+  perf?.startSpan("git-hooks-path");
+  resolvingHooksPath = true;
+  try {
+    if (!fs.existsSync(path.join(cwd, ".git"))) {
+      return null;
+    }
 
-  const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
-  if (!interlockMeta) {
-    return null;
-  }
+    const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
+    if (!interlockMeta) {
+      return null;
+    }
 
-  const result = spawnSync("git", ["config", "--get", "--local", "core.hooksPath"], hiddenSpawnSyncOptions({
-    cwd,
-    encoding: "buffer",
-  }));
-  if (result.error) {
-    throw result.error;
+    return localConfigValue(cwd, "core.hooksPath");
+  } finally {
+    resolvingHooksPath = false;
+    perf?.endSpan("git-hooks-path");
   }
-  if (result.status !== 0) {
-    return null;
-  }
-
-  const configuredHooksPath = result.stdout?.toString("utf8").trim() ?? "";
-  return configuredHooksPath.length > 0 ? configuredHooksPath : null;
 }
 
 /**
@@ -251,17 +263,18 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
  * interlocked repo (for example `sd connect` after `sd init`) trip the
  * reference-transaction hook on their own fetch.
  */
-function trustedGitPrefix(cwd: string): string[] {
-  const configuredHooksPath = readConfiguredGitHooksPath(cwd);
-  if (configuredHooksPath) {
-    return ["-c", `core.hooksPath=${configuredHooksPath}`, "-c", "soda.gitInterlock.allow=true"];
-  }
-  return ["-c", `core.hooksPath=${disabledGitHooksPath()}`, "-c", "soda.gitInterlock.allow=true"];
+function trustedGitArgs(configuredHooksPath: string | null): string[] {
+  const hooksPath = configuredHooksPath ?? disabledGitHooksPath();
+  return ["-c", `core.hooksPath=${hooksPath}`, "-c", "soda.gitInterlock.allow=true"];
 }
 
-function trustedGitEnv(cwd: string, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function trustedGitPrefix(cwd: string): string[] {
+  return trustedGitArgs(readConfiguredGitHooksPath(cwd));
+}
+
+function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const resolvedEnv = env ? { ...process.env, ...env } : { ...process.env };
-  if (readConfiguredGitHooksPath(cwd)) {
+  if (configuredHooksPath) {
     resolvedEnv.GIT_CONFIG_COUNT = "1";
     resolvedEnv.GIT_CONFIG_KEY_0 = "soda.gitInterlock.allow";
     resolvedEnv.GIT_CONFIG_VALUE_0 = "true";
@@ -304,9 +317,10 @@ function capturePriorHooks(cwd: string): void {
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
   capturePriorHooks(opts.cwd);
-  const r = spawnSync("git", [...trustedGitPrefix(opts.cwd), ...args], hiddenSpawnSyncOptions({
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const r = spawnSync("git", [...trustedGitArgs(configuredHooksPath), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
-    env: trustedGitEnv(opts.cwd, opts.env),
+    env: trustedGitEnvFor(configuredHooksPath, opts.env),
     input: opts.stdin,
     maxBuffer: MAX_GIT_BUFFER,
   }));
@@ -323,10 +337,11 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
 /** Run git as a real subprocess without blocking the Node event loop. */
 export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
   capturePriorHooks(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...trustedGitPrefix(opts.cwd), ...args], {
+    const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
       cwd: opts.cwd,
-      env: trustedGitEnv(opts.cwd, opts.env),
+      env: trustedGitEnvFor(configuredHooksPath, opts.env),
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -29,9 +29,15 @@ describe("platform process seam", () => {
 
     assert.ok(trustedGitPrefixSource, "proc.ts should define trustedGitPrefix");
     assert.match(trustedGitPrefixSource, /readConfiguredGitHooksPath\(cwd\)/);
-    assert.match(trustedGitPrefixSource, /configuredHooksPath/);
-    assert.match(trustedGitPrefixSource, /disabledGitHooksPath\(\)/);
-    assert.match(trustedGitPrefixSource, /soda\.gitInterlock\.allow=true/);
+    assert.match(trustedGitPrefixSource, /trustedGitArgs\(/);
+
+    const trustedGitArgsSource = procSource.match(/function trustedGitArgs[\s\S]*?^}/m)?.[0];
+
+    assert.ok(trustedGitArgsSource, "proc.ts should define trustedGitArgs");
+    assert.match(trustedGitArgsSource, /configuredHooksPath/);
+    assert.match(trustedGitArgsSource, /disabledGitHooksPath\(\)/);
+    assert.match(trustedGitArgsSource, /core\.hooksPath/);
+    assert.match(trustedGitArgsSource, /soda\.gitInterlock\.allow=true/);
 
     const configuredHooksPathSource = procSource.match(/function readConfiguredGitHooksPath[\s\S]*?^}/m)?.[0];
 
