@@ -103,6 +103,22 @@ function resolveCommonRefDirect(gitDir: string, ref: string): string | null {
   return resolveRefDirect(commonGitDir, ref);
 }
 
+const SHA_HEX = /^[0-9a-f]{40,64}$/;
+
+/**
+ * Resolve a fully-qualified ref such as `refs/heads/main` or
+ * `refs/sd/streams/<name>` to its commit SHA directly via fs: loose ref, then
+ * packed-refs, then the linked-worktree common git dir. Returns null when the
+ * ref is missing or does not resolve to a bare SHA. A symbolic or otherwise
+ * non-SHA result returns null so callers fall back to `git rev-parse` and keep
+ * exact git semantics.
+ */
+export function resolveRefViaFs(repoRoot: string, ref: string): string | null {
+  const gitDir = resolveGitDir(repoRoot);
+  const sha = resolveRefDirect(gitDir, ref) ?? resolveCommonRefDirect(gitDir, ref);
+  return sha && SHA_HEX.test(sha) ? sha : null;
+}
+
 /**
  * Determine the worktree name. Main worktree returns "main". Linked
  * worktrees return their dir name under `<main>/.git/worktrees/<wt>/`.

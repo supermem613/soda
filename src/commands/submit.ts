@@ -11,6 +11,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
 import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatch, readBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { resolveRefViaFs } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
@@ -334,7 +335,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
 
     // CAS update-ref. If the target advanced under us, this fails — user
     // must sync and retry.
-    const curHeadOnRef = revParse(targetRef, ctx.repoRoot);
+    const curHeadOnRef = resolveRefViaFs(ctx.repoRoot, targetRef) ?? revParse(targetRef, ctx.repoRoot);
     if (curHeadOnRef !== head.sha) {
       throw new SodaError({
         sdMessage: `soda: ${targetLabel} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
@@ -605,7 +606,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
 
     // CAS the local target: the stream tip must still be the side we merged, so a
     // concurrent submit on the same stream can never be silently clobbered.
-    const curTip = revParse(t.targetRef, ctx.repoRoot);
+    const curTip = resolveRefViaFs(ctx.repoRoot, t.targetRef) ?? revParse(t.targetRef, ctx.repoRoot);
     if (curTip !== t.currentCommit) {
       throw new SodaError({
         sdMessage: `soda: ${t.targetRef} moved during the merge (now ${curTip ?? "missing"}; was ${t.currentCommit}).`,
