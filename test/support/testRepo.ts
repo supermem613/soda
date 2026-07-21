@@ -312,7 +312,7 @@ export class TestRepo {
   /** Run a git command in an arbitrary worktree owned by this test repo. */
   runGitIn(cwd: string, args: string[], opts: RunOptions = {}): RunResult {
     const stdin = opts.input !== undefined ? Buffer.from(opts.input, "utf8") : undefined;
-    const r = testGitBackend.run(args, { cwd, stdin });
+    const r = testGitBackend.run(args, { cwd, stdin, env: this.env(opts.extraEnv) });
     return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
   }
 

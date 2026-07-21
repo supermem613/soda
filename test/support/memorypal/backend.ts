@@ -473,7 +473,7 @@ export class MemGitBackend {
       case "cat-file":
         return this.catFile(repo, argv, opts);
       case "rev-parse":
-        return this.revParse(repo, argv);
+        return this.revParse(repo, argv, opts);
       case "rev-list":
         return this.revList(repo, argv);
       case "branch":
@@ -652,7 +652,7 @@ export class MemGitBackend {
     return ok(repo.readObject(oid).body);
   }
 
-  private revParse(repo: MemGitRepo, args: string[]): BackendResult {
+  private revParse(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     // rev-parse --verify --quiet <rev>^{commit}  |  <rev>^{tree}
     if (args.includes("--abbrev-ref")) {
       const rev = args[args.length - 1] ?? "";
@@ -668,7 +668,8 @@ export class MemGitBackend {
     // `:path` (or `:0:path`) resolves to the index-stage blob oid for that path.
     if (rev && rev.startsWith(":")) {
       const p = rev.replace(/^:\d*:?/, "").split(path.sep).join("/");
-      const e = repo.indexEntries().find((x) => x.path === p);
+      const idx = this.indexFor(repo, opts);
+      const e = idx.scratch ? idx.entries.get(p) : repo.indexEntries().find((x) => x.path === p);
       if (e) {
         return ok(e.oid + "\n");
       }
@@ -1563,6 +1564,7 @@ export class MemGitBackend {
   // --- porcelain (harness setup + assertions) ----------------------------
 
   private add(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
+    const idx = this.indexFor(repo, opts);
     const rest = args.slice(1).filter((a) => a !== "--");
     const targets = rest.filter((a) => !a.startsWith("-"));
     const all = rest.includes("-A") || targets.includes(".") || targets.length === 0;
@@ -1570,12 +1572,20 @@ export class MemGitBackend {
     for (const rel of paths) {
       const abs = path.join(opts.cwd, rel);
       if (!fs.existsSync(abs)) {
-        repo.updateIndexRemove(rel);
+        if (idx.scratch) {
+          idx.entries.delete(rel);
+        } else {
+          repo.updateIndexRemove(rel);
+        }
         continue;
       }
       const content = fs.readFileSync(abs);
       const oid = repo.writeBlob(content);
-      repo.updateIndexAdd(rel, "100644", oid);
+      if (idx.scratch) {
+        idx.entries.set(rel, { mode: "100644", oid, path: rel });
+      } else {
+        repo.updateIndexAdd(rel, "100644", oid);
+      }
     }
     return ok();
   }
@@ -1628,8 +1638,9 @@ export class MemGitBackend {
         headMap.set(e.path, e.oid);
       }
     }
+    const idx = this.indexFor(repo, opts);
     const indexMap = new Map<string, string>();
-    for (const e of repo.indexEntries()) {
+    for (const e of idx.scratch ? [...idx.entries.values()] : repo.indexEntries()) {
       indexMap.set(e.path, e.oid);
     }
     const ignored = this.loadIgnore(opts.cwd);
@@ -2066,8 +2077,9 @@ export class MemGitBackend {
       const dash = args.indexOf("--");
       const rel = dash !== -1 ? (args[dash + 1] ?? "").split(path.sep).join("/") : "";
       const headOid = repo.lookupBlobAt("HEAD", rel);
-      const idx = repo.indexEntries().find((e) => e.path === rel);
-      const same = (headOid ?? null) === (idx ? idx.oid : null);
+      const idx = this.indexFor(repo, opts);
+      const entry = idx.scratch ? idx.entries.get(rel) : repo.indexEntries().find((e) => e.path === rel);
+      const same = (headOid ?? null) === (entry ? entry.oid : null);
       return same ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
     // Unmerged listing: soda resolves conflicts itself via merge-file, so the

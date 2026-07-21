@@ -22,6 +22,7 @@ import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
+import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
@@ -161,6 +162,13 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // journal in the gap before we took this lock. The journal is written and
     // deleted under this same WORKSPACE lock, so re-checking here cannot race it.
     assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "submitting");
+
+    // Refuse a second source of truth only for files this submit will commit.
+    // Unrelated staged paths belong to the user and must remain untouched.
+    for (const file of lockedCh.files) {
+      const rel = relRepoPath(file.workspacePath, ctx.repoRoot);
+      assertNoStagedIndexChange(file.depotPath, rel, ctx.repoRoot);
+    }
 
     // A carried conflict is unresolved work. Submitting a conflicted file would
     // either commit raw `<<<<<<<` marker text into history or, if the user hand

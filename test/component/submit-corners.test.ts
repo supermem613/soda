@@ -16,6 +16,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import os from "node:os";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { canSymlink, TestRepo } from "./harness.js";
@@ -33,6 +34,56 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
 }
 
 describe("submit / index safety", () => {
+  it("refuses to submit a changelist file with staged index changes", async () => {
+    // Target-file staging must fail while unrelated staging remains supported.
+    const r = new TestRepo({ seed: [["a.txt", "a-orig\n", "c1"]] });
+    try {
+      const cl = await r.newCl("edit a");
+      await r.open("edit", ["a.txt"], { cl, content: "a-new\n" });
+      r.writeFile("a.txt", "a-staged\n");
+      r.runGit(["add", "a.txt"]);
+
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "edit a"]);
+      assert.notEqual(submit.status, 0, submit.stderr);
+      const error = json(submit);
+      assert.match(error.error ?? "", /has staged changes in the git index/);
+      assert.match(error.hint ?? "", /git reset HEAD a\.txt first\./);
+
+      const opened = openedFiles(await r.runSd(["opened"]));
+      assert.ok(opened.some((file) => file.path === "a.txt" && file.cl === cl));
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("allows submit from a sidequest worktree when a tracked file is edited without staging it", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a-orig\n", "c1"]] });
+    const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-")));
+    try {
+      const sidequestName = `sidequest-${Date.now()}`;
+      const started = await r.runSd(["sidequest", "start", sidequestName, "--root", tempRoot]);
+      assert.equal(started.status, 0, started.stderr || started.stdout);
+
+      const startedData = JSON.parse(started.stdout) as { data?: Array<{ path?: string }> };
+      const sidequestRoot = startedData.data?.[0]?.path;
+      assert.ok(sidequestRoot, "sidequest workspace path is recorded");
+
+      const cl = "sidequest-edit";
+      const change = await r.runSdIn(sidequestRoot, ["change", cl]);
+      assert.equal(change.status, 0, change.stderr || change.stdout);
+
+      fs.writeFileSync(path.join(sidequestRoot, "a.txt"), "a-unstaged\n");
+      const assign = await r.runSdIn(sidequestRoot, ["assign", "-c", cl, "a.txt"]);
+      assert.equal(assign.status, 0, assign.stderr || assign.stdout);
+
+      const submit = await r.runSdIn(sidequestRoot, ["submit", "-c", cl, "-d", "sidequest edit"]);
+      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+    } finally {
+      r.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("preserves user-staged unrelated changes in .git/index", async () => {
     // The user may have run `git add other.txt` independently of soda. Submit
     // must not blow that away when refreshing the index after the commit.
