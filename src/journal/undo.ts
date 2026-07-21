@@ -10,7 +10,7 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
-import { tryWithUndoWriterLease, withUndoWriterLease } from "../workspace/undoBarrier.js";
+import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 
@@ -93,6 +93,10 @@ export interface UndoOperation {
   recordedAt: string;
   before: UndoSnapshotRef;
   after: UndoSnapshotRef;
+}
+
+export interface UndoHistoryMoveOutcome extends UndoOperation {
+  cleanupReason?: string;
 }
 
 export interface UndoHistory {
@@ -209,35 +213,21 @@ export function finishUndoCapture(
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
     }
-    const resolver = new ConfigResolver({
-      repoRoot: ctx.repoRoot,
-      workspaceDir: ctx.workspaceDir,
-      homeDir: ctx.homeDir,
-    });
-    const retention = undoRetentionFromConfig((key) => resolver.resolve(key)?.value);
+    const retention = resolveUndoRetention(ctx);
     let cleanupReason: string | undefined;
     withUndoWriterLease(ctx.workspaceDir, () => {
-      const evicted = mutateUndoHistory(ctx.workspaceDir, (history) => {
-        history.undo.push({
-          eventId,
-          command,
-          argv,
-          worktree,
-          status,
-          recordedAt: new Date().toISOString(),
-          before: handle.before!,
-          after,
-        });
-        history.redo = [];
-        return evictUndoHistory(ctx.workspaceDir, history, retention);
-      });
-      for (const operation of evicted) {
-        try {
-          cleanupEventSnapshots(ctx, operation.eventId);
-        } catch (err) {
-          cleanupReason ??= `undo retention left reclaimable snapshots: ${err instanceof Error ? err.message : String(err)}`;
-        }
-      }
+      const history = readUndoHistory(ctx.workspaceDir);
+      history.redo = [];
+      cleanupReason = enterUndoHistory(ctx, history, {
+        eventId,
+        command,
+        argv,
+        worktree,
+        status,
+        recordedAt: new Date().toISOString(),
+        before: handle.before!,
+        after,
+      }, retention);
     });
     return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
   } catch (err) {
@@ -396,19 +386,52 @@ function inspectUndoHygiene(
   return { scan: result, candidates };
 }
 
-export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
+export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoHistoryMoveOutcome> {
   return moveHistoryEntry(ctx, "undo", eventId, dryRun);
 }
 
-export async function redoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoOperation> {
+export async function redoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoHistoryMoveOutcome> {
   return moveHistoryEntry(ctx, "redo", eventId, dryRun);
 }
 
-async function moveHistoryEntry(ctx: SnapshotContext, direction: "undo" | "redo", eventId: string, dryRun = false): Promise<UndoOperation> {
+async function moveHistoryEntry(
+  ctx: SnapshotContext,
+  direction: "undo" | "redo",
+  eventId: string,
+  dryRun = false,
+): Promise<UndoHistoryMoveOutcome> {
   if (!eventId) {
     throw new SodaError({ sdMessage: `soda: ${direction} requires an eventId positional argument.` });
   }
 
+  if (dryRun) {
+    return prepareHistoryMove(ctx, direction, eventId).op;
+  }
+  return withUndoWriterLeaseAsync(ctx.workspaceDir, async () => {
+    const { history, from, to, op, target } = prepareHistoryMove(ctx, direction, eventId);
+    await restoreUndoSnapshot(ctx, target.file);
+    from.pop();
+    if (direction === "redo") {
+      const cleanupReason = enterUndoHistory(ctx, history, op);
+      return cleanupReason ? { ...op, cleanupReason } : op;
+    }
+    to.push(op);
+    writeUndoHistory(ctx.workspaceDir, history);
+    return op;
+  });
+}
+
+function prepareHistoryMove(
+  ctx: SnapshotContext,
+  direction: "undo" | "redo",
+  eventId: string,
+): {
+  history: UndoHistory;
+  from: UndoOperation[];
+  to: UndoOperation[];
+  op: UndoOperation;
+  target: UndoSnapshotRef;
+} {
   const history = readUndoHistory(ctx.workspaceDir);
   const from = direction === "undo" ? history.undo : history.redo;
   const to = direction === "undo" ? history.redo : history.undo;
@@ -430,14 +453,7 @@ async function moveHistoryEntry(ctx: SnapshotContext, direction: "undo" | "redo"
       hint: "Run sd status, then submit, revert, or finish newer work before retrying.",
     });
   }
-  if (dryRun) {
-    return op;
-  }
-  await restoreUndoSnapshot(ctx, target.file);
-  from.pop();
-  to.push(op);
-  writeUndoHistory(ctx.workspaceDir, history);
-  return op;
+  return { history, from, to, op, target };
 }
 
 export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: "before" | "after" | "current"): UndoSnapshotRef {
@@ -955,11 +971,33 @@ function measureOperationSnapshotBytes(
   return { bytes, exceeded: false };
 }
 
-function mutateUndoHistory<T>(workspaceDir: string, fn: (history: UndoHistory) => T): T {
-  const history = readUndoHistory(workspaceDir);
-  const result = fn(history);
-  writeUndoHistory(workspaceDir, history);
-  return result;
+function enterUndoHistory(
+  ctx: SnapshotContext,
+  history: UndoHistory,
+  operation: UndoOperation,
+  retention = resolveUndoRetention(ctx),
+): string | undefined {
+  history.undo.push(operation);
+  const evicted = evictUndoHistory(ctx.workspaceDir, history, retention);
+  writeUndoHistory(ctx.workspaceDir, history);
+  let cleanupReason: string | undefined;
+  for (const removed of evicted) {
+    try {
+      cleanupEventSnapshots(ctx, removed.eventId);
+    } catch (err) {
+      cleanupReason ??= `undo retention left reclaimable snapshots: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  return cleanupReason;
+}
+
+function resolveUndoRetention(ctx: SnapshotContext): UndoRetention {
+  const resolver = new ConfigResolver({
+    repoRoot: ctx.repoRoot,
+    workspaceDir: ctx.workspaceDir,
+    homeDir: ctx.homeDir,
+  });
+  return undoRetentionFromConfig((key) => resolver.resolve(key)?.value);
 }
 
 function writeUndoHistory(workspaceDir: string, history: UndoHistory): void {

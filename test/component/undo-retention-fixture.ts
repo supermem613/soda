@@ -17,8 +17,18 @@ export function createUndoRetentionFixture(
 ): UndoRetentionFixture {
   const fixture = createUndoCleanupFixture();
   const statePath = path.join(fixture.workspaceDir, "state.txt");
+  writeUndoRetention(fixture, retention);
+  return { ...fixture, statePath };
+}
+
+export function writeUndoRetention(
+  fixture: UndoCleanupFixture,
+  retention: { maxEntries?: number; maxBytes?: number; minEntries?: number } = {},
+): void {
+  const profileDir = path.join(fixture.homeDir, ".sd");
+  fs.mkdirSync(profileDir, { recursive: true });
   fs.writeFileSync(
-    path.join(fixture.workspaceDir, "config.json"),
+    path.join(profileDir, "config.json"),
     `${JSON.stringify({
       version: 1,
       journal: {
@@ -31,7 +41,6 @@ export function createUndoRetentionFixture(
     }, null, 2)}\n`,
     "utf8",
   );
-  return { ...fixture, statePath };
 }
 
 export function captureChanges(fixture: UndoRetentionFixture, count: number): void {

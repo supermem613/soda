@@ -59,11 +59,12 @@ Journal retention is controlled by `journal.*` settings:
 - `journal.undo.minEntries`: minimum newest undo operations preserved. Default:
   `10`.
 
-Undo retention is count and byte based, with no age limit. After a successful
-capture, soda evicts the oldest operations first while preserving at least
-`journal.undo.minEntries`. History is published before an evicted operation's
-snapshot pair is deleted, so an interrupted cleanup can leave reclaimable
-residue but cannot leave history pointing at a deleted snapshot.
+Undo retention is count and byte based, with no age limit. Whenever an
+operation enters the undo stack through capture or redo, soda evicts the oldest
+operations first while preserving at least `journal.undo.minEntries`. History
+is published before an evicted operation's snapshot pair is deleted, so an
+interrupted cleanup can leave reclaimable residue but cannot leave history
+pointing at a deleted snapshot.
 
 `sd doctor` emits an `undo-hygiene` record only when it finds grace-expired
 unreachable snapshot directories or stale undo history temp files to reclaim; the

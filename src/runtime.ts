@@ -411,6 +411,7 @@ function toUndoRecordMeta(
   if (undo.eligible) {
     return {
       eligible: true,
+      reason: undo.reason,
       snapshot: snapshot?.rel,
       stateHash: snapshot?.stateHash,
       command,
@@ -431,7 +432,15 @@ function maybeWarnUndoCaptureGap(
   command: string,
   undo: { eligible: boolean; reason?: string } | undefined,
 ): void {
-  if (!capture || capture.undoWarningIssued || !io || !undo || undo.eligible) {
+  if (!capture || capture.undoWarningIssued || !io || !undo) {
+    return;
+  }
+  if (undo.eligible) {
+    if (!undo.reason) {
+      return;
+    }
+    capture.undoWarningIssued = true;
+    io.err(`soda: warning: undo retention cleanup for command=${command} eventId=${capture.eventId} reason=${undo.reason}\n`);
     return;
   }
   if (!shouldWarnForUndoCaptureGap(command, undo.reason)) {

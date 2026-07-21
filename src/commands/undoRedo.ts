@@ -3,6 +3,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { SodaError } from "../errors.js";
 import { runMutatingCommand } from "../runtime.js";
 import { redoLast, undoLast } from "../journal/undo.js";
+import { productionHost } from "../platform/host.js";
 
 function parseUndoRedoArgs(args: unknown[]): { eventId: string; dryRun: boolean } {
   const commandLike = args[1] as { opts?: () => Record<string, unknown> } | undefined;
@@ -54,6 +55,9 @@ export function registerRedo(globals: SdGlobalOpts) {
     const { eventId, dryRun } = parseUndoRedoArgs(args);
     return runMutatingCommand("redo", globals, "redoing last sd operation", async (ctx) => {
       const op = await redoLast(ctx, requireEventId(eventId, "redo"), dryRun);
+      if (op.cleanupReason) {
+        (globals.host ?? productionHost).err(`soda: warning: redo completed but ${op.cleanupReason}\n`);
+      }
       return new StructuredResult("redo", {
         eventId: op.eventId,
         command: op.command,
