@@ -19,7 +19,7 @@ describe("prepare compiled tests", () => {
       fs.writeFileSync(path.join(fixture, ".sd", "journal", "state.json"), "{}\n");
 
       const { prepareCompiledTests } = await import(pathToFileURL(path.resolve("scripts", "prepare-compiled-tests.mjs")).href);
-      const output = prepareCompiledTests(fixture, { log: () => undefined });
+      const output = await prepareCompiledTests(fixture, { log: () => undefined });
       assert.equal(output.ok, true);
       assert.equal(output.skipped.includes(".sd"), true);
       assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "src", "sample.js")), true);
@@ -40,7 +40,7 @@ describe("prepare compiled tests", () => {
       fs.writeFileSync(path.join(fixture, "test", "run.mjs"), "export {};\n");
 
       const { prepareCompiledTests } = await import(pathToFileURL(path.resolve("scripts", "prepare-compiled-tests.mjs")).href);
-      prepareCompiledTests(fixture, { log: () => undefined });
+      await prepareCompiledTests(fixture, { log: () => undefined });
 
       const keepJs = path.join(fixture, "test-results", "compiled", "src", "keep.js");
       const dropJs = path.join(fixture, "test-results", "compiled", "src", "drop.js");
@@ -52,7 +52,7 @@ describe("prepare compiled tests", () => {
       fs.rmSync(path.join(fixture, "src", "drop.ts"));
       fs.writeFileSync(path.join(fixture, "src", "added.ts"), "export const added: number = 3;\n");
 
-      const second = prepareCompiledTests(fixture, { log: () => undefined });
+      const second = await prepareCompiledTests(fixture, { log: () => undefined });
       assert.equal(second.ok, true);
       assert.equal(fs.readFileSync(keepJs, "utf8"), sentinel);
       assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "src", "added.js")), true);
@@ -72,7 +72,7 @@ describe("prepare compiled tests", () => {
       fs.writeFileSync(path.join(fixture, "test", "run.mjs"), "export {};\n");
 
       const { prepareCompiledTests } = await import(pathToFileURL(path.resolve("scripts", "prepare-compiled-tests.mjs")).href);
-      prepareCompiledTests(fixture, { log: () => undefined });
+      await prepareCompiledTests(fixture, { log: () => undefined });
 
       const jsPath = path.join(fixture, "test-results", "compiled", "src", "sample.js");
       assert.match(fs.readFileSync(jsPath, "utf8"), /value = 1;/);
@@ -86,7 +86,7 @@ describe("prepare compiled tests", () => {
       const older = new Date(compiledMtimeMs - 60_000);
       fs.utimesSync(srcFile, older, older);
 
-      prepareCompiledTests(fixture, { log: () => undefined });
+      await prepareCompiledTests(fixture, { log: () => undefined });
 
       const recompiled = fs.readFileSync(jsPath, "utf8");
       assert.match(recompiled, /value = 999;/, "expected recompiled output to reflect the new source content");
