@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { fs } from "../../src/platform/hostFs.js";
+import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { describe, it } from "node:test";
 
@@ -96,6 +96,61 @@ describe("undo runtime guards", () => {
       assert.ok(end, `${command} command should create a matching journal end record`);
       assertUndoMeta(end, command);
     } finally {
+      repo.destroy();
+    }
+  });
+
+  it("warns when automatic undo retention cannot remove an evicted snapshot", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "# seeded\n", "seed README"]] });
+    const memFs = getHostFs();
+    try {
+      assert.equal((await repo.runSd(["init", "undo-retention-warning"])).status, 0);
+      assert.equal((await repo.runSd(["config", "set", "journal.undo.maxEntries", "1"])).status, 0);
+      assert.equal((await repo.runSd(["config", "set", "journal.undo.minEntries", "1"])).status, 0);
+
+      fs.writeFileSync(path.join(repo.cwd, "README.md"), "# first change\n", "utf8");
+      assert.equal((await repo.runSd(["revert", "README.md"])).status, 0);
+
+      const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
+      let cleanupFailed = false;
+      const failingFs = new Proxy(memFs, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== "function") {
+            return value;
+          }
+          return (...args: unknown[]) => {
+            if (
+              prop === "rmSync"
+              && typeof args[0] === "string"
+              && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
+              && fs.existsSync(args[0])
+              && !cleanupFailed
+            ) {
+              cleanupFailed = true;
+              const error = new Error("EACCES: injected undo retention cleanup failure") as NodeJS.ErrnoException;
+              error.code = "EACCES";
+              throw error;
+            }
+            return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as HostFs;
+
+      fs.writeFileSync(path.join(repo.cwd, "README.md"), "# second change\n", "utf8");
+      setHostFs(failingFs);
+      const result = await repo.runSd(["revert", "README.md"]);
+      setHostFs(memFs);
+
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(cleanupFailed, true, "the injected retention cleanup failure fired");
+      assert.match(result.stderr, /undo retention left reclaimable snapshots/i);
+      const cleanupRecord = readJournalRecords(repo)
+        .filter((record) => record.type === "end")
+        .findLast((record) => record.undo?.reason?.includes("undo retention left reclaimable snapshots"));
+      assert.ok(cleanupRecord, "the journal end record preserves the retention cleanup failure");
+    } finally {
+      setHostFs(memFs);
       repo.destroy();
     }
   });

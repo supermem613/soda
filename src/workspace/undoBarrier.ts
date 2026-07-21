@@ -18,6 +18,15 @@ export function withUndoWriterLease<T>(workspaceDir: string, fn: () => T): T {
   }
 }
 
+export async function withUndoWriterLeaseAsync<T>(workspaceDir: string, fn: () => Promise<T>): Promise<T> {
+  const release = acquire(workspaceDir);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 export function tryWithUndoWriterLease<T>(workspaceDir: string, fn: () => T): UndoLeaseAttempt<T> {
   let release: (() => void) | null = null;
   try {
