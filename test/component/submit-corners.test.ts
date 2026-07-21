@@ -33,6 +33,28 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
 }
 
 describe("submit / index safety", () => {
+  it("refuses to submit a changelist file with staged index changes", async () => {
+    // Target-file staging must fail while unrelated staging remains supported.
+    const r = new TestRepo({ seed: [["a.txt", "a-orig\n", "c1"]] });
+    try {
+      const cl = await r.newCl("edit a");
+      await r.open("edit", ["a.txt"], { cl, content: "a-new\n" });
+      r.writeFile("a.txt", "a-staged\n");
+      r.runGit(["add", "a.txt"]);
+
+      const submit = await r.runSd(["submit", "-c", cl, "-d", "edit a"]);
+      assert.notEqual(submit.status, 0, submit.stderr);
+      const error = json(submit);
+      assert.match(error.error ?? "", /has staged changes in the git index/);
+      assert.match(error.hint ?? "", /git reset HEAD a\.txt first\./);
+
+      const opened = openedFiles(await r.runSd(["opened"]));
+      assert.ok(opened.some((file) => file.path === "a.txt" && file.cl === cl));
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("preserves user-staged unrelated changes in .git/index", async () => {
     // The user may have run `git add other.txt` independently of soda. Submit
     // must not blow that away when refreshing the index after the commit.
