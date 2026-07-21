@@ -147,7 +147,8 @@ describe("undo runtime guards", () => {
       assert.match(result.stderr, /undo retention left reclaimable snapshots/i);
       const cleanupRecord = readJournalRecords(repo)
         .filter((record) => record.type === "end")
-        .findLast((record) => record.undo?.reason?.includes("undo retention left reclaimable snapshots"));
+        .reverse()
+        .find((record) => record.undo?.reason?.includes("undo retention left reclaimable snapshots"));
       assert.ok(cleanupRecord, "the journal end record preserves the retention cleanup failure");
     } finally {
       setHostFs(memFs);
