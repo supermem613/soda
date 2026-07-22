@@ -409,7 +409,14 @@ export function lsTreeInfoZBatched(
   return { status: 0, stdout: combined, stderr: "" };
 }
 
-export async function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Promise<Map<string, Buffer | null>> {
+export const READ_BLOBS_BATCH_BUDGET_BYTES = 256 * 1024 * 1024;
+
+export async function readBlobsAtBatch(
+  ref: string,
+  paths: string[],
+  cwd: string,
+  maxBatchBytes: number = READ_BLOBS_BATCH_BUDGET_BYTES,
+): Promise<Map<string, Buffer | null>> {
   const out = new Map<string, Buffer | null>();
   if (paths.length === 0) {
     return out;
@@ -473,14 +480,84 @@ export async function readBlobsAtBatch(ref: string, paths: string[], cwd: string
     return out;
   }
 
-  const batch = await gitBufAsync(["cat-file", "--batch"], { cwd, stdin: `${oids.map(({ oid }) => oid).join("\n")}\n` });
-  if (batch.status !== 0) {
-    return out;
+  // A single git cat-file --batch emits every requested blob concatenated on
+  // stdout, and the async git backend collects that stdout into one Buffer.
+  // Node throws ERR_BUFFER_TOO_LARGE once a single Buffer nears its 2GiB cap,
+  // so an unbounded batch over a large changelist would crash the read the same
+  // way the sync path overflowed its 256MiB spawn cap. Split the reads so no
+  // one batch requests more than maxBatchBytes of blob content. A blob larger
+  // than the budget still reads in its own batch: git accepts it, and skipping
+  // it would silently drop committed content from the diff. The returned Map
+  // still holds every blob at once, so peak memory stays bounded by the sum of
+  // the read blobs, which is inherent to this batched-read contract.
+  const uniqueOids = [...new Set(oids.map((entry) => entry.oid))];
+  const sizeByOid = await blobSizesForOids(uniqueOids, cwd);
+  const groups = chunkBlobReadsBySizeBudget(oids, (entry) => sizeByOid.get(entry.oid) ?? 0, maxBatchBytes);
+  for (const group of groups) {
+    const batch = await gitBufAsync(["cat-file", "--batch"], { cwd, stdin: `${group.map(({ oid }) => oid).join("\n")}\n` });
+    if (batch.status !== 0) {
+      return out;
+    }
+    parseCatFileBatchInto(batch.stdout ?? Buffer.alloc(0), group, out);
   }
 
-  const stdout = batch.stdout ?? Buffer.alloc(0);
+  return out;
+}
+
+// Resolve blob sizes for a set of OIDs in one cat-file --batch-check spawn. Its
+// stdout is one short metadata line per OID, never blob content, so it stays
+// tiny regardless of blob size. An OID with no parsed size maps to nothing and
+// the caller treats it as zero, so it still groups.
+async function blobSizesForOids(oids: string[], cwd: string): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>();
+  if (oids.length === 0) {
+    return sizes;
+  }
+  const r = await gitAsync(["cat-file", "--batch-check"], { cwd, stdin: `${oids.join("\n")}\n` });
+  if (r.status !== 0) {
+    return sizes;
+  }
+  for (const line of r.stdout.split("\n")) {
+    const m = line.match(/^([0-9a-f]{40,64}) blob (\d+)$/);
+    if (m) {
+      sizes.set(m[1], Number.parseInt(m[2], 10));
+    }
+  }
+  return sizes;
+}
+
+// Split blob-read entries into batches whose combined content stays within a
+// byte budget, so no single cat-file --batch produces more stdout than fits in
+// one Buffer. An entry whose own size exceeds the budget is emitted as a solo
+// batch rather than dropped. Input order is preserved so each batch's stdout
+// stays aligned with the entries fed to it.
+export function chunkBlobReadsBySizeBudget<T>(entries: T[], sizeOf: (entry: T) => number, budgetBytes: number): T[][] {
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+  for (const entry of entries) {
+    const size = sizeOf(entry);
+    if (current.length > 0 && currentBytes + size > budgetBytes) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(entry);
+    currentBytes += size;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+// Parse one cat-file --batch stdout into out, aligned to the entries that were
+// fed to that batch. Each record is a `<oid> <type> <size>\n` header followed
+// by <size> content bytes and a trailing newline. A missing or malformed record
+// leaves the path null, matching the fail-loud contract of the read.
+function parseCatFileBatchInto(stdout: Buffer, entries: Array<{ oid: string; path: string }>, out: Map<string, Buffer | null>): void {
   let offset = 0;
-  for (const { path } of oids) {
+  for (const { path } of entries) {
     const headerEnd = stdout.indexOf(0x0a, offset);
     if (headerEnd < 0) {
       out.set(path, null);
@@ -518,8 +595,6 @@ export async function readBlobsAtBatch(ref: string, paths: string[], cwd: string
     }
     offset = contentEnd + 1;
   }
-
-  return out;
 }
 
 /**
