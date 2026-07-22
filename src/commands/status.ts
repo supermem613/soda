@@ -8,10 +8,11 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
-import { originUrl, phantomEditPaths, repositoryFromRemoteUrl } from "../git/plumbing.js";
+import { originUrl, phantomEditPaths, repositoryFromRemoteUrl, revListCount } from "../git/plumbing.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
+import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
@@ -205,6 +206,10 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     sodaState: sodaStateToken,
   });
 
+  const remoteTip = resolveBindingRemoteTip(repoRoot, binding);
+  const headShaForCounts = head.sha ?? "";
+  const ahead = remoteTip && headShaForCounts ? revListCount(remoteTip, headShaForCounts, repoRoot) : gitState.ahead;
+  const behind = remoteTip && headShaForCounts ? revListCount(headShaForCounts, remoteTip, repoRoot) : gitState.behind;
   const summaryView = {
     repoRoot,
     worktree: wtName,
@@ -221,8 +226,8 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     remoteUrl: url,
     repository: repositoryFromRemoteUrl(url),
     mainRepo,
-    ahead: gitState.ahead,
-    behind: gitState.behind,
+    ahead,
+    behind,
     clean,
     changelists,
     defaultOpened,
