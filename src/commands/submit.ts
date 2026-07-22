@@ -228,7 +228,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       .filter((f) => f.action === "edit" && f.type === "text")
       .map((f) => relRepoPath(f.workspacePath, ctx.repoRoot));
     const headBlobs = head.sha && headBlobRels.length > 0
-      ? readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
+      ? await readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
       : new Map<string, Buffer | null>();
 
     interface FileRecord {

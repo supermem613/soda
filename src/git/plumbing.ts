@@ -64,6 +64,21 @@ export function gitBuf(args: string[], opts: GitRunOptions): { status: number; s
   };
 }
 
+// Buffer-returning async twin of gitBuf. The async backend streams stdout with
+// no fixed spawnSync buffer cap, so this is the safe primitive when a single
+// git invocation can emit more than the 256MiB sync cap. Unlike gitAsync it
+// keeps stdout as raw bytes so binary blob content is not corrupted by a utf8
+// round trip.
+export async function gitBufAsync(args: string[], opts: GitRunOptions): Promise<{ status: number; stdout: Buffer; stderr: string }> {
+  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const r = await runGitRawAsync(args, { cwd: opts.cwd, stdin, env: opts.env });
+  return {
+    status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
+  };
+}
+
 /**
  * git hash-object -w --stdin → blob sha. Writes blob to user's git object
  * store. (Note: per I2 this is allowed as a "normal git operation". The blob
@@ -394,7 +409,7 @@ export function lsTreeInfoZBatched(
   return { status: 0, stdout: combined, stderr: "" };
 }
 
-export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map<string, Buffer | null> {
+export async function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Promise<Map<string, Buffer | null>> {
   const out = new Map<string, Buffer | null>();
   if (paths.length === 0) {
     return out;
@@ -458,7 +473,7 @@ export function readBlobsAtBatch(ref: string, paths: string[], cwd: string): Map
     return out;
   }
 
-  const batch = gitBuf(["cat-file", "--batch"], { cwd, stdin: `${oids.map(({ oid }) => oid).join("\n")}\n` });
+  const batch = await gitBufAsync(["cat-file", "--batch"], { cwd, stdin: `${oids.map(({ oid }) => oid).join("\n")}\n` });
   if (batch.status !== 0) {
     return out;
   }
