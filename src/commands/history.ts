@@ -6,6 +6,7 @@ import { pal } from "../git/pal.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
+import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
 
 interface HistoryCommit {
   sha: string;
@@ -80,7 +81,11 @@ export function registerHistory(globals: SdGlobalOpts) {
           streamName: name,
           defaultTip,
           tip,
-          defaultBaseRef: name === DEFAULT_STREAM ? pal.history.revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot) : null,
+          defaultBaseRef:
+            name === DEFAULT_STREAM
+              ? (resolveBindingRemoteTip(ctx.repoRoot, state.streams[DEFAULT_STREAM] as StreamBindingState | undefined) ??
+                  pal.history.revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot))
+              : null,
           baseSha: name === DEFAULT_STREAM ? null : (binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
           remoteBaseRef: remoteRef ?? binding?.lastPushedTip ?? null,
         });
