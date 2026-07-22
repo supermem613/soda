@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "npm run lint && npm run build:src && npm run build:bundle",
-    "build:src": "tsc",
+    "build:src": "node scripts/build-src.mjs",
     "build:bundle": "node scripts/bundle.mjs",
     "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
     "perf-gate": "node scripts/perf-gate.mjs",
