@@ -1,0 +1,146 @@
+import { strict as assert } from "node:assert";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import { SodaError } from "../../src/errors.js";
+import {
+  lockAcquireError,
+  lockCompromisedError,
+  runGuarded,
+  safeRelease,
+  withLock,
+} from "../../src/workspace/locks.js";
+import { fs } from "../../src/platform/hostFs.js";
+
+function withCode(message: string, code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
+}
+
+test("runGuarded surfaces a lock compromise as a structured ECOMPROMISED error and still releases", async () => {
+  let released = false;
+  const compromise = withCode("Unable to update lock within the stale threshold", "ECOMPROMISED");
+
+  await assert.rejects(
+    () =>
+      runGuarded(
+        path.join("x", "submit-atomic"),
+        async () => {
+          released = true;
+        },
+        () => compromise,
+        async () => "committed",
+      ),
+    (err: unknown) =>
+      err instanceof SodaError && err.code === "ECOMPROMISED" && err.exitCode === 2,
+  );
+
+  assert.equal(released, true, "the lock is released even when the guarded region was compromised");
+});
+
+test("runGuarded returns the guarded value and releases when the lock stays healthy", async () => {
+  let released = false;
+  const value = await runGuarded(
+    "x",
+    async () => {
+      released = true;
+    },
+    () => null,
+    async () => 42,
+  );
+  assert.equal(value, 42);
+  assert.equal(released, true);
+});
+
+test("runGuarded prefers the guarded function's own error over a lock compromise", async () => {
+  const boom = new Error("commit failed");
+  const compromise = withCode("compromised", "ECOMPROMISED");
+  await assert.rejects(
+    () =>
+      runGuarded(
+        "x",
+        async () => {},
+        () => compromise,
+        async () => {
+          throw boom;
+        },
+      ),
+    (err: unknown) => err === boom,
+  );
+});
+
+test("safeRelease swallows the release codes proper-lockfile raises for an already-lost lock", async () => {
+  for (const code of ["ERELEASED", "ECOMPROMISED", "ENOENT"]) {
+    await safeRelease(async () => {
+      throw withCode("expected", code);
+    }, "x");
+  }
+});
+
+test("safeRelease rethrows an unexpected release failure so a real stale lock is never hidden", async () => {
+  const eperm = withCode("operation not permitted", "EPERM");
+  await assert.rejects(
+    () =>
+      safeRelease(async () => {
+        throw eperm;
+      }, "x"),
+    (err: unknown) => err === eperm,
+  );
+});
+
+test("lockAcquireError maps a held lock to a retryable structured SodaError", () => {
+  const err = lockAcquireError(
+    path.join("x", "submit-atomic"),
+    withCode("Lock file is already being held", "ELOCKED"),
+  );
+  assert.ok(err instanceof SodaError);
+  assert.equal(err.code, "ELOCKED");
+  assert.equal(err.exitCode, 2);
+  assert.match(err.hint ?? "", /retry/i);
+});
+
+test("lockCompromisedError carries the ECOMPROMISED code so recovery scan can key on it", () => {
+  const err = lockCompromisedError("x", new Error("lost"));
+  assert.ok(err instanceof SodaError);
+  assert.equal(err.code, "ECOMPROMISED");
+});
+
+test("withLock contains a real proper-lockfile compromise instead of crashing the process", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "locks-compromise-"));
+  try {
+    const outcome = await withLock(
+      dir,
+      async () => {
+        // Reproduce the production trigger: a competing actor invalidates the
+        // held lock while the guarded work runs. Removing proper-lockfile's own
+        // lock directory makes its next update stat fail with ENOENT, which is
+        // exactly what fires onCompromised in the field. stale is clamped by
+        // proper-lockfile to a 2s floor, so the update timer runs at ~1s; wait
+        // past one cycle for it to observe the loss before returning.
+        fs.rmSync(path.join(dir, ".lock.lock"), { recursive: true, force: true });
+        const deadline = Date.now() + 1800;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return "done";
+      },
+      { stale: 1 },
+    ).then(
+      (value) => ({ ok: true as const, value }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+
+    assert.equal(outcome.ok, false, "a compromise must surface as a rejection, not a silent success");
+    assert.ok(
+      outcome.ok === false && outcome.err instanceof SodaError && outcome.err.code === "ECOMPROMISED",
+      "the compromise is surfaced as a structured SodaError rather than an uncaught crash",
+    );
+    assert.equal(
+      fs.existsSync(path.join(dir, ".lock.lock")),
+      false,
+      "no stale proper-lockfile lock directory is left behind",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

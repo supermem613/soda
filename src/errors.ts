@@ -3,14 +3,27 @@ export class SodaError extends Error {
   readonly exitCode: number;
   readonly sdMessage: string;
   readonly detail?: unknown;
+  // Machine-readable failure code mirrored into the journal end-record by
+  // journalErrorMeta. Recovery tooling keys on it (e.g. recoveryScan matches
+  // error.code === "ECOMPROMISED"), so lock and other structured failures must
+  // carry the same code the underlying error would have exposed.
+  readonly code?: string;
 
-  constructor(opts: { sdMessage: string; hint?: string; exitCode?: number; cause?: unknown; detail?: unknown }) {
+  constructor(opts: {
+    sdMessage: string;
+    hint?: string;
+    exitCode?: number;
+    cause?: unknown;
+    detail?: unknown;
+    code?: string;
+  }) {
     super(opts.sdMessage);
     this.name = "SodaError";
     this.sdMessage = opts.sdMessage;
     this.hint = opts.hint;
     this.exitCode = opts.exitCode ?? 1;
     this.detail = opts.detail;
+    this.code = opts.code;
     if (opts.cause !== undefined) {
       (this as { cause?: unknown }).cause = opts.cause;
     }

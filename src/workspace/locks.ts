@@ -2,23 +2,136 @@ import { fs, getHostFs } from "../platform/hostFs.js";
 import path from "node:path";
 
 import { ensureDir } from "./paths.js";
+import { SodaError } from "../errors.js";
+
+const LOCK_STALE_MS = 30_000;
+
+/**
+ * Release codes proper-lockfile raises when the lock it is asked to release was
+ * already compromised, stolen, or removed. Releasing in that state is expected
+ * after a compromise and must not mask the real command outcome, so safeRelease
+ * swallows exactly these. Any other failure (for example EPERM or EIO) can leave
+ * a real stale lock directory behind and must surface rather than be hidden.
+ */
+const EXPECTED_RELEASE_CODES = new Set(["ERELEASED", "ECOMPROMISED", "ENOENT"]);
+
+/**
+ * Wrap a proper-lockfile acquisition failure (typically ELOCKED) in a structured
+ * SodaError so a contended lock produces the normal JSON envelope instead of the
+ * "internal error" fallback. The underlying code is preserved for the journal.
+ */
+export function lockAcquireError(dir: string, cause: NodeJS.ErrnoException): SodaError {
+  return new SodaError({
+    sdMessage: `soda: ${path.basename(dir)} is locked by another sd operation.`,
+    hint: "Another sd command holds this lock. Wait for it to finish, then retry.",
+    exitCode: 2,
+    code: typeof cause.code === "string" ? cause.code : undefined,
+    cause,
+  });
+}
+
+/**
+ * Structured failure for a lock that proper-lockfile reported as compromised
+ * while the guarded work was running. Carries code ECOMPROMISED so recoveryScan
+ * still finds the journal end-record it keys on. The result of a compromised
+ * operation is untrusted by design: soda fails loudly rather than reporting a
+ * success whose mutual-exclusion invariant was violated. Submit is safe to
+ * re-run because its self-heal detects any commit that already landed.
+ */
+export function lockCompromisedError(dir: string, cause: Error): SodaError {
+  return new SodaError({
+    sdMessage: `soda: the lock on ${path.basename(dir)} was lost before the operation finished; its result is not trusted.`,
+    hint: "A concurrent sd operation or a stalled process invalidated the lock. Re-run the command; sd detects any work that already landed.",
+    exitCode: 2,
+    code: "ECOMPROMISED",
+    cause,
+  });
+}
+
+/**
+ * Release a lock without letting an already-compromised release crash cleanup or
+ * hide a genuine stale-lock failure. Swallows only EXPECTED_RELEASE_CODES.
+ */
+export async function safeRelease(release: () => Promise<void>, _dir: string): Promise<void> {
+  try {
+    await release();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (typeof code === "string" && EXPECTED_RELEASE_CODES.has(code)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Run the guarded function, then always release the lock, then decide the
+ * outcome. A failure inside `fn` propagates unchanged because it is the most
+ * specific signal. Otherwise, if the lock was compromised during the run, the
+ * completed result is not trusted and a structured ECOMPROMISED error is raised.
+ * Release happens before the compromise check so proper-lockfile's update timer
+ * is stopped and cannot record a spurious compromise after the work finished.
+ */
+export async function runGuarded<T>(
+  dir: string,
+  release: () => Promise<void>,
+  getCompromise: () => Error | null,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let value: T;
+  let fnError: unknown;
+  let threw = false;
+  try {
+    value = await fn();
+  } catch (err) {
+    threw = true;
+    fnError = err;
+  }
+  await safeRelease(release, dir);
+  if (threw) {
+    throw fnError;
+  }
+  const compromise = getCompromise();
+  if (compromise) {
+    throw lockCompromisedError(dir, compromise);
+  }
+  return value!;
+}
 
 /**
  * Wrap an async function with proper-lockfile against a directory.
  * Used to serialize all workspace mutations under ~/.sd/.
  * Lock is held against a dedicated `.lock` file inside `dir` so a missing
  * directory doesn't trip up the lock acquisition.
+ *
+ * `opts.stale` overrides the staleness window and exists so tests can drive a
+ * real compromise deterministically. Production callers use the default.
  */
-export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+export async function withLock<T>(
+  dir: string,
+  fn: () => Promise<T>,
+  opts: { stale?: number } = {},
+): Promise<T> {
   const { default: lockfile } = await import("proper-lockfile");
   ensureDir(dir);
   const lockTarget = path.join(dir, ".lock");
   if (!fs.existsSync(lockTarget)) {
     fs.writeFileSync(lockTarget, "");
   }
+  let compromise: Error | null = null;
   const lockOptions = {
     retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
-    stale: 30_000,
+    stale: opts.stale ?? LOCK_STALE_MS,
+    // proper-lockfile's default onCompromised rethrows from an internal update
+    // timer. That throw escapes every command's try/catch and, with no
+    // process-level uncaughtException handler, crashes the whole process during
+    // a long-held lock (for example a multi-minute submit whose synchronous git
+    // work stalls the update timer past the stale window). Capture the
+    // compromise instead so runGuarded can release the lock and surface a
+    // structured, retryable SodaError through the normal error funnel.
+    onCompromised: (err: Error) => {
+      compromise = err;
+    },
     // Route lock IO through the active hostFs backend so lock files under a
     // memory-backed sandbox stay in memory. getHostFs() returns the concrete
     // backend (real node:fs in production, the in-memory overlay in e2e) rather
@@ -26,12 +139,13 @@ export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T>
     // non-configurable mtime-precision cache symbol.
     fs: getHostFs(),
   } as unknown as Parameters<typeof lockfile.lock>[1];
-  const release = await lockfile.lock(lockTarget, lockOptions);
+  let release: () => Promise<void>;
   try {
-    return await fn();
-  } finally {
-    await release();
+    release = await lockfile.lock(lockTarget, lockOptions);
+  } catch (err) {
+    throw lockAcquireError(dir, err as NodeJS.ErrnoException);
   }
+  return runGuarded(dir, release, () => compromise, fn);
 }
 
 /**
