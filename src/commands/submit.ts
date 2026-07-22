@@ -224,8 +224,20 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     const indexInfoLines: string[] = [];
     // Prefetch HEAD blobs for every text edit in one ls-tree + one cat-file
     // batch instead of a `git show HEAD:<path>` spawn per file (readHeadBlob).
+    // Only files with chunk ownership need their HEAD blob prefetched.
+    // materializeWithOwnership rebuilds this CL's bytes from HEAD plus the owned
+    // chunks; a file with no ownership is committed whole from the worktree, so
+    // reading and diffing its HEAD blob produces byte-identical output while
+    // holding the whole blob in memory. On a large no-split changelist that
+    // prefetch alone read gigabytes and exhausted the heap. The per-file loop
+    // below relies on headBlobs holding a blob only for owned files.
     const headBlobRels = lockedCh.files
-      .filter((f) => f.action === "edit" && f.type === "text")
+      .filter(
+        (f) =>
+          f.action === "edit" &&
+          f.type === "text" &&
+          (lockedPending.chunkOwnership?.[f.depotPath]?.length ?? 0) > 0,
+      )
       .map((f) => relRepoPath(f.workspacePath, ctx.repoRoot));
     const headBlobs = head.sha && headBlobRels.length > 0
       ? await readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
@@ -267,29 +279,37 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         });
       }
       assertNotSymlink(f.workspacePath, f.depotPath);
-      const worktreeBytes: Buffer = fs.readFileSync(f.workspacePath);
-      let content: Buffer = worktreeBytes;
-      // For a text edit, commit the bytes THIS changelist contributes
-      // (HEAD + only this CL's chunks). With no chunk ownership the file
-      // is wholly owned, so this is byte-identical to the worktree.
-      if (f.action === "edit" && f.type === "text") {
-        const headBytes = headBlobs.get(rel) ?? null;
-        if (headBytes !== null) {
-          const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
-          // Unassigned chunks belong to the file's home: the submitting
-          // CL when the file is whole-file here, default when it is split.
-          const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
-          content = materializeWithOwnership(headBytes, content, assignments, cl, fallback);
-        }
+      // headBlobs holds a blob only for a text edit that has chunk ownership.
+      // A null here means the file is committed whole, so its bytes never need
+      // to be read: git re-reads the path when it hashes the whole-file blob,
+      // and materializeWithOwnership would return the worktree bytes unchanged.
+      const headBytes = f.action === "edit" && f.type === "text" ? headBlobs.get(rel) ?? null : null;
+      if (headBytes !== null) {
+        const worktreeBytes: Buffer = fs.readFileSync(f.workspacePath);
+        const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
+        // Unassigned chunks belong to the file's home: the submitting CL when
+        // the file is whole-file here, default when it is split.
+        const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
+        // Commit the bytes THIS changelist contributes: HEAD plus only this
+        // CL's chunks.
+        const content = materializeWithOwnership(headBytes, worktreeBytes, assignments, cl, fallback);
+        records.push({
+          depotPath: f.depotPath,
+          rel,
+          action: f.action as "edit" | "add",
+          mode: currentFileMode(f.workspacePath),
+          content,
+          wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
+        });
+      } else {
+        records.push({
+          depotPath: f.depotPath,
+          rel,
+          action: f.action as "edit" | "add",
+          mode: currentFileMode(f.workspacePath),
+          wholeFile: true,
+        });
       }
-      records.push({
-        depotPath: f.depotPath,
-        rel,
-        action: f.action as "edit" | "add",
-        mode: currentFileMode(f.workspacePath),
-        content,
-        wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
-      });
     }
 
     // Hash+write every whole-file blob in ONE `hash-object -w --stdin-paths`
