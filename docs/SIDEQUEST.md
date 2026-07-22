@@ -507,6 +507,10 @@ minimum elapsed time, and blocks when the candidate exceeds 1.05 times
 baseline. Finish gives this check a 30-minute timeout instead of the normal
 10-minute check timeout. No timing baseline is stored.
 
+Each `TestRepo` uses an isolated archive path so overlapping `npm test`
+invocations and the concurrent baseline and candidate comparison remain
+hermetic.
+
 CLI-only overrides are:
 
 ```bash
