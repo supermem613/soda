@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { changeArchivePath } from "../support/archivePath.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -30,7 +30,7 @@ describe("apply", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "packed\n" });
-      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const archivePath = changeArchivePath(r);
       const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
       assert.equal(packOut.status, 0, packOut.stderr);
 
@@ -62,7 +62,7 @@ describe("apply", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "packed\n" });
-      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const archivePath = changeArchivePath(r);
       const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
       assert.equal(packOut.status, 0, packOut.stderr);
 
@@ -88,7 +88,7 @@ describe("apply", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "packed\n" });
-      const archivePath = path.join(r.cwd, "..", "change.dpk");
+      const archivePath = changeArchivePath(r);
       const packOut = await r.runSd(["pack", "default", "-o", archivePath]);
       assert.equal(packOut.status, 0, packOut.stderr);
 

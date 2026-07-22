@@ -412,6 +412,10 @@ day-to-day specifics that flow from them.
 
 - **Lean deps.** Runtime: `commander`, `chalk`, `zod`, `simple-git`,
   `proper-lockfile`. Adding a runtime dep needs a clear reason.
+- **Concurrent tests.** Overlapping `npm test` runs serialize safely under
+  bounded-wait locks at `test-results/.build-state.lock` and
+  `test-results/.compiled-tests.lock`, so builds and compiled-test refreshes
+  cannot corrupt each other.
 - **No env var reads in product code.** `process.env` reads are restricted
   to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing).
 - **Registry first.** `src/registry.ts` is the source of truth for `schema`,
