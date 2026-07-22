@@ -4,7 +4,7 @@ import path from "node:path";
 import { lookupBlobsAtBatch, hashObjectForPathNoWrite } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { readPending, mutatePendingIfChanged, pruneEmptyNamedChangelists } from "../workspace/pending.js";
-import { isLockHeld } from "../workspace/locks.js";
+import { isLockHeld, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { submitAtomicDir } from "../workspace/paths.js";
 import { dropAssignments } from "../chunks/ownership.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
@@ -114,8 +114,9 @@ export async function repairStaleOpened(
 
   // A submit in flight owns its own files' cleanup, so defer rather than racing
   // its post-commit window. Once that submit ends, or crashes and its lock goes
-  // stale, the next command heals what it left behind.
-  if (await isLockHeld(submitAtomicDir(workspaceDir, wtName))) {
+  // stale, the next command heals what it left behind. Probe with submit's own
+  // wider stale window so a long live submit is never misread as crashed.
+  if (await isLockHeld(submitAtomicDir(workspaceDir, wtName), SUBMIT_LOCK_STALE_MS)) {
     return result;
   }
 

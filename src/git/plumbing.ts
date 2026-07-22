@@ -142,6 +142,32 @@ export function hashObjectWriteBatch(repoRelPaths: string[], cwd: string): strin
 }
 
 /**
+ * Async twin of hashObjectWriteBatch. git reads and hashes every listed path,
+ * which on a large changelist streams gigabytes and takes minutes. Routing that
+ * through the async backend keeps the Node event loop free while git runs in the
+ * child process, so a lock held across the hash keeps its proper-lockfile
+ * heartbeat alive and cannot be stolen as stale. The stored oids are identical
+ * to the synchronous primitive.
+ */
+export async function hashObjectWriteBatchAsync(repoRelPaths: string[], cwd: string): Promise<string[]> {
+  if (repoRelPaths.length === 0) {
+    return [];
+  }
+  for (const p of repoRelPaths) {
+    assertRepoRelativePath(p);
+  }
+  const r = await gitBufAsync(["hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
+  }
+  const oids = r.stdout.toString("utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+  if (oids.length !== repoRelPaths.length) {
+    throw new Error(`git hash-object --stdin-paths returned ${oids.length} oids for ${repoRelPaths.length} paths`);
+  }
+  return oids;
+}
+
+/**
  * git hash-object --stdin → blob sha WITHOUT writing the object. Uses the
  * repo's configured object format (sha1 or sha256), so the result is byte
  * identical to `git hash-object` and to blob ids git reports. Pure compute:

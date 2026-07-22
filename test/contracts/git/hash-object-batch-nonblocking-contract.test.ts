@@ -1,0 +1,72 @@
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { runGitCard, type GitCardDefinition } from "./harness.js";
+import { hashObjectWriteBatch, hashObjectWriteBatchAsync } from "../../../src/git/plumbing.js";
+
+// submit hashes every whole-file blob in one `git hash-object -w --stdin-paths`
+// while holding the submit-atomic lock. On the synchronous git path that single
+// call blocks the Node event loop for the full hash. proper-lockfile refreshes
+// the lock's mtime on an event-loop timer, so a multi-minute synchronous hash
+// starved that timer, the lock went stale inside 30s, and a concurrent submit
+// stole it. The async path streams the same hash through a child process while
+// the loop stays free, so the heartbeat keeps firing. This contract pins that
+// the async batch hash yields the loop and returns oids identical to the sync
+// primitive, which is only true off the blocking path.
+const FILE_COUNT = 4;
+const FILE_BYTES = 1024 * 1024;
+
+const nonBlockingHashCard: GitCardDefinition = {
+  name: "hash-object-batch-nonblocking",
+  setup: (ctx) => {
+    for (let i = 0; i < FILE_COUNT; i += 1) {
+      const buf = Buffer.alloc(FILE_BYTES, 0x61 + i);
+      fs.writeFileSync(path.join(ctx.repoRoot, `blob-${i}.bin`), buf);
+    }
+  },
+  commands: [],
+  sideEffects: [
+    {
+      name: "hashObjectWriteBatchAsync yields the event loop and matches the sync oids",
+      assert: async (ctx) => {
+        const rels = Array.from({ length: FILE_COUNT }, (_, i) => `blob-${i}.bin`);
+
+        // Race the batch hash against a macrotask. A real child-process spawn
+        // spans several event-loop turns before it can close, so a setImmediate
+        // scheduled alongside it fires first and wins the race. A synchronous
+        // hash would instead run to completion inside the call and settle its
+        // promise on the microtask queue, which drains before any macrotask, so
+        // the hash would win. Requiring the loop to win pins the async path.
+        const loopTurn = new Promise<string>((resolve) => setImmediate(() => resolve("loop")));
+        const winner = await Promise.race([
+          hashObjectWriteBatchAsync(rels, ctx.repoRoot).then(() => "hash"),
+          loopTurn,
+        ]);
+        assert.equal(
+          winner,
+          "loop",
+          "the event loop must get a turn before the batch hash resolves",
+        );
+
+        const asyncOids = await hashObjectWriteBatchAsync(rels, ctx.repoRoot);
+        const syncOids = hashObjectWriteBatch(rels, ctx.repoRoot);
+        assert.deepEqual(
+          asyncOids,
+          syncOids,
+          "the async batch hash must store the same objects as the sync primitive",
+        );
+        assert.equal(asyncOids.length, FILE_COUNT, "one oid per hashed path");
+        for (const oid of asyncOids) {
+          assert.match(oid, /^[0-9a-f]{40,64}$/, "each oid is a valid object id");
+        }
+      },
+    },
+  ],
+};
+
+describe("git contract: hash-object batch non-blocking", () => {
+  it("hashes a batch off the event-loop-blocking path", { concurrency: false }, async () => {
+    await runGitCard(nonBlockingHashCard);
+  });
+});

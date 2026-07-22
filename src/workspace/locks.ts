@@ -7,6 +7,23 @@ import { SodaError } from "../errors.js";
 const LOCK_STALE_MS = 30_000;
 
 /**
+ * Widened staleness window for the submit-atomic lock. A submit that hashes and
+ * commits a large changelist holds this lock while git streams gigabytes, which
+ * can take far longer than the default 30s window even when the work is async.
+ * If the window lapses a concurrent submit may steal the lock and both violate
+ * the atomic-commit invariant. The primary guard is keeping submit's heavy git
+ * work off the event loop so proper-lockfile can refresh the lock, and this
+ * wider window is defense in depth for a brief synchronous burst. Every reader
+ * of submit-atomic held-state must measure staleness against THIS window, not
+ * the default, or a long live submit reads as crashed. The cost is that a truly
+ * crashed submit's lock takes up to this long to be recognised as stale, which
+ * self-heal and recovery-scan tolerate because they detect any work that landed.
+ */
+export const SUBMIT_LOCK_STALE_MS = 120_000;
+
+export { LOCK_STALE_MS };
+
+/**
  * Release codes proper-lockfile raises when the lock it is asked to release was
  * already compromised, stolen, or removed. Releasing in that state is expected
  * after a compromise and must not mask the real command outcome, so safeRelease
@@ -150,19 +167,22 @@ export async function withLock<T>(
 
 /**
  * Non-blocking probe of whether a `withLock(dir)` lock is currently held by a
- * live process. Uses the same 30s staleness window as the lock itself, so a
- * lock orphaned by a crashed process reads as free once it goes stale. Returns
- * false when nothing has ever locked `dir`. Never throws; an unreadable lock is
- * treated as not held so a probe can never block a command.
+ * live process. `staleMs` sets the staleness window and defaults to the same
+ * window as a default `withLock`. A caller probing a lock held with a wider
+ * window, such as submit-atomic, must pass that lock's window so a long live
+ * holder is not misread as crashed. A lock orphaned by a crashed process reads
+ * as free once it goes stale. Returns false when nothing has ever locked `dir`.
+ * Never throws; an unreadable lock is treated as not held so a probe can never
+ * block a command.
  */
-export async function isLockHeld(dir: string): Promise<boolean> {
+export async function isLockHeld(dir: string, staleMs: number = LOCK_STALE_MS): Promise<boolean> {
   const lockTarget = path.join(dir, ".lock");
   if (!fs.existsSync(lockTarget)) {
     return false;
   }
   try {
     const { default: lockfile } = await import("proper-lockfile");
-    const checkOptions = { stale: 30_000, fs: getHostFs() } as unknown as Parameters<typeof lockfile.check>[1];
+    const checkOptions = { stale: staleMs, fs: getHostFs() } as unknown as Parameters<typeof lockfile.check>[1];
     return await lockfile.check(lockTarget, checkOptions);
   } catch {
     return false;

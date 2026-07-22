@@ -10,7 +10,7 @@ import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatch, readBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatchAsync, readBlobsAtBatch, revParse } from "../git/plumbing.js";
 import { resolveRefViaFs } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
@@ -20,7 +20,7 @@ import { readHeadBlob } from "../chunks/reconstruct.js";
 import { materializeWithOwnership, dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
-import { withLock } from "../workspace/locks.js";
+import { withLock, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
 import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -57,8 +57,10 @@ export function registerSubmit(globals: SdGlobalOpts) {
 }
 
 export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
-  return withLock(submitAtomicDir(ctx.workspaceDir, ctx.wtName), async () =>
-    submitChangelistUnlocked(ctx, cmdOpts),
+  return withLock(
+    submitAtomicDir(ctx.workspaceDir, ctx.wtName),
+    async () => submitChangelistUnlocked(ctx, cmdOpts),
+    { stale: SUBMIT_LOCK_STALE_MS },
   );
 }
 
@@ -317,7 +319,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     // and applies the same per-path gitattributes as the --path form, so the
     // stored oid is identical.
     const batchRels = records.filter((r) => r.wholeFile).map((r) => r.rel);
-    const batchOids = batchRels.length > 0 ? hashObjectWriteBatch(batchRels, ctx.repoRoot) : [];
+    const batchOids = batchRels.length > 0 ? await hashObjectWriteBatchAsync(batchRels, ctx.repoRoot) : [];
     let batchIdx = 0;
     for (const r of records) {
       if (r.action === "delete") {
