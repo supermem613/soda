@@ -7,15 +7,18 @@ function normalizePath(value: string): string {
   return path.posix.normalize(value.replace(/\\/g, "/"));
 }
 
-// Read the worktree status once and collect every path whose index (staged)
-// side differs from HEAD. Submit checks many files against this set, so the
-// full-worktree status must run a single time. Running it per file made submit
-// O(N) full-status scans. The skip codes match assertNoStagedIndexChange: a
-// leading ' ', '?', or '!' means no staged change, an untracked path, or an
-// ignored path, none of which is a staged index change we must refuse.
+// List every path whose index (staged) side differs from HEAD. Submit checks
+// many opened files against this set, so the probe must run a single time.
+// Running it per file made submit O(N) probes. This is a pure index-vs-HEAD
+// diff: it never stats the worktree and never enumerates untracked files, so it
+// costs the same whether the changelist has one file or thousands. The earlier
+// full-worktree `status --untracked-files=all` produced the same staged set but
+// paid for a whole-worktree scan the guard never needed. `diff --cached
+// --name-only -z` emits only staged paths, so there is no status prefix to strip
+// and no untracked or ignored entry to skip.
 export function stagedIndexPaths(repoRoot: string): Set<string> {
-  const status = pal.index.statusFull(repoRoot);
-  const entries = status.stdout.split("\0");
+  const diff = pal.index.stagedNames(repoRoot);
+  const entries = diff.stdout.split("\0");
   const staged = new Set<string>();
 
   for (const entry of entries) {
@@ -23,12 +26,7 @@ export function stagedIndexPaths(repoRoot: string): Set<string> {
       continue;
     }
 
-    const statusCode = entry.slice(0, 2);
-    if (statusCode[0] === " " || statusCode[0] === "?" || statusCode[0] === "!") {
-      continue;
-    }
-
-    staged.add(normalizePath(entry.slice(3)));
+    staged.add(normalizePath(entry));
   }
 
   return staged;

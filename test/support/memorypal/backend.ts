@@ -2082,6 +2082,36 @@ export class MemGitBackend {
       const same = (headOid ?? null) === (entry ? entry.oid : null);
       return same ? ok() : { status: 1, stdout: Buffer.alloc(0), stderr: "" };
     }
+    // Staged-index guard listing: `diff --cached --name-only -z` names every
+    // path whose index entry differs from HEAD. soda's guard uses it to find
+    // opened files that carry a separate user-staged change, a pure index-vs-HEAD
+    // comparison with no worktree walk. In soda's normal flow the index matches
+    // HEAD, so this returns nothing; a user `git add` is what makes a path appear.
+    if (args.includes("--cached") && args.includes("--name-only")) {
+      const headMap = new Map<string, string>();
+      if (repo.resolveHead()) {
+        for (const e of repo.lsTreeRecursive("HEAD")) {
+          headMap.set(e.path, e.oid);
+        }
+      }
+      const idx = this.indexFor(repo, opts);
+      const idxEntries = idx.scratch ? [...idx.entries.values()] : repo.indexEntries();
+      // Only a present index entry whose oid differs from HEAD is a staged
+      // change. MemoryPal models a checked-out worktree with an EMPTY index
+      // because soda never stages, and its status emulation treats an absent
+      // index entry as mirroring HEAD rather than a staged deletion. Mirror that
+      // here so a clean worktree with no user `git add` reports nothing, exactly
+      // as the status-based guard did before.
+      const names: string[] = [];
+      for (const e of idxEntries) {
+        if (headMap.get(e.path) !== e.oid) {
+          names.push(e.path);
+        }
+      }
+      names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const zsep = args.includes("-z");
+      return ok(names.map((p) => (zsep ? `${p}\0` : `${p}\n`)).join(""));
+    }
     // Unmerged listing: soda resolves conflicts itself via merge-file, so the
     // in-memory index never holds unmerged (U) entries -- EXCEPT when an
     // in-process rebase or merge stopped on conflict, where the unmerged paths are held

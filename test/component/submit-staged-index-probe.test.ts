@@ -6,12 +6,15 @@ import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
 // Submit refuses to commit a file that also carries a separate staged change in
-// the git index. The guard read the FULL worktree `git status` once per opened
-// file and scanned it for that one path, so an N-file submit ran N full-worktree
-// status scans. On a large changelist that O(N) status dominated submit wall
-// time. The guard needs the same worktree status only once: compute the staged
-// path set a single time, then test each opened file against it. This pins that
-// the full-status probe count stays a small constant as the file count grows.
+// the git index. The guard only needs to know which opened paths differ between
+// the index and HEAD. It used to answer that with a full-worktree
+// `git status --untracked-files=all`, which stats the whole worktree and
+// enumerates every untracked path just to find staged entries. A pure
+// index-vs-HEAD `git diff --cached --name-only` answers the same question
+// without touching the worktree or scanning untracked files, so it stays cheap
+// as the tree grows. This pins that the guard emits exactly one such diff probe
+// regardless of how many files the changelist carries: one probe (not per file)
+// and the cheap index-vs-HEAD form (not the worktree-scanning status).
 
 interface PerfPhase {
   name?: string;
@@ -23,18 +26,18 @@ interface PerfReport {
   phases: PerfPhase[];
 }
 
-function isFullStatusSpan(p: PerfPhase): boolean {
+function isStagedProbeSpan(p: PerfPhase): boolean {
   const argv = p.payload?.argv;
   return (
-    p.name === "git:status" &&
+    p.name === "git:diff" &&
     Array.isArray(argv) &&
-    argv.includes("--porcelain=v1") &&
-    argv.includes("--untracked-files=all")
+    argv.includes("--cached") &&
+    argv.includes("--name-only")
   );
 }
 
-describe("submit's staged-index guard reads the worktree status once, not per file", () => {
-  it("keeps full-status probes constant as the changelist grows", async () => {
+describe("submit's staged-index guard probes the index once with a cheap diff", () => {
+  it("emits exactly one index-vs-HEAD diff probe as the changelist grows", async () => {
     const seed: Array<[string, string, string]> = [];
     const fileCount = 8;
     for (let i = 0; i < fileCount; i += 1) {
@@ -47,7 +50,7 @@ describe("submit's staged-index guard reads the worktree status once, not per fi
       const open = await repo.open("edit", edited, { content: editedContent });
       assert.equal(open.status, 0, open.stderr || open.stdout);
 
-      const r = await repo.runSdRaw(["submit", "-d", "staged index one pass", "--perf"]);
+      const r = await repo.runSdRaw(["submit", "-d", "staged index probe", "--perf"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
@@ -55,16 +58,14 @@ describe("submit's staged-index guard reads the worktree status once, not per fi
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
       const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
 
-      // The staged-index guard is the only per-file full-status caller in submit.
-      // Reconcile and the in-submit reconcile each run one full status, so a fixed
-      // submit needs a small constant regardless of file count. The pre-fix loop
-      // ran one full status per opened file, so an 8-file submit produced 9 or
-      // more. This ceiling deterministically fails the per-file implementation
-      // and passes the one-pass guard.
-      const fullStatus = report.phases.filter(isFullStatusSpan);
-      assert.ok(
-        fullStatus.length <= 3,
-        `submit must not run a full status per file; saw ${fullStatus.length} full-status spans for ${fileCount} files`,
+      // Exactly one probe: a per-file implementation would emit fileCount probes,
+      // and a status-based guard would emit zero diff probes. Both regressions
+      // fail this equality.
+      const probes = report.phases.filter(isStagedProbeSpan);
+      assert.equal(
+        probes.length,
+        1,
+        `submit's staged-index guard must run one index-vs-HEAD diff probe; saw ${probes.length} for ${fileCount} files`,
       );
 
       for (const f of edited) {

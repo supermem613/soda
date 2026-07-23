@@ -266,6 +266,18 @@ export function diffCachedQuiet(repoRel: string, cwd: string): GitResult {
   return git(["diff", "--cached", "--quiet", "HEAD", "--", repoRel], { cwd });
 }
 
+// List every path whose index (staged) entry differs from HEAD, NUL separated.
+// This is a pure index-vs-HEAD comparison: it never stats the worktree and never
+// enumerates untracked files, so it stays cheap as the tree grows. It answers
+// the staged-index guard's only question (which opened paths carry a separate
+// staged change) without the worktree scan that `status --untracked-files=all`
+// pays for. `--no-renames` keeps a rename reported as its delete and add sides,
+// matching the guard's per-path check. Omitting an explicit HEAD lets git diff
+// against the empty tree on an unborn HEAD instead of failing.
+export function diffCachedNamesZ(cwd: string): GitResult {
+  return git(["diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=all"], { cwd });
+}
+
 export function catFileType(sha: string, cwd: string): GitResult {
   return git(["cat-file", "-t", sha], { cwd });
 }
