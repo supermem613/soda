@@ -22,7 +22,7 @@ import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
 import { withLock, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
-import { assertNoStagedIndexChange } from "./stagedIndex.js";
+import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
@@ -167,9 +167,13 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
 
     // Refuse a second source of truth only for files this submit will commit.
     // Unrelated staged paths belong to the user and must remain untouched.
+    // Read the worktree status once. This guard used to run a full-worktree
+    // status per opened file, which made a large changelist submit O(N) status
+    // scans and dominated its wall time.
+    const stagedPaths = stagedIndexPaths(ctx.repoRoot);
     for (const file of lockedCh.files) {
       const rel = relRepoPath(file.workspacePath, ctx.repoRoot);
-      assertNoStagedIndexChange(file.depotPath, rel, ctx.repoRoot);
+      assertPathNotStaged(file.depotPath, rel, stagedPaths);
     }
 
     // A carried conflict is unresolved work. Submitting a conflicted file would
