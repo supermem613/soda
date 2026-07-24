@@ -760,6 +760,7 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
   const filtered = owner ? scoped.filter((e) => e.owner === owner) : scoped;
   const rs = new ResultSet("sidequest");
   for (const e of filtered.sort((a, b) => a.name.localeCompare(b.name))) {
+    const scope = hereIdentity && belongsToRepo(e, hereIdentity) ? "repo-local" : "global";
     rs.addRecord(
       [
         { tag: "name", value: e.name },
@@ -773,6 +774,7 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
         { tag: "lastActivity", value: deriveLastActivity(e) },
         { tag: "originAhead", value: originAhead(e) },
         { tag: "repoRoot", value: e.repoRoot },
+        { tag: "scope", value: scope },
       ],
       `${e.name} -> ${e.path}`,
     );
