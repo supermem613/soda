@@ -282,6 +282,16 @@ two-parent merge. `sd pull <branch>` likewise **adopts** an existing branch into
 the current stream by fast-forward. `sd pull -f` discards conflicting local
 worktree changes.
 
+`sd sync` on a bound default stream goes one step further than `sd pull`. When
+the stream and its bound remote branch have diverged with a **clean**
+(zero-conflict) union, `sd sync` merges the two histories, builds the two-parent
+merge commit, advances the workspace HEAD to it, and publishes the result to the
+remote in a single step. Nothing is left opened for a later `sd continue`, and the
+journal records the sync as `reconciled` with `published` true. Divergence that
+carries conflicts still records a pending merge for `sd conflicts`, `sd resolve`,
+and `sd continue`, and `sd pull` never publishes, so it also keeps deferring the
+finalize.
+
 ### `sd push` on a bound stream
 
 The update policy is **auto**:

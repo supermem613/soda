@@ -48,6 +48,8 @@ import {
   inspectReconcilePlan,
   type ReconcileOutcome,
 } from "../git/divergence.js";
+import { updateRefCas } from "../git/refs.js";
+import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -273,6 +275,7 @@ interface ReconcileDetailFields {
   bindingRemoteBranch?: string;
   defaultBranchPresent?: boolean;
   unionedPaths?: string[];
+  integratedPaths?: string[];
   conflictPaths?: string[];
 }
 
@@ -298,6 +301,9 @@ function appendReconcileDetailFields(fields: ResultField[], detail?: ReconcileDe
   pushScalar("defaultBranchPresent", detail.defaultBranchPresent);
   for (const p of detail.unionedPaths ?? []) {
     fields.push({ tag: "unionPath", value: p });
+  }
+  for (const p of detail.integratedPaths ?? []) {
+    fields.push({ tag: "integratedPath", value: p });
   }
   for (const p of detail.conflictPaths ?? []) {
     fields.push({ tag: "conflictPath", value: p });
@@ -506,6 +512,7 @@ export async function previewDefaultStreamRepair(ctx: SdContext, opts: RepairCom
     bindingRemote: remote,
     bindingRemoteBranch: target,
     unionedPaths: detail.unionedPaths,
+    integratedPaths: detail.theirsOnlyPaths,
     conflictPaths: detail.conflictPaths,
   });
   rs.addRecord(fields, previewDefaultStreamBindingText(branch, upstream, action, {
@@ -519,6 +526,7 @@ export async function previewDefaultStreamRepair(ctx: SdContext, opts: RepairCom
     bindingRemote: remote,
     bindingRemoteBranch: target,
     unionedPaths: detail.unionedPaths,
+    integratedPaths: detail.theirsOnlyPaths,
     conflictPaths: detail.conflictPaths,
   }));
   return rs;
@@ -863,6 +871,7 @@ async function reconcileDefaultStreamBinding(
     bindingRemoteBranch: target,
     defaultBranchPresent: Object.prototype.hasOwnProperty.call(streams, "defaultBranch"),
     unionedPaths: detail.unionedPaths,
+    integratedPaths: detail.theirsOnlyPaths,
     conflictPaths: detail.conflictPaths,
   } satisfies ReconcileDetailFields;
   const action =
@@ -1364,6 +1373,89 @@ export async function recordMerge(
   return { base, conflicts };
 }
 
+async function finalizeCleanDefaultBranchDivergence(
+  ctx: SdContext,
+  opts: { publish: boolean; force?: boolean; label: string },
+  branch: string,
+  remote: string,
+  target: string,
+  ours: string,
+  theirs: string,
+  detail: ReconcileDetailFields,
+): Promise<ResultSet | null> {
+  const base = mergeBaseOf(ctx.repoRoot, ours, theirs);
+  if (!base) {
+    throw new SodaError({
+      sdMessage: `soda: branch ${branch} and ${remote}/${target} have no common ancestor.`,
+      hint: "These histories are unrelated; soda cannot merge them.",
+    });
+  }
+  if (countOpened(ctx) > 0 && !opts.force) {
+    throw new SodaError({
+      sdMessage: `soda: cannot ${opts.label} into a merge with opened files.`,
+      hint: "Run 'sd revert' first, or pass -f to force.",
+    });
+  }
+
+  ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+  const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+  const merge = mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
+  if (merge.conflicts.length > 0) {
+    return null;
+  }
+
+  const upstream = `${remote}/${target}`;
+  const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
+  const ct = pal.commit.commitTree(
+    resolver.gitConfigArgs(),
+    merge.tree,
+    `sd ${opts.label}: reconcile ${branch} with ${upstream}`,
+    [ours, theirs],
+    { cwd: ctx.repoRoot },
+  );
+  if (ct.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: could not create reconcile commit: ${ct.stderr.trim()}` });
+  }
+  const merged = ct.stdout.trim();
+  if (!merged) {
+    throw new SodaError({ sdMessage: "soda: could not create reconcile commit." });
+  }
+
+  updateRefCas(`refs/heads/${branch}`, merged, ours, ctx.repoRoot);
+  const rr = pal.worktree.resetHard(merged, ctx.repoRoot);
+  if (rr.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: could not update worktree to reconciled tip: ${rr.stderr.trim()}` });
+  }
+
+  const published = await publishDefaultStreamBinding(ctx, remote, target, merged);
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
+    st.remote = remote;
+    st.remoteBranch = target;
+    updateStreamPrBinding(st, target, s.defaultBranch, merged);
+    s.streams[DEFAULT_STREAM] = st;
+  });
+  await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
+    st.lastKnownHEAD = merged;
+    st.lastReconcileAt = new Date().toISOString();
+  });
+
+  return defaultStreamBindingRecord(
+    ctx,
+    opts.label,
+    branch,
+    remote,
+    target,
+    merged,
+    "reconciled",
+    true,
+    published,
+    `Reconciled ${branch} with ${upstream} at ${merged} and published the result.`,
+    detail,
+    [{ tag: "conflicts", value: 0 }],
+  );
+}
+
 async function recordBranchDivergence(
   ctx: SdContext,
   opts: ReconcileRunOpts,
@@ -1479,6 +1571,26 @@ async function recordDefaultBranchDivergence(
   };
   const inspected = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
 
+  if (opts.publish && inspected.conflictPaths.length === 0) {
+    const finalized = await finalizeCleanDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
+      reason: detailOverride?.reason,
+      current: inspected.current,
+      incoming: inspected.incoming,
+      mergeBase: inspected.mergeBase,
+      ahead: inspected.ahead,
+      behind: inspected.behind,
+      bindingRemote: detailOverride?.bindingRemote,
+      bindingRemoteBranch: detailOverride?.bindingRemoteBranch,
+      defaultBranchPresent: detailOverride?.defaultBranchPresent,
+      unionedPaths: detailOverride?.unionedPaths ?? inspected.unionedPaths,
+      integratedPaths: detailOverride?.integratedPaths ?? inspected.theirsOnlyPaths,
+      conflictPaths: detailOverride?.conflictPaths ?? inspected.conflictPaths,
+    });
+    if (finalized) {
+      return finalized;
+    }
+  }
+
   const { conflicts: records } = await recordMerge(ctx, {
     ours,
     theirs,
@@ -1520,6 +1632,7 @@ async function recordDefaultBranchDivergence(
     bindingRemoteBranch: detailOverride?.bindingRemoteBranch,
     defaultBranchPresent: detailOverride?.defaultBranchPresent,
     unionedPaths: detailOverride?.unionedPaths ?? inspected.unionedPaths,
+    integratedPaths: detailOverride?.integratedPaths ?? inspected.theirsOnlyPaths,
     conflictPaths: detailOverride?.conflictPaths ?? inspected.conflictPaths,
   });
   const eventId = ctx.globals.journalEventId;
