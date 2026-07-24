@@ -15,12 +15,12 @@ import { ConfigResolver } from "../config/resolver.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
-import { mutateState } from "../workspace/pending.js";
+import { mutateState, normalizePath } from "../workspace/pending.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests, reclaimRegisteredOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import type { PhysicalRemover } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
-import { recordMerge, runReconcile } from "./reconcileShared.js";
+import { foldFootprint, recordMerge, runReconcile } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { publishStream } from "./push.js";
 import { mergeCommits } from "../merge/mergeCommits.js";
@@ -1517,16 +1517,20 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
       }
       return finishResult(entry.name, ours, null, cleanup, reason, bypassCheck);
     }
-    // Finish syncs the origin worktree to the fold, so refuse up front if it
-    // carries genuine uncommitted work rather than advancing the ref and then
-    // failing the sync (which would strand the ref ahead of a stale worktree).
+    // From inside the sidequest the finish sync writes the whole merged tree
+    // into the origin worktree, so keep this guard broad and refuse any real
+    // dirt rather than advancing the ref then failing the sync.
     assertOriginClean(entry.repoRoot, entry.name);
     return await finishFromInside(ctx, entry, { ours, theirs, bypassCheck });
   }
 
-  // From the origin worktree the fold writes into the checked-out tree, so refuse
-  // if it carries uncommitted work the merge would silently fold over.
-  assertOriginClean(ctx.repoRoot, entry.name);
+  // From the origin worktree the fold writes into the checked-out tree, so only
+  // refuse when a dirty path would actually collide with the fold's write
+  // footprint; this keeps unrelated origin dirt from blocking the finish.
+  const base = pal.history.mergeBase(ours, theirs, ctx.repoRoot);
+  const baseSha = base.status === 0 ? base.stdout.trim() || null : null;
+  const footprint = baseSha ? foldFootprint(ctx.repoRoot, baseSha, ours, theirs) : new Set<string>();
+  assertOriginClean(ctx.repoRoot, entry.name, footprint);
 
   let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
   if (streams.current[ctx.wtName] === undefined) {
@@ -1599,6 +1603,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
     sidequest: { name: entry.name, stream: entry.stream },
     label: "finish",
     force: false,
+    affectedPaths: footprint,
   });
 
   if (conflicts.length > 0) {
@@ -1809,21 +1814,103 @@ function originRefLabel(entry: SidequestEntry): string {
   return `stream ${entry.originStream}`;
 }
 
+function collectFilesUnder(repoRoot: string, rel: string): string[] {
+  const abs = path.join(repoRoot, rel);
+  let stat: ReturnType<typeof fs.lstatSync>;
+  try {
+    stat = fs.lstatSync(abs);
+  } catch {
+    return [];
+  }
+  if (stat.isSymbolicLink()) {
+    return [rel];
+  }
+  if (!stat.isDirectory()) {
+    return [rel];
+  }
+  const out: string[] = [];
+  for (const name of fs.readdirSync(abs)) {
+    out.push(...collectFilesUnder(repoRoot, `${rel}/${name}`));
+  }
+  return out;
+}
+
+function dirtyPorcelainPaths(repoRoot: string, porcelain: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < porcelain.length) {
+    const nul = porcelain.indexOf("\0", i);
+    if (nul < 0) {
+      break;
+    }
+    const entry = porcelain.slice(i, nul);
+    i = nul + 1;
+    if (!entry) {
+      continue;
+    }
+    const xy = entry.slice(0, 2);
+    const rel = entry.slice(3).split("\\").join("/");
+    if (!rel || rel.includes(" -> ")) {
+      continue;
+    }
+    if (xy === "??") {
+      out.push(...collectFilesUnder(repoRoot, rel.replace(/\/+$/, "")));
+    } else {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+function pathPrefixes(rel: string): string[] {
+  const normalized = normalizePath(rel);
+  if (!normalized || normalized === ".") {
+    return [];
+  }
+  const parts = normalized.split("/").filter(Boolean);
+  const prefixes: string[] = [];
+  let prefix = "";
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    prefixes.push(prefix);
+  }
+  return prefixes;
+}
+
+function pathsCollide(a: string, b: string): boolean {
+  const aPrefixes = new Set(pathPrefixes(a));
+  const bPrefixes = new Set(pathPrefixes(b));
+  for (const prefix of aPrefixes) {
+    if (bPrefixes.has(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Refuse a from-origin finish when the origin worktree carries real uncommitted
 // changes: the fold writes into that worktree, so folding over them would lose
 // work. Stale clean-index artifacts (path bytes equal HEAD) are not real dirt.
-function assertOriginClean(originWorktree: string, name: string): void {
-  const status = pal.index.statusPorcelain(originWorktree);
+function assertOriginClean(originWorktree: string, name: string, footprint?: Set<string>): void {
+  const status = pal.index.statusFull(originWorktree);
   if (status.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: could not inspect the origin worktree at ${originWorktree}: ${status.stderr.trim()}`,
     });
   }
   if (status.stdout.trim().length > 0 && !allDirtyPathsEqualHead(originWorktree, status.stdout)) {
-    throw new SodaError({
-      sdMessage: `soda: the origin worktree has uncommitted changes; finishing sidequest ${name} would fold over them.`,
-      hint: "Commit or revert them in the origin worktree, then finish the sidequest.",
-    });
+    const dirtyPaths = dirtyPorcelainPaths(originWorktree, status.stdout).filter((rel) => !pathEqualsHead(originWorktree, rel));
+    const collides = footprint
+      ? dirtyPaths.some((rel) => [...footprint].some((candidate) => pathsCollide(rel, candidate)))
+      : dirtyPaths.length > 0;
+    if (collides) {
+      throw new SodaError({
+        sdMessage: `soda: the origin worktree has uncommitted changes; finishing sidequest ${name} would fold over them.`,
+        hint: footprint
+          ? "Commit or revert them in the origin worktree, then finish the sidequest."
+          : "Commit or revert them in the origin worktree, then finish the sidequest. Rerun from the origin worktree to preserve unrelated changes.",
+      });
+    }
   }
 }
 
@@ -1893,7 +1980,7 @@ async function assertSidequestClean(entry: SidequestEntry, verb: string): Promis
   // auto-discovery only runs for the worktree a command runs in, so raw edits
   // made in the sidequest are invisible in pending.json until an sd command runs
   // there. `git status` is the source of truth and catches them.
-  const status = pal.index.statusPorcelain(entry.path);
+  const status = pal.index.statusFull(entry.path);
   if (status.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: could not inspect sidequest ${entry.name} worktree at ${entry.path}: ${status.stderr.trim()}`,
@@ -1902,7 +1989,7 @@ async function assertSidequestClean(entry: SidequestEntry, verb: string): Promis
   if (status.stdout.trim().length > 0) {
     await healStaleCleanIndexEntries(entry.path, status.stdout);
   }
-  const healedStatus = pal.index.statusPorcelain(entry.path);
+  const healedStatus = pal.index.statusFull(entry.path);
   if (healedStatus.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: could not inspect sidequest ${entry.name} worktree at ${entry.path}: ${healedStatus.stderr.trim()}`,
@@ -1930,7 +2017,7 @@ async function assertSidequestClean(entry: SidequestEntry, verb: string): Promis
 }
 
 function allDirtyPathsEqualHead(repoRoot: string, porcelain: string): boolean {
-  const paths = dirtyPorcelainPaths(porcelain);
+  const paths = dirtyPorcelainPaths(repoRoot, porcelain);
   return paths.length > 0 && paths.every((rel) => pathEqualsHead(repoRoot, rel));
 }
 
@@ -1940,7 +2027,7 @@ async function healStaleCleanIndexEntries(repoRoot: string, porcelain: string): 
   // refresh batches the whole set into one lock-taking write and retries under
   // contention, mirroring submit, so a briefly held index lock cannot leave a
   // phantom behind. The per-path checkout then settles each worktree stat entry.
-  const stalePaths = dirtyPorcelainPaths(porcelain).filter((rel) => pathEqualsHead(repoRoot, rel));
+  const stalePaths = dirtyPorcelainPaths(repoRoot, porcelain).filter((rel) => pathEqualsHead(repoRoot, rel));
   if (stalePaths.length === 0) {
     return;
   }
@@ -1965,19 +2052,6 @@ function pathEqualsHead(repoRoot: string, rel: string): boolean {
   } catch {
     return false;
   }
-}
-
-function dirtyPorcelainPaths(porcelain: string): string[] {
-  return porcelain
-    .split(/\0|\r?\n/)
-    .filter(Boolean)
-    .flatMap((line) => {
-      const pathPart = line.slice(3);
-      if (!pathPart || pathPart.includes(" -> ")) {
-        return [];
-      }
-      return [pathPart.split("\\").join("/")];
-    });
 }
 
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */

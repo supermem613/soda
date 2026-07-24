@@ -1031,9 +1031,47 @@ function defaultStreamBindingRecord(
   return rs;
 }
 
+function normalizeRepoPath(value: string): string {
+  return path.posix.normalize(value.replace(/\\/g, "/"));
+}
+
+export function foldFootprint(repoRoot: string, base: string, ours: string, theirs: string): Set<string> {
+  const paths = new Set<string>();
+  const addDiff = (left: string, right: string) => {
+    const diff = pal.diff.nameStatusZBetween(left, right, repoRoot);
+    if (diff.status !== 0) {
+      throw new Error(`fold footprint diff ${left}..${right} failed: ${diff.stderr.trim()}`);
+    }
+    const parts = diff.stdout.split("\0");
+    for (let i = 0; i < parts.length - 1; i += 2) {
+      const rel = parts[i + 1];
+      if (rel) {
+        paths.add(normalizeRepoPath(rel));
+      }
+    }
+  };
+  addDiff(base, ours);
+  addDiff(base, theirs);
+  return paths;
+}
+
 function countOpened(ctx: SdContext): number {
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   return Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
+}
+
+function countOpenedInAffectedPaths(ctx: SdContext, affectedPaths: Set<string>): number {
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  let count = 0;
+  for (const ch of Object.values(pending.changelists)) {
+    for (const file of ch.files) {
+      const rel = normalizeRepoPath(path.relative(ctx.repoRoot, file.workspacePath));
+      if (affectedPaths.has(rel)) {
+        count += 1;
+      }
+    }
+  }
+  return count;
 }
 
 /**
@@ -1182,6 +1220,7 @@ export interface RecordMergeParams {
   /** Command label for the opened-files guard message ("pull", "merge"). */
   label: string;
   force: boolean;
+  affectedPaths?: Set<string>;
 }
 
 /**
@@ -1201,8 +1240,12 @@ export async function recordMerge(
   ctx: SdContext,
   p: RecordMergeParams,
 ): Promise<{ base: string; conflicts: CarryConflict[] }> {
+  const normalizedAffectedPaths = p.affectedPaths ? new Set([...p.affectedPaths].map(normalizeRepoPath)) : undefined;
+  const openedCount = normalizedAffectedPaths
+    ? countOpenedInAffectedPaths(ctx, normalizedAffectedPaths)
+    : countOpened(ctx);
   // The merge writes the worktree, so refuse to clobber opened files unless forced.
-  if (countOpened(ctx) > 0 && !p.force) {
+  if (openedCount > 0 && !p.force) {
     throw new SodaError({
       sdMessage: `soda: cannot ${p.label} into a merge with opened files.`,
       hint: "Run 'sd revert' first, or pass -f to force.",
@@ -1222,6 +1265,21 @@ export async function recordMerge(
 
   const conflicts = await withLock(ctx.workspaceDir, async (): Promise<CarryConflict[]> => {
     const merge = mergeCommits(ctx.repoRoot, { base, ours: p.ours, theirs: p.theirs }, scratchIndex);
+
+    if (normalizedAffectedPaths) {
+      const writePaths = new Set<string>();
+      for (const w of merge.cleanWrites) {
+        writePaths.add(normalizeRepoPath(w.path));
+      }
+      for (const conflict of merge.conflicts) {
+        writePaths.add(normalizeRepoPath(conflict.path));
+      }
+      for (const writePath of writePaths) {
+        if (!normalizedAffectedPaths.has(writePath)) {
+          throw new Error(`internal: recordMerge wrote outside affectedPaths (${writePath})`);
+        }
+      }
+    }
 
     const now = new Date().toISOString();
 
