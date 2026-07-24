@@ -22,7 +22,7 @@ import { readMeta } from "../workspace/repoMeta.js";
 import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
@@ -876,6 +876,7 @@ export async function runChecks(
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
     await checkPhantomDirty(globals, fix),
+    await checkCaseCollision(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals, fix),
   ];
@@ -1217,6 +1218,49 @@ async function checkPhantomDirty(globals: SdGlobalOpts, fix: boolean): Promise<C
     ok: true,
     detail: `restored ${healed.length} phantom-dirty working-tree path(s) from HEAD`,
     records: phantomDirtyRecords(healed, true),
+  };
+}
+
+// Case collision resolution rewrites HEAD, so this check is read-only even under
+// --fix. A case-insensitive filesystem cannot hold two tracked entries that
+// differ only by case, so one is permanently git-dirty. Only the explicit
+// `sd revert <path> -f` may drop the colliding entry and rewrite HEAD. Doctor
+// names the collision and hints that command but never performs it.
+async function checkCaseCollision(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  void fix;
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "case-collision", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const collisions = caseCollidingEntries(repoRoot);
+  if (collisions.length === 0) {
+    return { name: "case-collision", ok: true, detail: "no case-only path collisions in the index" };
+  }
+
+  const records: DoctorRecord[] = collisions.map((collision) => {
+    const dirtyPath = dirtyCollisionVariant(repoRoot, collision);
+    const siblings = collision.variants.map((v) => v.path).join(" and ");
+    return {
+      recordType: "issue",
+      name: "case-collision",
+      ok: false,
+      issueKind: "case-collision",
+      path: dirtyPath,
+      detail: `the index tracks case-only siblings ${siblings} that a case-insensitive filesystem cannot both materialize`,
+      hint: `resolve with \`sd revert ${dirtyPath} -f\``,
+      action: `run \`sd revert ${dirtyPath} -f\``,
+    };
+  });
+
+  return {
+    name: "case-collision",
+    ok: false,
+    detail: `${collisions.length} case-only path collision(s) in the index`,
+    hint: "resolve each with `sd revert <path> -f`; soda will not rewrite HEAD automatically",
+    records,
   };
 }
 
