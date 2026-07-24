@@ -360,7 +360,9 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
 - **`sd sidequest list`** reports each sidequest's name,
-  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, and **`repoRoot`**.
+  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, and **`scope`**.
+  `scope` is derived from the listing context: an entry matching the current repo
+  identity is `repo-local`, and an entry listed from outside any repo is `global`.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
@@ -632,7 +634,7 @@ reports `orphaned`, and the directory can be reclaimed later with
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `--from-stream`, and check it out as a linked worktree. Returns the worktree `path`. |
-| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot). Runs from anywhere; outside a repo it lists all. |
+| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
 | `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
