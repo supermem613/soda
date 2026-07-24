@@ -431,12 +431,13 @@ refused, so a sidequest never folds into the wrong line of work.
 
 - With no name, it finishes the **lone sidequest of the current worktree**; name
   the sidequest when more than one exists.
-- **From the origin worktree** the fold writes into the checked-out tree.
-  **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
+- **From the origin worktree** the fold writes into the checked-out tree. It
+  proceeds when the origin worktree's dirt does not overlap the fold footprint
+  (the paths the finish merge writes) and blocks when that overlap exists.
+- **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
   builds the merged tree at the object level, advances the origin ref by CAS, and
-  then syncs the origin worktree to the fold in the same process. It refuses if
-  the origin worktree has uncommitted changes, so a fold never strands the ref
-  ahead of a stale checkout regardless of what sd version that worktree runs next.
+  then syncs the origin worktree to the fold in the same process. It still blocks
+  on any origin dirt to avoid resetting over uncommitted work, so rerun from the origin worktree if you want to preserve unrelated changes.
 - `--dry-run` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
   (`configured`, `mode`, `command`, `cwd`).
@@ -556,10 +557,12 @@ sd sidequest finish feature-x
 
 - **Finish runs from the origin worktree or from inside the sidequest, never
   from an unrelated worktree.** From the origin the merge writes into the
-  checked-out tree. From inside it advances the origin ref at the object level and
-  then syncs the origin worktree to the fold in the same process, so the checkout
-  never lags the ref. Any third worktree is refused, so a fold never lands on the
-  wrong line of work.
+  checked-out tree and proceeds when the origin worktree's dirt does not overlap
+  the fold footprint (the paths the finish merge writes); it blocks when that
+  overlap exists. From inside it advances the origin ref at the object level and
+  then syncs the origin worktree to the fold in the same process; it still blocks
+  on any origin dirt to avoid resetting over uncommitted work, so rerun from the origin worktree if you need to preserve unrelated changes. Any third worktree is
+  refused, so a fold never lands on the wrong line of work.
 - **Source lease on prune.** Before deleting the sidequest stream ref, `finish`
   compare-and-swaps it to the exact tip it merged. If a still-running agent
   committed more after the merge, the sidequest is **not** pruned and the later
