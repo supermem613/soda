@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir, cpus } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
 import { Worker } from "node:worker_threads";
@@ -671,6 +671,10 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
   try {
     const opts = parseArgs(args, { log, error, exit });
+    // Resolve a relative report path against the caller's cwd before
+    // enterPrecompiledRoot changes into the compiled tree, so the report lands
+    // where the caller asked rather than under test-results/compiled.
+    const originalCwd = process.cwd();
     if (opts.precompiled) {
       enterPrecompiledRoot();
     }
@@ -853,7 +857,10 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         );
       }
 
-      writeReport(opts.reportPath, {
+      const resolvedReportPath = isAbsolute(opts.reportPath)
+        ? opts.reportPath
+        : resolve(originalCwd, opts.reportPath);
+      writeReport(resolvedReportPath, {
         budgetsPath: opts.budgetsPath,
         budgetViolations,
         concurrency: fileConcurrency,
