@@ -11,6 +11,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .description("Discard pending changes for file(s)")
     .option("-c <cl>", "filter by changelist")
     .option("-a", "revert all opened files (use with -c to limit to one CL)")
+    .option("-f", "force-resolve a case collision by rewriting HEAD to drop the colliding index entry")
     .action(lazyAction(async () => {
       const { registerRevert } = await import("../commands/revert.js");
       return registerRevert(globals) as CommandAction;

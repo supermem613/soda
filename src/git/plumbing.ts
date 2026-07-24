@@ -1,7 +1,9 @@
 import path from "node:path";
 
+import { fs } from "../platform/hostFs.js";
 import { runGitRaw, runGitRawAsync } from "../platform/proc.js";
 import { localConfigValue } from "./configCache.js";
+import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -204,6 +206,99 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
     throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
+}
+
+/**
+ * Read the git index and return case-only path collisions among tracked
+ * entries. Reads `git ls-files -s`. Returns an empty array when git cannot be
+ * read so callers never act on a partial view. Detection only, no mutation.
+ */
+export function caseCollidingEntries(repoRoot: string): CaseCollision[] {
+  const result = git(["ls-files", "-s"], { cwd: repoRoot });
+  if (result.status !== 0) {
+    return [];
+  }
+  const entries: CaseVariant[] = [];
+  for (const line of result.stdout.split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const tab = line.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    // git ls-files -s columns: <mode> <blob> <stage>\t<path>
+    const meta = line.slice(0, tab).split(/\s+/);
+    const p = line.slice(tab + 1);
+    const blob = meta[1] ?? "";
+    entries.push({ path: p, blob });
+  }
+  return parseCaseCollisions(entries);
+}
+
+/**
+ * Return the path of the collision variant that does not match the single
+ * physical file. A case-insensitive filesystem materializes one file for the
+ * whole group, so hashing any variant's path yields that file's blob. The
+ * variant whose committed blob differs from it is the one git reports dirty and
+ * the one the user must `sd revert <path> -f`. Falls back to the first variant
+ * when the physical file cannot be hashed.
+ */
+export function dirtyCollisionVariant(repoRoot: string, collision: CaseCollision): string {
+  const probe = git(["hash-object", "--", collision.variants[0].path], { cwd: repoRoot });
+  if (probe.status !== 0) {
+    return collision.variants[0].path;
+  }
+  const physicalHash = probe.stdout.trim();
+  const dirty = collision.variants.find((v) => v.blob !== physicalHash);
+  return (dirty ?? collision.variants[0]).path;
+}
+
+/**
+ * Build a tree equal to `fromRef`'s tree with one entry removed, by staging
+ * `fromRef` into a scratch index so the live index and worktree are never
+ * touched. The scratch index makes the resulting tree deterministic from
+ * `fromRef` regardless of any drift in the live index. Returns the tree sha.
+ */
+export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPath: string): string {
+  const scratchIndex = path.join(repoRoot, ".git", `sd-collision-${process.pid}-${Date.now()}.index`);
+  if (fs.existsSync(scratchIndex)) {
+    fs.rmSync(scratchIndex, { force: true });
+  }
+  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
+  try {
+    const rt = git(["read-tree", fromRef], { cwd: repoRoot, env });
+    if (rt.status !== 0) {
+      throw new Error(`git read-tree ${fromRef} failed: ${rt.stderr.trim()}`);
+    }
+    const rm = git(["update-index", "--force-remove", "--", dropPath], { cwd: repoRoot, env });
+    if (rm.status !== 0) {
+      throw new Error(`git update-index --force-remove ${dropPath} failed: ${rm.stderr.trim()}`);
+    }
+    const wt = git(["write-tree"], { cwd: repoRoot, env });
+    if (wt.status !== 0) {
+      throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
+    }
+    return wt.stdout.trim();
+  } finally {
+    if (fs.existsSync(scratchIndex)) {
+      fs.rmSync(scratchIndex, { force: true });
+    }
+  }
+}
+
+/**
+ * Resync the live index to `ref` and refresh stat info, so a resolution that
+ * moved HEAD no longer leaves the dropped entry lingering in the index. The
+ * worktree is never touched. `update-index --refresh` may report paths needing
+ * update, which is not an error here, so its status is ignored.
+ */
+export function resetIndexToRef(repoRoot: string, ref: string): void {
+  const rt = git(["read-tree", ref], { cwd: repoRoot });
+  if (rt.status !== 0) {
+    throw new Error(`git read-tree ${ref} (live index) failed: ${rt.stderr.trim()}`);
+  }
+  git(["update-index", "-q", "--refresh"], { cwd: repoRoot });
 }
 
 /**
