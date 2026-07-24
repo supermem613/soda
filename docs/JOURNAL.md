@@ -29,6 +29,12 @@ cause fields such as a stable `reason`, current and incoming commit IDs, and the
 comparison inputs that drove the refusal. Add those fields at the command output
 site so the journal captures the same forensic evidence automatically.
 
+When a reconcile unions incoming-only files into the workspace, the record also
+carries an `integratedPath` detail for each such file. Each `integratedPath`
+names an incoming-only change that the union brought in, so the journal shows
+exactly which paths a clean convergence integrated rather than leaving them
+opened for a later step.
+
 Inspection surfaces such as `sd vdiff` are still journaled, including the live
 worker `url`, `sessionId`, `workerPid`, `logPath`, and `sessionPath` details.
 They are recorded as non-undoable events so `sd journal undoable` cannot offer a

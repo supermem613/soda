@@ -594,8 +594,9 @@ describe("stream publishing", () => {
 
       const res = await r.runSdRaw(["sync"]);
       assert.equal(res.status, 0, `sync command should emit a divergence record without throwing: ${res.stdout}${res.stderr}`);
-      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; eventId?: string }> }).data[0];
-      assert.equal(syncRecord.status, "merged");
+      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
+      assert.equal(syncRecord.status, "reconciled");
+      assert.equal(syncRecord.published, true);
 
       const eventId = syncRecord.eventId;
       assert.ok(typeof eventId === "string", "sync emitted an event id");
