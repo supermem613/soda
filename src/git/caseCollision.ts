@@ -1,5 +1,3 @@
-import { git } from "./plumbing.js";
-
 export interface CaseVariant {
   path: string;
   blob: string;
@@ -45,32 +43,4 @@ export function parseCaseCollisions(entries: CaseVariant[]): CaseCollision[] {
   }
   collisions.sort((a, b) => (a.lowerKey < b.lowerKey ? -1 : a.lowerKey > b.lowerKey ? 1 : 0));
   return collisions;
-}
-
-/**
- * Read the git index and return case-only path collisions among tracked
- * entries. Reads `git ls-files -s`. Returns an empty array when git cannot be
- * read so callers never act on a partial view. Detection only, no mutation.
- */
-export function caseCollidingEntries(repoRoot: string): CaseCollision[] {
-  const result = git(["ls-files", "-s"], { cwd: repoRoot });
-  if (result.status !== 0) {
-    return [];
-  }
-  const entries: CaseVariant[] = [];
-  for (const line of result.stdout.split("\n")) {
-    if (!line) {
-      continue;
-    }
-    const tab = line.indexOf("\t");
-    if (tab < 0) {
-      continue;
-    }
-    // git ls-files -s columns: <mode> <blob> <stage>\t<path>
-    const meta = line.slice(0, tab).split(/\s+/);
-    const path = line.slice(tab + 1);
-    const blob = meta[1] ?? "";
-    entries.push({ path, blob });
-  }
-  return parseCaseCollisions(entries);
 }

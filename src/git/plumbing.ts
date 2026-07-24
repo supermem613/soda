@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { runGitRaw, runGitRawAsync } from "../platform/proc.js";
 import { localConfigValue } from "./configCache.js";
+import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -204,6 +205,52 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
     throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
+}
+
+/**
+ * Read the git index and return case-only path collisions among tracked
+ * entries. Reads `git ls-files -s`. Returns an empty array when git cannot be
+ * read so callers never act on a partial view. Detection only, no mutation.
+ */
+export function caseCollidingEntries(repoRoot: string): CaseCollision[] {
+  const result = git(["ls-files", "-s"], { cwd: repoRoot });
+  if (result.status !== 0) {
+    return [];
+  }
+  const entries: CaseVariant[] = [];
+  for (const line of result.stdout.split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const tab = line.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    // git ls-files -s columns: <mode> <blob> <stage>\t<path>
+    const meta = line.slice(0, tab).split(/\s+/);
+    const p = line.slice(tab + 1);
+    const blob = meta[1] ?? "";
+    entries.push({ path: p, blob });
+  }
+  return parseCaseCollisions(entries);
+}
+
+/**
+ * Return the path of the collision variant that does not match the single
+ * physical file. A case-insensitive filesystem materializes one file for the
+ * whole group, so hashing any variant's path yields that file's blob. The
+ * variant whose committed blob differs from it is the one git reports dirty and
+ * the one the user must `sd revert <path> -f`. Falls back to the first variant
+ * when the physical file cannot be hashed.
+ */
+export function dirtyCollisionVariant(repoRoot: string, collision: CaseCollision): string {
+  const probe = git(["hash-object", "--", collision.variants[0].path], { cwd: repoRoot });
+  if (probe.status !== 0) {
+    return collision.variants[0].path;
+  }
+  const physicalHash = probe.stdout.trim();
+  const dirty = collision.variants.find((v) => v.blob !== physicalHash);
+  return (dirty ?? collision.variants[0]).path;
 }
 
 /**

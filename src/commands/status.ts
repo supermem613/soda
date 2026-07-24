@@ -8,7 +8,8 @@ import { productionHost } from "../platform/host.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
-import { originUrl, phantomEditPaths, repositoryFromRemoteUrl, revListCount } from "../git/plumbing.js";
+import { originUrl, phantomEditPaths, repositoryFromRemoteUrl, revListCount, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
+import type { CaseCollision } from "../git/caseCollision.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
@@ -61,6 +62,7 @@ interface StatusGitState {
   behind: number;
   changedPaths: Set<string> | null;
   discovered: StatusFile[];
+  caseCollisions: CaseCollision[];
   token: string;
 }
 
@@ -173,6 +175,16 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const diagnostics = readPendingStaleOpenedDiagnostics(pending, repoRoot);
   const gitState = readStatusGitState(repoRoot, pending);
   const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
+  const caseCollisions = gitState.caseCollisions.map((c) => {
+    const dirtyPath = dirtyCollisionVariant(repoRoot, c);
+    return {
+      path: c.lowerKey,
+      dir: c.dir,
+      variants: c.variants.map((v) => v.path),
+      dirtyPath,
+      hint: `sd revert ${dirtyPath} -f`,
+    };
+  });
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   const conflicts = carried.length;
   const defaultOpened = files.filter((file) => file.cl === DEFAULT_CL).length;
@@ -180,7 +192,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const changelists = namedChangelists.size + (defaultOpened > 0 ? 1 : 0);
   const actions = countActions(files);
   const shelves = listShelves(workspaceDir).length;
-  const clean = files.length === 0 && conflicts === 0;
+  const clean = files.length === 0 && conflicts === 0 && caseCollisions.length === 0;
   const blockedSubmit = Object.entries(pending.changelists)
     .filter(([, ch]) => readStatusBlockMetadata(ch).blockedOperations.some((operation) => operation.toLowerCase() === "submit"))
     .map(([cl]) => cl)
@@ -192,6 +204,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const sodaStateToken = hashJson({
     pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
+    caseCollisions: caseCollisions.map((c) => [c.path, c.dirtyPath]),
     shelves,
     stream,
     remoteBranch: binding?.remoteBranch ?? "",
@@ -258,6 +271,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     summary: summaryView,
     files: fileRecords,
     conflicts: buildStatusConflicts(carried, files),
+    caseCollisions,
     diagnostics,
   });
 }
@@ -479,7 +493,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
   );
   const r = pal.index.statusBranch(repoRoot);
   if (r.status !== 0) {
-    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], token: "git-status-unavailable" };
+    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable" };
   }
 
   let upstream = "";
@@ -545,12 +559,24 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
       }
     }
   }
+  // Index-level case collision: two tracked entries differ only by case, so a
+  // case-insensitive filesystem holds at most one physical file. The present
+  // file reports as a spurious edit against its sibling's blob. Never surface it
+  // as an opened edit; report it structurally so the user resolves it with
+  // `sd revert <path> -f`.
+  const caseCollisions = caseCollidingEntries(repoRoot);
+  for (const c of caseCollisions) {
+    for (const v of c.variants) {
+      discovered.delete(normalizePath(path.resolve(repoRoot, v.path)));
+    }
+  }
   return {
     upstream,
     ahead,
     behind,
     changedPaths,
     discovered: [...discovered.values()],
+    caseCollisions,
     token: hashJson({ stdout: r.stdout }),
   };
 }

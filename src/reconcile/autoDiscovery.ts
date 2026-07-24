@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { lookupBlobsAtBatch, phantomEditPaths } from "../git/plumbing.js";
+import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath, writeJsonAtomic } from "../workspace/pending.js";
@@ -137,12 +137,31 @@ function collectAutoDiscovery(repoRoot: string): {
     ? discovered
     : discovered.filter((d) => !(d.action === "edit" && phantoms.has(d.rel)));
 
+  // Index-level case collision: two entries in the git index differ only by
+  // case, so a case-insensitive filesystem can hold at most one physical file.
+  // The present file then reports as a spurious edit against its sibling's
+  // committed blob. Auto-opening it would let a later submit rewrite HEAD, so
+  // drop every index-collision path here and leave resolution to the explicit
+  // `sd revert <path> -f`.
+  const indexCollisions = caseCollidingEntries(repoRoot);
+  const indexCollisionKeys = new Set(
+    indexCollisions.flatMap((c) => c.variants.map((v) => normalizePath(path.resolve(repoRoot, v.path)))),
+  );
+  const nonColliding = indexCollisionKeys.size === 0
+    ? trueChanges
+    : trueChanges.filter((d) => !indexCollisionKeys.has(normalizePath(d.abs)));
+  for (const c of indexCollisions) {
+    warnings.push(
+      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert <path> -f`,
+    );
+  }
+
   // Collapse case-insensitive path collisions on the discovered set. If two
   // raw paths normalize to the same key, neither is auto-managed; the user
   // resolves via explicit commands.
   const byKey = new Map<string, DiscoveredEntry>();
   const collisions = new Set<string>();
-  for (const d of trueChanges) {
+  for (const d of nonColliding) {
     const key = normalizePath(d.abs);
     if (byKey.has(key)) {
       const prev = byKey.get(key)!;
