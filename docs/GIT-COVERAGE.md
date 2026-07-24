@@ -349,3 +349,26 @@ discarded and a real obstruction still fails loudly with git's own message.
 `sd doctor --fix` restores them from HEAD. See the doctor record shape in
 [`OUTPUT.md`](./OUTPUT.md).
 
+## Case-only path collisions
+
+Git can track two paths that differ only in case, such as `README.md` and
+`readme.md`, because a git tree is case-sensitive. A case-insensitive filesystem
+cannot hold both files at once, so it materializes a single physical file and
+the other tracked entry is left permanently git-dirty. Nothing an ordinary edit
+or revert does can reconcile it, because the fix is to stop tracking one of the
+two entries.
+
+`sd status` and `sd doctor` surface this structurally. Status lists the group
+under `caseCollisions` instead of falsely opening the dirty sibling for edit,
+and `sd doctor` reports a read-only `case-collision` record naming the dirty
+variant. Doctor never resolves it, even under `--fix`, because resolving rewrites
+HEAD and only an explicit command may do that.
+
+`sd revert <path> -f` resolves the collision. It commits the removal of the
+colliding index entry, moves the branch or stream ref forward, and resyncs the
+index to the new HEAD. The surviving variant already matches the single physical
+file, so the worktree is never touched. Without `-f`, reverting a collision path
+fails loudly and names the `-f` command instead of dropping the entry silently.
+Bulk `sd revert -a` and `sd revert -c <cl>` never touch a collision, because
+dropping a committed entry is not a bulk working-tree revert.
+

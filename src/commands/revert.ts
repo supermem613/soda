@@ -4,15 +4,20 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
-import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
+import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
+import { pal } from "../git/pal.js";
+import { readHeadDirect } from "../git/head.js";
+import { updateRefCas } from "../git/refs.js";
+import { ConfigResolver } from "../config/resolver.js";
+import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
-import { DEFAULT_CL } from "../domain/types.js";
+import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 
@@ -42,7 +47,7 @@ import type { SdContext } from "../context.js";
  * Mixing `-a` with explicit files is an error.
  */
 export function registerRevert(globals: SdGlobalOpts) {
-  return async (filesOrArgs: string[] | string, cmdOpts: { c?: string; a?: boolean }) => {
+  return async (filesOrArgs: string[] | string, cmdOpts: { c?: string; a?: boolean; f?: boolean }) => {
     return runCommand("revert", globals, async (ctx) => dispatchRevert(ctx, filesOrArgs, cmdOpts));
   };
 }
@@ -50,11 +55,23 @@ export function registerRevert(globals: SdGlobalOpts) {
 async function dispatchRevert(
   ctx: SdContext,
   filesOrArgs: string[] | string,
-  cmdOpts: { c?: string; a?: boolean },
+  cmdOpts: { c?: string; a?: boolean; f?: boolean },
 ): Promise<ResultSet | StructuredResult> {
   const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
   if (cmdOpts.a || cmdOpts.c) {
     return revertOpenedFiles(ctx, files, cmdOpts);
+  }
+
+  // Case-collision resolution. A case-insensitive filesystem cannot hold two
+  // tracked entries that differ only by case, so one is permanently git-dirty
+  // and is not a normal opened file. `-f` resolves it by committing the removal
+  // of the colliding index entry. Bulk `-a`/`-c` reverts return above and never
+  // reach here, so they can never rewrite HEAD.
+  if (files.length === 1) {
+    const collisionResolve = maybeResolveCollision(ctx, files[0], cmdOpts);
+    if (collisionResolve) {
+      return collisionResolve;
+    }
   }
 
   if (files.length === 1) {
@@ -77,6 +94,128 @@ async function dispatchRevert(
   }
 
   return revertOpenedFiles(ctx, files, cmdOpts);
+}
+
+/**
+ * When `target` names one side of a case-only index collision, return the
+ * resolution (under `-f`) or throw a loud error naming the resolving command
+ * (without `-f`). Returns null when `target` is not part of a collision, so the
+ * caller falls through to normal revert handling. Path resolution failures are
+ * swallowed to null so a commit-ish or odd argument still reaches the normal
+ * path, where it is classified correctly.
+ */
+function maybeResolveCollision(
+  ctx: SdContext,
+  target: string,
+  cmdOpts: { f?: boolean },
+): Promise<ResultSet> | null {
+  const collisions = caseCollidingEntries(ctx.repoRoot);
+  if (collisions.length === 0) {
+    return null;
+  }
+  let rel: string;
+  try {
+    rel = depotToRepoRel(toDepotPath(resolveFileArg(target, ctx), ctx));
+  } catch {
+    return null;
+  }
+  const match = collisions.find((c) => c.variants.some((v) => v.path === rel));
+  if (!match) {
+    return null;
+  }
+  const dropPath = dirtyCollisionVariant(ctx.repoRoot, match);
+  if (!cmdOpts.f) {
+    throw new SodaError({
+      sdMessage: `soda: ${rel} is one side of a case-only collision that a case-insensitive filesystem cannot materialize; a plain revert cannot fix it.`,
+      hint: `Resolve it with \`sd revert ${dropPath} -f\`, which commits the removal of the colliding index entry and rewrites HEAD.`,
+    });
+  }
+  return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () => resolveCaseCollision(ctx, dropPath));
+}
+
+/**
+ * Resolve a case-only index collision by committing the removal of the dirty
+ * variant and moving the branch (or stream) ref forward. The new tree is built
+ * from HEAD in a scratch index so the commit content is deterministic; the live
+ * index is then resynced to the new HEAD. The worktree file is never touched,
+ * because the surviving variant already matches the single physical file.
+ */
+async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<ResultSet> {
+  const head = readHeadDirect(ctx.repoRoot);
+  if (!head.sha) {
+    throw new SodaError({ sdMessage: "soda: cannot resolve a case collision with no commits in the repository." });
+  }
+  const headSha = head.sha;
+  const tree = treeDroppingIndexEntry(ctx.repoRoot, headSha, dropPath);
+
+  const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
+  const message = `sd revert -f: drop case-only index collision ${dropPath}`;
+  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, message, [headSha], { cwd: ctx.repoRoot });
+  if (ct.status !== 0) {
+    throw new Error(`commit-tree: ${ct.stderr}`);
+  }
+  const newSha = ct.stdout.trim();
+
+  let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (streams.current[ctx.wtName] === undefined) {
+    streams = await mutateStreams(ctx.workspaceDir, (state) => {
+      if (state.current[ctx.wtName] === undefined) {
+        state.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
+  const stream = currentStream(streams, ctx.wtName);
+  const onStream = stream !== DEFAULT_STREAM;
+
+  if (!head.ref && !onStream) {
+    throw new SodaError({
+      sdMessage: "soda: cannot resolve a case collision on detached HEAD.",
+      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
+    });
+  }
+
+  const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
+  const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
+  const curHeadOnRef = pal.history.revParse(targetRef, ctx.repoRoot);
+  if (curHeadOnRef !== headSha) {
+    throw new SodaError({
+      sdMessage: `soda: ${targetLabel} moved during revert (now ${curHeadOnRef}; was ${headSha}). Sync and try again.`,
+    });
+  }
+  updateRefCas(targetRef, newSha, headSha, ctx.repoRoot);
+
+  if (onStream) {
+    const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
+    if (mv.status !== 0) {
+      throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+    }
+  }
+
+  await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
+    state.lastKnownHEAD = newSha;
+    state.lastReconcileAt = new Date().toISOString();
+  });
+
+  if (onStream) {
+    await mutateStreams(ctx.workspaceDir, (state) => {
+      if (state.streams[stream]) {
+        state.streams[stream].tip = newSha;
+      }
+    });
+  }
+
+  resetIndexToRef(ctx.repoRoot, newSha);
+
+  const rs = new ResultSet("revert");
+  rs.addRecord(
+    [
+      { tag: "path", value: dropPath },
+      { tag: "action", value: "resolved" },
+      { tag: "commit", value: newSha },
+    ],
+    `${dropPath} - resolved case-only collision; HEAD rewritten to ${newSha}`,
+  );
+  return rs;
 }
 
 /**
