@@ -509,6 +509,19 @@ function currentStatusFiles(
   );
 }
 
+/**
+ * Builds the normalized dedup key for a discovered git-status entry without
+ * path.resolve or normalizePath, which together cost ~3.5s over a 975k-entry
+ * worktree. `rel` is a repo-relative, forward-slashed git path with no `.`/`..`
+ * segments, so the key stays byte-identical to
+ * normalizePath(path.resolve(repoRoot, rel)). `repoRootFwdPrefix` must already
+ * end in "/" so root repos ("/", "C:/") do not emit a doubled separator.
+ */
+export function discoveredEntryKey(repoRootFwdPrefix: string, rel: string, isWin32: boolean): string {
+  const canonical = (repoRootFwdPrefix + rel).normalize("NFC");
+  return isWin32 ? canonical.toLowerCase() : canonical;
+}
+
 function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitState {
   const alreadyOpened = statusPerfSpan("status:already-opened-index", () => new Set(
     Object.values(pending.changelists)
@@ -525,6 +538,21 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
   let behind = 0;
   const changedPaths = new Set<string>();
   const discovered = new Map<string, StatusFile>();
+  // git status v2 paths are repo-relative, forward-slashed after the fold below,
+  // and never carry `.`/`..` segments, so the absolute workspace path and its
+  // normalized dedup key can be built by direct string joins. This skips
+  // path.resolve and normalizePath per entry, which together cost ~3.5s over a
+  // 975k-entry worktree. The key stays byte-identical to
+  // normalizePath(path.resolve(repoRoot, rel)), so dedup against pending files
+  // and changedPaths lookups are unchanged.
+  const isWin32 = process.platform === "win32";
+  const repoRootFwd = repoRoot.split("\\").join("/");
+  // Root repos (posix "/", win32 "C:\") already end in a separator, so guard
+  // against emitting a doubled separator that path.resolve would have collapsed.
+  const repoRootFwdPrefix = repoRootFwd.endsWith("/") ? repoRootFwd : repoRootFwd + "/";
+  const repoRootNativePrefix = isWin32
+    ? (repoRoot.endsWith("\\") ? repoRoot : repoRoot + "\\")
+    : repoRootFwdPrefix;
   statusPerfSpan("status:parse-git-entries", () => {
     for (const entry of r.stdout.split("\0")) {
       if (!entry) {
@@ -551,12 +579,12 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
       if (rel === ".sd" || rel.startsWith(".sd/")) {
         continue;
       }
-      const workspacePath = path.resolve(repoRoot, rel);
-      const key = normalizePath(workspacePath);
+      const key = discoveredEntryKey(repoRootFwdPrefix, rel, isWin32);
       changedPaths.add(key);
       if (alreadyOpened.has(key)) {
         continue;
       }
+      const workspacePath = isWin32 ? repoRootNativePrefix + rel.split("/").join("\\") : repoRootFwdPrefix + rel;
       const next: StatusFile = {
         cl: DEFAULT_CL,
         action: classifyStatusAction(parsed.xy),
