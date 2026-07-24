@@ -614,3 +614,126 @@ describe("auto-discovery / no spurious writes", () => {
     }
   });
 });
+
+function changelist(stdout: string, cl: string): { files: JsonRecord[]; collapsedDirs: Array<{ dir: string; count: number }> } {
+  const json = parseJson(stdout);
+  const data = json.data as unknown as {
+    changelists?: Array<{ cl: string; files?: JsonRecord[]; collapsedDirs?: Array<{ dir: string; count: number }> }>;
+  };
+  const block = (data.changelists ?? []).find((c) => c.cl === cl);
+  return { files: block?.files ?? [], collapsedDirs: block?.collapsedDirs ?? [] };
+}
+
+describe("auto-discovery / sd opened <path> scopes to a subtree", () => {
+  it("lists only opened files under the given subtree, excluding siblings", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      r.writeFile("sub/a.txt", "a\n");
+      r.writeFile("sub/b.txt", "b\n");
+      r.writeFile("other/c.txt", "c\n");
+      r.writeFile("top.txt", "t\n");
+
+      const scoped = await r.runSd(["opened", "sub"]);
+      assert.equal(scoped.status, 0, scoped.stderr);
+      assertOpenedFile(scoped.stdout, "sub/a.txt", "add");
+      assertOpenedFile(scoped.stdout, "sub/b.txt", "add");
+      assertNotOpenedFile(scoped.stdout, "other/c.txt", "sibling subtree must be excluded");
+      assertNotOpenedFile(scoped.stdout, "top.txt", "root-level file must be excluded");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("unscoped sd opened still lists every subtree", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      r.writeFile("sub/a.txt", "a\n");
+      r.writeFile("other/c.txt", "c\n");
+
+      const out = await r.runSd(["opened"]);
+      assert.equal(out.status, 0, out.stderr);
+      assertOpenedFile(out.stdout, "sub/a.txt", "add");
+      assertOpenedFile(out.stdout, "other/c.txt", "add");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("a scoped sd opened does not write pending.json", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      r.writeFile("sub/a.txt", "a\n");
+      const before = pendingSnapshot(r.cwd);
+
+      const scoped = await r.runSd(["opened", "sub"]);
+      assert.equal(scoped.status, 0, scoped.stderr);
+      const after = pendingSnapshot(r.cwd);
+      assert.equal(after, before, "a scoped opened is read-only and must not persist");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("treats a scope with glob metacharacters as a literal directory name", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      r.writeFile("a[b]/c.txt", "c\n");
+      r.writeFile("plain/d.txt", "d\n");
+
+      const scoped = await r.runSd(["opened", "a[b]"]);
+      assert.equal(scoped.status, 0, scoped.stderr);
+      assertOpenedFile(scoped.stdout, "a[b]/c.txt", "add");
+      assertNotOpenedFile(scoped.stdout, "plain/d.txt", "a literal '[b]' scope must not match other dirs as a char class");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("auto-discovery / sd opened collapses oversized directories", () => {
+  it("rolls a directory with more than 1024 opened files into one summary line", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      const count = 1025;
+      for (let i = 0; i < count; i++) {
+        r.writeFile(`big/f${i}.txt`, `${i}\n`);
+      }
+      r.writeFile("kept.txt", "k\n");
+
+      const out = await r.runSd(["opened"]);
+      assert.equal(out.status, 0, out.stderr);
+
+      const block = changelist(out.stdout, "default");
+      const summary = block.collapsedDirs.find((d) => d.dir === "big");
+      assert.ok(summary, "big/ should be collapsed into a summary");
+      assert.equal(summary.count, count);
+      assert.equal(
+        block.files.filter((f) => typeof f.path === "string" && (f.path as string).startsWith("big/")).length,
+        0,
+        "collapsed directory files must be omitted from the file list",
+      );
+      assertOpenedFile(out.stdout, "kept.txt", "add");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("scoping into a collapsed directory lists its files individually", async () => {
+    const r = new TestRepo({ seed: [["root.txt", "r\n", "first"]] });
+    try {
+      const count = 1025;
+      for (let i = 0; i < count; i++) {
+        r.writeFile(`big/f${i}.txt`, `${i}\n`);
+      }
+
+      const scoped = await r.runSd(["opened", "big"]);
+      assert.equal(scoped.status, 0, scoped.stderr);
+
+      const block = changelist(scoped.stdout, "default");
+      assert.equal(block.collapsedDirs.length, 0, "direct files under the scope must not collapse");
+      assert.equal(block.files.length, count, "every file in the scoped directory should be listed");
+    } finally {
+      r.destroy();
+    }
+  });
+});

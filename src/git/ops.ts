@@ -301,6 +301,23 @@ export function statusPorcelainV1Z(cwd: string): GitResult {
   );
 }
 
+/**
+ * Like statusPorcelainV1Z but limited to one or more repo-relative pathspecs.
+ * git prunes the worktree walk to the given subtree(s), so a scoped status of a
+ * small subdir returns in milliseconds even when the repo root holds a
+ * pathological untracked set. With no pathspecs this is identical to the
+ * unscoped form. Each pathspec is prefixed with the `:(literal)` magic so that
+ * `*`, `[`, `?`, and leading `:` in a real directory name are matched as
+ * literal path characters instead of git wildcard or magic syntax. Forward-slash,
+ * repo-relative form is expected.
+ */
+export function statusPorcelainV1ZScoped(cwd: string, pathspecs: readonly string[]): GitResult {
+  const base = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"];
+  const literal = pathspecs.map((p) => `:(literal)${p}`);
+  const args = literal.length > 0 ? [...base, "--", ...literal] : base;
+  return git(args, { cwd });
+}
+
 export function statusPorcelainIgnoredV1Z(cwd: string): GitResult {
   return git(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=all"],

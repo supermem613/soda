@@ -233,8 +233,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   // mark-for-edit verbs. Use `assign -c <cl>` to move opened files into a named
   // changelist.
   program
-    .command("opened")
-    .description("List opened files grouped by pending changelist")
+    .command("opened [path]")
+    .description("List opened files grouped by pending changelist; pass a path to scope to one subtree")
     .option("-c <cl>", "filter by changelist")
     .option("-a", "list all changelists")
     .action(lazyAction(async () => {

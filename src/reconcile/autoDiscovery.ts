@@ -11,8 +11,6 @@ import { DEFAULT_CL } from "../domain/types.js";
 import { isOrphanedSidequestWorktree } from "../sidequest/active.js";
 import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 
-const LARGE_BATCH_THRESHOLD = 100;
-
 // Above this many status paths, auto-discovery switches from per-file work
 // (a cat-file probe per path, a byte sniff per add) to a bulk strategy that
 // enumerates HEAD's own tree once and types adds by extension. Normal working
@@ -56,23 +54,31 @@ interface DiscoveredEntry {
  *    are skipped with a stderr warning. Directories (untracked dir
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
-export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: string): {
+export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: string, scopeRepoRel?: string, onProgress?: (message: string) => void): {
   pending: PendingState;
   warnings: string[];
   addedCount: number;
+  large: boolean;
 } {
-  const discovery = collectAutoDiscovery(repoRoot);
+  const discovery = collectAutoDiscovery(repoRoot, scopeRepoRel, onProgress);
   if (!discovery) {
-    return { pending: structuredClone(pending), warnings: [], addedCount: 0 };
+    return { pending: structuredClone(pending), warnings: [], addedCount: 0, large: false };
+  }
+  if (discovery.large) {
+    onProgress?.("building changelist");
   }
   const preview = structuredClone(pending);
   const { rebasedExplicit, addedCount } = applyAutoDiscovery(preview, repoRoot, discovery.byKey, discovery.headBlobs);
-  if (rebasedExplicit) {
+  // A scoped preview only walks one subtree, so its discovery set is not
+  // authoritative for the rest of the workspace. It is a read-only view: never
+  // persist from it, or an explicit-path rebase computed from partial data
+  // could clobber the on-disk pending state outside the scope.
+  if (rebasedExplicit && scopeRepoRel === undefined) {
     const workspaceDir = repoWorkspaceDir(repoRoot);
     const wtName = worktreeName(repoRoot);
     writeJsonAtomic(pendingPath(workspaceDir, wtName), preview);
   }
-  return { pending: preview, warnings: discovery.warnings, addedCount };
+  return { pending: preview, warnings: discovery.warnings, addedCount, large: discovery.large };
 }
 
 export async function autoDiscoverPending(
@@ -85,20 +91,19 @@ export async function autoDiscoverPending(
     return;
   }
 
-  let addedCount = 0;
   await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
     const applied = applyAutoDiscovery(state, repoRoot, discovery.byKey, discovery.headBlobs);
-    addedCount = applied.addedCount;
     return applied.changed;
   });
 
-  emitAutoDiscoveryWarnings(discovery.warnings, addedCount);
+  emitAutoDiscoveryWarnings(discovery.warnings);
 }
 
-function collectAutoDiscovery(repoRoot: string): {
+function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgress?: (message: string) => void): {
   byKey: Map<string, DiscoveredEntry>;
   headBlobs: Map<string, string | null>;
   warnings: string[];
+  large: boolean;
 } | null {
   // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
   // checkout but kept `.git`, so git status reports the emptied tree as a wall of
@@ -107,7 +112,13 @@ function collectAutoDiscovery(repoRoot: string): {
   if (isOrphanedSidequestWorktree(repoRoot, worktreeName(repoRoot))) {
     return null;
   }
-  const status = pal.index.statusFull(repoRoot);
+  // A scope limits git's worktree walk to one subtree. In a repo whose root
+  // holds a pathological untracked set, a scoped `sd opened <dir>` returns in
+  // milliseconds because git never stats the siblings.
+  const scoped = scopeRepoRel !== undefined && scopeRepoRel !== "";
+  const status = scoped
+    ? pal.index.statusFullScoped(repoRoot, [scopeRepoRel as string])
+    : pal.index.statusFull(repoRoot);
   if (status.status !== 0) {
     return null;
   }
@@ -137,6 +148,12 @@ function collectAutoDiscovery(repoRoot: string): {
   // (tracked edits/deletes, and the rare `git rm --cached` file that is both
   // untracked and in HEAD). The classification result is identical either way.
   const largeBatch = lookupPaths.length > UNTRACKED_FAST_PATH_THRESHOLD;
+  // Progress goes to stderr only on a pathological tree, where the scan and
+  // build take many seconds. Normal worktrees stay silent so stdout-clean,
+  // stderr-clean callers and their tests see no noise.
+  if (largeBatch) {
+    onProgress?.(`discovered ${raw.length} paths`);
+  }
   let headBlobs: Map<string, string | null>;
   if (!head.sha) {
     headBlobs = new Map<string, string | null>();
@@ -203,7 +220,7 @@ function collectAutoDiscovery(repoRoot: string): {
     warnings.push(`soda: path case collision at ${key}; skipping auto-discovery for this path.`);
   }
 
-  return { byKey, headBlobs, warnings };
+  return { byKey, headBlobs, warnings, large: largeBatch };
 }
 
 function applyAutoDiscovery(
@@ -294,15 +311,9 @@ function applyAutoDiscovery(
   return { changed, rebasedExplicit, addedCount };
 }
 
-export function emitAutoDiscoveryWarnings(warnings: string[], addedCount: number): void {
+export function emitAutoDiscoveryWarnings(warnings: string[]): void {
   for (const w of warnings) {
     process.stderr.write(`${w}\n`);
-  }
-  if (addedCount >= LARGE_BATCH_THRESHOLD) {
-    process.stderr.write(
-      `soda: auto-discovered ${addedCount} files into default changelist. ` +
-        `Check .gitignore if this is unexpected.\n`,
-    );
   }
 }
 

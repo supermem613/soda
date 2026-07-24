@@ -20,7 +20,7 @@ Commands:
   - diff [options] [files...]
     Diff opened files against have-revision.
 
-  - opened [options]
+  - opened [options] [path]
     List opened files grouped by pending changelist.
 
   - status [options]

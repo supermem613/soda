@@ -226,7 +226,7 @@ change auto-tracks into the `default` changelist.
 
 | Command | What it does |
 | --- | --- |
-| `sd opened` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. |
+| `sd opened [<path>]` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. Pass a path to scope to one subtree: only that subtree is walked and only its opened files are shown. A directory with more than 1024 opened files collapses to a single `{ dir, count }` summary; drill in with `sd opened <dir>`. |
 | `sd change [<name>] [--block-submit <cl>] [--allow-submit <cl>] [-m <reason>] [-d <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`-d`), or protect/unprotect a CL from submit with `--block-submit` / `--allow-submit`. The optional reason is recorded with the block. |
 | `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). `.`, `...`, globs, and `dir/...` match against opened files under the invocation directory. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
