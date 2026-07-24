@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { fs } from "../platform/hostFs.js";
 import { runGitRaw, runGitRawAsync } from "../platform/proc.js";
 import { localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
@@ -251,6 +252,53 @@ export function dirtyCollisionVariant(repoRoot: string, collision: CaseCollision
   const physicalHash = probe.stdout.trim();
   const dirty = collision.variants.find((v) => v.blob !== physicalHash);
   return (dirty ?? collision.variants[0]).path;
+}
+
+/**
+ * Build a tree equal to `fromRef`'s tree with one entry removed, by staging
+ * `fromRef` into a scratch index so the live index and worktree are never
+ * touched. The scratch index makes the resulting tree deterministic from
+ * `fromRef` regardless of any drift in the live index. Returns the tree sha.
+ */
+export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPath: string): string {
+  const scratchIndex = path.join(repoRoot, ".git", `sd-collision-${process.pid}-${Date.now()}.index`);
+  if (fs.existsSync(scratchIndex)) {
+    fs.rmSync(scratchIndex, { force: true });
+  }
+  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
+  try {
+    const rt = git(["read-tree", fromRef], { cwd: repoRoot, env });
+    if (rt.status !== 0) {
+      throw new Error(`git read-tree ${fromRef} failed: ${rt.stderr.trim()}`);
+    }
+    const rm = git(["update-index", "--force-remove", "--", dropPath], { cwd: repoRoot, env });
+    if (rm.status !== 0) {
+      throw new Error(`git update-index --force-remove ${dropPath} failed: ${rm.stderr.trim()}`);
+    }
+    const wt = git(["write-tree"], { cwd: repoRoot, env });
+    if (wt.status !== 0) {
+      throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
+    }
+    return wt.stdout.trim();
+  } finally {
+    if (fs.existsSync(scratchIndex)) {
+      fs.rmSync(scratchIndex, { force: true });
+    }
+  }
+}
+
+/**
+ * Resync the live index to `ref` and refresh stat info, so a resolution that
+ * moved HEAD no longer leaves the dropped entry lingering in the index. The
+ * worktree is never touched. `update-index --refresh` may report paths needing
+ * update, which is not an error here, so its status is ignored.
+ */
+export function resetIndexToRef(repoRoot: string, ref: string): void {
+  const rt = git(["read-tree", ref], { cwd: repoRoot });
+  if (rt.status !== 0) {
+    throw new Error(`git read-tree ${ref} (live index) failed: ${rt.stderr.trim()}`);
+  }
+  git(["update-index", "-q", "--refresh"], { cwd: repoRoot });
 }
 
 /**
