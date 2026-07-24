@@ -14,6 +14,8 @@ import { renderClDiffTargets, type ClDiffTarget, type RenderedClDiff } from "../
 import { enumerateCommittedHistoryItems, enumerateCommittedHistoryManifestItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
+import { formatErrorJson, formatResult } from "../formatters/index.js";
+import { productionHost } from "../platform/host.js";
 import type { PerfRecorder } from "../platform/perf.js";
 import { currentStream, readStreams, mutateStreams } from "../workspace/streams.js";
 import { readGlobalSidequests } from "../workspace/globalSidequests.js";
@@ -31,6 +33,26 @@ import { invocationWorkingDir } from "./pathPolicy.js";
  */
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string; from?: string; to?: string }) => {
+    // A .dpk pack is a portable, read-only artifact. It is served before the
+    // repo-bound runner so `sd diff --from-dpk <pack>` works from any directory
+    // without an initialized soda repo, mirroring vdiff's captured-bundle path.
+    if (cmdOpts.fromDpk) {
+      const io = globals.host ?? productionHost;
+      try {
+        if (cmdOpts.c || cmdOpts.stream || cmdOpts.from !== undefined || cmdOpts.to !== undefined) {
+          throw new SodaError({ sdMessage: "soda: --from-dpk cannot be combined with other diff source selectors." });
+        }
+        const rs = await buildDpkDiffResultSet(invocationWorkingDir(globals), cmdOpts.fromDpk, true);
+        io.out(formatResult(rs));
+      } catch (err) {
+        if (err instanceof SodaError) {
+          io.out(formatErrorJson("diff", err));
+          io.exit(err.exitCode);
+        }
+        throw err;
+      }
+      return;
+    }
     return runReadCommand("diff", globals, async (ctx) => {
       if (cmdOpts.stream && cmdOpts.c) {
         throw new SodaError({ sdMessage: "soda: stream and commit source selectors cannot be combined." });
@@ -38,11 +60,8 @@ export function registerDiff(globals: SdGlobalOpts) {
       if (cmdOpts.from === undefined && cmdOpts.to !== undefined) {
         throw new SodaError({ sdMessage: "soda: --to requires --from." });
       }
-      if (cmdOpts.from !== undefined && (cmdOpts.c || cmdOpts.stream || cmdOpts.fromDpk)) {
+      if (cmdOpts.from !== undefined && (cmdOpts.c || cmdOpts.stream)) {
         throw new SodaError({ sdMessage: "soda: --from cannot be combined with other diff source selectors." });
-      }
-      if (cmdOpts.fromDpk) {
-        return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
       }
       const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
       emitAutoDiscoveryWarnings(preview.warnings, preview.addedCount);

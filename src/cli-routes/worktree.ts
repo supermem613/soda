@@ -31,6 +31,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
     .option("--from <rev>", "diff the committed range from this revision (read-only)")
     .option("--to <rev>", "end revision for --from range diff (default: HEAD)")
+    .option("--from-dpk <file>", "diff the contents of a DPK pack (read-only)")
     .action(lazyAction(async () => {
       const { registerDiff } = await import("../commands/diff.js");
       return registerDiff(globals) as CommandAction;
