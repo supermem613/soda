@@ -55,6 +55,7 @@ import {
   tagList,
   statusPorcelain,
   lsTreeNameOnly,
+  lsTreeNameOnlyZ,
   lsTreeRecursiveZ,
   lsTreePath,
   lsTreeInfoZ,
@@ -120,6 +121,7 @@ export const pal = {
   commit: {
     commitTree,
     lsTreeNameOnly,
+    lsTreeNameOnlyZ,
     lsTreeRecursiveZ,
     lsTreePath,
     lsTreeInfoZ,

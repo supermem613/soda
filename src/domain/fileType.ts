@@ -14,10 +14,38 @@ export function detectFileType(absPath: string): string {
     const buf = fs.readFileSync(absPath);
     return isBinary(buf) ? "binary" : "text";
   } catch {
-    const ext = path.extname(absPath).toLowerCase();
-    if (BINARY_EXT.has(ext)) {
-      return "binary";
+    return guessTypeByExtension(absPath);
+  }
+}
+
+/**
+ * Type a file by extension alone, without touching its bytes. Used on the
+ * auto-discovery fast path where reading every file in a very large batch is
+ * the dominant cost. It is a guess: a binary file with a text-ish or missing
+ * extension is reported "text". Any consumer that must be correct (e.g. pack)
+ * re-derives the true type from disk with detectFileType.
+ */
+export function guessTypeByExtension(absPath: string): string {
+  const ext = path.extname(absPath).toLowerCase();
+  return BINARY_EXT.has(ext) ? "binary" : "text";
+}
+
+/**
+ * On-disk type used when opening a file: "symlink" for a symlink, else the
+ * content-sniffed "text"/"binary". Falls back to "text" when the path cannot be
+ * stat'd. This is the exact classification auto-discovery records for a small
+ * change set and that pack re-derives before writing a facet.
+ */
+export function resolveFileType(absPath: string): string {
+  try {
+    // Never dereference a symlink to sniff its target's bytes. soda treats a
+    // symlink as its own type and refuses to round-trip it (use git directly);
+    // classifying it here keeps it from being reported and packed as text.
+    if (fs.lstatSync(absPath).isSymbolicLink()) {
+      return "symlink";
     }
+    return detectFileType(absPath);
+  } catch {
     return "text";
   }
 }

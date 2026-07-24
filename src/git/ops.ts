@@ -218,6 +218,10 @@ export function lsTreeNameOnly(ref: string, cwd: string): GitResult {
   return git(["ls-tree", "-r", "--name-only", ref], { cwd });
 }
 
+export function lsTreeNameOnlyZ(ref: string, cwd: string): GitResult {
+  return git(["ls-tree", "-r", "--name-only", "-z", ref], { cwd });
+}
+
 export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
   return git(["ls-tree", "-r", "-z", ref], { cwd });
 }

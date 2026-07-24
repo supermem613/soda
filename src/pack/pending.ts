@@ -5,6 +5,7 @@ import { readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { depotToRepoRel } from "../runtime.js";
+import { resolveFileType } from "../domain/fileType.js";
 import { pal } from "../git/pal.js";
 import { ConfigResolver } from "../config/resolver.js";
 import {
@@ -138,7 +139,12 @@ function pushRecordFromOpenedFile(
   entries: DpkEntry[],
 ): void {
   const action = toPackAction(f.action);
-  const type = f.type === "binary" ? "binary" : "text";
+  // Re-derive the real content type from disk for anything with a worktree
+  // file. Auto-discovery may have typed a large add batch by extension only for
+  // speed, so trusting the stored type here could pack a binary file as text
+  // and corrupt it on apply. A delete has no worktree file; keep its stored type.
+  const resolvedType = action === "delete" ? f.type : resolveFileType(f.workspacePath);
+  const type = resolvedType === "binary" ? "binary" : "text";
   const baseRev = action === "add" ? 0 : 1;
 
   let ocd: string;

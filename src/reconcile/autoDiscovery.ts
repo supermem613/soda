@@ -6,18 +6,27 @@ import { readHeadDirect, worktreeName } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath, writeJsonAtomic } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { pendingPath, repoWorkspaceDir } from "../workspace/paths.js";
-import { detectFileType } from "../domain/fileType.js";
+import { guessTypeByExtension, resolveFileType } from "../domain/fileType.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { isOrphanedSidequestWorktree } from "../sidequest/active.js";
 import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 
 const LARGE_BATCH_THRESHOLD = 100;
 
+// Above this many status paths, auto-discovery switches from per-file work
+// (a cat-file probe per path, a byte sniff per add) to a bulk strategy that
+// enumerates HEAD's own tree once and types adds by extension. Normal working
+// trees stay far below this and keep the exact old behavior; the fast path only
+// engages on pathological trees (e.g. ~1M untracked files) where the per-file
+// cost is otherwise minutes. See collectAutoDiscovery.
+const UNTRACKED_FAST_PATH_THRESHOLD = 10_000;
+
 interface DiscoveredEntry {
   rel: string;
   abs: string;
   depot: string;
   action: OpenAction;
+  type: string;
 }
 
 /**
@@ -120,11 +129,28 @@ function collectAutoDiscovery(repoRoot: string): {
     }
     lookupPaths.push(rel);
   }
-  const headBlobs = head.sha
-    ? lookupBlobsAtBatch(head.sha, lookupPaths, repoRoot)
-    : new Map<string, string | null>();
+  // Batch every HEAD-presence + haveRev lookup. Below the fast-path threshold,
+  // one `git cat-file --batch-check` over all dirty paths is cheapest. Above it
+  // (a pathological tree with a huge untracked set), that probe costs minutes
+  // and is redundant for untracked files git already classified: enumerate
+  // HEAD's own tree once and probe only the paths that actually exist at HEAD
+  // (tracked edits/deletes, and the rare `git rm --cached` file that is both
+  // untracked and in HEAD). The classification result is identical either way.
+  const largeBatch = lookupPaths.length > UNTRACKED_FAST_PATH_THRESHOLD;
+  let headBlobs: Map<string, string | null>;
+  if (!head.sha) {
+    headBlobs = new Map<string, string | null>();
+  } else if (!largeBatch) {
+    headBlobs = lookupBlobsAtBatch(head.sha, lookupPaths, repoRoot);
+  } else {
+    const headPaths = headTreePathSet(head.sha, repoRoot);
+    const inHeadPaths = lookupPaths.filter((p) => headPaths.has(p));
+    headBlobs = inHeadPaths.length > 0
+      ? lookupBlobsAtBatch(head.sha, inHeadPaths, repoRoot)
+      : new Map<string, string | null>();
+  }
 
-  const discovered = classify(raw, repoRoot, headBlobs, warnings);
+  const discovered = classify(raw, repoRoot, headBlobs, warnings, largeBatch);
 
   // Content-truth guard: git status reports a file " M" from a stale non-zero
   // index stat even when it is byte-identical to HEAD. Such a phantom edit has
@@ -240,6 +266,7 @@ function applyAutoDiscovery(
       .map((f) => normalizePath(f.workspacePath)),
   );
 
+  const now = new Date().toISOString();
   for (const [key, d] of byKey) {
     if (explicit.has(key)) {
       continue;
@@ -249,18 +276,17 @@ function applyAutoDiscovery(
     }
     ensureDefault(state);
     const haveRev = headBlobs.get(d.rel) ?? "0";
-    const type = d.action === "delete" ? "text" : safeDetectType(d.abs);
     const entry: OpenedFile = {
       workspacePath: d.abs,
       depotPath: d.depot,
       action: d.action,
-      type,
+      type: d.type,
       haveRev,
-      openedAt: new Date().toISOString(),
+      openedAt: now,
       auto: true,
     };
     state.changelists[DEFAULT_CL].files.push(entry);
-    state.changelists[DEFAULT_CL].updatedAt = new Date().toISOString();
+    state.changelists[DEFAULT_CL].updatedAt = now;
     addedCount += 1;
     changed = true;
   }
@@ -333,11 +359,32 @@ function parseStatus(raw: string, warnings: string[]): RawStatus[] {
   return out;
 }
 
+// Repo-relative paths tracked at HEAD, via one `git ls-tree -r --name-only -z`.
+// Used only on the large-batch fast path to decide which of many untracked
+// paths are actually in HEAD without a per-path cat-file. Bounded by HEAD tree
+// size, which is small whenever the expensive case (a huge untracked set) is
+// what triggered the fast path. -z keeps paths raw so names with odd bytes are
+// not octal-quoted.
+function headTreePathSet(headSha: string, repoRoot: string): Set<string> {
+  const set = new Set<string>();
+  const r = pal.commit.lsTreeNameOnlyZ(headSha, repoRoot);
+  if (r.status !== 0) {
+    return set;
+  }
+  for (const p of r.stdout.split("\0")) {
+    if (p) {
+      set.add(p);
+    }
+  }
+  return set;
+}
+
 function classify(
   raw: RawStatus[],
   repoRoot: string,
   headBlobs: Map<string, string | null>,
   warnings: string[],
+  largeBatch: boolean,
 ): DiscoveredEntry[] {
   const out: DiscoveredEntry[] = [];
   for (const r of raw) {
@@ -356,8 +403,13 @@ function classify(
       continue;
     }
 
+    const untracked = r.xy === "??";
     const inHead = (headBlobs.get(rel) ?? null) !== null;
-    const inWorktree = isRegularFile(abs);
+    // On the fast path an untracked ("??") entry is already proof from git that
+    // a worktree file exists, so skip the per-file lstat (~80s over ~1M paths).
+    // Below the threshold, keep the exact legacy lstat so normal repos are
+    // byte-for-byte unchanged, including rare non-regular files it filters out.
+    const inWorktree = (largeBatch && untracked) ? true : isRegularFile(abs);
 
     let action: OpenAction;
     if (!inHead && inWorktree) {
@@ -371,7 +423,22 @@ function classify(
       continue;
     }
 
-    out.push({ rel, abs, depot, action });
+    // Type is content-derived. A delete has no worktree file, so it keeps the
+    // legacy "text" default. Below the fast-path threshold every kept file is
+    // byte-sniffed for an exact type. Above it, adds are typed by extension only
+    // so discovery never opens a file per entry; `sd pack` re-derives the true
+    // type from disk before writing a facet, so a binary add is never packed as
+    // text. Edits are always byte-sniffed: they are few even on the fast path.
+    let type: string;
+    if (action === "delete") {
+      type = "text";
+    } else if (largeBatch && action === "add") {
+      type = guessTypeByExtension(abs);
+    } else {
+      type = resolveFileType(abs);
+    }
+
+    out.push({ rel, abs, depot, action, type });
   }
   return out;
 }
@@ -382,19 +449,5 @@ function isRegularFile(abs: string): boolean {
     return st.isFile() || st.isSymbolicLink();
   } catch {
     return false;
-  }
-}
-
-function safeDetectType(abs: string): string {
-  try {
-    // Never dereference a symlink to sniff its target's bytes. soda treats a
-    // symlink as its own type and refuses to round-trip it (use git directly);
-    // classifying it here keeps it from being reported and packed as text.
-    if (fs.lstatSync(abs).isSymbolicLink()) {
-      return "symlink";
-    }
-    return detectFileType(abs);
-  } catch {
-    return "text";
   }
 }
