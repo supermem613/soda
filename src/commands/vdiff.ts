@@ -227,10 +227,6 @@ function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts:
     return undefined;
   }
 
-  if (target.toLowerCase().endsWith(".dpk")) {
-    return { kind: "dpk", id: target, dpkPath: path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals), target) };
-  }
-
   const streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
   if (target === ".") {
     const activeStream = currentStream(streams, ctx.wtName);
@@ -373,26 +369,35 @@ export function registerVdiff(globals: SdGlobalOpts) {
         return;
       }
 
+      // A positional .dpk pack is an offline, read-only artifact with no
+      // repository binding, so it is served before the repo-bound runner and
+      // works from any directory without an initialized soda repo. It renders
+      // as a static two-pane view built from the pack's reconstructed diff and
+      // never opens a live pending or history window. Selector conflicts
+      // (--stream/-c/--stdin/--from-diff) are already rejected above.
+      if (!ellipsisAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
+        try {
+          const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
+          const dpkBundle = applyVdiffSourceMeta(
+            resultSetToRecords(await buildDpkDiffResultSet(workingDir, dpkPath, true)),
+            { kind: "dpk", id: target, dpkPath },
+          );
+          const rs = cmdOpts.html
+            ? writeHtmlResult(cmdOpts.html, dpkBundle, workingDir, perf)
+            : await serveResult(() => dpkBundle, undefined, undefined, undefined, perf);
+          process.stdout.write(formatResult(rs));
+        } catch (err) {
+          handleStandaloneError(err, globals);
+        }
+        return;
+      }
+
       return await runCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
         // The `...` alias forces the diff pane to the working tree; every other
         // invocation resolves its own source. The commit-history pane is layered
         // on top of whichever diff pipeline is active.
         const resolvedSource = ellipsisAlias ? undefined : resolveVdiffSource(ctx, target, cmdOpts);
-        // A positional .dpk pack is an offline artifact with no repository
-        // binding, so it renders as a static two-pane view built directly from
-        // the pack's reconstructed diff. It never opens a live pending or
-        // history window.
-        if (resolvedSource?.kind === "dpk") {
-          const dpkBundle = applyVdiffSourceMeta(
-            resultSetToRecords(await buildDpkDiffResultSet(ctx, resolvedSource.dpkPath ?? resolvedSource.id, true)),
-            resolvedSource,
-          );
-          if (cmdOpts.html) {
-            return writeHtmlResult(cmdOpts.html, dpkBundle, workingDir, perf);
-          }
-          return await serveResult(() => dpkBundle, undefined, undefined, undefined, perf);
-        }
         // The `...` alias always shows the working tree by default. Conflicting
         // -c/--stream selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.

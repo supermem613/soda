@@ -15,7 +15,11 @@ describe("vdiff dpk source", () => {
       assert.equal(pack.status, 0, pack.stderr || pack.stdout);
 
       const htmlPath = path.join(r.cwd, "dpk-view.html");
-      const view = await r.runSd(["vdiff", packPath, "--html", htmlPath]);
+      // A positional .dpk is an offline, read-only viewer that never touches
+      // workspace state, so it produces no journal record. Like the sibling
+      // --from-diff path, it is exercised through the harness with the
+      // journal-capture contract skipped rather than the repo-bound runSd.
+      const view = await r.runCliHarness(["vdiff", packPath, "--html", htmlPath], { skipJournalContract: true });
       assert.equal(view.status, 0, `sd vdiff <pack.dpk> --html should succeed: ${view.stderr || view.stdout}`);
 
       const html = fs.readFileSync(htmlPath, "utf8");
