@@ -149,8 +149,11 @@ export async function buildDpkDiffResultSet(
     let additions = 0;
     let deletions = 0;
     for (const line of diffBody.split("\n")) {
-      if (line.startsWith("+")) additions += 1;
-      else if (line.startsWith("-")) deletions += 1;
+      if (line.startsWith("+")) {
+        additions += 1;
+      } else if (line.startsWith("-")) {
+        deletions += 1;
+      }
     }
 
     const fields = [
