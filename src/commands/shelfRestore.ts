@@ -92,12 +92,20 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
           fs.mkdirSync(path.dirname(abs), { recursive: true });
           fs.writeFileSync(abs, f.content);
         }
+        // Record the real HEAD have-revision so a later revert can rebuild HEAD
+        // content. An added file has no HEAD blob, so it keeps "0". Edit and
+        // delete resolve the HEAD blob sha and fall back to "0" when the file is
+        // absent at HEAD, letting revert's workspace==HEAD path handle it.
+        const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
+        const headBlob =
+          head.sha && f.action !== "add" ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
+        const haveRev = headBlob ?? "0";
         state.changelists[dst].files.push({
           workspacePath: abs,
           depotPath: f.depotPath,
           action: f.action,
           type: f.type,
-          haveRev: "0",
+          haveRev,
           openedAt: now,
         });
         state.changelists[dst].updatedAt = now;
