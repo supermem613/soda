@@ -1,8 +1,8 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import type { SdContext } from "../context.js";
 import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
+import { diffHunks } from "../git/diff.js";
 import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
@@ -80,11 +80,11 @@ export function transformDiffBundleToDpk(bundlePath: string): DiffBundleTransfor
 }
 
 export async function buildDpkDiffResultSet(
-  ctx: SdContext,
+  baseDir: string,
   dpkPath: string,
   bundle: boolean,
 ): Promise<ResultSet> {
-  const resolvedPath = path.isAbsolute(dpkPath) ? dpkPath : path.resolve(ctx.repoRoot, dpkPath);
+  const resolvedPath = path.isAbsolute(dpkPath) ? dpkPath : path.resolve(baseDir, dpkPath);
   if (!fs.existsSync(resolvedPath)) {
     throw new SodaError({ sdMessage: `soda: cannot open ${dpkPath}: file not found` });
   }
@@ -99,6 +99,7 @@ export async function buildDpkDiffResultSet(
       [
         { tag: "kind", value: "meta" },
         { tag: "source", value: "dpk" },
+        { tag: "readOnly", value: true },
         { tag: "archive", value: resolvedPath },
       ],
       `dpk ${path.basename(resolvedPath)}`,
@@ -107,7 +108,13 @@ export async function buildDpkDiffResultSet(
 
   for (const record of manifest.records) {
     const repoRel = depotToRepoRel(record.depotSpec);
-    if (!isCanonicalRecord(record)) {
+    // Only edit/add/delete text or binary records reconstruct into a unified
+    // diff. Non-canonical actions and exotic legacy filetypes (utf16, apple,
+    // symlink, xbinary) cannot be rendered as hunks, so they are surfaced
+    // opaque rather than mis-diffed as UTF-8.
+    const reconstructable =
+      isCanonicalRecord(record) && (record.type === "text" || record.type === "binary");
+    if (!reconstructable) {
       const opaqueData = JSON.stringify({
         seqno: record.seqno,
         action: record.action,
@@ -128,16 +135,38 @@ export async function buildDpkDiffResultSet(
       continue;
     }
 
+    const names = facetNames(facetStem(record.seqno, record.depotSpec, record.baseRev));
+    const origEntry = archive.get(names.orig);
+    const changedEntry = archive.get(names.changed);
+    // v6 packs advertise facet presence in `ocd`. Legacy v1-v3 packs omit that
+    // field, so fall back to the archive entries actually present. This also
+    // avoids reading charAt on an empty ocd.
+    const hasOrig = record.ocd ? record.ocd.charAt(0) === "o" : origEntry !== undefined;
+    const hasChanged = record.ocd ? record.ocd.charAt(1) === "c" : changedEntry !== undefined;
+    const origBuf = hasOrig ? (origEntry ?? Buffer.alloc(0)) : Buffer.alloc(0);
+    const changedBuf = hasChanged ? (changedEntry ?? Buffer.alloc(0)) : Buffer.alloc(0);
+    const diffBody = record.type === "binary" ? "" : diffHunks(origBuf, changedBuf);
+    let additions = 0;
+    let deletions = 0;
+    for (const line of diffBody.split("\n")) {
+      if (line.startsWith("+")) {
+        additions += 1;
+      } else if (line.startsWith("-")) {
+        deletions += 1;
+      }
+    }
+
     const fields = [
       ...(bundle ? [{ tag: "kind", value: "file" }] : []),
       { tag: "path", value: repoRel },
+      { tag: "readOnly", value: true },
       { tag: "action", value: record.action },
       { tag: "oldPath", value: repoRel },
       { tag: "newPath", value: repoRel },
       { tag: "format", value: record.type },
-      { tag: "additions", value: 0 },
-      { tag: "deletions", value: 0 },
-      { tag: "diff", value: "" },
+      { tag: "additions", value: additions },
+      { tag: "deletions", value: deletions },
+      { tag: "diff", value: diffBody },
       { tag: "type", value: record.type },
       ...(record.ocd ? [{ tag: "ocd", value: record.ocd }] : []),
       { tag: "depotSpec", value: record.depotSpec },

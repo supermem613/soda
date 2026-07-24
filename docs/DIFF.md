@@ -50,6 +50,7 @@ sd vdiff                         # open the visual diff in an app window
 sd vdiff --no-window             # serve the live visual diff without opening an app window
 sd vdiff --html vdiff.html       # write a self-contained HTML artifact
 sd vdiff --from-diff diff.json   # open a captured bundle read-only
+sd vdiff foo.dpk                 # render a portable pack read-only
 sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
 sd vdiff ...                      # open the viewer with the commit-history pane, focused on the working tree
 sd vdiff ... -m 50                # list up to 50 commits in the history pane (default 25)
@@ -63,6 +64,12 @@ candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff --stream
 feature-x` (explicit stream), and `sd vdiff -c fix-auth` (explicit changelist). A
 positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
 `--from-diff`, and `--stream` cannot be combined with `-c`.
+
+A positional path ending in `.dpk` (`sd vdiff <file.dpk>`) opens a portable pack
+read-only. It reconstructs the pack's change into the same two-pane surface used
+for captured bundles, with no live worker, no repository binding, and no History
+pane. It also honors `--html <file>` to write the pack's diff as a static
+artifact.
 
 The `sd vdiff ...` alias opens the live viewer with a collapsible **History**
 pane on the left listing submitted commits (newest first), alongside the usual
@@ -125,7 +132,8 @@ linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
 hydrated file's target-side content for added and context lines and old-side
 content for deleted lines. vdiff preserves the source unified diff rather than
 fabricating context when old and target hunk positions cannot be reconciled
-from target content.
+from target content. A `.dpk` source preserves the pack's own reconstructed
+unified diff the same way.
 
 When a merge is in progress, the same window also renders a 3-pane (base /
 current / other) + result conflict resolver with per-chunk **Accept &lt;ref&gt;**
@@ -143,6 +151,7 @@ sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff --from <a> --to <b>          # committed delta between two revisions (read-only)
 sd diff --from <a> --to <b> src/...  # narrow the range diff to a pathspec
+sd diff --from-dpk <file.dpk>        # diff the reconstructed contents of a portable pack (read-only)
 ```
 
 `--from <rev>` switches `sd diff` into a read-only two-revision mode: it reports
@@ -153,6 +162,11 @@ branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
 range to the named files. `--from` cannot be combined with `-c`, `--stream`, or
 a DPK source, and `--to` requires `--from`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
+
+`--from-dpk <file.dpk>` reads a portable pack directly and reports the change it
+carries, reconstructing each file's unified diff from the pack's original and
+changed content facets. It is read-only and never touches the working tree or a
+pending changelist, so it cannot be combined with `-c` or `--stream`.
 
 soda is JSON-only, so **structured `sd diff` carries the complete machine
 bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per

@@ -30,6 +30,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -202,10 +203,11 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
 }
 
 interface ResolvedVdiffSource {
-  kind: "stream" | "changelist" | "commit";
+  kind: "stream" | "changelist" | "commit" | "dpk";
   id: string;
   stream?: string;
   c?: string;
+  dpkPath?: string;
 }
 
 function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts: VdiffCommandOptions): ResolvedVdiffSource | undefined {
@@ -360,6 +362,29 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, bundle, workingDir, perf)
             : await serveResult(() => bundle, undefined, undefined, undefined, perf);
+          process.stdout.write(formatResult(rs));
+        } catch (err) {
+          handleStandaloneError(err, globals);
+        }
+        return;
+      }
+
+      // A positional .dpk pack is an offline, read-only artifact with no
+      // repository binding, so it is served before the repo-bound runner and
+      // works from any directory without an initialized soda repo. It renders
+      // as a static two-pane view built from the pack's reconstructed diff and
+      // never opens a live pending or history window. Selector conflicts
+      // (--stream/-c/--stdin/--from-diff) are already rejected above.
+      if (!ellipsisAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
+        try {
+          const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
+          const dpkBundle = applyVdiffSourceMeta(
+            resultSetToRecords(await buildDpkDiffResultSet(workingDir, dpkPath, true)),
+            { kind: "dpk", id: target, dpkPath },
+          );
+          const rs = cmdOpts.html
+            ? writeHtmlResult(cmdOpts.html, dpkBundle, workingDir, perf)
+            : await serveResult(() => dpkBundle, undefined, undefined, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
           handleStandaloneError(err, globals);
