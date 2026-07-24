@@ -30,6 +30,7 @@ import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -202,10 +203,11 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
 }
 
 interface ResolvedVdiffSource {
-  kind: "stream" | "changelist" | "commit";
+  kind: "stream" | "changelist" | "commit" | "dpk";
   id: string;
   stream?: string;
   c?: string;
+  dpkPath?: string;
 }
 
 function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts: VdiffCommandOptions): ResolvedVdiffSource | undefined {
@@ -223,6 +225,10 @@ function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts:
         : { kind: "commit", id: cmdOpts.c, c: cmdOpts.c };
     }
     return undefined;
+  }
+
+  if (target.toLowerCase().endsWith(".dpk")) {
+    return { kind: "dpk", id: target, dpkPath: path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals), target) };
   }
 
   const streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
@@ -373,6 +379,20 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // invocation resolves its own source. The commit-history pane is layered
         // on top of whichever diff pipeline is active.
         const resolvedSource = ellipsisAlias ? undefined : resolveVdiffSource(ctx, target, cmdOpts);
+        // A positional .dpk pack is an offline artifact with no repository
+        // binding, so it renders as a static two-pane view built directly from
+        // the pack's reconstructed diff. It never opens a live pending or
+        // history window.
+        if (resolvedSource?.kind === "dpk") {
+          const dpkBundle = applyVdiffSourceMeta(
+            resultSetToRecords(await buildDpkDiffResultSet(ctx, resolvedSource.dpkPath ?? resolvedSource.id, true)),
+            resolvedSource,
+          );
+          if (cmdOpts.html) {
+            return writeHtmlResult(cmdOpts.html, dpkBundle, workingDir, perf);
+          }
+          return await serveResult(() => dpkBundle, undefined, undefined, undefined, perf);
+        }
         // The `...` alias always shows the working tree by default. Conflicting
         // -c/--stream selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.

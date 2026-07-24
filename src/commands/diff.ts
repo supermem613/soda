@@ -41,6 +41,9 @@ export function registerDiff(globals: SdGlobalOpts) {
       if (cmdOpts.from !== undefined && (cmdOpts.c || cmdOpts.stream || cmdOpts.fromDpk)) {
         throw new SodaError({ sdMessage: "soda: --from cannot be combined with other diff source selectors." });
       }
+      if (cmdOpts.fromDpk && (cmdOpts.c || cmdOpts.stream)) {
+        throw new SodaError({ sdMessage: "soda: --from-dpk cannot be combined with other diff source selectors." });
+      }
       if (cmdOpts.fromDpk) {
         return buildDpkDiffResultSet(ctx, cmdOpts.fromDpk, true);
       }

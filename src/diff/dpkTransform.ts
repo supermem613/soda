@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SdContext } from "../context.js";
 import { ResultSet } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
+import { diffHunks } from "../git/diff.js";
 import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
@@ -128,6 +129,17 @@ export async function buildDpkDiffResultSet(
       continue;
     }
 
+    const names = facetNames(facetStem(record.seqno, record.depotSpec, record.baseRev));
+    const origBuf = record.ocd.charAt(0) === "o" ? (archive.get(names.orig) ?? Buffer.alloc(0)) : Buffer.alloc(0);
+    const changedBuf = record.ocd.charAt(1) === "c" ? (archive.get(names.changed) ?? Buffer.alloc(0)) : Buffer.alloc(0);
+    const diffBody = record.type === "binary" ? "" : diffHunks(origBuf, changedBuf);
+    let additions = 0;
+    let deletions = 0;
+    for (const line of diffBody.split("\n")) {
+      if (line.startsWith("+")) additions += 1;
+      else if (line.startsWith("-")) deletions += 1;
+    }
+
     const fields = [
       ...(bundle ? [{ tag: "kind", value: "file" }] : []),
       { tag: "path", value: repoRel },
@@ -135,9 +147,9 @@ export async function buildDpkDiffResultSet(
       { tag: "oldPath", value: repoRel },
       { tag: "newPath", value: repoRel },
       { tag: "format", value: record.type },
-      { tag: "additions", value: 0 },
-      { tag: "deletions", value: 0 },
-      { tag: "diff", value: "" },
+      { tag: "additions", value: additions },
+      { tag: "deletions", value: deletions },
+      { tag: "diff", value: diffBody },
       { tag: "type", value: record.type },
       ...(record.ocd ? [{ tag: "ocd", value: record.ocd }] : []),
       { tag: "depotSpec", value: record.depotSpec },
