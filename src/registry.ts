@@ -441,11 +441,11 @@ const rawCommandSpecs: RawCommandSpec[] = [
     path: ["status"],
     summary: "Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens.",
     effect: "read",
-    input: { positionals: [], flags: [] },
+    input: { positionals: [], flags: [{ name: "-s", type: "boolean", summary: "Return only data.summary; omit the per-file, conflicts, caseCollisions, and diagnostics arrays." }, { name: "--summary", type: "boolean", summary: "Alias of -s." }] },
     output: {
       documented: true,
       schema:
-        "{ summary: { repoRoot, worktree, branch, stream, identity, streamIdentity, streamDiagnostics, attachedRef, remoteBranch, head, upstream, remoteUrl, repository, mainRepo: { root, name, repository, remoteUrl }, ahead, behind, clean, changelists, defaultOpened, opened, added, changed, deleted, conflicts, shelves, blockedSubmit, snapshotToken, gitStateToken, sodaStateToken, sidequestState?, sidequestName?, mergeCommit?, mergedCommit?, reclaimHint? } | orphaned-sidequest husk: { repoRoot, worktree, initialized, terminal, clean, head, sidequestState: 'orphaned', sidequestOutcome: 'finished'|'abandoned', sidequestName, sidequestStream, sidequestOriginStream, mainRepo: { root, name, repository, remoteUrl }, sidequestBase?, sidequestOwner?, mergeCommit?, mergedCommit?, reclaimHint }, files: { cl, action, path, type, auto }[], conflicts: { path, cls }[] }",
+        "{ summary: { repoRoot, worktree, branch, stream, identity, streamIdentity, streamDiagnostics, attachedRef, remoteBranch, head, upstream, remoteUrl, repository, mainRepo: { root, name, repository, remoteUrl }, ahead, behind, clean, changelists, defaultOpened, opened, added, changed, deleted, conflicts, shelves, blockedSubmit, snapshotToken, gitStateToken, sodaStateToken, sidequestState?, sidequestName?, mergeCommit?, mergedCommit?, reclaimHint? } | orphaned-sidequest husk: { repoRoot, worktree, initialized, terminal, clean, head, sidequestState: 'orphaned', sidequestOutcome: 'finished'|'abandoned', sidequestName, sidequestStream, sidequestOriginStream, mainRepo: { root, name, repository, remoteUrl }, sidequestBase?, sidequestOwner?, mergeCommit?, mergedCommit?, reclaimHint }, files: { cl, action, path, type, auto }[], conflicts: { path, cls }[] } (with -s or --summary only { summary } is returned; the files, conflicts, caseCollisions, and diagnostics arrays are omitted)",
     },
     examples: ["status"],
     description: "Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens",

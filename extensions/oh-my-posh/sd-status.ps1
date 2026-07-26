@@ -169,7 +169,7 @@ function Set-EnvVar {
         return
     }
 
-    $raw = & $sdCommand.Source 'status'
+    $raw = & $sdCommand.Source 'status' '-s'
     if ($LASTEXITCODE -ne 0 -or -not $raw) {
         return
     }

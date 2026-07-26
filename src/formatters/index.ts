@@ -1,6 +1,7 @@
 import type { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
+import { jsonFragments } from "../util/streamingJsonHash.js";
 
 type JsonScalar = string | number | boolean | null;
 
@@ -35,6 +36,22 @@ export function successEnvelope(command: string, data: unknown): string {
 }
 
 /**
+ * The streaming form of `successEnvelope`, yielding the identical bytes in
+ * bounded chunks. A worktree with a million pending files renders an envelope of
+ * hundreds of megabytes, and materializing that as one string costs a second
+ * full copy on top of the data it was built from.
+ *
+ * The tradeoff this accepts: bytes reach the caller before the document is
+ * complete, so a throw mid-render leaves truncated JSON on stdout instead of
+ * nothing. Rendering only reads already-built data, so the throw would have to
+ * come from a `toJSON` hook.
+ */
+export function* successEnvelopeFragments(command: string, data: unknown): Generator<string> {
+  yield* jsonFragments({ ok: true, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), data });
+  yield "\n";
+}
+
+/**
  * soda is JSON-only. A flat ResultSet renders to a `data` array of records;
  * each record is an ordered list of `{ tag, value }` fields. Hierarchical
  * commands return a StructuredResult instead and set `data` directly. `--help`
@@ -42,7 +59,11 @@ export function successEnvelope(command: string, data: unknown): string {
  * not here.
  */
 export function formatResult(rs: ResultSet): string {
-  const data = rs.records.map((rec) => {
+  return successEnvelope(rs.command, resultSetData(rs));
+}
+
+function resultSetData(rs: ResultSet): Record<string, JsonScalar | JsonScalar[]>[] {
+  return rs.records.map((rec) => {
     const obj: Record<string, JsonScalar | JsonScalar[]> = {};
     for (const f of rec.fields) {
       // Repeated tags within a record (e.g. several depotFile entries) must not
@@ -62,15 +83,26 @@ export function formatResult(rs: ResultSet): string {
     }
     return obj;
   });
-  return successEnvelope(rs.command, data);
 }
 
 export function formatStructured(result: StructuredResult): string {
   return successEnvelope(result.command, result.data);
 }
 
+/** Streaming counterpart of `formatStructured`; yields identical bytes. */
+export function structuredFragments(result: StructuredResult): Iterable<string> {
+  return successEnvelopeFragments(result.command, result.data);
+}
+
 export function formatResultOrStructured(result: ResultSet | StructuredResult): string {
   return result instanceof StructuredResult ? formatStructured(result) : formatResult(result);
+}
+
+/** Streaming counterpart of `formatResultOrStructured`; yields identical bytes. */
+export function resultOrStructuredFragments(result: ResultSet | StructuredResult): Iterable<string> {
+  return result instanceof StructuredResult
+    ? successEnvelopeFragments(result.command, result.data)
+    : successEnvelopeFragments(result.command, resultSetData(result));
 }
 
 export interface StructuredErrorEnvelopeDetails {

@@ -11,6 +11,12 @@ export interface PlatformHost {
   // Current soft exit code. runCli returns this on normal completion so a
   // command that set a non-zero code without a hard exit still reports it.
   exitCode(): number;
+  // Backpressure hook for streamed output. Returns a promise when the sink is
+  // saturated and null otherwise. Without it, rendering a several-hundred-
+  // megabyte envelope in fragments piles every fragment into the stdout write
+  // queue, which costs more memory than the single string it replaced. Hosts
+  // that buffer in memory have no sink to wait on and may omit it.
+  outBackpressure?(): Promise<void> | null;
 }
 
 export class ExitSignal extends Error {
@@ -33,6 +39,14 @@ export const productionHost: PlatformHost = {
   exit: (code) => process.exit(code),
   homeDir: () => os.homedir(),
   exitCode: () => (typeof process.exitCode === "number" ? process.exitCode : 0),
+  outBackpressure: () => {
+    if (!process.stdout.writableNeedDrain) {
+      return null;
+    }
+    return new Promise((resolve) => {
+      process.stdout.once("drain", resolve);
+    });
+  },
 };
 
 export interface CaptureHost {
