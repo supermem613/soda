@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { formatErrorJson, formatStructured } from "../formatters/index.js";
+import { formatErrorJson, structuredFragments } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
 import { getActivePerf } from "../platform/perf.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
@@ -17,10 +17,32 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
+import { createStreamingStringFieldHasher, LazyJsonArray, streamingHashJson } from "../util/streamingJsonHash.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type SidequestRegistryEntry } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
+
+function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  if (maybeCommand && typeof maybeCommand.opts === "function") {
+    const merged: Record<string, unknown> = {};
+    let current: typeof maybeCommand | undefined = maybeCommand;
+    while (current) {
+      if (typeof current.opts === "function") {
+        const currentOpts = current.opts();
+        Object.assign(merged, currentOpts);
+      }
+      current = current.parent as typeof maybeCommand | undefined;
+    }
+    return merged;
+  }
+  const first = args[0];
+  if (first && typeof first === "object" && !Array.isArray(first)) {
+    return first as Record<string, unknown>;
+  }
+  return {};
+}
 
 /**
  * sd status — soda's canonical local snapshot. It is deliberately not routed
@@ -39,12 +61,21 @@ import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../do
  * positional assumptions.
  */
 export function registerStatus(globals: SdGlobalOpts) {
-  return async () => {
+  return async (...args: unknown[]) => {
+    const opts = extractCommandOpts(args) as { summary?: boolean };
+    const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
     try {
-      const rs = await buildStatus(globals);
-      const out = statusPerfSpan("status:format-output", () => formatStructured(rs));
-      statusPerfSpan("status:write-output", () => io.out(out));
+      const rs = await buildStatus(globals, { summary });
+      await statusPerfSpanAsync("status:write-output", async () => {
+        for (const fragment of structuredFragments(rs)) {
+          io.out(fragment);
+          const saturated = io.outBackpressure?.();
+          if (saturated) {
+            await saturated;
+          }
+        }
+      });
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
         io.out(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
@@ -72,6 +103,20 @@ function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
   perf.startSpan(name, payload);
   try {
     return fn();
+  } finally {
+    perf.endSpan(name);
+  }
+}
+
+/** Async twin of statusPerfSpan: the span closes when the promise settles, not when it is created. */
+async function statusPerfSpanAsync<T>(name: string, fn: () => Promise<T>, payload?: unknown): Promise<T> {
+  const perf = getActivePerf();
+  if (!perf) {
+    return fn();
+  }
+  perf.startSpan(name, payload);
+  try {
+    return await fn();
   } finally {
     perf.endSpan(name);
   }
@@ -111,7 +156,6 @@ interface StatusFile {
   cl: string;
   action: string;
   path: string;
-  workspacePath: string;
   type: string;
   auto: boolean;
 }
@@ -148,7 +192,28 @@ function statusMainRepoRoot(repoRoot: string): string {
   }
 }
 
-async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
+/**
+ * Projections handed to LazyJsonArray outlive the function that builds the
+ * result: the array is stored in the StructuredResult and is not read until the
+ * emitter walks it. A projection written inline would be allocated in the
+ * enclosing context and would therefore retain every local in that scope,
+ * including `gitState` with its full changedPaths set and discovered array. On
+ * a 975k-entry worktree that measured as ~220MB of live heap that should have
+ * been released when buildStatus returned. Declaring them at module scope means
+ * they capture nothing and the builder frame dies on return.
+ */
+const projectTokenTuple = (file: StatusFile): unknown[] => [file.cl, file.action, file.path, file.type, file.auto];
+
+const projectFileRecord = (file: StatusFile): Record<string, unknown> => ({
+  cl: file.cl,
+  action: file.action,
+  path: file.path,
+  type: file.type,
+  auto: file.auto,
+});
+
+async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean }): Promise<StructuredResult> {
+  const summary = options?.summary === true;
   const cwd = globals.workingDir ?? process.cwd();
   const homeDir = globals.host?.homeDir();
   let repoRoot: string;
@@ -164,13 +229,13 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     if (dangling) {
       const huskRoot = dangling.path ? path.resolve(dangling.path) : path.resolve(cwd);
       const huskWtName = dangling.wtName ?? dangling.name ?? path.basename(huskRoot);
-      return buildOrphanedSidequestStatus(huskRoot, huskWtName, dangling);
+      return buildOrphanedSidequestStatus(huskRoot, huskWtName, dangling, { summary });
     }
     throw notInRepoErr;
   }
   const wtName = worktreeName(repoRoot);
   if (!isWorkspaceInitialized(repoRoot)) {
-    return buildGitOnlyStatus(repoRoot, wtName, homeDir);
+    return buildGitOnlyStatus(repoRoot, wtName, homeDir, { summary });
   }
   // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
   // checkout (or an abandon left it pinned), keeping `.git` so the dir still
@@ -181,7 +246,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   // state and nothing that pretends the worktree is live.
   const orphaned = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
   if (orphaned?.state === "orphaned") {
-    return buildOrphanedSidequestStatus(repoRoot, wtName, orphaned);
+    return buildOrphanedSidequestStatus(repoRoot, wtName, orphaned, { summary });
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
@@ -194,7 +259,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = statusPerfSpan("status:read-pending", () => readPending(workspaceDir, wtName));
   const diagnostics = statusPerfSpan("status:stale-diagnostics", () => readPendingStaleOpenedDiagnostics(pending, repoRoot));
-  const gitState = readStatusGitState(repoRoot, pending);
+  const gitState = await readStatusGitState(repoRoot, pending);
   const files = statusPerfSpan(
     "status:current-files",
     () => currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered),
@@ -225,8 +290,8 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const prView = binding?.pr
     ? { sourceRef: binding.pr.sourceRef ?? "", targetRef: binding.pr.targetRef ?? "", lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "" }
     : undefined;
-  const sodaStateToken = statusPerfSpan("status:soda-state-token", () => hashJson({
-    pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
+  const sodaStateToken = statusPerfSpan("status:soda-state-token", () => streamingHashJson({
+    pending: new LazyJsonArray(files, projectTokenTuple),
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
     caseCollisions: caseCollisions.map((c) => [c.path, c.dirtyPath]),
     shelves,
@@ -283,21 +348,26 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     Object.assign(summaryView, { blockedSubmit });
   }
 
-  const fileRecords = statusPerfSpan("status:file-records", () => files.map((file) => ({
-    cl: file.cl,
-    action: file.action,
-    path: file.path,
-    type: file.type,
-    auto: file.auto,
-  })));
+  // Projected on demand rather than materialized. A second full-size array of
+  // record objects alongside `files` was the largest remaining duplicate on a
+  // worktree with hundreds of thousands of pending entries. Draining is safe
+  // because nothing reads `files` after this object is built: the tokens and
+  // the conflict list are already computed above.
+  const fileRecords = summary
+    ? undefined
+    : new LazyJsonArray(files, projectFileRecord, true);
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: fileRecords,
-    conflicts: buildStatusConflicts(carried, files),
-    caseCollisions,
-    diagnostics,
-  });
+  const output = summary
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: fileRecords!,
+      conflicts: buildStatusConflicts(carried, files),
+      caseCollisions,
+      diagnostics,
+    };
+
+  return new StructuredResult("status", output);
 }
 
 /**
@@ -308,18 +378,18 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
  * flag tells consumers this is the pre-init view, and the changelist/stream shape
  * mirrors the full snapshot so a prompt can render it without special-casing.
  */
-function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string): StructuredResult {
+async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string, options?: { summary?: boolean }): Promise<StructuredResult> {
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
   const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
-  const gitState = readStatusGitState(repoRoot, { changelists: {} } as PendingState);
+  const gitState = await readStatusGitState(repoRoot, { changelists: {} } as PendingState);
   const files = [...gitState.discovered].sort((left, right) => left.path.localeCompare(right.path));
   const attachedRef = head.ref ? head.ref.replace(/^refs\/heads\//, "") : null;
   const actions = countActions(files);
   const clean = files.length === 0;
   const defaultOpened = files.length;
-  const sodaStateToken = hashJson({
-    pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
+  const sodaStateToken = streamingHashJson({
+    pending: new LazyJsonArray(files, projectTokenTuple),
     conflicts: [],
     shelves: 0,
     stream: DEFAULT_STREAM,
@@ -373,12 +443,16 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string):
     auto: file.auto,
   }));
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: fileRecords,
-    conflicts: [],
-    diagnostics: [],
-  });
+  const output = options?.summary === true
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: fileRecords,
+      conflicts: [],
+      diagnostics: [],
+    };
+
+  return new StructuredResult("status", output);
 }
 
 /**
@@ -395,7 +469,7 @@ function orphanHuskHeadSha(repoRoot: string): string {
   return readHeadDirect(repoRoot).sha ?? "";
 }
 
-function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry): StructuredResult {
+function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry, options?: { summary?: boolean }): StructuredResult {
   const headSha = orphanHuskHeadSha(repoRoot);
   const mergeCommit = entry.mergedCommit ?? entry.mergeCommit;
   const finished = Boolean(mergeCommit);
@@ -426,12 +500,16 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     reclaimHint,
   };
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: [],
-    conflicts: [],
-    diagnostics: [],
-  });
+  const output = options?.summary === true
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: [],
+      conflicts: [],
+      diagnostics: [],
+    };
+
+  return new StructuredResult("status", output);
 }
 
 function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: string | null }> | undefined }): StatusBlockMetadata {
@@ -490,7 +568,7 @@ function currentStatusFiles(
       if (!fileVisibleForChangelist(pending, repoRoot, cl, file)) {
         continue;
       }
-      const key = normalizePath(file.workspacePath);
+      const key = statusFileKey(repoRoot, file.workspacePath);
       if (changedPaths && cl === DEFAULT_CL && file.auto && !changedPaths.has(key)) {
         continue;
       }
@@ -498,105 +576,131 @@ function currentStatusFiles(
         cl,
         action: file.action,
         path: path.relative(repoRoot, file.workspacePath).split(path.sep).join("/"),
-        workspacePath: file.workspacePath,
         type: file.type,
         auto: file.auto === true,
       });
     }
   }
-  return [...files, ...discovered].sort((left, right) =>
+  // Discovered entries are appended into the same array rather than spread into
+  // a new one. On a million-entry worktree the extra spread was a second
+  // full-size array held live at the same time as the first.
+  for (const entry of discovered) {
+    files.push(entry);
+  }
+  return files.sort((left, right) =>
     left.cl.localeCompare(right.cl) || left.path.localeCompare(right.path),
   );
 }
 
 /**
- * Builds the normalized dedup key for a discovered git-status entry without
- * path.resolve or normalizePath, which together cost ~3.5s over a 975k-entry
- * worktree. `rel` is a repo-relative, forward-slashed git path with no `.`/`..`
- * segments, so the key stays byte-identical to
- * normalizePath(path.resolve(repoRoot, rel)). `repoRootFwdPrefix` must already
- * end in "/" so root repos ("/", "C:/") do not emit a doubled separator.
+ * Builds the normalized dedup key for a discovered git-status entry. The key is
+ * repo-relative rather than absolute: every entry in one status run shares the
+ * same repo root, so scoping the key to `rel` dedups identically while avoiding
+ * a second long string per entry. On a 975k-entry worktree that absolute key was
+ * one of the largest retained allocations. It also skips path.resolve and the
+ * separator rewrite normalizePath would do, which together cost ~3.5s at that
+ * size. `rel` is a repo-relative, forward-slashed git path with no `.`/`..`
+ * segments, so this is exactly normalizePath(rel).
  */
-export function discoveredEntryKey(repoRootFwdPrefix: string, rel: string, isWin32: boolean): string {
-  const canonical = (repoRootFwdPrefix + rel).normalize("NFC");
+export function discoveredEntryKey(rel: string, isWin32: boolean): string {
+  const canonical = rel.normalize("NFC");
   return isWin32 ? canonical.toLowerCase() : canonical;
 }
 
-function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitState {
+/** Folds a pending record's absolute workspace path into the discovered key space. */
+function statusFileKey(repoRoot: string, workspacePath: string): string {
+  return normalizePath(path.relative(repoRoot, workspacePath));
+}
+
+async function readStatusGitState(repoRoot: string, pending: PendingState): Promise<StatusGitState> {
+  // Keys throughout this function are repo-relative (see discoveredEntryKey), so
+  // pending entries are folded into the same space before they are compared.
   const alreadyOpened = statusPerfSpan("status:already-opened-index", () => new Set(
     Object.values(pending.changelists)
       .flatMap((ch) => ch.files)
-      .map((file) => normalizePath(file.workspacePath)),
+      .map((file) => statusFileKey(repoRoot, file.workspacePath)),
   ));
-  const r = pal.index.statusBranch(repoRoot);
-  if (r.status !== 0) {
-    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable" };
-  }
 
   let upstream = "";
   let ahead = 0;
   let behind = 0;
   const changedPaths = new Set<string>();
   const discovered = new Map<string, StatusFile>();
-  // git status v2 paths are repo-relative, forward-slashed after the fold below,
-  // and never carry `.`/`..` segments, so the absolute workspace path and its
-  // normalized dedup key can be built by direct string joins. This skips
-  // path.resolve and normalizePath per entry, which together cost ~3.5s over a
-  // 975k-entry worktree. The key stays byte-identical to
-  // normalizePath(path.resolve(repoRoot, rel)), so dedup against pending files
-  // and changedPaths lookups are unchanged.
   const isWin32 = process.platform === "win32";
-  const repoRootFwd = repoRoot.split("\\").join("/");
-  // Root repos (posix "/", win32 "C:\") already end in a separator, so guard
-  // against emitting a doubled separator that path.resolve would have collapsed.
-  const repoRootFwdPrefix = repoRootFwd.endsWith("/") ? repoRootFwd : repoRootFwd + "/";
-  const repoRootNativePrefix = isWin32
-    ? (repoRoot.endsWith("\\") ? repoRoot : repoRoot + "\\")
-    : repoRootFwdPrefix;
-  statusPerfSpan("status:parse-git-entries", () => {
-    for (const entry of r.stdout.split("\0")) {
-      if (!entry) {
-        continue;
-      }
-      if (entry.startsWith("# ")) {
-        const [key, ...rest] = entry.slice(2).split(" ");
-        const value = rest.join(" ");
-        if (key === "branch.upstream") {
-          upstream = value;
-        } else if (key === "branch.ab") {
-          const [aheadStr, behindStr] = value.split(/\s+/);
-          ahead = parseSignedCount(aheadStr);
-          behind = parseSignedCount(behindStr);
-        }
-        continue;
-      }
 
-      const parsed = parseStatusV2Entry(entry);
-      if (!parsed) {
-        continue;
-      }
-      const rel = parsed.path.split("\\").join("/");
-      if (rel === ".sd" || rel.startsWith(".sd/")) {
-        continue;
-      }
-      const key = discoveredEntryKey(repoRootFwdPrefix, rel, isWin32);
-      changedPaths.add(key);
-      if (alreadyOpened.has(key)) {
-        continue;
-      }
-      const workspacePath = isWin32 ? repoRootNativePrefix + rel.split("/").join("\\") : repoRootFwdPrefix + rel;
-      const next: StatusFile = {
-        cl: DEFAULT_CL,
-        action: classifyStatusAction(parsed.xy),
-        path: rel,
-        workspacePath,
-        type: "unknown",
-        auto: true,
-      };
-      const prev = discovered.get(key);
-      discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
+  // The freshness token stays sha256 over JSON.stringify({ stdout: <whole git
+  // output> }), byte for byte. Feeding the hasher chunk by chunk reproduces
+  // those exact bytes without ever holding the git output or its JSON encoding,
+  // which is what keeps peak memory flat on a million-entry worktree.
+  const tokenHasher = createStreamingStringFieldHasher("stdout");
+
+  const handleEntry = (entry: string): void => {
+    if (!entry) {
+      return;
     }
-  });
+    if (entry.startsWith("# ")) {
+      const [key, ...rest] = entry.slice(2).split(" ");
+      const value = rest.join(" ");
+      if (key === "branch.upstream") {
+        upstream = value;
+      } else if (key === "branch.ab") {
+        const [aheadStr, behindStr] = value.split(/\s+/);
+        ahead = parseSignedCount(aheadStr);
+        behind = parseSignedCount(behindStr);
+      }
+      return;
+    }
+
+    const parsed = parseStatusV2Entry(entry);
+    if (!parsed) {
+      return;
+    }
+    const rel = parsed.path.split("\\").join("/");
+    if (rel === ".sd" || rel.startsWith(".sd/")) {
+      return;
+    }
+    const key = discoveredEntryKey(rel, isWin32);
+    changedPaths.add(key);
+    if (alreadyOpened.has(key)) {
+      return;
+    }
+    const next: StatusFile = {
+      cl: DEFAULT_CL,
+      action: classifyStatusAction(parsed.xy),
+      path: rel,
+      type: "unknown",
+      auto: true,
+    };
+    const prev = discovered.get(key);
+    discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
+  };
+
+  // Entries are NUL-separated and a chunk boundary lands anywhere, so a partial
+  // trailing entry is carried into the next chunk.
+  let carry = "";
+  const streamResult = await statusPerfSpanAsync("status:parse-git-entries", () =>
+    pal.index.statusBranchStream(repoRoot, (text) => {
+      tokenHasher.push(text);
+      let start = 0;
+      for (;;) {
+        const boundary = text.indexOf("\0", start);
+        if (boundary === -1) {
+          break;
+        }
+        handleEntry(carry + text.slice(start, boundary));
+        carry = "";
+        start = boundary + 1;
+      }
+      carry += text.slice(start);
+    }),
+  );
+
+  if (streamResult.status !== 0) {
+    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable" };
+  }
+  // git -z terminates every entry, so a non-empty carry means trailing output
+  // with no terminator. String.split would have yielded it as a final element.
+  handleEntry(carry);
 
   // Content-truth guard (mirrors autoDiscovery): git status v2 reports a file
   // modified from a stale non-zero index stat even when its filtered content
@@ -621,7 +725,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
   const caseCollisions = statusPerfSpan("status:case-collisions", () => caseCollidingEntries(repoRoot));
   for (const c of caseCollisions) {
     for (const v of c.variants) {
-      discovered.delete(normalizePath(path.resolve(repoRoot, v.path)));
+      discovered.delete(normalizePath(v.path));
     }
   }
   return {
@@ -631,7 +735,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
     changedPaths,
     discovered: [...discovered.values()],
     caseCollisions,
-    token: statusPerfSpan("status:git-state-token", () => hashJson({ stdout: r.stdout })),
+    token: statusPerfSpan("status:git-state-token", () => tokenHasher.digest()),
   };
 }
 
