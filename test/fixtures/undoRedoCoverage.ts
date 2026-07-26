@@ -1,5 +1,7 @@
 export type UndoRedoCoverageCategory = "cycle-covered" | "read-preserves-redo" | "explicit-exception" | "exempt";
 
+import type { ExemptionWorkflow } from "../../src/journal/undoRedoExemptionWorkflows.js";
+
 export interface UndoRedoCoverageTestRef {
   file: string;
   name: string;
@@ -8,6 +10,7 @@ export interface UndoRedoCoverageTestRef {
 export interface UndoRedoCoverageSpec {
   command: string;
   reason?: string;
+  workflow?: ExemptionWorkflow;
   test?: UndoRedoCoverageTestRef;
 }
 
@@ -24,7 +27,11 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "shelf", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes shelf operations" } },
       { command: "undo", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
       { command: "redo", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
+      { command: "revert", test: { file: "test/component/undo-redo-revert.test.ts", name: "undoes and redoes a revert by restoring pending changelist and worktree state" } },
+      { command: "reword", test: { file: "test/component/undo-redo-reword.test.ts", name: "undoes and redoes a reword by restoring the changelist description" } },
       { command: "change", test: { file: "test/component/undo-redo-local-commands.test.ts", name: "undoes and redoes change creation" } },
+      { command: "chunk", test: { file: "test/component/undo-redo-chunk.test.ts", name: "undoes and redoes a chunk ownership move by restoring pending changelist state" } },
+      { command: "rewind", test: { file: "test/component/undo-redo-rewind.test.ts", name: "undoes and redoes a rewind by restoring and re-applying working-tree bytes" } },
     ],
   },
   "read-preserves-redo": {
@@ -40,6 +47,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "chunks", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "conflicts", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "diff", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "vdiff", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "materialize", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "describe", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "annotate", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
@@ -49,34 +57,29 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
   },
   "explicit-exception": {
     commands: [
-      { command: "update", reason: "Self-update is a maintenance workflow that rebuilds the client and is not part of the current undo/redo cycle." },
-      { command: "revert", reason: "Revert creates a new pending changelist from a submitted change and is not part of the current undo/redo cycle." },
-      { command: "chunk", reason: "Chunk ownership edits are changelist bookkeeping and are not part of the current undo/redo cycle." },
-      { command: "resolve", reason: "Merge-conflict resolution mutates carried conflict state and is not part of the current undo/redo cycle." },
-      { command: "reword", reason: "Reword mutates changelist or commit metadata and is not part of the current undo/redo cycle." },
-      { command: "continue", reason: "Merge-conflict continuation advances a conflict transaction and is not part of the current undo/redo cycle." },
-      { command: "abort", reason: "Merge-conflict abort restores pre-transaction state and is not part of the current undo/redo cycle." },
-      { command: "merge", reason: "Merge operations reconcile stream-level state and are not part of the current undo/redo cycle." },
-      { command: "vdiff", reason: "Visual diff is a read-only inspection surface and is not part of the current undo/redo cycle." },
-      { command: "pull", reason: "Pull performs network reconciliation and is not part of the current undo/redo cycle." },
-      { command: "push", reason: "Push performs a network publish step and is not part of the current undo/redo cycle." },
-      { command: "config", reason: "Config edits mutate local configuration state and are not part of the current undo/redo cycle." },
-      { command: "init", reason: "Repository initialization is a bootstrap workflow that creates repo state and is not part of the current undo/redo cycle." },
-      { command: "connect", reason: "Repository connection is a bootstrap workflow that attaches a repo and is not part of the current undo/redo cycle." },
-      { command: "clone", reason: "Repository cloning is a bootstrap workflow that creates a new workspace and is not part of the current undo/redo cycle." },
-      { command: "sync", reason: "Sync performs network reconciliation and publish steps and is not part of the current undo/redo cycle." },
-      { command: "rewind", reason: "Rewind rewrites working-tree bytes from a revision and is not part of the current undo/redo cycle." },
-      { command: "clean", reason: "Clean removes untracked working-tree files under its own recovery .dpk snapshot and is not part of the current undo/redo cycle." },
-      { command: "label", reason: "Label mutations create or delete tags and are not part of the current undo/redo cycle." },
-      { command: "pack", reason: "Pack needs a file-backed changelist in the current harness and the workspace snapshot guard prevented a stable undo/redo cycle from being proven in this task." },
-      { command: "apply", reason: "Apply needs a generated .dpk artifact and the current harness did not yield a stable undo/redo cycle for the workflow in this task." },
-      { command: "recovery", reason: "Recovery import/export manages recovery artifacts and is not part of the current undo/redo cycle." },
-      { command: "repair", reason: "Repair opens a durable merge-conflict transaction and is not part of the current undo/redo cycle." },
-      { command: "report", reason: "Report packages local diagnostic artifacts and is not part of the current undo/redo cycle." },
-      { command: "sidequest", reason: "Sidequest worktree orchestration is a separate lifecycle workflow and is not part of the current undo/redo cycle." },
-      { command: "uninit", reason: "Uninit tears down the repo workspace and git interlock state and is not part of the current undo/redo cycle." },
-      { command: "hooks", reason: "Hooks integrate and status inspect or mutate local git hook configuration outside the current undo/redo cycle." },
-      { command: "dev", reason: "Developer git interlock commands toggle maintenance state on git hooks and are not part of the current undo/redo cycle." },
+      { command: "update", workflow: "client-update", reason: "Self-update is a maintenance workflow that rebuilds the client and is not part of the current undo/redo cycle." },
+      { command: "resolve", workflow: "merge-conflict", reason: "Merge-conflict resolution mutates carried conflict state and is not part of the current undo/redo cycle." },
+      { command: "continue", workflow: "merge-conflict", reason: "Merge-conflict continuation advances a conflict transaction and is not part of the current undo/redo cycle." },
+      { command: "abort", workflow: "merge-conflict", reason: "Merge-conflict abort restores pre-transaction state and is not part of the current undo/redo cycle." },
+      { command: "merge", workflow: "merge-conflict", reason: "Merge operations reconcile stream-level state and are not part of the current undo/redo cycle." },
+      { command: "pull", workflow: "network", reason: "Pull performs network reconciliation and is not part of the current undo/redo cycle." },
+      { command: "push", workflow: "network", reason: "Push performs a network publish step and is not part of the current undo/redo cycle." },
+      { command: "config", workflow: "configuration", reason: "Config edits mutate local configuration state and are not part of the current undo/redo cycle." },
+      { command: "init", workflow: "bootstrap", reason: "Repository initialization is a bootstrap workflow that creates repo state and is not part of the current undo/redo cycle." },
+      { command: "connect", workflow: "bootstrap", reason: "Repository connection is a bootstrap workflow that attaches a repo and is not part of the current undo/redo cycle." },
+      { command: "clone", workflow: "bootstrap", reason: "Repository cloning is a bootstrap workflow that creates a new workspace and is not part of the current undo/redo cycle." },
+      { command: "sync", workflow: "network", reason: "Sync performs network reconciliation and publish steps and is not part of the current undo/redo cycle." },
+      { command: "clean", workflow: "recovery", reason: "Clean removes untracked working-tree files under its own recovery .dpk snapshot and is not part of the current undo/redo cycle." },
+      { command: "label", workflow: "reference-tag", reason: "Label mutations create or delete tags and are not part of the current undo/redo cycle." },
+      { command: "pack", workflow: "artifact", reason: "Pack bundles a changelist into a portable .dpk artifact and is not part of the current undo/redo cycle." },
+      { command: "apply", workflow: "artifact", reason: "Apply imports a portable .dpk artifact into the workspace and is not part of the current undo/redo cycle." },
+      { command: "recovery", workflow: "recovery", reason: "Recovery import/export manages recovery artifacts and is not part of the current undo/redo cycle." },
+      { command: "repair", workflow: "merge-conflict", reason: "Repair opens a durable merge-conflict transaction and is not part of the current undo/redo cycle." },
+      { command: "report", workflow: "artifact", reason: "Report packages local diagnostic artifacts and is not part of the current undo/redo cycle." },
+      { command: "sidequest", workflow: "sidequest", reason: "Sidequest worktree orchestration is a separate lifecycle workflow and is not part of the current undo/redo cycle." },
+      { command: "uninit", workflow: "bootstrap", reason: "Uninit tears down the repo workspace and git interlock state and is not part of the current undo/redo cycle." },
+      { command: "hooks", workflow: "configuration", reason: "Hooks integrate and status inspect or mutate local git hook configuration outside the current undo/redo cycle." },
+      { command: "dev", workflow: "configuration", reason: "Developer git interlock commands toggle maintenance state on git hooks and are not part of the current undo/redo cycle." },
     ],
   },
   exempt: {

@@ -6,7 +6,7 @@ import { StructuredResult } from "./domain/StructuredResult.js";
 import { formatErrorJson, formatResultOrStructured } from "./formatters/index.js";
 import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
-import type { SdGlobalOpts } from "./domain/types.js";
+import type { SdGlobalOpts, UndoWorktreeRecorder } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
 import { productionHost, type PlatformHost } from "./platform/host.js";
 import { guardedMutation } from "./workspace/carryJournal.js";
@@ -21,7 +21,7 @@ import { readHeadDirect, worktreeName } from "./git/head.js";
 import { buildGlobalContext, type GlobalCtx } from "./context.js";
 import { currentStream, readStreams } from "./workspace/streams.js";
 import { DEFAULT_STREAM } from "./domain/types.js";
-import { beginUndoCapture, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
+import { beginUndoCapture, createUndoWorktreeRecorder, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
 import { isJournalCaptureExempt } from "./journal/captureContract.js";
 
 export { depotToRepoRel };
@@ -38,6 +38,7 @@ export interface JournalCapture {
   homeDir: string;
   recovery?: JournalBeginRecord["recovery"];
   undo?: UndoCaptureHandle;
+  undoWorktreeRecorder?: UndoWorktreeRecorder;
   undoWarningIssued?: boolean;
 }
 
@@ -276,6 +277,10 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
           eventId,
         )
         : { eligible: false, reason: "no worktree context" };
+      const undoWorktreeRecorder = worktree && undo.eligible
+        ? createUndoWorktreeRecorder({ repoRoot, workspaceDir, wtName: worktree, homeDir }, eventId)
+        : undefined;
+      globals.undoWorktreeRecorder = undoWorktreeRecorder;
       // This write must happen before context build. A hang there needs a durable
       // begin without a matching end, and any capture failure must stay invisible.
       const begin: JournalBeginRecord = {
@@ -304,6 +309,7 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
         homeDir,
         recovery,
         undo,
+        undoWorktreeRecorder,
       };
     } else {
       // No repo to anchor to. Global verbs record into the profile journal.
@@ -386,6 +392,7 @@ export function writeJournalEnd(
       capture.worktree,
       status,
       capture.undo,
+      capture.undoWorktreeRecorder?.entries() ?? [],
     );
   }
 }

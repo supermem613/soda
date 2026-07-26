@@ -6,6 +6,7 @@ import { resolveRev, splitPathRev } from "../git/revspec.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { SodaError } from "../errors.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
+import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import { globToRegex } from "./files.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -61,12 +62,22 @@ export function registerRewind(globals: SdGlobalOpts) {
 
       await guardedMutation(ctx.workspaceDir, ctx.wtName, "rewinding files", async () => {
         for (const repoRel of matches) {
+          globals.undoWorktreeRecorder?.record(repoRel);
+        }
+        for (const repoRel of matches) {
           const co = pal.worktree.checkoutPath(sha, repoRel, ctx.repoRoot);
           if (co.status !== 0) {
             throw new SodaError({ sdMessage: `soda: failed to rewind ${repoRel}@${revToken}: ${co.stderr.trim()}` });
           }
         }
       });
+
+      // Rewind rewrites tracked bytes without moving HEAD, so the worktree now
+      // differs from HEAD. Every later command mirrors that divergence into the
+      // default changelist on its next context build. Settle it here so the
+      // recorded post-state matches the workspace a subsequent undo will find,
+      // rather than leaving a phantom edit for the next command to materialize.
+      await autoDiscoverPending(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
 
       for (const repoRel of matches) {
         rs.addRecord(

@@ -44,6 +44,25 @@ A journal event is the authoritative event ID used for strict undo/redo. The
 event ID is stable and unambiguous for a captured operation; undo/redo must name
 the event exactly.
 
+## Undo/redo coverage
+
+Every top-level command is classified exactly once in the manifest
+`test/fixtures/undoRedoCoverage.ts`, and `test/unit/undo-redo-coverage.test.ts`
+guards the classification. `cycle-covered` commands each reference a MemoryPal
+component test that drives a full undo then redo round-trip: `submit`, `assign`,
+`stream`, `shelf`, `change`, `revert`, `reword`, `chunk`, and `rewind`. `revert`,
+`chunk`, `reword`, and `rewind` restore and re-apply their own working-tree or
+changelist bytes across the cycle. `rewind` rewrites tracked bytes without moving
+HEAD, so its capture also records the pre-command bytes it overwrites and rebuilds
+the pre-command snapshot from the settled workspace, letting undo restore the
+earlier revision along with any unrelated pending edits and redo re-apply the
+rewound one. `read-preserves-redo` commands, including `sd vdiff`, run without
+disturbing redo history. Each `explicit-exception` entry must declare a typed
+`workflow` drawn from the closed allowlist in
+`src/journal/undoRedoExemptionWorkflows.ts`, and that workflow must list the
+command. The human-readable reason is documentation only, so a local mutation
+cannot self-exempt by wording its reason to match a keyword.
+
 ## Recovery model
 
 The journal is forensic evidence, not the only backup. Explicit recovery

@@ -514,6 +514,16 @@ export interface RepoMeta {
   clonePrefix: string;
 }
 
+/**
+ * Records tracked worktree files a command overwrites outside any changelist so
+ * the undo engine can capture their pre-command bytes. rewind is the sole
+ * producer today. The undo capture layer owns the concrete implementation.
+ */
+export interface UndoWorktreeRecorder {
+  record(repoRel: string): void;
+  entries(): string[];
+}
+
 export interface SdGlobalOpts {
   client?: string;
   user?: string;
@@ -527,6 +537,7 @@ export interface SdGlobalOpts {
   verbose?: boolean;
   perf?: PerfRecorder;
   perfEnabled?: boolean;
+  undoWorktreeRecorder?: UndoWorktreeRecorder;
 }
 
 export const DEFAULT_CL = "default";
