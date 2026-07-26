@@ -22,6 +22,27 @@ import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type Sidequest
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
+function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  if (maybeCommand && typeof maybeCommand.opts === "function") {
+    const merged: Record<string, unknown> = {};
+    let current: typeof maybeCommand | undefined = maybeCommand;
+    while (current) {
+      if (typeof current.opts === "function") {
+        const currentOpts = current.opts();
+        Object.assign(merged, currentOpts);
+      }
+      current = current.parent as typeof maybeCommand | undefined;
+    }
+    return merged;
+  }
+  const first = args[0];
+  if (first && typeof first === "object" && !Array.isArray(first)) {
+    return first as Record<string, unknown>;
+  }
+  return {};
+}
+
 /**
  * sd status — soda's canonical local snapshot. It is deliberately not routed
  * through buildContext: status is the cheap read primitive for prompts, VS Code,
@@ -39,10 +60,12 @@ import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../do
  * positional assumptions.
  */
 export function registerStatus(globals: SdGlobalOpts) {
-  return async () => {
+  return async (...args: unknown[]) => {
+    const opts = extractCommandOpts(args) as { summary?: boolean };
+    const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
     try {
-      const rs = await buildStatus(globals);
+      const rs = await buildStatus(globals, { summary });
       const out = statusPerfSpan("status:format-output", () => formatStructured(rs));
       statusPerfSpan("status:write-output", () => io.out(out));
     } catch (err) {
@@ -148,7 +171,8 @@ function statusMainRepoRoot(repoRoot: string): string {
   }
 }
 
-async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
+async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean }): Promise<StructuredResult> {
+  const summary = options?.summary === true;
   const cwd = globals.workingDir ?? process.cwd();
   const homeDir = globals.host?.homeDir();
   let repoRoot: string;
@@ -164,13 +188,13 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     if (dangling) {
       const huskRoot = dangling.path ? path.resolve(dangling.path) : path.resolve(cwd);
       const huskWtName = dangling.wtName ?? dangling.name ?? path.basename(huskRoot);
-      return buildOrphanedSidequestStatus(huskRoot, huskWtName, dangling);
+      return buildOrphanedSidequestStatus(huskRoot, huskWtName, dangling, { summary });
     }
     throw notInRepoErr;
   }
   const wtName = worktreeName(repoRoot);
   if (!isWorkspaceInitialized(repoRoot)) {
-    return buildGitOnlyStatus(repoRoot, wtName, homeDir);
+    return buildGitOnlyStatus(repoRoot, wtName, homeDir, { summary });
   }
   // An orphaned sidequest is a terminal husk: a from-inside finish hollowed its
   // checkout (or an abandon left it pinned), keeping `.git` so the dir still
@@ -181,7 +205,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   // state and nothing that pretends the worktree is live.
   const orphaned = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
   if (orphaned?.state === "orphaned") {
-    return buildOrphanedSidequestStatus(repoRoot, wtName, orphaned);
+    return buildOrphanedSidequestStatus(repoRoot, wtName, orphaned, { summary });
   }
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const url = originUrl(repoRoot);
@@ -283,21 +307,27 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     Object.assign(summaryView, { blockedSubmit });
   }
 
-  const fileRecords = statusPerfSpan("status:file-records", () => files.map((file) => ({
-    cl: file.cl,
-    action: file.action,
-    path: file.path,
-    type: file.type,
-    auto: file.auto,
-  })));
+  const fileRecords = summary
+    ? undefined
+    : statusPerfSpan("status:file-records", () => files.map((file) => ({
+      cl: file.cl,
+      action: file.action,
+      path: file.path,
+      type: file.type,
+      auto: file.auto,
+    })));
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: fileRecords,
-    conflicts: buildStatusConflicts(carried, files),
-    caseCollisions,
-    diagnostics,
-  });
+  const output = summary
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: fileRecords!,
+      conflicts: buildStatusConflicts(carried, files),
+      caseCollisions,
+      diagnostics,
+    };
+
+  return new StructuredResult("status", output);
 }
 
 /**
@@ -308,7 +338,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
  * flag tells consumers this is the pre-init view, and the changelist/stream shape
  * mirrors the full snapshot so a prompt can render it without special-casing.
  */
-function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string): StructuredResult {
+function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string, options?: { summary?: boolean }): StructuredResult {
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
   const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
@@ -373,12 +403,16 @@ function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: string):
     auto: file.auto,
   }));
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: fileRecords,
-    conflicts: [],
-    diagnostics: [],
-  });
+  const output = options?.summary === true
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: fileRecords,
+      conflicts: [],
+      diagnostics: [],
+    };
+
+  return new StructuredResult("status", output);
 }
 
 /**
@@ -395,7 +429,7 @@ function orphanHuskHeadSha(repoRoot: string): string {
   return readHeadDirect(repoRoot).sha ?? "";
 }
 
-function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry): StructuredResult {
+function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: SidequestRegistryEntry, options?: { summary?: boolean }): StructuredResult {
   const headSha = orphanHuskHeadSha(repoRoot);
   const mergeCommit = entry.mergedCommit ?? entry.mergeCommit;
   const finished = Boolean(mergeCommit);
@@ -426,12 +460,16 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     reclaimHint,
   };
 
-  return new StructuredResult("status", {
-    summary: summaryView,
-    files: [],
-    conflicts: [],
-    diagnostics: [],
-  });
+  const output = options?.summary === true
+    ? { summary: summaryView }
+    : {
+      summary: summaryView,
+      files: [],
+      conflicts: [],
+      diagnostics: [],
+    };
+
+  return new StructuredResult("status", output);
 }
 
 function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: string | null }> | undefined }): StatusBlockMetadata {

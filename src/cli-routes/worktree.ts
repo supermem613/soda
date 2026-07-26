@@ -19,6 +19,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   program
     .command("status")
     .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
+    .option("-s, --summary", "Return only data.summary; omit the per-file, conflicts, caseCollisions, and diagnostics arrays")
     .action(lazyAction(async () => {
       const { registerStatus } = await import("../commands/status.js");
       return registerStatus(globals) as CommandAction;
