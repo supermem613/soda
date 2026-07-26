@@ -283,6 +283,74 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
+  it("reverts a single opened file through the vdiff revert action", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"], ["b.txt", "b\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "A\n" });
+      await r.open("edit", ["b.txt"], { content: "B\n" });
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+
+      await handleVdiffAction(ctx, { action: "revert", files: ["a.txt"] }, async () => []);
+
+      assert.equal(fs.readFileSync(path.join(r.cwd, "a.txt"), "utf8"), "a\n", "reverted file should be restored to base content");
+      assert.equal(fs.readFileSync(path.join(r.cwd, "b.txt"), "utf8"), "B\n", "untargeted file should keep its edit");
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      const openedPaths = opened.data.changelists.flatMap((c) => c.files.map((f) => f.path));
+      assert.equal(openedPaths.includes("a.txt"), false, "reverted file should no longer be opened");
+      assert.ok(openedPaths.includes("b.txt"), "untargeted file should stay opened");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reverts a repo-relative path when vdiff was launched from a subdirectory", async () => {
+    const r = new TestRepo({ seed: [["sub/a.txt", "a\n", "init"]] });
+    try {
+      await r.open("edit", ["sub/a.txt"], { content: "A\n" });
+      const sub = path.join(r.cwd, "sub");
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: sub } });
+
+      await handleVdiffAction(ctx, { action: "revert", files: ["sub/a.txt"] }, async () => []);
+
+      assert.equal(fs.readFileSync(path.join(sub, "a.txt"), "utf8"), "a\n", "record paths are repo-relative and must resolve against the repo root");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("assigns and chunks repo-relative paths when vdiff was launched from a subdirectory", async () => {
+    const r = new TestRepo({ seed: [["sub/a.txt", "1\n2\n3\n4\n5\n", "init"]] });
+    try {
+      await r.open("edit", ["sub/a.txt"], { content: "1\nB\n3\n4\n5\n" });
+      const sub = path.join(r.cwd, "sub");
+      const target = await r.newCl("target");
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: sub } });
+
+      await handleVdiffAction(ctx, { action: "assign", cl: target, files: ["sub/a.txt"] }, async () => []);
+      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.ok(
+        opened.data.changelists.find((c) => c.cl === target)?.files.some((f) => f.path === "sub/a.txt"),
+        "assign must resolve record paths against the repo root",
+      );
+
+      const chunkCl = await r.newCl("chunk-target");
+      await handleVdiffAction(ctx, { action: "chunk", cl: chunkCl, file: "sub/a.txt", line: 2 }, async () => []);
+      const afterChunk = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.ok(
+        afterChunk.data.changelists.find((c) => c.cl === chunkCl)?.files.some((f) => f.path === "sub/a.txt"),
+        "chunk must resolve record paths against the repo root",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("releases chunk ownership when a vdiff assign action moves a file out of a non-empty CL", async () => {
     const r = new TestRepo({
       seed: [
@@ -369,6 +437,9 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /data-elision-marker/);
       assert.match(html, /parseDiffRows/);
       assert.match(html, /Revert file/);
+      assert.match(html, /run:function\(\)\{revertFiles\(/);
+      assert.match(html, /revertFiles\(revertPaths,revertCommand\(fileCl,revertPaths\)\)/);
+      assert.match(html, /executeAction\(\{action:'revert',files:paths\}\)/);
       assert.match(html, /Submit changelist/);
       assert.match(html, /Revert changelist/);
       assert.match(html, /revertCommand/);

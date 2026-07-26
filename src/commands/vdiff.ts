@@ -788,11 +788,19 @@ export async function handleVdiffAction(
     throw new SodaError({ sdMessage: "soda: invalid vdiff action payload." });
   }
   if (raw.action === "assign") {
-    await moveFilesToChangelist(ctx, stringField(raw, "cl"), stringArrayField(raw, "files"));
+    await moveFilesToChangelist(ctx, stringField(raw, "cl"), stringArrayField(raw, "files").map((file) => vdiffPathToAbs(ctx, file)));
     return getBundle();
   }
   if (raw.action === "chunk") {
-    await moveChunkToChangelist(ctx, stringField(raw, "cl"), stringField(raw, "file"), numberField(raw, "line"));
+    await moveChunkToChangelist(ctx, stringField(raw, "cl"), vdiffPathToAbs(ctx, stringField(raw, "file")), numberField(raw, "line"));
+    return getBundle();
+  }
+  if (raw.action === "revert") {
+    const files = stringArrayField(raw, "files");
+    if (files.length === 0) {
+      throw new SodaError({ sdMessage: "soda: vdiff revert action needs at least one file." });
+    }
+    await revertOpenedFiles(ctx, files.map((file) => vdiffPathToAbs(ctx, file)), {});
     return getBundle();
   }
   if (raw.action === "revertCl") {
@@ -839,6 +847,16 @@ async function resolveTakeChunk(ctx: SdContext, file: string, chunkId: string, r
     assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "resolving");
     applyResolution(ctx, { kind: "take-chunk-ref", path: repoRel, chunkId, ref });
   });
+}
+
+/**
+ * Anchor a vdiff record path to the repo root. Record paths are repo-relative,
+ * but the command layer resolves bare path args against the invocation working
+ * directory, so a server started from a subdirectory would otherwise resolve
+ * every action path outside the opened set.
+ */
+function vdiffPathToAbs(ctx: SdContext, file: string): string {
+  return path.isAbsolute(file) ? file : path.join(ctx.repoRoot, file);
 }
 
 /**
