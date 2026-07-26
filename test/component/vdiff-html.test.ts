@@ -879,6 +879,7 @@ describe("vdiff history pane (source browser)", () => {
     const html = renderLive();
     assert.match(html, /addEventListener\((?:'|")pagehide(?:'|")/, "live HTML registers a pagehide teardown handler");
     assert.match(html, /(?:'|")\/shutdown(?:'|")/, "live HTML targets the /shutdown route on teardown");
+    assert.doesNotMatch(html, /document\.hidden\)\s*signalShutdown/, "backgrounding the window (visibilitychange to hidden) must not shut the server down; only pagehide triggers shutdown");
 
     const staticHtml = renderVdiffHtml(manifest);
     assert.doesNotMatch(staticHtml, /(?:'|")\/shutdown(?:'|")/, "static HTML does not wire shutdown teardown");

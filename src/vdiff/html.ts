@@ -2155,9 +2155,6 @@ function signalShutdown(){
 // promptly instead of waiting for the ~90s idle grace; the server-side idle
 // watchdog stays as the safety net.
 window.addEventListener('pagehide',signalShutdown);
-document.addEventListener('visibilitychange',function(){
-  if(document.hidden)signalShutdown();
-});
 ` : ''}
 
 function refreshData(silent){
