@@ -2,8 +2,8 @@
 // explicitly at CLI startup so the git boundary (see proc.ts requireGitBackend)
 // never has to guess. A null backend is an initialization bug that fails loud
 // instead of silently spawning git. MemoryPal binds its own backend for tests.
-import type { GitBackend, ProcResult, ProcRunOpts } from "./proc.js";
-import { realGitRun, realGitRunAsync, realUserGitRun, setGitBackend } from "./proc.js";
+import type { GitBackend, GitStreamResult, ProcResult, ProcRunOpts } from "./proc.js";
+import { realGitRun, realGitRunAsync, realGitRunStreamAsync, realUserGitRun, setGitBackend } from "./proc.js";
 import { readHeadShaRef } from "../git/head.js";
 
 export class RealGitBackend implements GitBackend {
@@ -13,6 +13,14 @@ export class RealGitBackend implements GitBackend {
 
   runAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
     return realGitRunAsync(args, opts);
+  }
+
+  runStreamAsync(
+    args: string[],
+    opts: ProcRunOpts,
+    onChunk: (chunk: Buffer) => void,
+  ): Promise<GitStreamResult> {
+    return realGitRunStreamAsync(args, opts, onChunk);
   }
 
   runUserGit(args: string[], opts: ProcRunOpts): ProcResult {

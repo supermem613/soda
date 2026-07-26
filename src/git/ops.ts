@@ -6,7 +6,7 @@ import {
   CHECKOUT_WORKERS_CONFIG_KEY,
   CHECKOUT_WORKERS_DEFAULT,
 } from "../config/schema.js";
-import { git, gitBuf, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
+import { git, gitBuf, gitStreamAsync, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -329,6 +329,21 @@ export function statusBranchV2Z(cwd: string): GitResult {
   return git(
     ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
+  );
+}
+
+/**
+ * Streaming twin of statusBranchV2Z. Same argv, so the bytes are identical; the
+ * caller consumes them incrementally instead of receiving one giant string.
+ */
+export function statusBranchV2ZStream(
+  cwd: string,
+  onText: (text: string) => void,
+): Promise<{ status: number; stderr: string }> {
+  return gitStreamAsync(
+    ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
+    { cwd },
+    onText,
   );
 }
 

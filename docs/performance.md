@@ -128,6 +128,36 @@ The no-harm expectation is that stream rendering does not regress boot. The
 initial view should remain available without waiting for every file body to load,
 and the `/data` + `/file` stream path should stay incremental at startup.
 
+## `sd status` streaming enumeration
+
+`sd status` never materializes the whole response as a single JSON string. Git
+status output is read as a stream of chunks, file entries are projected lazily,
+and the response is written to stdout incrementally with backpressure. The public
+data shape and all three freshness tokens (`snapshotToken`, `gitStateToken`,
+`sodaStateToken`) are byte-identical to the buffered path; `test/component/status-streaming-equivalence.test.ts`
+pins that against a committed baseline.
+
+Two invariants keep this working:
+
+- A projection handed to `LazyJsonArray` outlives the builder scope, so it must
+  live at module scope and must not close over the builder. An inline arrow
+  captures the whole enclosing context in V8, which pins the entire git state
+  (the `changedPaths` set and the `discovered` array) until emit finishes.
+- Token hashing consumes the same element stream as the emitter, so a new field
+  must be added to the projection and the hasher together or the tokens drift.
+
+Measured on a pathological worktree with 975,430 status entries (187 MB of git
+output, ~180-character paths, produced because `sd` passes
+`--untracked-files=all`): heap ceiling 704 MB → 608 MB, and wall time 8,822 ms →
+7,306 ms median across six interleaved paired runs. Normal-size repositories are
+a wash, within run-to-run noise.
+
+Streaming trades one large external string for on-heap chunk strings. The
+buffered path held git stdout as a single external one-byte string, which is not
+charged against `--max-old-space-size`; the streaming path holds decoded chunks
+on-heap. On workloads whose output is small relative to their git input, that
+trade can raise the heap ceiling even though it lowers peak total memory.
+
 ## Large sidequest checkouts
 
 `sd sidequest start --sparse <paths...>` is the large-repo path when an agent only

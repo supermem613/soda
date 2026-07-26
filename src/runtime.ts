@@ -3,7 +3,8 @@ import { fs } from "./platform/hostFs.js";
 import type { SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
 import { StructuredResult } from "./domain/StructuredResult.js";
-import { formatErrorJson, formatResultOrStructured } from "./formatters/index.js";
+import { formatErrorJson, resultOrStructuredFragments } from "./formatters/index.js";
+import { OUTPUT_PREVIEW_CAP_BYTES } from "./journal/limits.js";
 import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
 import type { SdGlobalOpts } from "./domain/types.js";
@@ -139,8 +140,7 @@ async function runCommandWithContextMode(
   try {
     finishCommand = startPerfSpan(globals.perf, "runtime:command");
     const rs = await fn(ctx);
-    const out = formatResultOrStructured(rs);
-    io.out(out);
+    const out = await emitResult(rs, io);
     // Capture the output only AFTER it is already on stdout, so recording never
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
@@ -197,8 +197,7 @@ export async function runGlobalCommand(
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);
-    const out = formatResultOrStructured(rs);
-    io.out(out);
+    const out = await emitResult(rs, io);
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
     return handleError(name, err, capture, io);
@@ -343,6 +342,29 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
 }
 
 export const beginBlackboxCapture = beginJournalCapture;
+
+/**
+ * Renders a command result straight to stdout in bounded chunks and returns the
+ * journal preview prefix. Waiting for the sink between chunks is what makes this
+ * cheaper than one big string: without it the fragments simply move from the
+ * envelope into the stdout write queue and nothing is saved. The preview stops
+ * at the journal's own cap, so the envelope for a huge worktree is never
+ * retained whole just to record 32KB of it.
+ */
+async function emitResult(rs: ResultSet | StructuredResult, io: PlatformHost): Promise<string> {
+  let preview = "";
+  for (const fragment of resultOrStructuredFragments(rs)) {
+    if (preview.length < OUTPUT_PREVIEW_CAP_BYTES) {
+      preview += fragment;
+    }
+    io.out(fragment);
+    const saturated = io.outBackpressure?.();
+    if (saturated) {
+      await saturated;
+    }
+  }
+  return preview;
+}
 
 export function writeJournalEnd(
   capture: JournalCapture | null,

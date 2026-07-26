@@ -76,6 +76,7 @@ import {
   statusPorcelainV1ZScoped,
   statusPorcelainIgnoredV1Z,
   statusBranchV2Z,
+  statusBranchV2ZStream,
   showBlobBuf,
   blamePorcelain,
   blameRevPath,
@@ -119,6 +120,7 @@ export const pal = {
     stagedNames: diffCachedNamesZ,
     statusFullWithIgnored: statusPorcelainIgnoredV1Z,
     statusBranch: statusBranchV2Z,
+    statusBranchStream: statusBranchV2ZStream,
   },
   commit: {
     commitTree,
