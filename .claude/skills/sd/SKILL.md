@@ -28,6 +28,35 @@ adopt the repo once with `sd init` and retry.
 soda command output is **JSON-only** — parse the `data` field. The only text
 exceptions are `sd help` and `--help` usage screens.
 
+## Resolving the mode from another skill
+
+A skill that runs in many repos cannot assume soda. Outside an adopted repo only
+`sd status` works; every other verb exits 1. Instead of probing by hand, run:
+
+```
+node C:/Users/marcusm/.copilot/skills/sd/scripts/vcs-mode.mjs [--cwd <path>]
+```
+
+It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
+(`repoRoot`, `branch`, `head`, `upstream`, `remoteUrl`, `repository`, `ahead`,
+`behind`, `clean`, `added`, `changed`, `deleted`, `opened`, `conflicts`), and a
+`commands` map holding the mode-correct string for `status`, `diff`, `diffStat`,
+`log`, `show`, `blame`, `stage`, `commit`, `push`, `branchCreate`, `branchSwitch`,
+and `revert`. Both modes publish the same keys, so a caller names
+`commands.commit` and never hardcodes a surface.
+
+Exit 0 in any git repo, 1 outside one, 2 on usage error. Callers must fail closed
+on a non-zero exit rather than assuming a mode.
+
+Soda has no staging step: changed files are already opened into a changelist, so
+`commands.stage` scopes a subset with `sd chunk` rather than mirroring `git add`.
+`git credential fill` is authentication, not version control, and has no `sd`
+equivalent; skills keep it as git in both modes.
+
+`scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
+through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
+directory.
+
 ## Diagnostic bundle workflow
 
 When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.

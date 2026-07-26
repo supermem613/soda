@@ -69,7 +69,10 @@ A positional path ending in `.dpk` (`sd vdiff <file.dpk>`) opens a portable pack
 read-only. It reconstructs the pack's change into the same two-pane surface used
 for captured bundles, with no live worker, no repository binding, and no History
 pane. It also honors `--html <file>` to write the pack's diff as a static
-artifact.
+artifact. End-of-line-only differences (CRLF versus LF) are ignored, matching
+git's `--ignore-cr-at-eol`, so a pack differing only in line endings renders as
+no change. Closing the viewer window returns the terminal promptly via the
+`/shutdown` endpoint instead of waiting for the ~90s idle timeout.
 
 The `sd vdiff ...` alias opens the live viewer with a collapsible **History**
 pane on the left listing submitted commits (newest first), alongside the usual

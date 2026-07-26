@@ -15,6 +15,33 @@ interface DiffRecord {
 }
 
 describe("diff dpk content", () => {
+  it("normalizes CRLF/LF end-of-line differences to the true minimal change", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "l1\nl2\nl3\nl4\nl5\nl6\n", "init"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "l1\r\nl2\r\nCHANGED\r\nl4\r\nl5\r\nl6\r\n" });
+
+      const packPath = path.join(r.cwd, "change.dpk");
+      const pack = await r.runSd(["pack", "default", "-o", packPath]);
+      assert.equal(pack.status, 0, pack.stderr || pack.stdout);
+
+      const rs = await buildDpkDiffResultSet(r.cwd, packPath, true);
+      const records = (JSON.parse(formatResult(rs)).data as DiffRecord[]);
+
+      const file = records.find((rec) => rec.kind === "file" && rec.path === "a.txt");
+      assert.ok(file, "a.txt file record present in DPK diff bundle");
+
+      const additions = Number(file.additions ?? 0);
+      const deletions = Number(file.deletions ?? 0);
+      const body = file.diff ?? "";
+      assert.equal(additions, 1, `expected true minimal change additions=1, got additions=${additions} deletions=${deletions}`);
+      assert.equal(deletions, 1, `expected true minimal change deletions=1, got additions=${additions} deletions=${deletions}`);
+      assert.ok(body.includes("CHANGED"), "diff body should contain the new line content");
+      assert.ok(additions + deletions < 6, `expected a small diff, got additions=${additions} deletions=${deletions} for a 6-line file`);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("buildDpkDiffResultSet reconstructs unified diff content from orig/changed facets", async () => {
     const r = new TestRepo({ seed: [["a.txt", "line1\nline2\nline3\n", "init"]] });
     try {
