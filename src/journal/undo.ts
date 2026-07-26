@@ -578,14 +578,38 @@ function extraWorktreeEntries(ctx: SnapshotContext, extraRels: string[], existin
  */
 export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string): UndoWorktreeRecorder {
   const seen = new Set<string>();
-  const beforeWorktreeRoot = path.join(
-    journalDir(ctx.workspaceDir),
-    SNAPSHOT_PREFIX,
-    `${eventId}-before`,
-    WORKTREE_PREFIX.slice(0, -1),
-  );
+  const beforeRoot = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX, `${eventId}-before`);
+  const beforeWorktreeRoot = path.join(beforeRoot, WORKTREE_PREFIX.slice(0, -1));
+  const beforeWorkspaceRoot = path.join(beforeRoot, WORKSPACE_PREFIX.slice(0, -1));
+  let workspaceSettled = false;
+  // The before snapshot is written at begin, before buildContext runs
+  // autoDiscoverPending. A tracked file edited raw outside any changelist only
+  // becomes pending during that context build, so it is absent from before's
+  // workspace while the settled steady state a later undo/redo reconstructs does
+  // hold it. That asymmetry makes redo's current-vs-before guard see phantom
+  // workspace drift and reject. record runs after buildContext and before rewind
+  // overwrites the file, so re-copy the settled workspace here to make before
+  // equal the settled pre-command state. Files never edited raw settle to the
+  // same bytes, so this is a no-op for them.
+  const settleBeforeWorkspace = (): void => {
+    if (workspaceSettled) {
+      return;
+    }
+    workspaceSettled = true;
+    fs.rmSync(beforeWorkspaceRoot, { recursive: true, force: true });
+    for (const rel of workspaceFiles(ctx.workspaceDir)) {
+      const sourcePath = path.join(ctx.workspaceDir, rel);
+      if (isExcludedRegisteredTempResidue(sourcePath, ctx)) {
+        continue;
+      }
+      const dest = path.join(beforeWorkspaceRoot, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(sourcePath, dest);
+    }
+  };
   return {
     record(repoRel: string): void {
+      settleBeforeWorkspace();
       const abs = path.resolve(ctx.repoRoot, repoRel);
       const rel = path.relative(path.dirname(ctx.workspaceDir), abs).split(path.sep).join("/");
       if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel) || seen.has(rel)) {

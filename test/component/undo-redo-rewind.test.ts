@@ -50,4 +50,39 @@ describe("undo/redo rewind coverage", () => {
       repo.destroy();
     }
   });
+
+  it("round-trips a rewind that overwrites an uncommitted local edit", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
+    try {
+      repo.writeFile("a.txt", "v2\n");
+      repo.runGit(["add", "a.txt"]);
+      repo.runGit(["commit", "-qm", "c2"]);
+
+      // A raw local edit that never went through `sd edit` is only auto-discovered
+      // into pending during the rewind command's own context build. It is distinct
+      // from HEAD (v2) and from the rewind target (v1), so it exercises the settled
+      // pre-command state that undo restores and redo must re-derive without seeing
+      // phantom workspace drift.
+      repo.writeFile("a.txt", "local\n");
+      assert.equal(repo.readFile("a.txt"), "local\n");
+
+      const rewind = await repo.runSd(["rewind", "-f", "a.txt@HEAD~1"]);
+      assert.equal(rewind.status, 0, rewind.stderr || rewind.stdout);
+      assert.equal(repo.readFile("a.txt"), "v1\n");
+
+      const undoId = rewindUndoEventId(repo);
+      assert.ok(undoId, "rewind over a local edit must record an undo event");
+      const undo = await repo.runSd(["undo", undoId!]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      assert.equal(repo.readFile("a.txt"), "local\n", "undo must restore the pre-rewind local edit, not the HEAD bytes");
+
+      const redoId = rewindRedoEventId(repo);
+      assert.ok(redoId, "undo must record a redo event");
+      const redo = await repo.runSd(["redo", redoId!]);
+      assert.equal(redo.status, 0, "redo must re-apply the rewind over a local edit: " + (redo.stderr || redo.stdout));
+      assert.equal(repo.readFile("a.txt"), "v1\n", "redo must re-apply the rewind");
+    } finally {
+      repo.destroy();
+    }
+  });
 });
