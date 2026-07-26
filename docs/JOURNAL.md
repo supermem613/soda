@@ -53,13 +53,15 @@ component test that drives a full undo then redo round-trip: `submit`, `assign`,
 `stream`, `shelf`, `change`, `revert`, `reword`, `chunk`, and `rewind`. `revert`,
 `chunk`, `reword`, and `rewind` restore and re-apply their own working-tree or
 changelist bytes across the cycle. `rewind` rewrites tracked bytes without moving
-HEAD, so its capture also records the pre-command bytes it overwrites and settles
-the resulting pending edit, letting undo restore the earlier revision and redo
-re-apply the rewound one. `read-preserves-redo` commands, including `sd vdiff`,
-run without disturbing redo history. Each `explicit-exception` reason must name a
-documented workflow that `classifyExemptionReason`
-(`src/journal/undoRedoExemptionWorkflows.ts`) recognizes; the guard rejects vague
-wording that could let a local mutation self-exempt.
+HEAD, so its capture also records the pre-command bytes it overwrites and rebuilds
+the pre-command snapshot from the settled workspace, letting undo restore the
+earlier revision along with any unrelated pending edits and redo re-apply the
+rewound one. `read-preserves-redo` commands, including `sd vdiff`, run without
+disturbing redo history. Each `explicit-exception` entry must declare a typed
+`workflow` drawn from the closed allowlist in
+`src/journal/undoRedoExemptionWorkflows.ts`, and that workflow must list the
+command. The human-readable reason is documentation only, so a local mutation
+cannot self-exempt by wording its reason to match a keyword.
 
 ## Recovery model
 

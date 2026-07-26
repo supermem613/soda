@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
 import { commandSpecs } from "../../src/registry.js";
-import { classifyExemptionReason } from "../../src/journal/undoRedoExemptionWorkflows.js";
+import { exemptionWorkflowAllowsCommand, isExemptionWorkflow } from "../../src/journal/undoRedoExemptionWorkflows.js";
 import { UNDO_REDO_COVERAGE, type UndoRedoCoverageCategory } from "../fixtures/undoRedoCoverage.js";
 
 const registryCommands = commandSpecs.filter((command) => command.path.length === 1).map((command) => command.path[0]);
@@ -107,22 +107,30 @@ describe("undo/redo coverage manifest", () => {
     assert.deepEqual(missingCoverage, [], `Coverage manifest references missing or non-exercising tests:\n${missingCoverage.join("\n")}`);
   });
 
-  it("gives explicit exceptions reasons that name a documented workflow", () => {
+  it("authorizes explicit exceptions through a typed workflow allowlist, not free-text reasons", () => {
     const explicitExceptionEntries = flattenManifest().filter((entry) => entry.category === "explicit-exception");
-    const undocumented: string[] = [];
+    const violations: string[] = [];
 
     for (const entry of explicitExceptionEntries) {
       const manifestEntry = Object.values(UNDO_REDO_COVERAGE)
         .flatMap((group) => group.commands)
         .find((candidate) => candidate.command === entry.command);
       assert.ok(manifestEntry, `No manifest entry found for '${entry.command}'`);
-      assert.ok(manifestEntry.reason, `Explicit exception '${entry.command}' is missing a reason`);
 
-      if (classifyExemptionReason(manifestEntry.reason) === null) {
-        undocumented.push(entry.command);
+      const workflow = manifestEntry.workflow;
+      if (!workflow) {
+        violations.push(`${entry.command}: explicit exception must declare a typed workflow`);
+        continue;
+      }
+      if (!isExemptionWorkflow(workflow)) {
+        violations.push(`${entry.command}: unknown exemption workflow '${workflow}'`);
+        continue;
+      }
+      if (!exemptionWorkflowAllowsCommand(workflow, entry.command)) {
+        violations.push(`${entry.command}: workflow '${workflow}' does not authorize command '${entry.command}'`);
       }
     }
 
-    assert.deepEqual(undocumented, [], `Explicit exceptions must name a documented workflow: ${undocumented.join(", ")}`);
+    assert.deepEqual(violations, [], `Explicit exceptions must be authorized by a typed workflow allowlist:\n${violations.join("\n")}`);
   });
 });

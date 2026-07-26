@@ -1,29 +1,30 @@
-// Enforce a closed set of documented non-local workflow names for undo/redo exemptions so a local mutation cannot self-exempt with vague wording.
+// Undo/redo exemptions must name a typed workflow from this closed set, and each
+// workflow authorizes only the commands listed against it here. The
+// human-readable reason on a manifest entry is documentation and never the
+// exemption authority, so a local mutation cannot dodge cycle coverage by
+// wording its reason to match a keyword. Admitting a new command to an exemption
+// is therefore a deliberate, reviewable edit to this allowlist. The command sets
+// are disjoint so every command maps to at most one workflow.
+export const EXEMPTION_WORKFLOW_COMMANDS = {
+  "client-update": ["update"],
+  "merge-conflict": ["resolve", "continue", "abort", "merge", "repair"],
+  network: ["pull", "push", "sync"],
+  configuration: ["config", "hooks", "dev"],
+  bootstrap: ["init", "connect", "clone", "uninit"],
+  recovery: ["clean", "recovery"],
+  "reference-tag": ["label"],
+  artifact: ["pack", "apply", "report"],
+  sidequest: ["sidequest"],
+} as const satisfies Record<string, readonly string[]>;
 
-const documentedWorkflows = [
-  { name: 'network', patterns: [/network/i] },
-  { name: 'bootstrap', patterns: [/bootstrap/i, /repository initialization/i, /repository connection/i, /repository cloning/i, /tears down the repo/i, /repo workspace/i] },
-  { name: 'sidequest', patterns: [/sidequest/i] },
-  { name: 'merge-conflict', patterns: [/merge-conflict/i, /merge operations/i, /conflict/i] },
-  { name: 'recovery', patterns: [/recovery/i] },
-  { name: 'configuration', patterns: [/configuration/i, /\bconfig\b/i, /git hook/i, /hooks/i] },
-  { name: 'artifact', patterns: [/artifact/i, /\.dpk/i, /diagnostic artifacts/i] },
-  { name: 'reference-tag', patterns: [/\btag\b/i, /tags\b/i, /reference/i] },
-  { name: 'client-update', patterns: [/self-update/i, /rebuilds the client/i] },
-] as const;
+export type ExemptionWorkflow = keyof typeof EXEMPTION_WORKFLOW_COMMANDS;
 
-export function classifyExemptionReason(reason: string): string | null {
-  const normalizedReason = reason?.trim();
+export const EXEMPTION_WORKFLOWS = Object.keys(EXEMPTION_WORKFLOW_COMMANDS) as ExemptionWorkflow[];
 
-  if (!normalizedReason) {
-    return null;
-  }
+export function isExemptionWorkflow(name: string): name is ExemptionWorkflow {
+  return Object.prototype.hasOwnProperty.call(EXEMPTION_WORKFLOW_COMMANDS, name);
+}
 
-  for (const workflow of documentedWorkflows) {
-    if (workflow.patterns.some((pattern) => pattern.test(normalizedReason))) {
-      return workflow.name;
-    }
-  }
-
-  return null;
+export function exemptionWorkflowAllowsCommand(workflow: ExemptionWorkflow, command: string): boolean {
+  return (EXEMPTION_WORKFLOW_COMMANDS[workflow] as readonly string[]).includes(command);
 }
