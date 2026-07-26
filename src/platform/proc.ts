@@ -37,6 +37,15 @@ export interface ProcRunOpts {
   env?: NodeJS.ProcessEnv;
 }
 
+/**
+ * Result of a streamed git run. stdout is absent by design: it was already
+ * delivered chunk by chunk, and re-materializing it would defeat the point.
+ */
+export interface GitStreamResult {
+  status: number;
+  stderr: string;
+}
+
 export interface CommandResult {
   status: number;
   stdout: string;
@@ -73,6 +82,12 @@ interface DetachedVdiffReadyChannel {
 export interface GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult;
   runAsync?(args: string[], opts: ProcRunOpts): Promise<ProcResult>;
+  /**
+   * Run git and deliver stdout as it arrives instead of buffering it. Optional:
+   * a backend that omits this still works, because runGitStreamAsync falls back
+   * to the buffered path and delivers the whole result as one chunk.
+   */
+  runStreamAsync?(args: string[], opts: ProcRunOpts, onChunk: (chunk: Buffer) => void): Promise<GitStreamResult>;
   runUserGit?(args: string[], opts: ProcRunOpts): ProcResult;
   readHead(repoRoot: string): { sha: string | null; ref: string | null };
   hasRepo?(repoRoot: string): boolean;
@@ -370,6 +385,64 @@ export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promis
   });
 }
 
+/**
+ * Run git as a real subprocess and hand stdout to the caller as it arrives.
+ * This is RealGitBackend's runStreamAsync implementation. Nothing accumulates
+ * stdout here, so a command whose output is hundreds of megabytes costs only
+ * the size of one chunk.
+ */
+export async function realGitRunStreamAsync(
+  args: string[],
+  opts: ProcRunOpts,
+  onChunk: (chunk: Buffer) => void,
+): Promise<GitStreamResult> {
+  capturePriorHooks(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
+      cwd: opts.cwd,
+      env: trustedGitEnvFor(configuredHooksPath, opts.env),
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const stderrChunks: Buffer[] = [];
+    let failure: unknown;
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      // A throw from the consumer must not be swallowed by the stream, or the
+      // command would report success over a partially consumed stream.
+      if (failure !== undefined) {
+        return;
+      }
+      try {
+        onChunk(chunk);
+      } catch (err) {
+        failure = err;
+        child.kill();
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (failure !== undefined) {
+        reject(failure);
+        return;
+      }
+      resolve({
+        status: code ?? -1,
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+    if (opts.stdin) {
+      child.stdin.end(opts.stdin);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
 /** Run git as a user would, without sd's trusted hook bypass. Contract tests use this for hook behavior. */
 export function realUserGitRun(args: string[], opts: ProcRunOpts): ProcResult {
   const r = spawnSync("git", args, hiddenSpawnSyncOptions({
@@ -425,6 +498,46 @@ export async function runGitRawAsync(args: string[], opts: ProcRunOpts): Promise
   const pathCount = args.filter((a) => !a.startsWith("-")).length;
   perf.startSpan("git:" + verb, { seq, argv: args, pathCount });
   let result: ProcResult | undefined;
+  try {
+    result = await exec();
+    return result;
+  } finally {
+    perf.endSpan("git:" + verb, { exitCode: result ? result.status : undefined });
+  }
+}
+
+/**
+ * Run git through the active backend, receiving stdout incrementally. A backend
+ * without runStreamAsync (MemoryPal serves git in memory, where there is no
+ * stream to consume) degrades to the buffered path and delivers its whole
+ * stdout as a single chunk, so callers need only one code path.
+ */
+export async function runGitStreamAsync(
+  args: string[],
+  opts: ProcRunOpts,
+  onChunk: (chunk: Buffer) => void,
+): Promise<GitStreamResult> {
+  const exec = async (): Promise<GitStreamResult> => {
+    const backend = requireGitBackend();
+    if (backend.runStreamAsync) {
+      return backend.runStreamAsync(args, opts, onChunk);
+    }
+    const result = backend.runAsync ? await backend.runAsync(args, opts) : backend.run(args, opts);
+    if (result.stdout.length > 0) {
+      onChunk(result.stdout);
+    }
+    return { status: result.status, stderr: result.stderr };
+  };
+
+  const perf = getActivePerf();
+  if (!perf) {
+    return exec();
+  }
+  const verb = gitVerb(args);
+  const seq = gitCallSeq++;
+  const pathCount = args.filter((a) => !a.startsWith("-")).length;
+  perf.startSpan("git:" + verb, { seq, argv: args, pathCount });
+  let result: GitStreamResult | undefined;
   try {
     result = await exec();
     return result;

@@ -1,99 +1,125 @@
-import { createHash, type Hash } from "node:crypto";
+import { createHash } from "node:crypto";
 
-const HASH_CHUNK_SIZE = 64 * 1024;
+// Chunk size for both hashing and streamed output. It is a tradeoff: smaller
+// chunks hold less transient memory, larger chunks mean fewer writes. Measured
+// on a quarter-gigabyte envelope, raising this to 1MB made the run slower
+// rather than faster, so it stays at the smaller value that also costs less
+// transient memory.
+const CHUNK_SIZE = 64 * 1024;
 
-function updateHash(hash: Hash, text: string): void {
-  if (text.length === 0) {
-    return;
+/**
+ * A JSON array whose elements are projected on demand. Emitting one of these
+ * produces exactly the bytes of the equivalent materialized array, but only one
+ * projected element exists at a time, so rendering a million-element derived
+ * array costs nothing beyond the source it reads from.
+ */
+export class LazyJsonArray<T> {
+  readonly items: (T | undefined)[];
+  readonly project: (item: T) => unknown;
+  /**
+   * When set, each element is dropped from `items` as soon as it is emitted, so
+   * the source it was projected from becomes collectible while the rest of the
+   * array is still being written. Without this, deferring projection to emit
+   * time pins every source element until the last byte is out, which measured
+   * worse than the eager array this class replaced. Only the caller that owns
+   * the array outright may set it, and the array may then be emitted once.
+   */
+  readonly drain: boolean;
+  private consumed = false;
+
+  constructor(items: readonly T[], project: (item: T) => unknown, drain = false) {
+    this.items = items as (T | undefined)[];
+    this.project = project;
+    this.drain = drain;
   }
 
-  let offset = 0;
-  while (offset < text.length) {
-    const end = offset + HASH_CHUNK_SIZE;
-    let nextEnd = end;
-
-    // A hash.update() boundary must never fall between the halves of a surrogate pair,
-    // because each half alone encodes to U+FFFD and silently changes the digest.
-    if (nextEnd < text.length) {
-      const lastCodeUnit = text.charCodeAt(nextEnd - 1);
-      const nextCodeUnit = text.charCodeAt(nextEnd);
-      const isValidPair =
-        lastCodeUnit >= 0xd800 &&
-        lastCodeUnit <= 0xdbff &&
-        nextCodeUnit >= 0xdc00 &&
-        nextCodeUnit <= 0xdfff;
-      if (isValidPair) {
-        nextEnd += 1;
-      }
+  /**
+   * Marks a draining array as spent. Emitting one twice would silently produce
+   * an array of nulls, so the second attempt fails loudly instead.
+   */
+  beginEmit(): void {
+    if (!this.drain) {
+      return;
     }
+    if (this.consumed) {
+      throw new Error("LazyJsonArray with drain enabled cannot be emitted twice");
+    }
+    this.consumed = true;
+  }
 
-    const next = text.slice(offset, nextEnd);
-    hash.update(next);
-    offset = nextEnd;
+  /**
+   * Fallback for `JSON.stringify` and any other non-streaming consumer. It
+   * materializes, which is exactly what the streaming path exists to avoid, so
+   * it is correctness insurance rather than an intended route.
+   */
+  toJSON(): unknown[] {
+    this.beginEmit();
+    return this.items.map((item) => this.project(item as T));
   }
 }
 
-function updateEscapedString(hash: Hash, text: string): void {
-  let buffer = "";
-
-  const flush = () => {
-    if (buffer.length > 0) {
-      updateHash(hash, buffer);
-      buffer = "";
-    }
-  };
-
-  const append = (fragment: string): void => {
-    buffer += fragment;
-    if (buffer.length >= HASH_CHUNK_SIZE) {
-      flush();
-    }
-  };
-
-  append('"');
-
+/**
+ * Yields `text` escaped as JSON string content, without the surrounding quotes.
+ *
+ * Characters needing an escape are rare, so unescaped runs are yielded whole.
+ * Emitting one character at a time built a rope node per input character, which
+ * over a multi-hundred-megabyte git stream is tens of millions of allocations
+ * and enough GC pressure to move peak memory.
+ *
+ * Invariant every consumer depends on: each yielded piece is surrogate-complete,
+ * meaning it never ends on the lead half of a pair whose trail comes later. A
+ * boundary that splits a pair encodes each half as U+FFFD, which silently
+ * changes the bytes downstream.
+ */
+function* escapeStringBody(text: string): Generator<string> {
+  let runStart = 0;
   for (let index = 0; index < text.length; index += 1) {
     const codeUnit = text.charCodeAt(index);
-    const nextCodeUnit = text.charCodeAt(index + 1);
-    const isValidPair =
-      codeUnit >= 0xd800 &&
-      codeUnit <= 0xdbff &&
-      nextCodeUnit >= 0xdc00 &&
-      nextCodeUnit <= 0xdfff;
+    if (codeUnit >= 0x20 && codeUnit !== 0x22 && codeUnit !== 0x5c && (codeUnit < 0xd800 || codeUnit > 0xdfff)) {
+      continue;
+    }
 
-    if (isValidPair) {
-      // A hash.update() boundary must never fall between the halves of a surrogate pair,
-      // because each half alone encodes to U+FFFD and silently changes the digest.
-      append(text.slice(index, index + 2));
+    const nextCodeUnit = text.charCodeAt(index + 1);
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+      // A whole pair needs no escape, so it stays inside the current run.
       index += 1;
       continue;
     }
 
-    if (codeUnit === 0x22) {
-      append('\\"');
-    } else if (codeUnit === 0x5c) {
-      append('\\\\');
-    } else if (codeUnit === 0x08) {
-      append("\\b");
-    } else if (codeUnit === 0x0c) {
-      append("\\f");
-    } else if (codeUnit === 0x0a) {
-      append("\\n");
-    } else if (codeUnit === 0x0d) {
-      append("\\r");
-    } else if (codeUnit === 0x09) {
-      append("\\t");
-    } else if (codeUnit < 0x20) {
-      append(`\\u00${codeUnit.toString(16).padStart(2, "0")}`);
-    } else if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) {
-      append(`\\u${codeUnit.toString(16).padStart(4, "0")}`);
-    } else {
-      append(text[index]);
+    if (index > runStart) {
+      yield text.slice(runStart, index);
     }
-  }
 
-  append('"');
-  flush();
+    if (codeUnit === 0x22) {
+      yield '\\"';
+    } else if (codeUnit === 0x5c) {
+      yield "\\\\";
+    } else if (codeUnit === 0x08) {
+      yield "\\b";
+    } else if (codeUnit === 0x0c) {
+      yield "\\f";
+    } else if (codeUnit === 0x0a) {
+      yield "\\n";
+    } else if (codeUnit === 0x0d) {
+      yield "\\r";
+    } else if (codeUnit === 0x09) {
+      yield "\\t";
+    } else if (codeUnit < 0x20) {
+      yield `\\u00${codeUnit.toString(16).padStart(2, "0")}`;
+    } else {
+      yield `\\u${codeUnit.toString(16).padStart(4, "0")}`;
+    }
+    runStart = index + 1;
+  }
+  if (text.length > runStart) {
+    yield text.slice(runStart);
+  }
+}
+
+function* emitJsonString(text: string): Generator<string> {
+  yield '"';
+  yield* escapeStringBody(text);
+  yield '"';
 }
 
 function resolveJsonValue(value: unknown): unknown {
@@ -108,6 +134,9 @@ function resolveJsonValue(value: unknown): unknown {
 }
 
 function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): boolean {
+  if (value instanceof LazyJsonArray) {
+    return true;
+  }
   const resolvedValue = resolveJsonValue(value);
 
   if (resolvedValue === null) {
@@ -121,7 +150,6 @@ function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): 
     case "object":
       return true;
     case "undefined":
-      return context === "top" || context === "array";
     case "function":
     case "symbol":
       return context === "top" || context === "array";
@@ -130,90 +158,227 @@ function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): 
   }
 }
 
-function emitJsonValue(value: unknown, hash: Hash, context: "top" | "array" | "object"): boolean {
+/**
+ * Yields the exact pieces `JSON.stringify(value)` would produce, in emission
+ * order. Pieces are unbounded in size individually; `chunkJsonFragments` bounds
+ * them for a sink.
+ */
+function* emitJsonValue(value: unknown, context: "top" | "array" | "object"): Generator<string> {
+  // Checked before resolveJsonValue, because the toJSON fallback would
+  // materialize the very array this type exists to avoid materializing.
+  if (value instanceof LazyJsonArray) {
+    value.beginEmit();
+    yield "[";
+    for (let index = 0; index < value.items.length; index += 1) {
+      if (index > 0) {
+        yield ",";
+      }
+      const element = value.project(value.items[index] as never);
+      if (value.drain) {
+        // Released before the element is even encoded, so the source object and
+        // the strings only it referenced are collectible for the rest of the
+        // emit rather than pinned until the closing bracket.
+        value.items[index] = undefined;
+      }
+      // Native stringify per element, not the walker below. This is the hot
+      // path: a worktree with a million pending files runs it a million times,
+      // and hand-walking each record in JS measured about 70% slower end to end
+      // than letting the engine do it. Correctness is free here because the
+      // result is literally JSON.stringify output. A projection that returns a
+      // LazyJsonArray would defeat that, so it falls back to the walker.
+      if (element instanceof LazyJsonArray) {
+        yield* emitJsonValue(element, "array");
+      } else {
+        const encoded = JSON.stringify(element);
+        yield encoded === undefined ? "null" : encoded;
+      }
+    }
+    yield "]";
+    return;
+  }
+
   const resolvedValue = resolveJsonValue(value);
 
   if (resolvedValue === null) {
-    updateHash(hash, "null");
-    return true;
+    yield "null";
+    return;
   }
 
   switch (typeof resolvedValue) {
     case "string":
-      updateEscapedString(hash, resolvedValue);
-      return true;
+      yield* emitJsonString(resolvedValue);
+      return;
     case "number":
-      if (!Number.isFinite(resolvedValue)) {
-        updateHash(hash, "null");
-      } else {
-        updateHash(hash, String(resolvedValue));
-      }
-      return true;
+      yield Number.isFinite(resolvedValue) ? String(resolvedValue) : "null";
+      return;
     case "boolean":
-      updateHash(hash, resolvedValue ? "true" : "false");
-      return true;
+      yield resolvedValue ? "true" : "false";
+      return;
     case "undefined":
-      if (context === "top") {
-        updateHash(hash, "undefined");
-      } else if (context === "array") {
-        updateHash(hash, "null");
-      } else {
-        return false;
-      }
-      return true;
     case "function":
     case "symbol":
-      if (context === "top") {
-        updateHash(hash, "undefined");
-      } else if (context === "array") {
-        updateHash(hash, "null");
-      } else {
-        return false;
-      }
-      return true;
+      yield context === "top" ? "undefined" : "null";
+      return;
     case "object": {
       if (Array.isArray(resolvedValue)) {
-        updateHash(hash, "[");
+        yield "[";
         for (let index = 0; index < resolvedValue.length; index += 1) {
           if (index > 0) {
-            updateHash(hash, ",");
+            yield ",";
           }
           const element = resolvedValue[index];
-          if (!emitJsonValue(element, hash, "array")) {
-            updateHash(hash, "null");
+          if (canEmitJsonValue(element, "array")) {
+            yield* emitJsonValue(element, "array");
+          } else {
+            yield "null";
           }
         }
-        updateHash(hash, "]");
-        return true;
+        yield "]";
+        return;
       }
 
-      updateHash(hash, "{");
-      const entries = Object.keys(resolvedValue as Record<string, unknown>);
+      yield "{";
+      const keys = Object.keys(resolvedValue as Record<string, unknown>);
       let hasWrittenProperty = false;
-      for (let index = 0; index < entries.length; index += 1) {
-        const key = entries[index];
+      for (const key of keys) {
         const propertyValue = (resolvedValue as Record<string, unknown>)[key];
         if (!canEmitJsonValue(propertyValue, "object")) {
           continue;
         }
         if (hasWrittenProperty) {
-          updateHash(hash, ",");
+          yield ",";
         }
-        updateEscapedString(hash, key);
-        updateHash(hash, ":");
-        emitJsonValue(propertyValue, hash, "object");
+        yield* emitJsonString(key);
+        yield ":";
+        yield* emitJsonValue(propertyValue, "object");
         hasWrittenProperty = true;
       }
-      updateHash(hash, "}");
-      return true;
+      yield "}";
+      return;
     }
     default:
-      return false;
+      return;
   }
 }
 
+/**
+ * Re-chunks a fragment stream to roughly CHUNK_SIZE characters. Chunk
+ * boundaries never split a surrogate pair, so the concatenated UTF-8 bytes are
+ * identical regardless of how the source split its pieces.
+ */
+function* chunkJsonFragments(source: Iterable<string>): Generator<string> {
+  let buffer = "";
+  for (const piece of source) {
+    buffer += piece;
+    if (buffer.length < CHUNK_SIZE) {
+      continue;
+    }
+    let offset = 0;
+    while (buffer.length - offset >= CHUNK_SIZE) {
+      let end = offset + CHUNK_SIZE;
+      if (end < buffer.length) {
+        const lead = buffer.charCodeAt(end - 1);
+        const trail = buffer.charCodeAt(end);
+        if (lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff) {
+          end += 1;
+        }
+      }
+      yield buffer.slice(offset, end);
+      offset = end;
+    }
+    buffer = buffer.slice(offset);
+  }
+  if (buffer.length > 0) {
+    yield buffer;
+  }
+}
+
+/**
+ * The exact bytes of `JSON.stringify(value)`, delivered in bounded chunks. A
+ * consumer that applies backpressure between chunks never holds the whole
+ * document, which is what keeps a status envelope for a million-entry worktree
+ * off the heap.
+ */
+export function jsonFragments(value: unknown): Iterable<string> {
+  return chunkJsonFragments(emitJsonValue(value, "top"));
+}
+
+/**
+ * sha256 of `JSON.stringify(value)` computed without materializing that string.
+ * Byte-identical to hashing the stringified value directly.
+ */
 export function streamingHashJson(value: unknown): string {
   const hash = createHash("sha256");
-  emitJsonValue(value, hash, "top");
+  for (const fragment of jsonFragments(value)) {
+    hash.update(fragment);
+  }
   return hash.digest("hex");
+}
+
+export interface StreamingStringFieldHasher {
+  /** Appends more of the field value. Chunks must arrive as whole code points. */
+  push(chunk: string): void;
+  digest(): string;
+}
+
+/**
+ * Incremental sha256 of `JSON.stringify({ [field]: value })` where `value` is a
+ * single string delivered in chunks. This is how a freshness token over a
+ * multi-hundred-megabyte git stream is computed without ever holding the stream
+ * or its JSON encoding in memory.
+ */
+export function createStreamingStringFieldHasher(field: string): StreamingStringFieldHasher {
+  const hash = createHash("sha256");
+  let buffer = "";
+  let digested = false;
+  let result = "";
+
+  const append = (piece: string): void => {
+    buffer += piece;
+    if (buffer.length < CHUNK_SIZE) {
+      return;
+    }
+    let offset = 0;
+    while (buffer.length - offset >= CHUNK_SIZE) {
+      let end = offset + CHUNK_SIZE;
+      if (end < buffer.length) {
+        const lead = buffer.charCodeAt(end - 1);
+        const trail = buffer.charCodeAt(end);
+        if (lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff) {
+          end += 1;
+        }
+      }
+      hash.update(buffer.slice(offset, end));
+      offset = end;
+    }
+    buffer = buffer.slice(offset);
+  };
+
+  append("{");
+  for (const piece of emitJsonString(field)) {
+    append(piece);
+  }
+  append(":");
+  append('"');
+
+  return {
+    push(chunk: string): void {
+      for (const piece of escapeStringBody(chunk)) {
+        append(piece);
+      }
+    },
+    digest(): string {
+      if (!digested) {
+        append('"');
+        append("}");
+        if (buffer.length > 0) {
+          hash.update(buffer);
+          buffer = "";
+        }
+        result = hash.digest("hex");
+        digested = true;
+      }
+      return result;
+    },
+  };
 }

@@ -5,39 +5,37 @@ import path from "node:path";
 import { discoveredEntryKey } from "../../src/commands/status.js";
 import { normalizePath } from "../../src/workspace/pending.js";
 
-// discoveredEntryKey replaces normalizePath(path.resolve(repoRoot, rel)) in the
-// status hot loop. These cases lock the two paths byte-identical, including the
-// root-repo case where a naive concat would emit a doubled separator that
-// path.resolve collapses.
+// discoveredEntryKey is the dedup key for a discovered git-status entry. It is
+// repo-relative, and these cases lock it byte-identical to normalizePath over
+// the same relative path, which is how pending records are folded into the same
+// key space. Keys must stay relative: an absolute key costs a second long string
+// per entry, which dominates peak memory on a very large worktree.
 const isWin32 = process.platform === "win32";
 
-function prefixFor(repoRoot: string): string {
-  const fwd = repoRoot.split("\\").join("/");
-  return fwd.endsWith("/") ? fwd : fwd + "/";
-}
-
 describe("discoveredEntryKey", () => {
-  const rootRepo = isWin32 ? "C:\\" : "/";
-  const normalRepo = isWin32 ? "C:\\Users\\dev\\repo" : "/home/dev/repo";
-
-  const cases: Array<{ repoRoot: string; rel: string }> = [
-    { repoRoot: normalRepo, rel: "a/b.txt" },
-    { repoRoot: normalRepo, rel: "deep/nested/dir/file" },
-    { repoRoot: normalRepo, rel: "cafe\u0301.txt" },
-    { repoRoot: rootRepo, rel: "a/b.txt" },
-    { repoRoot: rootRepo, rel: "file" },
+  const cases: string[] = [
+    "a/b.txt",
+    "deep/nested/dir/file",
+    "cafe\u0301.txt",
+    "file",
+    "Mixed/Case/Path.TXT",
   ];
 
-  for (const { repoRoot, rel } of cases) {
-    it(`matches normalizePath(resolve) for ${repoRoot} + ${rel}`, () => {
-      const expected = normalizePath(path.resolve(repoRoot, rel));
-      const actual = discoveredEntryKey(prefixFor(repoRoot), rel, isWin32);
-      assert.equal(actual, expected);
+  for (const rel of cases) {
+    it(`matches normalizePath for ${rel}`, () => {
+      assert.equal(discoveredEntryKey(rel, isWin32), normalizePath(rel));
     });
   }
 
-  it("never emits a doubled separator for a root repo", () => {
-    const key = discoveredEntryKey(prefixFor(rootRepo), "a/b.txt", isWin32);
-    assert.ok(!key.includes("//"), `key should not contain '//': ${key}`);
+  it("stays relative so it never carries the repo root", () => {
+    const key = discoveredEntryKey("a/b.txt", isWin32);
+    assert.equal(key, "a/b.txt");
+  });
+
+  it("folds a pending record's absolute path onto the same key", () => {
+    const repoRoot = isWin32 ? "C:\\Users\\dev\\repo" : "/home/dev/repo";
+    const absolute = path.join(repoRoot, "deep", "nested", "file.txt");
+    const pendingKey = normalizePath(path.relative(repoRoot, absolute));
+    assert.equal(pendingKey, discoveredEntryKey("deep/nested/file.txt", isWin32));
   });
 });

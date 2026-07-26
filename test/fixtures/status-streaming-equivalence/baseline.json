@@ -1,0 +1,78 @@
+{
+  "summary": {
+    "repoRoot": "<worktree>",
+    "worktree": "main",
+    "initialized": true,
+    "branch": "master",
+    "stream": "default",
+    "identity": "default",
+    "streamIdentity": "default",
+    "attachedRef": "master",
+    "remoteBranch": "",
+    "head": "d9a12ff13e13ad60225b1ebdbf210d48e3fcf7b7",
+    "upstream": "",
+    "remoteUrl": null,
+    "repository": null,
+    "mainRepo": {
+      "root": "<worktree>",
+      "name": "<basename>",
+      "repository": null,
+      "remoteUrl": null
+    },
+    "ahead": 0,
+    "behind": 0,
+    "clean": false,
+    "changelists": 1,
+    "defaultOpened": 5,
+    "staleOpened": 0,
+    "opened": 5,
+    "added": 3,
+    "changed": 1,
+    "deleted": 1,
+    "conflicts": 0,
+    "shelves": 0,
+    "snapshotToken": "2d5cb5b6c18da5789433d012b9c9566b61783acdb5709e4aa4843e90bbf66b5b",
+    "gitStateToken": "6d379b1e267ba2c5a0f1be46f283580e111026f30afebb5c8085e445d284f792",
+    "sodaStateToken": "c0aff1557430d599a7f13b2aef011124eef4d29145bcb72a59971c63e74b941b"
+  },
+  "files": [
+    {
+      "cl": "default",
+      "action": "delete",
+      "path": "deleted.txt",
+      "type": "unknown",
+      "auto": true
+    },
+    {
+      "cl": "default",
+      "action": "edit",
+      "path": "tracked.txt",
+      "type": "unknown",
+      "auto": true
+    },
+    {
+      "cl": "default",
+      "action": "add",
+      "path": "untracked-a.txt",
+      "type": "unknown",
+      "auto": true
+    },
+    {
+      "cl": "default",
+      "action": "add",
+      "path": "untracked-β.txt",
+      "type": "unknown",
+      "auto": true
+    },
+    {
+      "cl": "default",
+      "action": "add",
+      "path": "untracked-π.txt",
+      "type": "unknown",
+      "auto": true
+    }
+  ],
+  "conflicts": [],
+  "caseCollisions": [],
+  "diagnostics": []
+}

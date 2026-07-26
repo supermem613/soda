@@ -1,7 +1,8 @@
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { fs } from "../platform/hostFs.js";
-import { runGitRaw, runGitRawAsync } from "../platform/proc.js";
+import { runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
 import { localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 
@@ -54,6 +55,33 @@ export async function gitAsync(args: string[], opts: GitRunOptions): Promise<Git
     stdout: r.stdout.toString("utf8"),
     stderr: r.stderr,
   };
+}
+
+/**
+ * Streaming twin of gitAsync. Decoded stdout text is delivered to onText as it
+ * arrives and is never accumulated, so a `git status` over a worktree with a
+ * million entries costs one chunk instead of the whole output. StringDecoder
+ * guarantees each delivered chunk ends on a whole code point, so callers may
+ * split, escape, or hash chunks without corrupting multi-byte characters.
+ */
+export async function gitStreamAsync(
+  args: string[],
+  opts: GitRunOptions,
+  onText: (text: string) => void,
+): Promise<{ status: number; stderr: string }> {
+  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const decoder = new StringDecoder("utf8");
+  const result = await runGitStreamAsync(args, { cwd: opts.cwd, stdin, env: opts.env }, (chunk) => {
+    const text = decoder.write(chunk);
+    if (text.length > 0) {
+      onText(text);
+    }
+  });
+  const tail = decoder.end();
+  if (tail.length > 0) {
+    onText(tail);
+  }
+  return result;
 }
 
 export function gitBuf(args: string[], opts: GitRunOptions): { status: number; stdout: Buffer; stderr: string } {
