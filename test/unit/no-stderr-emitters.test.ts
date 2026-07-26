@@ -12,7 +12,7 @@ const expectedStderrEmitterCounts: Array<[string, number]> = [
   ["src/context.ts", 1],
   ["src/git/indexRefresh.ts", 2],
   ["src/platform/host.ts", 1],
-  ["src/reconcile/autoDiscovery.ts", 2],
+  ["src/reconcile/autoDiscovery.ts", 1],
   ["src/workspace/pending.ts", 1],
 ];
 

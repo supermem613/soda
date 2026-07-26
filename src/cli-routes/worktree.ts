@@ -7,8 +7,8 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
   const program = createRouteProgram();
 
   program
-    .command("opened")
-    .description("List opened files grouped by pending changelist")
+    .command("opened [path]")
+    .description("List opened files grouped by pending changelist; pass a path to scope to one subtree")
     .option("-c <cl>", "filter by changelist")
     .option("-a", "list all changelists")
     .action(lazyAction(async () => {

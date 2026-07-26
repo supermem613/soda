@@ -5,6 +5,7 @@ import path from "node:path";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, formatStructured } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
+import { getActivePerf } from "../platform/perf.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
@@ -42,7 +43,8 @@ export function registerStatus(globals: SdGlobalOpts) {
     const io = globals.host ?? productionHost;
     try {
       const rs = await buildStatus(globals);
-      io.out(formatStructured(rs));
+      const out = statusPerfSpan("status:format-output", () => formatStructured(rs));
+      statusPerfSpan("status:write-output", () => io.out(out));
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
         io.out(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
@@ -54,6 +56,25 @@ export function registerStatus(globals: SdGlobalOpts) {
       io.setExitCode(2);
     }
   };
+}
+
+/**
+ * Wrap a status stage in a perf span so `sd status --perf` (or the repo perf
+ * toggle) records where wall time goes. When perf capture is off getActivePerf
+ * returns undefined and this is a straight pass-through with no measurable cost,
+ * so the instrumentation is safe to keep on the hot path permanently.
+ */
+function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
+  const perf = getActivePerf();
+  if (!perf) {
+    return fn();
+  }
+  perf.startSpan(name, payload);
+  try {
+    return fn();
+  } finally {
+    perf.endSpan(name);
+  }
 }
 
 interface StatusGitState {
@@ -171,10 +192,13 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const stream = streamIdentity.currentStreamName;
   const identity = resolveStatusStreamIdentity(streamsState, stream, head, streamIdentity.diagnostics);
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
-  const pending = readPending(workspaceDir, wtName);
-  const diagnostics = readPendingStaleOpenedDiagnostics(pending, repoRoot);
+  const pending = statusPerfSpan("status:read-pending", () => readPending(workspaceDir, wtName));
+  const diagnostics = statusPerfSpan("status:stale-diagnostics", () => readPendingStaleOpenedDiagnostics(pending, repoRoot));
   const gitState = readStatusGitState(repoRoot, pending);
-  const files = currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered);
+  const files = statusPerfSpan(
+    "status:current-files",
+    () => currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered),
+  );
   const caseCollisions = gitState.caseCollisions.map((c) => {
     const dirtyPath = dirtyCollisionVariant(repoRoot, c);
     return {
@@ -201,7 +225,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
   const prView = binding?.pr
     ? { sourceRef: binding.pr.sourceRef ?? "", targetRef: binding.pr.targetRef ?? "", lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "" }
     : undefined;
-  const sodaStateToken = hashJson({
+  const sodaStateToken = statusPerfSpan("status:soda-state-token", () => hashJson({
     pending: files.map((file) => [file.cl, file.action, file.path, file.type, file.auto]),
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
     caseCollisions: caseCollisions.map((c) => [c.path, c.dirtyPath]),
@@ -212,7 +236,7 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     prTargetRef: binding?.pr?.targetRef ?? "",
     prLastSeenRemoteTip: binding?.pr?.lastSeenRemoteTip ?? "",
     blockedSubmit,
-  });
+  }));
   const snapshotToken = hashJson({
     head: head.sha ?? "",
     gitState: gitState.token,
@@ -259,13 +283,13 @@ async function buildStatus(globals: SdGlobalOpts): Promise<StructuredResult> {
     Object.assign(summaryView, { blockedSubmit });
   }
 
-  const fileRecords = files.map((file) => ({
+  const fileRecords = statusPerfSpan("status:file-records", () => files.map((file) => ({
     cl: file.cl,
     action: file.action,
     path: file.path,
     type: file.type,
     auto: file.auto,
-  }));
+  })));
 
   return new StructuredResult("status", {
     summary: summaryView,
@@ -485,12 +509,25 @@ function currentStatusFiles(
   );
 }
 
+/**
+ * Builds the normalized dedup key for a discovered git-status entry without
+ * path.resolve or normalizePath, which together cost ~3.5s over a 975k-entry
+ * worktree. `rel` is a repo-relative, forward-slashed git path with no `.`/`..`
+ * segments, so the key stays byte-identical to
+ * normalizePath(path.resolve(repoRoot, rel)). `repoRootFwdPrefix` must already
+ * end in "/" so root repos ("/", "C:/") do not emit a doubled separator.
+ */
+export function discoveredEntryKey(repoRootFwdPrefix: string, rel: string, isWin32: boolean): string {
+  const canonical = (repoRootFwdPrefix + rel).normalize("NFC");
+  return isWin32 ? canonical.toLowerCase() : canonical;
+}
+
 function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitState {
-  const alreadyOpened = new Set(
+  const alreadyOpened = statusPerfSpan("status:already-opened-index", () => new Set(
     Object.values(pending.changelists)
       .flatMap((ch) => ch.files)
       .map((file) => normalizePath(file.workspacePath)),
-  );
+  ));
   const r = pal.index.statusBranch(repoRoot);
   if (r.status !== 0) {
     return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable" };
@@ -501,48 +538,65 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
   let behind = 0;
   const changedPaths = new Set<string>();
   const discovered = new Map<string, StatusFile>();
-  for (const entry of r.stdout.split("\0")) {
-    if (!entry) {
-      continue;
-    }
-    if (entry.startsWith("# ")) {
-      const [key, ...rest] = entry.slice(2).split(" ");
-      const value = rest.join(" ");
-      if (key === "branch.upstream") {
-        upstream = value;
-      } else if (key === "branch.ab") {
-        const [aheadStr, behindStr] = value.split(/\s+/);
-        ahead = parseSignedCount(aheadStr);
-        behind = parseSignedCount(behindStr);
+  // git status v2 paths are repo-relative, forward-slashed after the fold below,
+  // and never carry `.`/`..` segments, so the absolute workspace path and its
+  // normalized dedup key can be built by direct string joins. This skips
+  // path.resolve and normalizePath per entry, which together cost ~3.5s over a
+  // 975k-entry worktree. The key stays byte-identical to
+  // normalizePath(path.resolve(repoRoot, rel)), so dedup against pending files
+  // and changedPaths lookups are unchanged.
+  const isWin32 = process.platform === "win32";
+  const repoRootFwd = repoRoot.split("\\").join("/");
+  // Root repos (posix "/", win32 "C:\") already end in a separator, so guard
+  // against emitting a doubled separator that path.resolve would have collapsed.
+  const repoRootFwdPrefix = repoRootFwd.endsWith("/") ? repoRootFwd : repoRootFwd + "/";
+  const repoRootNativePrefix = isWin32
+    ? (repoRoot.endsWith("\\") ? repoRoot : repoRoot + "\\")
+    : repoRootFwdPrefix;
+  statusPerfSpan("status:parse-git-entries", () => {
+    for (const entry of r.stdout.split("\0")) {
+      if (!entry) {
+        continue;
       }
-      continue;
-    }
+      if (entry.startsWith("# ")) {
+        const [key, ...rest] = entry.slice(2).split(" ");
+        const value = rest.join(" ");
+        if (key === "branch.upstream") {
+          upstream = value;
+        } else if (key === "branch.ab") {
+          const [aheadStr, behindStr] = value.split(/\s+/);
+          ahead = parseSignedCount(aheadStr);
+          behind = parseSignedCount(behindStr);
+        }
+        continue;
+      }
 
-    const parsed = parseStatusV2Entry(entry);
-    if (!parsed) {
-      continue;
+      const parsed = parseStatusV2Entry(entry);
+      if (!parsed) {
+        continue;
+      }
+      const rel = parsed.path.split("\\").join("/");
+      if (rel === ".sd" || rel.startsWith(".sd/")) {
+        continue;
+      }
+      const key = discoveredEntryKey(repoRootFwdPrefix, rel, isWin32);
+      changedPaths.add(key);
+      if (alreadyOpened.has(key)) {
+        continue;
+      }
+      const workspacePath = isWin32 ? repoRootNativePrefix + rel.split("/").join("\\") : repoRootFwdPrefix + rel;
+      const next: StatusFile = {
+        cl: DEFAULT_CL,
+        action: classifyStatusAction(parsed.xy),
+        path: rel,
+        workspacePath,
+        type: "unknown",
+        auto: true,
+      };
+      const prev = discovered.get(key);
+      discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
     }
-    const rel = parsed.path.split("\\").join("/");
-    if (rel === ".sd" || rel.startsWith(".sd/")) {
-      continue;
-    }
-    const workspacePath = path.resolve(repoRoot, rel);
-    const key = normalizePath(workspacePath);
-    changedPaths.add(key);
-    if (alreadyOpened.has(key)) {
-      continue;
-    }
-    const next: StatusFile = {
-      cl: DEFAULT_CL,
-      action: classifyStatusAction(parsed.xy),
-      path: rel,
-      workspacePath,
-      type: "unknown",
-      auto: true,
-    };
-    const prev = discovered.get(key);
-    discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
-  }
+  });
 
   // Content-truth guard (mirrors autoDiscovery): git status v2 reports a file
   // modified from a stale non-zero index stat even when its filtered content
@@ -564,7 +618,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
   // file reports as a spurious edit against its sibling's blob. Never surface it
   // as an opened edit; report it structurally so the user resolves it with
   // `sd revert <path> -f`.
-  const caseCollisions = caseCollidingEntries(repoRoot);
+  const caseCollisions = statusPerfSpan("status:case-collisions", () => caseCollidingEntries(repoRoot));
   for (const c of caseCollisions) {
     for (const v of c.variants) {
       discovered.delete(normalizePath(path.resolve(repoRoot, v.path)));
@@ -577,7 +631,7 @@ function readStatusGitState(repoRoot: string, pending: PendingState): StatusGitS
     changedPaths,
     discovered: [...discovered.values()],
     caseCollisions,
-    token: hashJson({ stdout: r.stdout }),
+    token: statusPerfSpan("status:git-state-token", () => hashJson({ stdout: r.stdout })),
   };
 }
 

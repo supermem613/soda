@@ -64,7 +64,7 @@ export function registerDiff(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: "soda: --from cannot be combined with other diff source selectors." });
       }
       const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
-      emitAutoDiscoveryWarnings(preview.warnings, preview.addedCount);
+      emitAutoDiscoveryWarnings(preview.warnings);
       // JSON-only: the structured bundle (meta + file + chunk records) is the
       // sole diff output. The old lean --text patch path is gone.
       return buildDiffResultSet(ctx, files, cmdOpts, true, {}, preview.pending);

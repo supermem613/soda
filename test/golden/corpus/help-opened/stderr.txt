@@ -1,11 +1,11 @@
 Usage:
-  sd opened
+  sd opened [path]
 
 Description
 List opened files grouped by pending changelist.
 
 Arguments
-None.
+- path: Optional subtree to scope to. Only opened files under this path are listed, and only that subtree is walked. Directories with more than 1024 opened files collapse to a single { dir, count } summary; drill in with `sd opened <dir>`.
 
 Flags
 - -c: Filter CL.
@@ -14,6 +14,7 @@ Flags
 Examples
 - Run: sd opened
 - Example 2: sd opened -c fix-auth
+- Example 3: sd opened src/
 
 Critical cases
 - List opened files grouped by pending changelist.
