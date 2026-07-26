@@ -1623,6 +1623,24 @@ export class MemGitBackend {
     return out;
   }
 
+  // Hash a walked worktree entry the way git records it. walkWorktree yields a
+  // directory junction or directory symlink as a single leaf because its Dirent
+  // reports isDirectory() false on Windows. Reading such an entry as a regular
+  // file throws EISDIR or ENOTDIR, so fall back to hashing the link target,
+  // matching git's symlink blob content. Regular files and file symlinks read
+  // their content unchanged.
+  private hashWorktreeEntry(repo: MemGitRepo, abs: string): string {
+    try {
+      return repo.hashBlobNoWrite(fs.readFileSync(abs));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EISDIR" || code === "ENOTDIR") {
+        return repo.hashBlobNoWrite(Buffer.from(fs.readlinkSync(abs)));
+      }
+      throw err;
+    }
+  }
+
   /**
    * Emulate `git status --porcelain=v1 -z` over the real-fs worktree.
    *
@@ -1671,7 +1689,7 @@ export class MemGitBackend {
       const exists = fs.existsSync(abs);
       const headOid = headMap.get(rel);
       const indexOid = indexMap.get(rel);
-      const worktreeOid = exists ? repo.hashBlobNoWrite(fs.readFileSync(abs)) : null;
+      const worktreeOid = exists ? this.hashWorktreeEntry(repo, abs) : null;
       const lockedIndex = fs.existsSync(path.join(opts.cwd, ".git", "index.lock"));
       if (!exists) {
         if (headOid !== undefined) {
@@ -2027,7 +2045,7 @@ export class MemGitBackend {
       if (!fs.existsSync(abs)) {
         continue;
       }
-      const worktreeOid = repo.hashBlobNoWrite(fs.readFileSync(abs));
+      const worktreeOid = this.hashWorktreeEntry(repo, abs);
       const baseOid = baseMap.get(rel);
       if (baseOid === undefined) {
         out.push({ status: "A", path: rel });
