@@ -2270,9 +2270,10 @@ document.addEventListener('contextmenu',function(e){
     var filePath=fileEl.getAttribute('data-cl-file');
     var fileCl=fileEl.getAttribute('data-cl')||'default';
     var menuFiles=selection.length>0?selection:(fileRecord?[fileRecord]:[]);
+    var revertPaths=menuFiles.length>0?menuFiles.map(function(f){return String(f.path);}):(filePath?[String(filePath)]:[]);
     var items=[
       {label:'Move to CL',submenu:moveFileClItems(menuFiles)},
-      {label:'Revert file',cmd:revertCommand(fileCl,filePath)},
+      {label:revertPaths.length>1?'Revert files':'Revert file',run:function(){revertFiles(revertPaths,revertCommand(fileCl,revertPaths));}},
       null,
       {label:'Copy file path',cmd:filePath}
     ];
@@ -2288,7 +2289,7 @@ document.addEventListener('contextmenu',function(e){
   showCommandMenu(e,[
     {label:'Move to CL',submenu:moveChunkClItems(fp,workLine)},
     null,
-    {label:'Revert file',cmd:revertCommand(cl,fp)},
+    {label:'Revert file',run:function(){revertFiles([String(fp)],revertCommand(cl,fp));}},
     {label:'Copy sd revert',cmd:'sd revert '+fp}
   ]);
 });
@@ -2355,6 +2356,17 @@ function promptForCl(){
   return cl?cl.trim():'';
 }
 
+function revertFiles(paths,fallbackCommand){
+  if(paths.length===0)return;
+  var label=paths.length===1?paths[0]:paths.length+' files';
+  if(!window.confirm('Revert '+label+'?'))return;
+  if(liveActionUrl){
+    executeAction({action:'revert',files:paths});
+  }else{
+    copyGenerated(fallbackCommand);
+  }
+}
+
 function changelistAction(action,cl){
   var label=action==='submitCl'?'submit':'revert';
   if(!window.confirm(label.charAt(0).toUpperCase()+label.slice(1)+' changelist '+cl+'?'))return;
@@ -2384,8 +2396,11 @@ function executeAction(action){
     .catch(function(err){toast(err&&err.message?err.message:'Action failed');});
 }
 
-function revertCommand(cl,fp){
-  return cl&&cl!=='default'?'sd revert -c '+cl+' '+fp:'sd revert '+fp;
+function revertCommand(cl,paths){
+  var list=Array.isArray(paths)?paths:[paths];
+  var joined=list.map(q).join(' ');
+  // A multi-select can span changelists, so only a single path can carry -c.
+  return list.length===1&&cl&&cl!=='default'?'sd revert -c '+q(cl)+' '+joined:'sd revert '+joined;
 }
 
 function submitClCommand(cl){
