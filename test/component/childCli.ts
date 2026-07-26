@@ -60,21 +60,10 @@ export class ChildCliHarness {
     });
     fs.appendFileSync(
       path.join(this.worktreeRoot, ".git", "config"),
-      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
+        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n',
       "utf8",
     );
-    execFileSync("git", ["config", "user.email", "fixture@soda.test"], {
-      cwd: this.worktreeRoot,
-      env: this.env,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    execFileSync("git", ["config", "user.name", "soda fixture"], {
-      cwd: this.worktreeRoot,
-      env: this.env,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
     return this;
   }
 

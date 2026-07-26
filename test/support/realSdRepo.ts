@@ -19,6 +19,25 @@ export interface RealSdRepoOptions {
 }
 
 /**
+ * Render one `git config` key/value pair as git config-file text.
+ *
+ * A dotted key splits into a section, an optional case-sensitive subsection, and
+ * the final variable name, so `soda.gitInterlock.allow` must become
+ * `[soda "gitInterlock"]` and not a flat `[soda]` entry. Values are always
+ * quoted and escaped so a Windows path or a value with trailing whitespace
+ * survives the round trip.
+ */
+function configFileEntry(key: string, value: string): string {
+  const parts = key.split(".");
+  const section = parts[0];
+  const name = parts[parts.length - 1];
+  const subsection = parts.slice(1, -1).join(".");
+  const header = subsection ? `[${section} "${subsection}"]` : `[${section}]`;
+  const quoted = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `${header}\n\t${name} = "${quoted}"\n`;
+}
+
+/**
  * Real-git component harness. Unlike TestRepo (which runs over the in-memory
  * MemoryPal and pins autocrlf off), this owns a genuine on-disk git repo and
  * drives the sd CLI in-process against it, so tests can observe git's real
@@ -51,17 +70,19 @@ export class RealSdRepo {
     this.git(["init", "-q"]);
     // Detached Git housekeeping can keep fixture directories open on Windows
     // after the parent command returns. Persist the test-only settings without
-    // adding subprocesses or per-command argument overhead.
+    // adding subprocesses or per-command argument overhead. Fixture identity and
+    // caller-supplied config land in the same write: a `git config` spawn costs
+    // ~80ms idle and ~250ms under suite concurrency, against ~1ms for this
+    // append, and every fixture pays it before a test does any work.
     nodeFs.appendFileSync(
       path.join(this.cwd, ".git", "config"),
-      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
+        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n' +
+        Object.entries(opts.gitConfig ?? {})
+          .map(([key, value]) => configFileEntry(key, value))
+          .join(""),
       "utf8",
     );
-    this.git(["config", "user.email", "fixture@soda.test"]);
-    this.git(["config", "user.name", "soda fixture"]);
-    for (const [key, value] of Object.entries(opts.gitConfig ?? {})) {
-      this.git(["config", key, value]);
-    }
   }
 
   /** Run real git in the fixture repo with the isolated fixture env. */
@@ -106,7 +127,30 @@ export class RealSdRepo {
     this.writeFile(rel, content);
     this.git(["add", rel]);
     this.git(["commit", "-qm", message]);
-    return this.git(["rev-parse", "HEAD"]).stdout.trim();
+    return this.headSha();
+  }
+
+  /**
+   * Resolve HEAD by reading the ref files instead of spawning `git rev-parse`.
+   *
+   * Every fixture repo is freshly created with gc disabled, so its refs stay
+   * loose and readable. The spawn fallback keeps the contract correct if a
+   * caller ever packs refs or points `.git` at a worktree file.
+   */
+  private headSha(): string {
+    try {
+      const head = nodeFs.readFileSync(path.join(this.cwd, ".git", "HEAD"), "utf8").trim();
+      if (!head.startsWith("ref:")) {
+        return head;
+      }
+      const sha = nodeFs.readFileSync(path.join(this.cwd, ".git", head.slice(4).trim()), "utf8").trim();
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        return this.git(["rev-parse", "HEAD"]).stdout.trim();
+      }
+      return sha;
+    } catch {
+      return this.git(["rev-parse", "HEAD"]).stdout.trim();
+    }
   }
 
   /** Porcelain status for a single path (empty when git considers it clean). */
