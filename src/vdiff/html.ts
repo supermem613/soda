@@ -2145,6 +2145,20 @@ if(liveDataUrl){
   sendKeepAlive();
   setInterval(sendKeepAlive,15000);
 }
+${live ? `
+function signalShutdown(){
+  if(!liveDataUrl)return;
+  try{if(navigator.sendBeacon('/shutdown'+location.search))return;}catch(e){}
+  try{fetch('/shutdown'+location.search,{method:'POST',cache:'no-store',keepalive:true}).catch(function(){});}catch(e){}
+}
+// WHY: this tells the server to shut down immediately so the terminal returns
+// promptly instead of waiting for the ~90s idle grace; the server-side idle
+// watchdog stays as the safety net.
+window.addEventListener('pagehide',signalShutdown);
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden)signalShutdown();
+});
+` : ''}
 
 function refreshData(silent){
   if(!liveDataUrl)return;

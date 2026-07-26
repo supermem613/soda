@@ -875,6 +875,15 @@ describe("vdiff history pane (source browser)", () => {
     assert.doesNotMatch(html, /class="history-mode"/, "live two-pane body is not in history-mode layout");
   });
 
+  it("live viewer signals /shutdown on window teardown", () => {
+    const html = renderLive();
+    assert.match(html, /addEventListener\((?:'|")pagehide(?:'|")/, "live HTML registers a pagehide teardown handler");
+    assert.match(html, /(?:'|")\/shutdown(?:'|")/, "live HTML targets the /shutdown route on teardown");
+
+    const staticHtml = renderVdiffHtml(manifest);
+    assert.doesNotMatch(staticHtml, /(?:'|")\/shutdown(?:'|")/, "static HTML does not wire shutdown teardown");
+  });
+
   it("omits the History pane and gutters from the static --html export (no live server)", () => {
     const html = renderVdiffHtml(manifest);
     assert.doesNotMatch(html, /data-vdiff-history-pane/, "no history pane in a static snapshot");
