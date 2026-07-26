@@ -85,4 +85,39 @@ describe("undo/redo rewind coverage", () => {
       repo.destroy();
     }
   });
+
+  it("preserves an unrelated raw edit across a rewind undo and redo", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "v1\n", "c1"], ["b.txt", "b1\n", "cb"]] });
+    try {
+      repo.writeFile("a.txt", "v2\n");
+      repo.runGit(["add", "a.txt"]);
+      repo.runGit(["commit", "-qm", "c2"]);
+
+      // b.txt is edited raw and is never a rewind target. The rewind command's
+      // context build auto-discovers it into pending, so the settled pre-command
+      // state undo restores must carry b.txt's bytes even though rewind never
+      // touches it. A git reset --hard during undo would otherwise drop them.
+      repo.writeFile("b.txt", "b-local\n");
+
+      const rewind = await repo.runSd(["rewind", "-f", "a.txt@HEAD~1"]);
+      assert.equal(rewind.status, 0, rewind.stderr || rewind.stdout);
+      assert.equal(repo.readFile("a.txt"), "v1\n");
+      assert.equal(repo.readFile("b.txt"), "b-local\n", "rewind must not touch b.txt");
+
+      const undoId = rewindUndoEventId(repo);
+      assert.ok(undoId, "rewind must record an undo event");
+      const undo = await repo.runSd(["undo", undoId!]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      assert.equal(repo.readFile("b.txt"), "b-local\n", "undo must preserve the unrelated raw edit b.txt");
+
+      const redoId = rewindRedoEventId(repo);
+      assert.ok(redoId, "undo must record a redo event");
+      const redo = await repo.runSd(["redo", redoId!]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      assert.equal(repo.readFile("a.txt"), "v1\n", "redo must re-apply the rewind");
+      assert.equal(repo.readFile("b.txt"), "b-local\n", "redo must preserve the unrelated raw edit b.txt");
+    } finally {
+      repo.destroy();
+    }
+  });
 });
