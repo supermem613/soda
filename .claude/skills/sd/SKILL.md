@@ -1,7 +1,7 @@
 ---
 name: sd
 description: |
-  Use in any soda-managed repo (a repo containing a `.sd/` directory) when you are about to commit, stage, diff, sync, pull, push, stash, log, revert, or inspect history. There, use `sd` (the soda binary), not raw `git`, for version-control surfaces that soda owns, and reach for soda-native moves git lacks: pack, apply, rewind, checkpoint a changelist, ship a changelist to another machine, or keep each agent step in its own stacked changelist. In a plain-git repo with no `.sd/` directory this skill does not apply; use git directly.
+  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): commit, stage, diff, sync, pull, push, stash, log, revert, inspect history, work with changelists, or start, review, and finish a sidequest. Prefer `sd` over raw `git` there, including soda-native pack, apply, and rewind. Does not apply in a plain-git repo with no `.sd/`; use git directly.
 ---
 
 # sd — drive version control through soda, not git
@@ -250,7 +250,7 @@ The report is JSON (`schemaVersion` 1) with `phases` (timed spans) and `events`.
 Look at `runtime:build-context` / `runtime:command` for end-to-end cost and
 `git:<verb>` spans for git-op cost. stdout stays JSON-only; the report path is
 echoed to stderr. `sd vdiff` no longer has its own `--perf` flag — use the
-global or the toggle. See [Performance breakdown](../../../docs/performance.md).
+global or the toggle. See [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/performance.md).
 
 ## Discover the surface
 
@@ -264,4 +264,4 @@ cheat sheet when in doubt.
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
 - [Recovery cookbook](references/recovery.md)
 - [Sidequest workflows](references/sidequest/README.md)
-- [Performance breakdown](../../../docs/performance.md)
+- [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/performance.md)
