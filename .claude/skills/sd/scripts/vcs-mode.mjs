@@ -35,7 +35,7 @@ export const SODA_COMMANDS = Object.freeze({
   diff: 'sd diff',
   diffStat: 'sd status',
   log: 'sd history',
-  show: 'sd print <file> --revision <rev>',
+  show: 'sd print <file>@<rev>',
   blame: 'sd annotate <file>',
   stage: 'sd chunk <file>:<start>-<end>',
   commit: 'sd submit -d "<description>"',
