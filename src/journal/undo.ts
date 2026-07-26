@@ -13,6 +13,7 @@ import { journalDir } from "./paths.js";
 import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
+import type { UndoWorktreeRecorder } from "../domain/types.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -93,6 +94,13 @@ export interface UndoOperation {
   recordedAt: string;
   before: UndoSnapshotRef;
   after: UndoSnapshotRef;
+  /**
+   * Tracked worktree paths this operation overwrote outside any changelist,
+   * relative to the worktree root. The move guard folds their live bytes into
+   * the current-state hash so a rewind stays undoable and redoable even though
+   * such paths never enter the pending-file view.
+   */
+  worktreeExtra?: string[];
 }
 
 export interface UndoHistoryMoveOutcome extends UndoOperation {
@@ -191,6 +199,7 @@ export function finishUndoCapture(
   worktree: string | null,
   status: "ok" | "error",
   handle: UndoCaptureHandle | undefined,
+  extraWorktreeRels: string[] = [],
 ): UndoCaptureOutcome {
   void argv;
   if (isNonUndoableCommand(command)) {
@@ -200,16 +209,23 @@ export function finishUndoCapture(
     return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };
   }
   try {
-    const after = writeUndoSnapshot(ctx, eventId, "after");
+    const after = writeUndoSnapshot(ctx, eventId, "after", extraWorktreeRels);
     if (isNoopStreamInspection(command, handle.stateInfo, ctx)) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "read-only no-op stream inspection" };
     }
-    if (handle.semanticFingerprint === semanticFingerprint(ctx)) {
+    // A command that overwrites tracked bytes outside any changelist leaves the
+    // pending-file view untouched, so the semantic fingerprint cannot see it.
+    // Skip that short-circuit when such paths were recorded and let the
+    // byte-level state hash below be the sole authority on whether state moved.
+    if (extraWorktreeRels.length === 0 && handle.semanticFingerprint === semanticFingerprint(ctx)) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because semantic state did not change" };
     }
-    if (after.stateHash === handle.before?.stateHash) {
+    const before = extraWorktreeRels.length > 0
+      ? rehashBeforeSnapshot(ctx, eventId, handle.stateInfo)
+      : handle.before;
+    if (after.stateHash === before.stateHash) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
     }
@@ -225,8 +241,9 @@ export function finishUndoCapture(
         worktree,
         status,
         recordedAt: new Date().toISOString(),
-        before: handle.before!,
+        before,
         after,
+        ...(extraWorktreeRels.length > 0 ? { worktreeExtra: [...extraWorktreeRels] } : {}),
       }, retention);
     });
     return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
@@ -446,7 +463,7 @@ function prepareHistoryMove(
   }
   const expected = direction === "undo" ? op.after : op.before;
   const target = direction === "undo" ? op.before : op.after;
-  const currentHash = computeCurrentStateHash(ctx);
+  const currentHash = computeCurrentStateHash(ctx, op.worktreeExtra ?? []);
   if (currentHash !== expected.stateHash) {
     throw new SodaError({
       sdMessage: `soda: cannot ${direction}; workspace changed after ${op.command}.`,
@@ -456,12 +473,21 @@ function prepareHistoryMove(
   return { history, from, to, op, target };
 }
 
-export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: "before" | "after" | "current"): UndoSnapshotRef {
+export function writeUndoSnapshot(
+  ctx: SnapshotContext,
+  eventId: string,
+  label: "before" | "after" | "current",
+  extraWorktreeRels: string[] = [],
+): UndoSnapshotRef {
   const journalRoot = journalDir(ctx.workspaceDir);
   const file = path.join(journalRoot, SNAPSHOT_PREFIX, `${eventId}-${label}`);
   fs.rmSync(file, { recursive: true, force: true });
   fs.mkdirSync(file, { recursive: true });
-  const entries = snapshotEntries(ctx);
+  const baseEntries = snapshotEntries(ctx);
+  const entries = [
+    ...baseEntries,
+    ...extraWorktreeEntries(ctx, extraWorktreeRels, new Set(baseEntries.map((entry) => entry.name))),
+  ];
   const head = readHeadDirect(ctx.repoRoot);
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
   const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
@@ -512,8 +538,102 @@ export function writeUndoSnapshot(ctx: SnapshotContext, eventId: string, label: 
   };
 }
 
-function computeCurrentStateHash(ctx: SnapshotContext): string {
-  return hashEntries(snapshotEntries(ctx), snapshotStateInfo(ctx));
+function computeCurrentStateHash(ctx: SnapshotContext, extraWorktreeRels: string[] = []): string {
+  const base = snapshotEntries(ctx);
+  const extra = extraWorktreeEntries(ctx, extraWorktreeRels, new Set(base.map((entry) => entry.name)));
+  return hashEntries([...base, ...extra], snapshotStateInfo(ctx));
+}
+
+/**
+ * Resolve rewind-style extra worktree paths to snapshot entries backed by their
+ * current on-disk bytes. A path already present as a pending worktree entry is
+ * skipped so the set stays identical to the one writeUndoSnapshot hashed. A path
+ * with no file on disk is skipped so a snapshot never references absent bytes.
+ * The passed set is mutated so repeated names never double count.
+ */
+function extraWorktreeEntries(ctx: SnapshotContext, extraRels: string[], existingNames: Set<string>): SnapshotEntry[] {
+  const out: SnapshotEntry[] = [];
+  for (const rel of extraRels) {
+    const name = `${WORKTREE_PREFIX}${rel}`;
+    if (existingNames.has(name)) {
+      continue;
+    }
+    const sourcePath = path.join(path.dirname(ctx.workspaceDir), ...rel.split("/"));
+    if (!fs.existsSync(sourcePath)) {
+      continue;
+    }
+    existingNames.add(name);
+    out.push({ name, sourcePath });
+  }
+  return out;
+}
+
+/**
+ * Build the recorder rewind uses to hand the undo engine the tracked paths it
+ * overwrites outside any changelist. Each path is copied, at its pre-command
+ * bytes, into the already-written before snapshot so the later re-hash still
+ * sees the original content after rewind has replaced it on disk. Paths are
+ * deduped and resolved with the same formula pending worktree files use so the
+ * before, after, and guard hashes cover an identical set.
+ */
+export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string): UndoWorktreeRecorder {
+  const seen = new Set<string>();
+  const beforeWorktreeRoot = path.join(
+    journalDir(ctx.workspaceDir),
+    SNAPSHOT_PREFIX,
+    `${eventId}-before`,
+    WORKTREE_PREFIX.slice(0, -1),
+  );
+  return {
+    record(repoRel: string): void {
+      const abs = path.resolve(ctx.repoRoot, repoRel);
+      const rel = path.relative(path.dirname(ctx.workspaceDir), abs).split(path.sep).join("/");
+      if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel) || seen.has(rel)) {
+        return;
+      }
+      seen.add(rel);
+      if (!fs.existsSync(abs)) {
+        return;
+      }
+      const dest = path.join(beforeWorktreeRoot, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(abs, dest);
+    },
+    entries(): string[] {
+      return [...seen];
+    },
+  };
+}
+
+/**
+ * Re-hash a before snapshot after rewind stashed the pre-command bytes of the
+ * paths it overwrote. The begin-time state descriptor is reused so only the
+ * added worktree bytes move the hash, and the manifest is rewritten so its
+ * recorded hash keeps matching the directory it describes.
+ */
+function rehashBeforeSnapshot(ctx: SnapshotContext, eventId: string, stateInfo: string | undefined): UndoSnapshotRef {
+  const journalRoot = journalDir(ctx.workspaceDir);
+  const file = path.join(journalRoot, SNAPSHOT_PREFIX, `${eventId}-before`);
+  const entries: SnapshotEntry[] = [];
+  for (const prefix of [WORKSPACE_PREFIX, WORKTREE_PREFIX]) {
+    const root = path.join(file, prefix.slice(0, -1));
+    for (const rel of listSnapshotFiles(root)) {
+      entries.push({ name: `${prefix}${rel}`, sourcePath: path.join(root, ...rel.split("/")) });
+    }
+  }
+  const stateHash = hashEntries(entries, stateInfo);
+  const manifestPath = path.join(file, MANIFEST);
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
+    manifest.stateHash = stateHash;
+    manifest.worktreeFiles = entries.filter((entry) => entry.name.startsWith(WORKTREE_PREFIX)).length;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  }
+  return {
+    file,
+    rel: path.relative(journalRoot, file).split(path.sep).join("/"),
+    stateHash,
+  };
 }
 
 function snapshotEntries(ctx: SnapshotContext): SnapshotEntry[] {

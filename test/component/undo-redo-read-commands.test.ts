@@ -1,4 +1,7 @@
 import { strict as assert } from "node:assert";
+import os from "node:os";
+import path from "node:path";
+import { existsSync, rmSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { readUndoHistory } from "../../src/journal/undo.js";
@@ -31,6 +34,7 @@ function latestRedoEventId(repo: TestRepo): string {
 
 describe("undo/redo read-only command matrix", () => {
   it("read-only commands preserve redo history", async () => {
+    const vdiffHtmlPath = path.join(os.tmpdir(), `sd-vdiff-preview-${process.pid}-${Math.random().toString(36).slice(2)}.html`);
     const cases: Array<{ name: string; args: string[]; expectedStatus?: number }> = [
       { name: "opened", args: ["opened"] },
       { name: "status", args: ["status"] },
@@ -42,6 +46,7 @@ describe("undo/redo read-only command matrix", () => {
       { name: "chunks", args: ["chunks", "a.txt"] },
       { name: "conflicts", args: ["conflicts"] },
       { name: "diff", args: ["diff", "a.txt"] },
+      { name: "vdiff", args: ["vdiff", "--html", vdiffHtmlPath] },
       { name: "journal", args: ["journal"] },
       { name: "materialize", args: ["materialize", "a.txt"] },
       { name: "describe", args: ["describe", "HEAD"] },
@@ -81,6 +86,8 @@ describe("undo/redo read-only command matrix", () => {
         assert.equal(readResult.status, expectedStatus, `${name} failed: ${readResult.stderr || readResult.stdout}`);
       }
 
+      assert.ok(existsSync(vdiffHtmlPath), "vdiff should write its html artifact outside the workspace");
+
       const redoEventId = latestRedoEventId(repo);
       const redo = await repo.runSd(["redo", redoEventId]);
       assert.equal(redo.status, 0, redo.stderr || redo.stdout);
@@ -95,6 +102,7 @@ describe("undo/redo read-only command matrix", () => {
       assert.equal(statusAfterRedo.data.summary.clean, true, "expected clean status after redo");
       assert.equal(statusAfterRedo.data.summary.opened, 0, "expected no opened files after redo");
     } finally {
+      rmSync(vdiffHtmlPath, { force: true });
       repo.destroy();
     }
   });
