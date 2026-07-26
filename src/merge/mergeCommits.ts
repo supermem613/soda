@@ -143,11 +143,11 @@ export function tripleHash(
  * `scratchIndex` is a caller-owned GIT_INDEX_FILE so the tree is built without
  * ever touching the user's index or entering a working-tree merge.
  */
-export function mergeCommits(
+export async function mergeCommits(
   repoRoot: string,
   tips: MergeCommitsTips,
   scratchIndex: string,
-): MergeCommitsResult {
+): Promise<MergeCommitsResult> {
   const { base, ours, theirs } = tips;
   const baseMap = base ? lsTree(base, repoRoot) : new Map<string, TreeEntry>();
   const oursMap = lsTree(ours, repoRoot);
@@ -188,7 +188,7 @@ export function mergeCommits(
       neededShas.add(t.sha);
     }
   }
-  const blobCache = catBlobsBatch([...neededShas], repoRoot);
+  const blobCache = await catBlobsBatch([...neededShas], repoRoot);
 
   const conflicts: MergeConflictRecord[] = [];
   const cleanWrites: CleanWrite[] = [];
