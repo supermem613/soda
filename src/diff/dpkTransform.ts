@@ -145,7 +145,10 @@ export async function buildDpkDiffResultSet(
     const hasChanged = record.ocd ? record.ocd.charAt(1) === "c" : changedEntry !== undefined;
     const origBuf = hasOrig ? (origEntry ?? Buffer.alloc(0)) : Buffer.alloc(0);
     const changedBuf = hasChanged ? (changedEntry ?? Buffer.alloc(0)) : Buffer.alloc(0);
-    const diffBody = record.type === "binary" ? "" : diffHunks(origBuf, changedBuf);
+    // Normalize CRLF to LF so EOL-only changes are ignored.
+    const normalizedOrigBuf = record.type === "binary" ? origBuf : Buffer.from(origBuf.toString("utf8").replace(/\r\n/g, "\n"));
+    const normalizedChangedBuf = record.type === "binary" ? changedBuf : Buffer.from(changedBuf.toString("utf8").replace(/\r\n/g, "\n"));
+    const diffBody = record.type === "binary" ? "" : diffHunks(normalizedOrigBuf, normalizedChangedBuf);
     let additions = 0;
     let deletions = 0;
     for (const line of diffBody.split("\n")) {
