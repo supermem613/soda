@@ -140,6 +140,18 @@ Full sidequest starts still use `git worktree add`, but soda passes capped
 parallel checkout config for large tracked-file counts so normal checkouts can
 use worker threads without oversubscribing the machine.
 
+## Large blob reads
+
+The synchronous git path captures child stdout in a spawnSync buffer capped at
+256MiB, so it is not suitable for bulk blob reads. A single `git cat-file --batch`
+request emits every requested blob concatenated on stdout, which can exceed the
+synchronous buffer even when the individual blobs are small. Bulk blob reads
+therefore run on the async streaming git path in size-budget batches so no
+single batch exceeds the cap. The submit-side reader `readBlobsAtBatch` in
+`src/git/plumbing.ts` and the tree-level merge reader `catBlobsBatch` in
+`src/git/plumbing.ts` follow that contract; a blob larger than the budget still
+reads in its own batch rather than being skipped.
+
 ## Cleanup
 
 Every capture writes a new JSON file under `.sd/perf/`, so the directory grows

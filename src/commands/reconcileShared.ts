@@ -1264,7 +1264,7 @@ export async function recordMerge(
   const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
 
   const conflicts = await withLock(ctx.workspaceDir, async (): Promise<CarryConflict[]> => {
-    const merge = mergeCommits(ctx.repoRoot, { base, ours: p.ours, theirs: p.theirs }, scratchIndex);
+    const merge = await mergeCommits(ctx.repoRoot, { base, ours: p.ours, theirs: p.theirs }, scratchIndex);
 
     if (normalizedAffectedPaths) {
       const writePaths = new Set<string>();
@@ -1457,7 +1457,7 @@ async function finalizeCleanDefaultBranchDivergence(
 
   ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
   const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
-  const merge = mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
+  const merge = await mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
   if (merge.conflicts.length > 0) {
     return null;
   }

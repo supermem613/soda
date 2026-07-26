@@ -1926,7 +1926,7 @@ async function finishFromInside(
 ): Promise<StructuredResult> {
   const { ours, theirs, bypassCheck } = args;
   const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
-  const { tree, conflicts } = mergeCommits(entry.repoRoot, { base: entry.baseSha, ours, theirs }, scratchIndex);
+  const { tree, conflicts } = await mergeCommits(entry.repoRoot, { base: entry.baseSha, ours, theirs }, scratchIndex);
   if (conflicts.length > 0) {
     await markFinishing(entry.name, ctx.homeDir);
     return structured("sidequest", [

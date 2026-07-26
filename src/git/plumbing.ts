@@ -719,16 +719,18 @@ function parseCatFileBatchInto(stdout: Buffer, entries: Array<{ oid: string; pat
 }
 
 /**
- * Read many blobs by sha in a single `git cat-file --batch` spawn. Returns a
- * map from input sha to bytes, or null when the object is missing or is not a
- * blob. De-duplicates input; returns an empty map for empty input (no spawn).
+ * Read many blobs by sha through a size-budgeted `git cat-file --batch` contract.
+ * Returns a map from input sha to bytes, or null when the object is missing or is
+ * not a blob. De-duplicates input; returns an empty map for empty input (no spawn).
  *
  * Hot path: the tree-level merge engine needs every changed blob across base,
- * ours, and theirs. Reading them one `cat-file blob <sha>` spawn at a time cost
- * one subprocess per side per changed path on the reconcile path; this collapses
- * all of them into one spawn.
+ * ours, and theirs. Reading them one `cat-file blob <sha>` spawn at a time costs
+ * one subprocess per side per changed path on the reconcile path, so the helper
+ * groups them into batches and uses a batch-check to size each blob before the
+ * read. The budget exists so a single batch never exceeds the async stream size
+ * cap while a blob larger than the budget still reads in its own batch.
  */
-export function catBlobsBatch(shas: string[], cwd: string): Map<string, Buffer | null> {
+export async function catBlobsBatch(shas: string[], cwd: string): Promise<Map<string, Buffer | null>> {
   const out = new Map<string, Buffer | null>();
   if (shas.length === 0) {
     return out;
@@ -743,39 +745,16 @@ export function catBlobsBatch(shas: string[], cwd: string): Map<string, Buffer |
     unique.push(sha);
     out.set(sha, null);
   }
-  const batch = gitBuf(["cat-file", "--batch"], { cwd, stdin: `${unique.join("\n")}\n` });
-  if (batch.status !== 0) {
-    return out;
-  }
-  const stdout = batch.stdout ?? Buffer.alloc(0);
-  let offset = 0;
-  // git echoes responses in request order, so walk `unique` in lockstep with
-  // the stream: `<sha> <type> <size>\n<body>\n` per hit, `<sha> missing\n` per miss.
-  for (const sha of unique) {
-    const headerEnd = stdout.indexOf(0x0a, offset);
-    if (headerEnd < 0) {
-      break;
+  // Preserve the null-for-missing contract while keeping each batch under the size budget.
+  const entries = unique.map((sha) => ({ oid: sha, path: sha }));
+  const sizeByOid = await blobSizesForOids(unique, cwd);
+  const groups = chunkBlobReadsBySizeBudget(entries, (entry) => sizeByOid.get(entry.oid) ?? 0, READ_BLOBS_BATCH_BUDGET_BYTES);
+  for (const group of groups) {
+    const batch = await gitBufAsync(["cat-file", "--batch"], { cwd, stdin: `${group.map(({ oid }) => oid).join("\n")}\n` });
+    if (batch.status !== 0) {
+      throw new Error(`git cat-file --batch failed: ${batch.stderr}`);
     }
-    const header = stdout.subarray(offset, headerEnd).toString("utf8");
-    offset = headerEnd + 1;
-    if (/^[0-9a-f]{40,64} missing$/.test(header)) {
-      continue;
-    }
-    const m = header.match(/^([0-9a-f]{40,64}) (\S+) (\d+)$/);
-    if (!m) {
-      continue;
-    }
-    const [, , type, sizeText] = m;
-    const size = Number.parseInt(sizeText, 10);
-    const contentStart = offset;
-    const contentEnd = contentStart + size;
-    if (contentEnd + 1 > stdout.length) {
-      break;
-    }
-    if (type === "blob") {
-      out.set(sha, stdout.subarray(contentStart, contentEnd));
-    }
-    offset = contentEnd + 1;
+    parseCatFileBatchInto(batch.stdout ?? Buffer.alloc(0), group, out);
   }
   return out;
 }

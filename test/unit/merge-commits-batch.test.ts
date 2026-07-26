@@ -7,11 +7,11 @@ import path from "node:path";
 import { mergeCommits } from "../../src/merge/mergeCommits.js";
 import { testGitBackend } from "../support/testBackend.js";
 
-// The merge engine reads every changed blob across base/ours/theirs. Reading
-// them one `cat-file blob <sha>` spawn at a time cost one subprocess per side
-// per changed path on the hot reconcile path. This proves the engine now reads
-// all needed blobs through a single batched `cat-file --batch` while producing
-// the identical merged tree, conflicts, and clean writes.
+// The merge engine reads the needed blobs across base, ours, and theirs.
+// Reading them one `cat-file blob <sha>` spawn at a time costs one subprocess
+// per side per changed path on the hot reconcile path. This proves the engine
+// now groups those reads into one or more batched `cat-file --batch` calls
+// while producing the identical merged tree, conflicts, and clean writes.
 
 function tmpRepo(): string {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-merge-batch-")));
@@ -40,7 +40,7 @@ function countArgv(calls: string[][], prefix: string[]): number {
 }
 
 describe("mergeCommits blob reads", { concurrency: false }, () => {
-  it("reads every changed blob through a single cat-file --batch and merges correctly", () => {
+  it("reads every changed blob through batched cat-file --batch calls and merges correctly", async () => {
     const repo = tmpRepo();
     try {
       const base = makeTree(repo, {
@@ -67,15 +67,14 @@ describe("mergeCommits blob reads", { concurrency: false }, () => {
 
       testGitBackend.drainCalls();
       const scratchIndex = path.join(repo, ".merge-index");
-      const result = mergeCommits(repo, { base, ours, theirs }, scratchIndex);
+      const result = await mergeCommits(repo, { base, ours, theirs }, scratchIndex);
       const calls = testGitBackend.drainCalls();
 
-      // The reconcile hot path issues exactly one batched object read for all
-      // the blobs the merge needs.
+      const batchCalls = countArgv(calls, ["cat-file", "--batch"]);
       assert.equal(
-        countArgv(calls, ["cat-file", "--batch"]),
+        batchCalls,
         1,
-        `expected a single cat-file --batch, saw calls: ${JSON.stringify(calls)}`,
+        `expected exactly one cat-file --batch because the fixture blobs are tiny and fit a single size-budget group, so a regression to one cat-file blob <sha> spawn per blob would show zero batch calls, saw calls: ${JSON.stringify(calls)}`,
       );
 
       // Behavior preserved: one true conflict, correct sides.
