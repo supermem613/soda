@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, repoRelative, depotToRepoRel } from "../runtime.js";
+import { resolveFileArg, runReadCommand, repoRelative, depotToRepoRel } from "../runtime.js";
 import { catBlob, lookupBlobAt } from "../git/plumbing.js";
 import { splitPathRev, resolveRev } from "../git/revspec.js";
 import { readHeadDirect } from "../git/head.js";
@@ -13,7 +13,7 @@ import { expandTrackedPathsAt } from "./files.js";
  */
 export function registerPrint(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { q?: boolean }) => {
-    return runCommand("print", globals, async (ctx) => {
+    return runReadCommand("print", globals, async (ctx) => {
       const rs = new ResultSet("print");
       const head = readHeadDirect(ctx.repoRoot);
       if (!head.sha) {

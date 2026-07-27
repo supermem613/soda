@@ -1,12 +1,13 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { runCommand } from "../runtime.js";
+import { runReadCommand } from "../runtime.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readPending } from "../workspace/pending.js";
+import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import { conflictOwners } from "./conflictView.js";
 import { chunksOf } from "../merge/conflictRegions.js";
 import { joinLines } from "../chunks/lines.js";
 import type { ChunkSide } from "../chunks/materialize3.js";
-import type { CarryConflict, SdGlobalOpts } from "../domain/types.js";
+import type { CarryConflict, PendingState, SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd conflicts — list the carried conflicts a stream `sd pull` recorded. Each
@@ -31,11 +32,11 @@ import type { CarryConflict, SdGlobalOpts } from "../domain/types.js";
 export function buildConflictsResult(
   workspaceDir: string,
   wtName: string,
-  opts: { repoRoot?: string; chunks?: boolean } = {},
+  opts: { repoRoot?: string; chunks?: boolean; pending?: PendingState } = {},
 ): StructuredResult {
   const records: Array<Record<string, unknown>> = [];
   const { conflicts } = readConflicts(workspaceDir, wtName);
-  const pending = readPending(workspaceDir, wtName);
+  const pending = opts.pending ?? readPending(workspaceDir, wtName);
   for (const c of conflicts) {
     const owners = conflictOwners(pending, c);
     if (opts.chunks && opts.repoRoot !== undefined) {
@@ -101,8 +102,20 @@ function sideB64(side: ChunkSide): string | null {
 
 export function registerConflicts(globals: SdGlobalOpts) {
   return async (cmdOpts: { chunks?: boolean } = {}) => {
-    return runCommand("conflicts", globals, async (ctx) =>
-      buildConflictsResult(ctx.workspaceDir, ctx.wtName, { repoRoot: ctx.repoRoot, chunks: cmdOpts.chunks }),
+    return runReadCommand("conflicts", globals, async (ctx) =>
+      buildConflictsResult(ctx.workspaceDir, ctx.wtName, {
+        repoRoot: ctx.repoRoot,
+        chunks: cmdOpts.chunks,
+        // Read-only runners skip auto-discovery, so ownership is resolved
+        // against the same overlay a mutating runner would have persisted.
+        pending: previewAutoDiscoveredPending(
+          readPending(ctx.workspaceDir, ctx.wtName),
+          ctx.repoRoot,
+          undefined,
+          undefined,
+          { persistExplicitRebase: false },
+        ).pending,
+      }),
     );
   };
 }

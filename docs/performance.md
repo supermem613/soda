@@ -132,19 +132,26 @@ and the `/data` + `/file` stream path should stay incremental at startup.
 
 `sd status` never materializes the whole response as a single JSON string. Git
 status output is read as a stream of chunks, file entries are projected lazily,
-and the response is written to stdout incrementally with backpressure. The public
-data shape and all three freshness tokens (`snapshotToken`, `gitStateToken`,
-`sodaStateToken`) are byte-identical to the buffered path; `test/component/status-streaming-equivalence.test.ts`
-pins that against a committed baseline.
+and the response is written to stdout incrementally with backpressure. The
+summary view (`sd status -s`) goes further: it never retains the per-path set,
+incrementing counters as git status streams so peak memory stays flat as the
+untracked file count grows. The summary therefore no longer emits the old
+git-porcelain-derived state-token field. `sodaStateToken` is now computed from
+head plus those counts plus cheap semantic state (conflicts, case collisions,
+shelves, stream, remote branch, PR refs, blocked submit), and `snapshotToken` is
+derived from head plus that counts-derived `sodaStateToken`. A counts-derived
+token is a weaker change detector, because two states with identical counts but
+changed content collapse to the same token; that is acceptable only because
+nothing consumes the token for cache invalidation. The full `sd status` keeps
+its per-file records. `test/component/status-streaming-equivalence.test.ts` is
+the executable statement of this contract.
 
-Two invariants keep this working:
+One invariant keeps the full-status file records working:
 
 - A projection handed to `LazyJsonArray` outlives the builder scope, so it must
   live at module scope and must not close over the builder. An inline arrow
   captures the whole enclosing context in V8, which pins the entire git state
   (the `changedPaths` set and the `discovered` array) until emit finishes.
-- Token hashing consumes the same element stream as the emitter, so a new field
-  must be added to the projection and the hasher together or the tokens drift.
 
 Measured on a pathological worktree with 975,430 status entries (187 MB of git
 output, ~180-character paths, produced because `sd` passes

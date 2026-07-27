@@ -4,6 +4,13 @@
 // before the first `@@`). This test locks in the hunk stream emitted by the
 // in-memory `diffNoIndex` implementation using deterministic fixtures and seeded
 // scenarios, avoiding any real subprocesses.
+//
+// Scope warning: this is a GOLDEN test of the in-process implementation, not a
+// comparison with git. Passing here proves the hunk stream is stable, not that
+// it agrees with what real git would emit. Agreement is asserted separately in
+// test/contracts/git/diff-noindex-parity.test.ts, which runs real git. That
+// distinction matters because the memory PAL renders every component-test diff
+// with this implementation while production uses git.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -99,3 +106,289 @@ describe("handrolled diff emits stable in-memory hunk streams", () => {
     }
   });
 });
+
+// Where an edit admits several equally valid alignments, git's xdiff slides the
+// change group rather than emitting Myers' raw placement. Every expectation
+// below was captured from real git and is asserted here without spawning it, so
+// the fast unit suite carries the bulk of this coverage while
+// test/contracts/git/diff-noindex-parity.test.ts keeps a small live sample as
+// the anti-drift guard.
+const ambiguousAlignment: Array<[string, string, string, string]> = [
+  [
+    "an inserted duplicate lands after the line it duplicates",
+    "a\nX\nb\n",
+    "a\nX\nX\nb\n",
+    "@@ -1,3 +1,4 @@\n a\n X\n+X\n b\n",
+  ],
+  [
+    "an insertion into a run lands at the end of the run",
+    "a\nX\nX\nX\nb\n",
+    "a\nX\nX\nX\nX\nb\n",
+    "@@ -2,4 +2,5 @@ a\n X\n X\n X\n+X\n b\n",
+  ],
+  [
+    "a deletion from a run takes the last line of the run",
+    "a\nX\nX\nX\nb\n",
+    "a\nX\nX\nb\n",
+    "@@ -1,5 +1,4 @@\n a\n X\n X\n-X\n b\n",
+  ],
+  [
+    "deleting a duplicated block takes the later copy",
+    "a\np\nq\np\nq\nb\n",
+    "a\np\nq\nb\n",
+    "@@ -1,6 +1,4 @@\n a\n p\n q\n-p\n-q\n b\n",
+  ],
+  [
+    "a replacement inside a run takes the last line of the run",
+    "a\nX\nX\nb\n",
+    "a\nX\nY\nb\n",
+    "@@ -1,4 +1,4 @@\n a\n X\n-X\n+Y\n b\n",
+  ],
+  [
+    "a separated deletion and insertion stay separate groups",
+    "a\none\ntwo\nthree\nb\n",
+    "a\ntwo\nthree\nfour\nb\n",
+    "@@ -1,5 +1,5 @@\n a\n-one\n two\n three\n+four\n b\n",
+  ],
+  [
+    "a function inserted between two functions",
+    "func A {\n  one\n}\nfunc B {\n  two\n}\n",
+    "func A {\n  one\n}\nfunc NEW {\n  new\n}\nfunc B {\n  two\n}\n",
+    "@@ -1,6 +1,9 @@\n func A {\n   one\n }\n+func NEW {\n+  new\n+}\n func B {\n   two\n }\n",
+  ],
+  [
+    "a blank separated function insertion keeps the blank with the new block",
+    "func A {\n  one\n}\n\nfunc B {\n  two\n}\n",
+    "func A {\n  one\n}\n\nfunc NEW {\n  new\n}\n\nfunc B {\n  two\n}\n",
+    "@@ -2,6 +2,10 @@ func A {\n   one\n }\n \n+func NEW {\n+  new\n+}\n+\n func B {\n   two\n }\n",
+  ],
+  [
+    "a nested block insertion keeps the enclosing brace as context",
+    "if (a) {\n  if (b) {\n    x();\n  }\n}\n",
+    "if (a) {\n  if (b) {\n    x();\n  }\n  if (c) {\n    y();\n  }\n}\n",
+    "@@ -2,4 +2,7 @@ if (a) {\n   if (b) {\n     x();\n   }\n+  if (c) {\n+    y();\n+  }\n }\n",
+  ],
+  [
+    "a duplicate appended at end of file",
+    "a\nb\nb\n",
+    "a\nb\nb\nb\n",
+    "@@ -1,3 +1,4 @@\n a\n b\n b\n+b\n",
+  ],
+  [
+    "a duplicate inserted at start of file",
+    "b\nb\nz\n",
+    "b\nb\nb\nz\n",
+    "@@ -1,3 +1,4 @@\n b\n b\n+b\n z\n",
+  ],
+];
+
+describe("handrolled diff slides ambiguous change groups the way git does", () => {
+  for (const [name, left, right, expected] of ambiguousAlignment) {
+    it(name, () => {
+      assertChunk(left, right, expected);
+    });
+  }
+});
+
+// git keeps a change contiguous: where a deletion and an insertion can sit
+// either side of a matching context line, it slides them together into one
+// group rather than leaving the context line between them. Each expectation
+// below was captured from real git and is reproduced without spawning it.
+const contiguousGroups: Array<[string, string, string, string]> = [
+  [
+    "a replaced line keeps its deletion and insertion adjacent",
+    "b\nc\n",
+    "c\nc\n",
+    "@@ -1,2 +1,2 @@\n-b\n+c\n c\n",
+  ],
+  [
+    "two deletions merge into one group instead of straddling context",
+    "\tt\na\na\n",
+    "a\n",
+    "@@ -1,3 +1 @@\n-\tt\n-a\n a\n",
+  ],
+  [
+    "two insertions merge into one group instead of straddling context",
+    "a\n",
+    "}\na\na\n",
+    "@@ -1 +1,3 @@\n+}\n+a\n a\n",
+  ],
+  [
+    "a replacement next to a duplicate keeps one group",
+    "c\ny\n",
+    "y\ny\n",
+    "@@ -1,2 +1,2 @@\n-c\n+y\n y\n",
+  ],
+  [
+    "a deletion and insertion over a repeated line form one leading group",
+    "f() {\nf() {\n",
+    "a\nf() {\n",
+    "@@ -1,2 +1,2 @@\n-f() {\n+a\n f() {\n",
+  ],
+];
+
+describe("handrolled diff keeps a change group contiguous like git", () => {
+  for (const [name, left, right, expected] of contiguousGroups) {
+    it(name, () => {
+      assertChunk(left, right, expected);
+    });
+  }
+});
+
+// git compacts each side independently, so a deletion can slide up to join
+// other deletions while an insertion in the same neighbourhood stays put, and
+// the reverse. Sliding whole mixed runs cannot express that. Each expectation
+// below was captured from real git.
+const independentSides: Array<[string, string, string, string]> = [
+  [
+    "a deletion slides up to join another while the insertion stays below",
+    "\tt\na\na\n",
+    "a\n\tt\n",
+    "@@ -1,3 +1,2 @@\n-\tt\n-a\n a\n+\tt\n",
+  ],
+  [
+    "an insertion slides up to join another while the deletion stays below",
+    "a\n  in\n",
+    "}\na\na\n",
+    "@@ -1,2 +1,3 @@\n+}\n+a\n a\n-  in\n",
+  ],
+  [
+    "an indented insertion joins the insertion above it",
+    "  ret\nx\n",
+    "y\n  ret\n  ret\n",
+    "@@ -1,2 +1,3 @@\n+y\n+  ret\n   ret\n-x\n",
+  ],
+];
+
+describe("handrolled diff compacts each side independently like git", () => {
+  for (const [name, left, right, expected] of independentSides) {
+    it(name, () => {
+      assertChunk(left, right, expected);
+    });
+  }
+});
+
+// git applies the 80-character cap to the heading first and trims trailing
+// blanks afterwards. Trimming first leaves a trailing space whenever the 80th
+// character is one, which real source lines hit often: the signature below is
+// from this repo and is 91 characters long.
+const SIGNATURE = "export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): GitResult {";
+const PADDED = Array.from({ length: 12 }, (_, i) => `  pad${i}`);
+const capLeft = [SIGNATURE, ...PADDED, "  old"].map((l) => `${l}\n`).join("");
+const capRight = [SIGNATURE, ...PADDED, "  new"].map((l) => `${l}\n`).join("");
+
+describe("handrolled diff caps the heading before trimming it, like git", () => {
+  it("emits no trailing blank when the 80th character of the heading is a space", () => {
+    assertChunk(
+      capLeft,
+      capRight,
+      "@@ -11,4 +11,4 @@ export function catFileFiltered(sha: string, repoRelPath: string, cwd: string):\n   pad9\n   pad10\n   pad11\n-  old\n+  new\n",
+    );
+  });
+
+  // git measures the cap in bytes, so a multi-byte character costs more of the
+  // budget than a character count suggests, and the cap never splits one. The
+  // em dash below is one character but three bytes.
+  it("measures the heading cap in bytes, not characters", () => {
+    const heading = 'describe("preResolveChunks \u2014 classify a conflict against the chunk cache", () => {';
+    const left = [heading, ...PADDED, "  old"].map((l) => `${l}\n`).join("");
+    const right = [heading, ...PADDED, "  new"].map((l) => `${l}\n`).join("");
+    assertChunk(
+      left,
+      right,
+      '@@ -11,4 +11,4 @@ describe("preResolveChunks \u2014 classify a conflict against the chunk cache", ()\n   pad9\n   pad10\n   pad11\n-  old\n+  new\n',
+    );
+  });
+});
+
+/**
+ * Verify every hunk against the slice of each side it claims to describe. A
+ * hunk only covers the lines named in its `@@` header, so the comparison has
+ * to be made against that range rather than the whole file.
+ */
+function assertHunksDescribe(hunkText: string, left: string, right: string): void {
+  const leftLines = left.split("\n").slice(0, -1).map((l) => `${l}\n`);
+  const rightLines = right.split("\n").slice(0, -1).map((l) => `${l}\n`);
+  const sections = hunkText.split(/^(?=@@ )/m).filter((s) => s.startsWith("@@ "));
+  assert.ok(sections.length > 0, "a non-empty diff must contain at least one hunk");
+  for (const section of sections) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(section);
+    assert.ok(header, `hunk header must parse: ${JSON.stringify(section)}`);
+    const aStart = Number(header![1]);
+    const aLen = header![2] === undefined ? 1 : Number(header![2]);
+    const bStart = Number(header![3]);
+    const bLen = header![4] === undefined ? 1 : Number(header![4]);
+    const fromLeft: string[] = [];
+    const fromRight: string[] = [];
+    for (const line of section.split("\n").slice(1)) {
+      if (line === "" || line === "\\ No newline at end of file") {
+        continue;
+      }
+      const body = `${line.slice(1)}\n`;
+      if (line.startsWith(" ")) {
+        fromLeft.push(body);
+        fromRight.push(body);
+      } else if (line.startsWith("-")) {
+        fromLeft.push(body);
+      } else if (line.startsWith("+")) {
+        fromRight.push(body);
+      }
+    }
+    const context = `\nleft=${JSON.stringify(left)}\nright=${JSON.stringify(right)}\nhunk=${JSON.stringify(hunkText)}`;
+    assert.equal(fromLeft.length, aLen, `hunk must list exactly the old lines it claims${context}`);
+    assert.equal(fromRight.length, bLen, `hunk must list exactly the new lines it claims${context}`);
+    assert.equal(
+      fromLeft.join(""),
+      leftLines.slice(aStart - 1, aStart - 1 + aLen).join(""),
+      `hunk must reproduce the old side it points at${context}`,
+    );
+    assert.equal(
+      fromRight.join(""),
+      rightLines.slice(bStart - 1, bStart - 1 + bLen).join(""),
+      `hunk must reproduce the new side it points at${context}`,
+    );
+  }
+}
+
+// A patch that lists plausible-looking hunks is worthless if it no longer
+// describes the file. Group sliding rewrites which line sits in the run and
+// which sits in the context, so this asserts the round trip directly over many
+// seeded pairs rather than trusting the emitted text to look right.
+describe("handrolled diff emits patches that describe both sides", () => {
+  it("round-trips seeded scenarios back to the original content", () => {
+    let seed = 0x5eed1;
+    const rand = (): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const words = ["a", "b", "c", "x", "y", "", "  indented", "\ttabbed", "f() {", "}"];
+    const pick = (): string => words[Math.floor(rand() * words.length)];
+
+    for (let n = 0; n < 120; n += 1) {
+      const baseLines = Array.from({ length: 1 + Math.floor(rand() * 8) }, pick);
+      const changed = [...baseLines];
+      const edits = 1 + Math.floor(rand() * 4);
+      for (let e = 0; e < edits; e += 1) {
+        const at = Math.floor(rand() * (changed.length + 1));
+        const op = rand();
+        if (op < 0.35 && changed.length > 1) {
+          changed.splice(Math.min(at, changed.length - 1), 1);
+        } else if (op < 0.7) {
+          changed.splice(at, 0, pick());
+        } else if (changed.length > 0) {
+          changed[Math.min(at, changed.length - 1)] = pick();
+        }
+      }
+      const left = baseLines.map((l) => `${l}\n`).join("");
+      const right = changed.map((l) => `${l}\n`).join("");
+      const hunk = hunkFor(left, right);
+      if (hunk === "") {
+        assert.equal(left, right, `an empty hunk must mean the sides are identical: ${JSON.stringify({ left, right })}`);
+        continue;
+      }
+      assertHunksDescribe(hunk, left, right);
+    }
+  });
+});
+
+

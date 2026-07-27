@@ -1,6 +1,6 @@
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { runReadCommand } from "../runtime.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect } from "../git/head.js";
 import { splitPathRev, resolveRev } from "../git/revspec.js";
@@ -20,7 +20,7 @@ import { invocationWorkingDir } from "./pathPolicy.js";
  */
 export function registerFiles(globals: SdGlobalOpts) {
   return async (patterns: string[]) => {
-    return runCommand("files", globals, async (ctx) => {
+    return runReadCommand("files", globals, async (ctx) => {
       const rs = new ResultSet("files");
       const head = readHeadDirect(ctx.repoRoot);
       if (!head.sha) {

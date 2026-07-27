@@ -3,13 +3,15 @@ import { depotToRepoRel, repoRelative, resolveFileArg, runReadCommand } from "..
 import { resolveFileType } from "../domain/fileType.js";
 import { createProgressRenderer } from "../cli/progress.js";
 import { productionHost } from "../platform/host.js";
-import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
+import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics, writeJsonAtomic } from "../workspace/pending.js";
+import { pendingPath } from "../workspace/paths.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { conflictOwners } from "./conflictView.js";
 import { ownedChunksLabel, unresolvedChunkWarnings } from "../chunks/display.js";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
+import { emitAutoDiscoveryWarnings, streamDefaultDiscovery } from "../reconcile/autoDiscovery.js";
 import { retireConsumedOpened } from "../reconcile/selfHeal.js";
+import { DEFAULT_CL } from "../domain/types.js";
 
 interface OpenedFile {
   path: string;
@@ -17,6 +19,16 @@ interface OpenedFile {
   action: string;
   type: string;
   chunks?: string;
+}
+
+interface OpenedCandidate {
+  rel: string;
+  action: string;
+  type: string;
+  depotPath: string;
+  workspacePath: string;
+  haveRev: string;
+  dirKey: string;
 }
 
 // A directory holding more than this many opened files collapses to a single
@@ -121,23 +133,24 @@ export function registerOpened(globals: SdGlobalOpts) {
       // always torn down in the finally, even on an exception, and so warnings
       // are emitted only after the progress line closes. Emitting a warning
       // while the spinner is still live would interleave with or overwrite it.
-      let preview: ReturnType<typeof previewAutoDiscoveredPending>;
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+      // Every file already in a pending changelist is skipped by streamed
+      // discovery so no file is listed twice. Depot paths are skipped as well as
+      // workspace paths so a file whose directory moved is still recognized as
+      // the same already-open file rather than re-discovered into default.
+      const skipKeys = new Set<string>();
+      const skipDepots = new Set<string>();
+      for (const ch of Object.values(pending.changelists)) {
+        for (const f of ch.files) {
+          skipKeys.add(normalizePath(f.workspacePath));
+          skipDepots.add(f.depotPath);
+        }
+      }
+      let discoveryWarnings: string[] = [];
       try {
-        preview = previewAutoDiscoveredPending(
-          readPending(ctx.workspaceDir, ctx.wtName),
-          ctx.repoRoot,
-          scopeRel || undefined,
-          emitProgress,
-        );
-        const pending = preview.pending;
-
         const cls: string[] = cmdOpts.c
           ? [cmdOpts.c]
           : Object.keys(pending.changelists);
-
-        if (preview.large) {
-          emitProgress("formatting output");
-        }
 
         for (const cl of cls) {
           const ch = pending.changelists[cl];
@@ -148,80 +161,135 @@ export function registerOpened(globals: SdGlobalOpts) {
           const description = (ch.description ?? "").split(/\r?\n/)[0] || "";
           const blockMetadata = readOpenedBlockMetadata(ch);
 
-          // Visible + in-scope pending files, each tagged with its repo-relative
-          // path so scope filtering and directory collapse share one pass.
-          const visible: { f: (typeof ch.files)[number]; rel: string }[] = [];
-          for (const f of ch.files) {
-            if (!fileVisibleForChangelist(pending, ctx.repoRoot, cl, f)) {
-              continue;
-            }
-            const rel = depotToRepoRel(f.depotPath);
-            if (!inScope(rel)) {
-              continue;
-            }
-            visible.push({ f, rel });
-          }
-
-          // A named/numbered CL only shows up while it still owns at least one
-          // opened file inside the active scope.
-          if (visible.length === 0) {
-            continue;
-          }
-
-          // Count opened files per immediate child directory under the scope. A
-          // child dir over the threshold renders as one summary line instead of
-          // thousands of entries. Grouping is by path segment so it is immune to
-          // NFC length changes, and the count key is case-folded so case-variant
-          // paths merge while the displayed dir keeps its on-disk casing. Files
-          // sitting directly in the scope dir, and child dirs under the threshold,
-          // are always listed individually.
+          // One pass counts opened files per immediate child directory under the
+          // scope and buffers only the files in directories that have not yet
+          // collapsed. A child directory over the threshold renders as one
+          // summary line instead of thousands of entries; the moment a directory
+          // crosses the threshold its buffered entries are dropped and later
+          // entries in it are never retained, so peak memory stays bounded on a
+          // pathological tree. Files directly under the scope, and child
+          // directories under the threshold, are always listed individually.
+          // Held pending files are considered first, then streamed
+          // auto-discovered files, matching the order the merged changelist used.
           const groups = new Map<string, { dir: string; count: number }>();
-          for (const { rel } of visible) {
-            const segs = rel.split("/");
+          const collapsedKeys = new Set<string>();
+          let buffered: OpenedCandidate[] = [];
+          let visibleCount = 0;
+
+          const consider = (cand: OpenedCandidate): void => {
+            if (!inScope(cand.rel)) {
+              return;
+            }
+            visibleCount += 1;
+            const segs = cand.rel.split("/");
             if (segs.length <= scopeDepth + 1) {
-              continue;
+              buffered.push(cand);
+              return;
             }
             const dir = segs.slice(0, scopeDepth + 1).join("/");
             const key = normalizePath(dir);
             const entry = groups.get(key);
+            const nextCount = (entry?.count ?? 0) + 1;
             if (entry) {
-              entry.count += 1;
+              entry.count = nextCount;
             } else {
-              groups.set(key, { dir, count: 1 });
+              groups.set(key, { dir, count: nextCount });
             }
-          }
-          const collapsedKeys = new Set<string>();
-          for (const [key, entry] of groups) {
-            if (entry.count > COLLAPSE_THRESHOLD) {
+            if (collapsedKeys.has(key)) {
+              return;
+            }
+            if (nextCount > COLLAPSE_THRESHOLD) {
               collapsedKeys.add(key);
+              buffered = buffered.filter((c) => c.dirKey !== key);
+              return;
+            }
+            cand.dirKey = key;
+            buffered.push(cand);
+          };
+
+          for (const f of ch.files) {
+            if (!fileVisibleForChangelist(pending, ctx.repoRoot, cl, f)) {
+              continue;
+            }
+            consider({
+              rel: depotToRepoRel(f.depotPath),
+              action: f.action,
+              type: f.type,
+              depotPath: f.depotPath,
+              workspacePath: f.workspacePath,
+              haveRev: f.haveRev ?? "0",
+              dirKey: "",
+            });
+          }
+
+          // Only the default changelist receives auto-discovered untracked work,
+          // so only it needs the streamed enumeration. Named changelists list
+          // their explicit pending files alone.
+          if (cl === DEFAULT_CL) {
+            const streamed = await streamDefaultDiscovery(
+              ctx.repoRoot,
+              scopeRel || undefined,
+              skipKeys,
+              skipDepots,
+              (d) => {
+                consider({
+                  rel: d.rel,
+                  action: d.action,
+                  type: d.type,
+                  depotPath: d.depot,
+                  workspacePath: d.abs,
+                  haveRev: d.action === "add" ? "0" : "head",
+                  dirKey: "",
+                });
+              },
+              emitProgress,
+            );
+            discoveryWarnings = streamed.warnings;
+            // Rebase explicit records whose file moved to a new workspace path,
+            // mirroring the merged-pending path. A rebase from a full (unscoped)
+            // view is authoritative and persisted; a scoped view is partial and
+            // read-only, so it never writes.
+            if (streamed.rebase.size > 0) {
+              let rebased = false;
+              for (const other of Object.values(pending.changelists)) {
+                for (const f of other.files) {
+                  if (f.auto === true) {
+                    continue;
+                  }
+                  const abs = streamed.rebase.get(f.depotPath);
+                  if (abs !== undefined && normalizePath(f.workspacePath) !== normalizePath(abs)) {
+                    f.workspacePath = abs;
+                    rebased = true;
+                  }
+                }
+              }
+              if (rebased && scopeRel === "") {
+                writeJsonAtomic(pendingPath(ctx.workspaceDir, ctx.wtName), pending);
+              }
             }
           }
 
-          const isCollapsed = (rel: string): boolean => {
-            const segs = rel.split("/");
-            if (segs.length <= scopeDepth + 1) {
-              return false;
-            }
-            return collapsedKeys.has(normalizePath(segs.slice(0, scopeDepth + 1).join("/")));
-          };
-          const listable = visible.filter(({ rel }) => !isCollapsed(rel));
+          // A changelist only shows up while it still owns at least one opened
+          // file inside the active scope.
+          if (visibleCount === 0) {
+            continue;
+          }
 
-          // Resolving the display type sniffs file content, so bound it. Collapse
-          // already caps subdirectories, but a scope whose direct files exceed the
-          // threshold (a pathological flat directory) would otherwise re-read a
-          // million files and repeat the hang this command exists to avoid. Past
-          // that point fall back to the discovery-time type, which needs no I/O.
-          const exactType = listable.length <= COLLAPSE_THRESHOLD;
+          // Resolving the display type sniffs file content, so bound it. Past the
+          // collapse threshold fall back to the discovery-time type, which needs
+          // no I/O, so a pathological flat directory never re-reads a million
+          // files.
+          const exactType = buffered.length <= COLLAPSE_THRESHOLD;
 
           const files: OpenedFile[] = [];
-          for (const { f, rel } of listable) {
-            const rev = f.haveRev === "0" ? "1" : "head";
-            const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, f.depotPath, f.workspacePath, f.action, f.type, cl);
-            const type = f.action === "delete" || !exactType ? f.type : resolveFileType(f.workspacePath);
+          for (const c of buffered) {
+            const rev = c.haveRev === "0" ? "1" : "head";
+            const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, c.depotPath, c.workspacePath, c.action, c.type, cl);
+            const type = c.action === "delete" || !exactType ? c.type : resolveFileType(c.workspacePath);
             const file: OpenedFile = {
-              path: rel,
+              path: c.rel,
               rev,
-              action: f.action,
+              action: c.action,
               type,
             };
             if (chunks) {
@@ -269,9 +337,8 @@ export function registerOpened(globals: SdGlobalOpts) {
         renderer.done();
       }
 
-      const pending = preview.pending;
       const diagnostics = readPendingStaleOpenedDiagnostics(pending, ctx.repoRoot).filter((d) => inScope(d.path));
-      emitAutoDiscoveryWarnings(preview.warnings);
+      emitAutoDiscoveryWarnings(discoveryWarnings);
       for (const w of unresolvedChunkWarnings(pending.chunkOwnership, ctx.repoRoot)) {
         process.stderr.write(`${w}\n`);
       }

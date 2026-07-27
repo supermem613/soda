@@ -347,6 +347,28 @@ export function statusBranchV2ZStream(
   );
 }
 
+export function statusPorcelainV1ZStream(
+  cwd: string,
+  onText: (text: string) => void,
+): Promise<{ status: number; stderr: string }> {
+  return gitStreamAsync(
+    ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
+    { cwd },
+    onText,
+  );
+}
+
+export function statusPorcelainV1ZScopedStream(
+  cwd: string,
+  pathspecs: readonly string[],
+  onText: (text: string) => void,
+): Promise<{ status: number; stderr: string }> {
+  const base = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"];
+  const literal = pathspecs.map((p) => `:(literal)${p}`);
+  const args = literal.length > 0 ? [...base, "--", ...literal] : base;
+  return gitStreamAsync(args, { cwd }, onText);
+}
+
 export function showBlobBuf(spec: string, cwd: string): { status: number; stdout: Buffer; stderr: string } {
   return gitBuf(["show", spec], { cwd });
 }

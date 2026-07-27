@@ -252,6 +252,26 @@ describe("vdiff / full file context", () => {
     assert.match(diff, /^\+CHANGED$/m, "the added line is present");
   });
 
+  it("expands a file far past the old table cap", () => {
+    // Full context used to be gated on oldLines * newLines, so a record over
+    // that product reached the viewer with no diff at all and the browser was
+    // left to build the same quadratic table itself.
+    const lines = 30_000;
+    const oldLines = Array.from({ length: lines }, (_, i) => `line${i}`);
+    const newLines = oldLines.slice();
+    newLines[15_000] = "CHANGED";
+    const started = Date.now();
+    const diff = fullContextUnifiedDiff(oldLines.join("\n") + "\n", newLines.join("\n") + "\n");
+    const elapsed = Date.now() - started;
+    assert.match(diff, /@@ -1,30000 \+1,30000 @@/, "the header spans the whole file");
+    assert.match(diff, /^ line0$/m, "the file head is context");
+    assert.match(diff, /^ line29999$/m, "the file tail is context");
+    assert.match(diff, /^-line15000$/m, "the removed line is present");
+    assert.match(diff, /^\+CHANGED$/m, "the added line is present");
+    assert.equal(diff.split("\n").length, lines + 2, "every line plus the header and the added line");
+    assert.ok(elapsed < 5_000, `full context should stay fast, took ${elapsed} ms`);
+  });
+
   it("expands a clipped git diff to full file context in the embedded bundle", () => {
     const { oldText, newText } = bigFile();
     // A realistic git hunk: three lines of context around the line-10 change.

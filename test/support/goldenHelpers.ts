@@ -47,7 +47,7 @@ export function normalize(s: string, ctx: NormalizeContext): string {
   out = out.replace(/"id":"s-[0-9a-hjkmnp-tv-z]{10}"/g, '"id":"<SHELFID>"');
   out = out.replace(/"cliVersion":"\d+\.\d+\.\d+[^"]*"/g, '"cliVersion":"<VER>"');
   out = out.replace(/Node \d+\.\d+\.\d+/g, "Node <VER>");
-  out = out.replace(/"(snapshotToken|gitStateToken|sodaStateToken)":"[0-9a-f]+"/g, '"$1":"<TOKEN>"');
+  out = out.replace(/"(snapshotToken|sodaStateToken)":"[0-9a-f]+"/g, '"$1":"<TOKEN>"');
   out = out.replace(/\b([Cc]hange\s+)[0-9a-f]{4,12}(\.\d+)/g, "$1<CL>$2");
   out = out.replace(/"[0-9a-f]{4}\.\d+"/g, '"<CL>"');
   out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, "<UUID>");
