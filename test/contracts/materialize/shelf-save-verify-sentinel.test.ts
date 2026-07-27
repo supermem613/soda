@@ -57,4 +57,19 @@ describe("collectUnrestoredPaths handles head sentinel have-revisions", () => {
       r.destroy();
     }
   });
+
+  it("reports a path whose have-revision names an unreadable object", () => {
+    const r = new RealSdRepo();
+    try {
+      r.git(["config", "core.autocrlf", "false"]);
+      r.commit("a.txt", "head-content\n", "init");
+      const missing = "0123456789abcdef0123456789abcdef01234567";
+      const probe = r.git(["cat-file", "-e", missing]);
+      assert.notEqual(probe.status, 0, "setup: the fabricated sha must not exist in the object store");
+      const got = collectUnrestoredPaths(pendingWith(r.cwd, missing), "cl1", r.cwd);
+      assert.deepEqual(got, ["a.txt"], "a have-revision whose committed content cannot be read must be reported as unrestored, because save cannot certify it restored a path it could not materialize");
+    } finally {
+      r.destroy();
+    }
+  });
 });
