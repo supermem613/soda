@@ -5,9 +5,10 @@ import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../
 import { fileNotOpened, SodaError } from "../errors.js";
 import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStaleOpenedDiagnostics, type PendingStaleOpenedDiagnostic } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
+import { catBlobsBatch, readBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
-import { assertNoStagedIndexChange } from "./stagedIndex.js";
+import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type PendingState, type SdGlobalOpts } from "../domain/types.js";
 import { renderClDiffTargets, type ClDiffTarget, type RenderedClDiff } from "../output/clDiff.js";
@@ -348,9 +349,30 @@ export async function buildDiffResultSet(
     }
   }
 
+  // One staged probe and two batched blob reads replace three git spawns per
+  // target. The staged guard re-ran a whole-repo `diff --cached --name-only`
+  // for every path, and each target separately read its base blob and its HEAD
+  // blob, so a wide changelist paid one subprocess per path per read. submit
+  // already hoists the staged set, and the batched readers are the same
+  // primitives submit and the tree-level merge engine use.
+  const stagedPaths = targets.length > 0 ? stagedIndexPaths(ctx.repoRoot) : new Set<string>();
+  const headBlobs = await readBlobsAtBatch(
+    "HEAD",
+    [...new Set(targets.map((t) => repoRelPath(ctx, t)))],
+    ctx.repoRoot,
+  );
+  const baseBlobs = await catBlobsBatch(
+    [...new Set(targets.map((t) => t.haveRev).filter((rev) => isBlobId(rev)))],
+    ctx.repoRoot,
+  );
+  // A path containing a newline cannot be addressed through the batched
+  // ls-tree read, so it keeps the single read that always served it.
+  const headBlobFor = (rel: string): Buffer | null =>
+    rel.includes("\n") || rel.includes("\r") ? readHeadBlob(ctx.repoRoot, rel) : headBlobs.get(rel) ?? null;
+
   const diffTargets = targets.map((t): ClDiffTarget => {
-    assertNoStagedIndexChange(t.depot, repoRelPath(ctx, t), ctx.repoRoot);
-    const baseBlob = baseBlobForTarget(ctx, t);
+    assertPathNotStaged(t.depot, repoRelPath(ctx, t), stagedPaths);
+    const baseBlob = baseBlobForTarget(ctx, t, baseBlobs, headBlobFor);
     const dt: ClDiffTarget = {
       depotPath: t.depot,
       workspacePath: t.abs,
@@ -371,7 +393,7 @@ export async function buildDiffResultSet(
       // output shows only its chunks, not sibling chunks.
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
-        const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlob ?? null;
+        const headBytes = headBlobFor(repoRelPath(ctx, t)) ?? baseBlob ?? null;
         if (headBytes !== null && headBytes !== undefined) {
           const workBytes = fs.readFileSync(t.abs);
           dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
@@ -436,7 +458,7 @@ export async function buildDiffResultSet(
         continue;
       }
       seen.add(t.depot);
-      const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t) ?? null;
+      const headBytes = headBlobFor(repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t, baseBlobs, headBlobFor) ?? null;
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
@@ -479,15 +501,19 @@ export async function buildDiffResultSet(
 function baseBlobForTarget(
   ctx: SdContext,
   target: { abs: string; haveRev: string },
+  baseBlobs: Map<string, Buffer | null>,
+  headBlobFor: (rel: string) => Buffer | null,
 ): Buffer | undefined {
   if (!target.haveRev || target.haveRev === "0") {
     return undefined;
   }
   if (isBlobId(target.haveRev)) {
-    return pal.objects.catBlob(target.haveRev, ctx.repoRoot);
+    // A batch miss falls back to the single read so a missing or non-blob
+    // object still throws the same fail-loud error it always did.
+    return baseBlobs.get(target.haveRev) ?? pal.objects.catBlob(target.haveRev, ctx.repoRoot);
   }
   if (target.haveRev.toLowerCase() === "head") {
-    return readHeadBlob(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
+    return headBlobFor(repoRelPath(ctx, target)) ?? undefined;
   }
   throw new SodaError({ sdMessage: `soda: invalid have-revision ${target.haveRev}.` });
 }
