@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { runReadCommand } from "../runtime.js";
 import { pal } from "../git/pal.js";
 import { resolveCommit } from "../git/plumbing.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -13,7 +13,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  */
 export function registerDescribe(globals: SdGlobalOpts) {
   return async (cls: string[]) => {
-    return runCommand("describe", globals, async (ctx) => {
+    return runReadCommand("describe", globals, async (ctx) => {
       const rs = new ResultSet("describe");
 
       for (const cl of cls) {

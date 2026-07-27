@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, runCommand, repoRelative } from "../runtime.js";
+import { resolveFileArg, runReadCommand, repoRelative } from "../runtime.js";
 import { splitPathRev, resolveRev } from "../git/revspec.js";
 import { pal } from "../git/pal.js";
 import { parsePorcelainBlame } from "../git/blame.js";
@@ -16,7 +16,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
  */
 export function registerAnnotate(globals: SdGlobalOpts) {
   return async (target: string) => {
-    return runCommand("annotate", globals, async (ctx) => {
+    return runReadCommand("annotate", globals, async (ctx) => {
       const rs = new ResultSet("annotate");
       const { path: pathPart, rev } = splitPathRev(target);
       const rel = repoRelative(resolveFileArg(pathPart, ctx), ctx);
