@@ -30,6 +30,12 @@ export type MaterializeSource = { blobSha: string } | { bytes: Buffer };
  */
 export function worktreeForm(repoRoot: string, repoRel: string, src: MaterializeSource): Buffer {
   const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
+  // Only an object id may reach the filter plumbing. Git resolves a rev such
+  // as "head" to a commit and cat-file still exits 0, so an unvalidated value
+  // silently materializes commit-object text over the tracked file.
+  if ("blobSha" in src && !isBlobId(sha)) {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  }
   return catFileFiltered(sha, repoRel, repoRoot);
 }
 
@@ -47,4 +53,8 @@ export function writeWorktreeFiltered(repoRoot: string, repoRel: string, src: Ma
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, bytes);
   return bytes;
+}
+
+function isBlobId(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
 }
