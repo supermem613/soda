@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
-import { catFileFiltered, hashObjectWrite } from "./plumbing.js";
+import { catFileFiltered, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -21,6 +21,25 @@ export function toRepoRel(repoRoot: string, abs: string): string {
  * clean filter.
  */
 export type MaterializeSource = { blobSha: string } | { bytes: Buffer };
+
+/**
+ * Resolve a recorded have-revision to a blob sha before materialization. A
+ * changelist entry's have-revision is "0", a blob sha, or the literal "head"
+ * sentinel that `sd apply` stamps for every non-add entry. Git resolves that
+ * sentinel as a rev to the HEAD commit, so it must become a blob sha before any
+ * materialization. Every caller passing a recorded have-revision into
+ * worktreeForm must route through this.
+ */
+export function resolveHaveBlob(haveRev: string, repoRel: string, repoRoot: string): string {
+  if (haveRev.toLowerCase() !== "head") {
+    return haveRev;
+  }
+  const blobSha = lookupBlobAt("HEAD", repoRel, repoRoot);
+  if (blobSha === null) {
+    throw new Error(`cannot resolve have-revision "head" to a blob for ${repoRel}`);
+  }
+  return blobSha;
+}
 
 /**
  * Committed content in the working-tree form git would write for repoRel: the
