@@ -268,6 +268,39 @@ describe("handrolled diff compacts each side independently like git", () => {
   }
 });
 
+// git applies the 80-character cap to the heading first and trims trailing
+// blanks afterwards. Trimming first leaves a trailing space whenever the 80th
+// character is one, which real source lines hit often: the signature below is
+// from this repo and is 91 characters long.
+const SIGNATURE = "export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): GitResult {";
+const PADDED = Array.from({ length: 12 }, (_, i) => `  pad${i}`);
+const capLeft = [SIGNATURE, ...PADDED, "  old"].map((l) => `${l}\n`).join("");
+const capRight = [SIGNATURE, ...PADDED, "  new"].map((l) => `${l}\n`).join("");
+
+describe("handrolled diff caps the heading before trimming it, like git", () => {
+  it("emits no trailing blank when the 80th character of the heading is a space", () => {
+    assertChunk(
+      capLeft,
+      capRight,
+      "@@ -11,4 +11,4 @@ export function catFileFiltered(sha: string, repoRelPath: string, cwd: string):\n   pad9\n   pad10\n   pad11\n-  old\n+  new\n",
+    );
+  });
+
+  // git measures the cap in bytes, so a multi-byte character costs more of the
+  // budget than a character count suggests, and the cap never splits one. The
+  // em dash below is one character but three bytes.
+  it("measures the heading cap in bytes, not characters", () => {
+    const heading = 'describe("preResolveChunks \u2014 classify a conflict against the chunk cache", () => {';
+    const left = [heading, ...PADDED, "  old"].map((l) => `${l}\n`).join("");
+    const right = [heading, ...PADDED, "  new"].map((l) => `${l}\n`).join("");
+    assertChunk(
+      left,
+      right,
+      '@@ -11,4 +11,4 @@ describe("preResolveChunks \u2014 classify a conflict against the chunk cache", ()\n   pad9\n   pad10\n   pad11\n-  old\n+  new\n',
+    );
+  });
+});
+
 /**
  * Verify every hunk against the slice of each side it claims to describe. A
  * hunk only covers the lines named in its `@@` header, so the comparison has

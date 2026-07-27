@@ -97,6 +97,36 @@ function backtrack(trace: Int32Array[], a: string[], b: string[], offset: number
 const FUNC = /^[A-Za-z$_]/;
 
 /**
+ * Trim a hunk heading the way git does: cap it at 80 BYTES of UTF-8, never
+ * splitting a character, then strip trailing blanks.
+ *
+ * All three details are load bearing and were measured against git. The budget
+ * is bytes, so a multi-byte character spends more of it than a character count
+ * suggests. The cap is applied before the trim, because trimming first leaves a
+ * trailing blank behind whenever the byte at the cap is one, which real
+ * signatures hit often. And a character is never cut in half, so a heading that
+ * would straddle the cap stops at the last whole character before it.
+ */
+function capHeading(text: string): string {
+  if (Buffer.byteLength(text, "utf8") <= HEADING_BYTES) {
+    return text.replace(/\s+$/, "");
+  }
+  let end = 0;
+  let bytes = 0;
+  for (const character of text) {
+    const width = Buffer.byteLength(character, "utf8");
+    if (bytes + width > HEADING_BYTES) {
+      break;
+    }
+    bytes += width;
+    end += character.length;
+  }
+  return text.slice(0, end).replace(/\s+$/, "");
+}
+
+const HEADING_BYTES = 80;
+
+/**
  * Normalize a Myers edit script the way git presents one.
  *
  * git compacts each side separately. Where a deleted or inserted line could
@@ -299,9 +329,7 @@ function formatHunks(aLines: string[], bLines: string[]): string {
     for (let j = aStart - 1; j >= 0; j -= 1) {
       const content = aLines[j].endsWith("\n") ? aLines[j].slice(0, -1) : aLines[j];
       if (FUNC.test(content)) {
-        // git trims the carriage return and any trailing blanks from the
-        // heading, then emits at most 80 characters of what is left.
-        heading = content.replace(/\s+$/, "").slice(0, 80);
+        heading = capHeading(content);
         break;
       }
     }

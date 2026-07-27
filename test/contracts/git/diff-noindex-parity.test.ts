@@ -118,6 +118,16 @@ const cases: ParityCase[] = [
     left: "  ret\nx\n",
     right: "y\n  ret\n  ret\n",
   },
+  {
+    name: "heading capped in bytes by a multi-byte character",
+    left: [`describe("preResolveChunks \u2014 classify a conflict against the chunk cache", () => {`, ...INDENTED, "  old"].map((l) => `${l}\n`).join(""),
+    right: [`describe("preResolveChunks \u2014 classify a conflict against the chunk cache", () => {`, ...INDENTED, "  new"].map((l) => `${l}\n`).join(""),
+  },
+  {
+    name: "heading whose 80th byte is a blank",
+    left: ["export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): GitResult {", ...INDENTED, "  old"].map((l) => `${l}\n`).join(""),
+    right: ["export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): GitResult {", ...INDENTED, "  new"].map((l) => `${l}\n`).join(""),
+  },
 ];
 
 describe("in-process diff matches real git for the behaviors soda relies on", () => {
