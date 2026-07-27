@@ -7,7 +7,7 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, treeDroppingIndexEntry, resetIndexToRef, lookupBlobAt } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
@@ -436,6 +436,25 @@ function applyChunkRestore(
   return { removeFromPending: true };
 }
 
+/**
+ * Resolve a recorded have-revision to a blob sha before materialization. An
+ * entry's haveRev is "0", a blob sha, or the literal "head" sentinel that
+ * `sd apply` stamps for every non-add entry. The sentinel must never reach the
+ * materializer: git resolves it as a rev to the HEAD commit, so cat-file
+ * returns the commit object and revert writes commit-object text over the
+ * tracked file. `sd diff` already resolves the same three forms.
+ */
+function resolveHaveBlob(haveRev: string, repoRel: string, repoRoot: string): string {
+  if (haveRev.toLowerCase() !== "head") {
+    return haveRev;
+  }
+  const blobSha = lookupBlobAt("HEAD", repoRel, repoRoot);
+  if (blobSha === null) {
+    throw new SodaError({ sdMessage: `soda: cannot resolve have-revision "head" to a blob for ${repoRel}.` });
+  }
+  return blobSha;
+}
+
 function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
   switch (file.action) {
     case "edit": {
@@ -467,7 +486,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       }
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        writeWorktreeFiltered(repoRoot, editRel, { blobSha: file.haveRev });
+        writeWorktreeFiltered(repoRoot, editRel, { blobSha: resolveHaveBlob(file.haveRev, editRel, repoRoot) });
       } catch (err) {
         return {
           removeFromPending: false,
@@ -503,7 +522,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       }
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: file.haveRev });
+        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: resolveHaveBlob(file.haveRev, deleteRel, repoRoot) });
       } catch (err) {
         return {
           removeFromPending: false,
