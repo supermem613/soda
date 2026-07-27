@@ -1,6 +1,6 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
 import path from "node:path";
-import { resolveFileArg, runCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
+import { resolveFileArg, runReadCommand, toDepotPath, repoRelative, depotToRepoRel } from "../runtime.js";
 import { pal } from "../git/pal.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { expandTrackedPathsAt } from "./files.js";
@@ -23,7 +23,7 @@ interface FilelogFile {
  */
 export function registerFilelog(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { m?: string }) => {
-    return runCommand("filelog", globals, async (ctx) => {
+    return runReadCommand("filelog", globals, async (ctx) => {
       const max = cmdOpts.m ? parseInt(cmdOpts.m, 10) : 25;
       const result: FilelogFile[] = [];
       for (const f of files) {

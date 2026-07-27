@@ -1,5 +1,5 @@
 import { ResultSet } from "../domain/ResultSet.js";
-import { runCommand } from "../runtime.js";
+import { runCommand, runReadCommand } from "../runtime.js";
 import { pal } from "../git/pal.js";
 import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -64,7 +64,7 @@ export function registerLabel(globals: SdGlobalOpts) {
  */
 export function registerLabels(globals: SdGlobalOpts) {
   return async (pattern: string | undefined) => {
-    return runCommand("labels", globals, async (ctx) => {
+    return runReadCommand("labels", globals, async (ctx) => {
       const rs = new ResultSet("labels");
       const r = pal.refs.tagList(pattern, ctx.repoRoot);
       if (r.status !== 0) {

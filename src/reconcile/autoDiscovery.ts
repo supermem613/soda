@@ -54,7 +54,13 @@ interface DiscoveredEntry {
  *    are skipped with a stderr warning. Directories (untracked dir
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
-export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: string, scopeRepoRel?: string, onProgress?: (message: string) => void): {
+export function previewAutoDiscoveredPending(
+  pending: PendingState,
+  repoRoot: string,
+  scopeRepoRel?: string,
+  onProgress?: (message: string) => void,
+  opts: { persistExplicitRebase?: boolean } = {},
+): {
   pending: PendingState;
   warnings: string[];
   addedCount: number;
@@ -73,7 +79,12 @@ export function previewAutoDiscoveredPending(pending: PendingState, repoRoot: st
   // authoritative for the rest of the workspace. It is a read-only view: never
   // persist from it, or an explicit-path rebase computed from partial data
   // could clobber the on-disk pending state outside the scope.
-  if (rebasedExplicit && scopeRepoRel === undefined) {
+  //
+  // A caller that is exempt from undo capture must also opt out, because this
+  // write persists the whole preview and would then change workspace state with
+  // no undo record to restore it from.
+  const persistExplicitRebase = opts.persistExplicitRebase !== false;
+  if (rebasedExplicit && scopeRepoRel === undefined && persistExplicitRebase) {
     const workspaceDir = repoWorkspaceDir(repoRoot);
     const wtName = worktreeName(repoRoot);
     writeJsonAtomic(pendingPath(workspaceDir, wtName), preview);

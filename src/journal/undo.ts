@@ -10,6 +10,7 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
+import { READ_ONLY_COMMANDS } from "./readOnlyCommands.js";
 import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
@@ -28,6 +29,7 @@ const NON_UNDOABLE_COMMANDS = new Map([
   ["redo", "redo manages the undo stack directly"],
   ["opened", "opened manages the undo stack directly"],
   ["vdiff", "vdiff is a non-undoable visual inspection surface"],
+  ...READ_ONLY_COMMANDS.map((command) => [command, `${command} is a non-undoable read-only command`] as const),
 ]);
 
 // Workspace entries that are not undoable changelist state. Capture skips them
@@ -209,7 +211,10 @@ export function finishUndoCapture(
     return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };
   }
   try {
-    const after = writeUndoSnapshot(ctx, eventId, "after", extraWorktreeRels);
+    // Every no-change exit below runs BEFORE the after image is written. A
+    // command that changed nothing must not pay a full snapshot write and a
+    // recursive delete to discover that, and the checks need only the live
+    // workspace, never the copied bytes.
     if (isNoopStreamInspection(command, handle.stateInfo, ctx)) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "read-only no-op stream inspection" };
@@ -225,6 +230,14 @@ export function finishUndoCapture(
     const before = extraWorktreeRels.length > 0
       ? rehashBeforeSnapshot(ctx, eventId, handle.stateInfo)
       : handle.before;
+    if (computeCurrentStateHash(ctx, extraWorktreeRels) === before.stateHash) {
+      cleanupEventSnapshots(ctx, eventId);
+      return { eligible: false, reason: "no undo record because state did not change" };
+    }
+    const after = writeUndoSnapshot(ctx, eventId, "after", extraWorktreeRels);
+    // The pre-write hash reads live sources while the snapshot hash reads the
+    // copied bytes. A source that vanishes between the two is skipped by the
+    // copy, so re-check against what was actually captured before recording.
     if (after.stateHash === before.stateHash) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
@@ -541,7 +554,7 @@ export function writeUndoSnapshot(
 function computeCurrentStateHash(ctx: SnapshotContext, extraWorktreeRels: string[] = []): string {
   const base = snapshotEntries(ctx);
   const extra = extraWorktreeEntries(ctx, extraWorktreeRels, new Set(base.map((entry) => entry.name)));
-  return hashEntries([...base, ...extra], snapshotStateInfo(ctx));
+  return hashEntries([...base, ...extra], snapshotStateInfo(ctx), true);
 }
 
 /**
@@ -685,10 +698,21 @@ function isExcludedRegisteredTempResidue(sourcePath: string, ctx: SnapshotContex
   return descriptor.classification === "ephemeral" && descriptor.doctorAction !== "none" && descriptor.matchMode === "custom";
 }
 
-function hashEntries(entries: SnapshotEntry[], stateInfo?: string): string {
+function hashEntries(entries: SnapshotEntry[], stateInfo?: string, skipMissing = false): string {
   const hash = crypto.createHash("sha256");
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
-    const data = fs.readFileSync(entry.sourcePath);
+    let data: Buffer;
+    try {
+      data = fs.readFileSync(entry.sourcePath);
+    } catch (err) {
+      // A transient present at enumeration can be renamed away by an atomic
+      // write before this read runs. writeUndoSnapshot skips such an entry, so
+      // a hash of live sources must skip it too or the two disagree.
+      if (skipMissing && (err as NodeJS.ErrnoException).code === "ENOENT") {
+        continue;
+      }
+      throw err;
+    }
     hash.update(entry.name, "utf8");
     hash.update("\0");
     hash.update(data);
