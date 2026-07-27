@@ -50,12 +50,6 @@ const INTENTIONAL_BLOB: SiteCounts = {
 };
 
 const KNOWN_DEFERRED: SiteCounts = {
-  // :1815 becomes the persisted merge base; :1927 is the "theirs" side handed to
-  // mergeTips while "ours" is worktree bytes.
-  "src/commands/reconcileShared.ts": {
-    "const liveHead = readHeadBlob(ctx.repoRoot, repoRel);": 1,
-    "const newHead = readHeadBlob(ctx.repoRoot, c.repoRel);": 1,
-  },
   // Rebuilds the changed facet with materializeWithOwnership against a raw
   // pre-image; the rebuild must run in checkout form and be cleaned back.
   "src/pack/pending.ts": {
