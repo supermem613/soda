@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { readPending } from "../workspace/pending.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";
 import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
@@ -56,7 +56,7 @@ export function registerChunks(globals: SdGlobalOpts) {
           continue;
         }
         const rel = path.relative(ctx.repoRoot, f.workspacePath).split(path.sep).join("/");
-        const headBytes = readHeadBlob(ctx.repoRoot, rel);
+        const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
         if (headBytes === null || !fs.existsSync(f.workspacePath)) {
           continue;
         }

@@ -15,7 +15,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadBlob, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
@@ -401,7 +401,7 @@ function applyChunkRestore(
   fallbackCl: string = DEFAULT_CL,
 ): RestoreOutcome {
   const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadBlob(repoRoot, rel);
+  const headBytes = readHeadWorktreeForm(repoRoot, rel);
   if (headBytes === null) {
     return { removeFromPending: false, error: "cannot read HEAD version for chunk revert" };
   }
@@ -419,7 +419,7 @@ function applyChunkRestore(
     return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
   }
   const restoredRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const restoredHeadBytes = readHeadBlob(repoRoot, restoredRel);
+  const restoredHeadBytes = readHeadWorktreeForm(repoRoot, restoredRel);
   if (restoredHeadBytes !== null) {
     try {
       const written = fs.readFileSync(file.workspacePath);

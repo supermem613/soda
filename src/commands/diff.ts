@@ -5,7 +5,7 @@ import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../
 import { fileNotOpened, SodaError } from "../errors.js";
 import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStaleOpenedDiagnostics, type PendingStaleOpenedDiagnostic } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadBlob, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { readHeadDirect } from "../git/head.js";
 import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
@@ -436,7 +436,7 @@ export async function buildDiffResultSet(
         continue;
       }
       seen.add(t.depot);
-      const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t) ?? null;
+      const headBytes = readHeadWorktreeForm(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t) ?? null;
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
