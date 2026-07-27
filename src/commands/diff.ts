@@ -5,7 +5,8 @@ import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../
 import { fileNotOpened, SodaError } from "../errors.js";
 import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStaleOpenedDiagnostics, type PendingStaleOpenedDiagnostic } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
-import { readHeadBlob, readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { worktreeForm } from "../git/materialize.js";
 import { readHeadDirect } from "../git/head.js";
 import { assertNoStagedIndexChange } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
@@ -371,7 +372,7 @@ export async function buildDiffResultSet(
       // output shows only its chunks, not sibling chunks.
       const assignments = pending.chunkOwnership?.[t.depot];
       if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
-        const headBytes = readHeadBlob(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlob ?? null;
+        const headBytes = readHeadWorktreeForm(ctx.repoRoot, repoRelPath(ctx, t)) ?? baseBlob ?? null;
         if (headBytes !== null && headBytes !== undefined) {
           const workBytes = fs.readFileSync(t.abs);
           dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
@@ -483,11 +484,14 @@ function baseBlobForTarget(
   if (!target.haveRev || target.haveRev === "0") {
     return undefined;
   }
+  // The other side of this diff is the working tree, so the base is smudged into
+  // the same form. Diffing a stored blob against checkout bytes reports every
+  // line as changed wherever eol conversion, LFS or a custom filter applies.
   if (isBlobId(target.haveRev)) {
-    return pal.objects.catBlob(target.haveRev, ctx.repoRoot);
+    return worktreeForm(ctx.repoRoot, repoRelPath(ctx, target), { blobSha: target.haveRev });
   }
   if (target.haveRev.toLowerCase() === "head") {
-    return readHeadBlob(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
+    return readHeadWorktreeForm(ctx.repoRoot, repoRelPath(ctx, target)) ?? undefined;
   }
   throw new SodaError({ sdMessage: `soda: invalid have-revision ${target.haveRev}.` });
 }

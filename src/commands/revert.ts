@@ -441,7 +441,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
     case "edit": {
       if (!file.haveRev || file.haveRev === "0") {
         const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-        const headBytes = readHeadBlob(repoRoot, rel);
+        const headBytes = readHeadWorktreeForm(repoRoot, rel);
         if (headBytes === null) {
           return {
             removeFromPending: false,
