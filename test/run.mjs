@@ -271,6 +271,52 @@ function loadBudgets(path) {
   }
 }
 
+// A report may come from a source run or a precompiled run, so the key drops
+// the extension and stays comparable across both.
+function priorCostKey(file) {
+  if (typeof file !== "string" || file.length === 0) {
+    return "";
+  }
+  return file.split("\\").join("/").replace(/\.(?:ts|js|mjs|cjs)$/, "");
+}
+
+// Priors come from the previous run's report. A missing or unreadable report is
+// normal on a first run and must leave scheduling untouched rather than fail.
+function loadPriorDurations(path) {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    const priors = new Map();
+    for (const entry of Array.isArray(parsed.files) ? parsed.files : []) {
+      const key = priorCostKey(entry?.file);
+      const durationMs = Number(entry?.durationMs);
+      if (key !== "" && Number.isFinite(durationMs) && durationMs >= 0) {
+        priors.set(key, Math.max(priors.get(key) ?? 0, durationMs));
+      }
+    }
+    return priors;
+  } catch {
+    return new Map();
+  }
+}
+
+// Longest-processing-time-first. Draining a queue in alphabetical order lets an
+// expensive file start late, so its tail alone extends the makespan past the
+// point where every other file is done. A file with no prior is costed at the
+// median of the files that do have one, so a newly added file neither displaces
+// a known long file nor gets stranded at the tail. Ties keep the caller's order.
+function orderByPriorCost(files, priors) {
+  const known = files
+    .map((file) => priors.get(priorCostKey(file)))
+    .filter((durationMs) => durationMs !== undefined)
+    .sort((a, b) => a - b);
+  if (known.length === 0) {
+    return [...files];
+  }
+  const unknownCost = known[Math.floor(known.length / 2)];
+  const costOf = (file) => priors.get(priorCostKey(file)) ?? unknownCost;
+  return [...files].sort((a, b) => costOf(b) - costOf(a) || a.localeCompare(b));
+}
+
 function defaultConcurrency(_patterns, env = process.env) {
   // The cap is min(cpus, 8) so low-core machines keep their core count and
   // four-core CI still runs at four. Eight balances total wall time against
@@ -679,6 +725,10 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       enterPrecompiledRoot();
     }
     const budgets = loadBudgets(opts.budgetsPath);
+    const resolvedReportPath = isAbsolute(opts.reportPath)
+      ? opts.reportPath
+      : resolve(originalCwd, opts.reportPath);
+    const priorDurations = loadPriorDurations(resolvedReportPath);
     const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
@@ -721,7 +771,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
     try {
       const queues = { memory: [], production: [] };
-      for (const file of allFiles) {
+      for (const file of orderByPriorCost(allFiles, priorDurations)) {
         queues[routing.palFor(file)].push(file);
       }
       const mixedPalRun = queues.memory.length > 0 && queues.production.length > 0;
@@ -857,9 +907,6 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         );
       }
 
-      const resolvedReportPath = isAbsolute(opts.reportPath)
-        ? opts.reportPath
-        : resolve(originalCwd, opts.reportPath);
       writeReport(resolvedReportPath, {
         budgetsPath: opts.budgetsPath,
         budgetViolations,
