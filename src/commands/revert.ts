@@ -13,7 +13,7 @@ import { readHeadDirect } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
+import { resolveHaveBlob, worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
@@ -467,7 +467,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       }
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        writeWorktreeFiltered(repoRoot, editRel, { blobSha: file.haveRev });
+        writeWorktreeFiltered(repoRoot, editRel, { blobSha: resolveHaveBlob(file.haveRev, editRel, repoRoot) });
       } catch (err) {
         return {
           removeFromPending: false,
@@ -503,7 +503,7 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
       }
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       try {
-        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: file.haveRev });
+        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: resolveHaveBlob(file.haveRev, deleteRel, repoRoot) });
       } catch (err) {
         return {
           removeFromPending: false,
