@@ -106,9 +106,17 @@ export class ChildCliHarness {
     }
   }
 
-  async runStatus({ heapMb, args = [], collectOutput = false }: RunStatusOptions): Promise<RunStatusResult> {
+  async runStatus(options: RunStatusOptions): Promise<RunStatusResult> {
+    return this.runCli("status", options);
+  }
+
+  async runOpened(options: RunStatusOptions): Promise<RunStatusResult> {
+    return this.runCli("opened", options);
+  }
+
+  private async runCli(command: string, { heapMb, args = [], collectOutput = false }: RunStatusOptions): Promise<RunStatusResult> {
     const cliPath = path.join(this.repoRoot, "dist", "bundle", "cli.js");
-    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, cliPath, "status", ...args], {
+    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, cliPath, command, ...args], {
       cwd: this.worktreeRoot,
       env: this.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -139,6 +147,23 @@ export class ChildCliHarness {
       stderr,
       stdoutBytes,
     };
+  }
+
+  /** Write `count` small untracked files into the worktree iteratively. */
+  seedUntracked(count: number): void {
+    // Long repo-relative paths are what peak memory retains per entry, so the
+    // fixture mirrors the benchmark harness with a deep component path around
+    // 195 characters. Every file shares the one deep directory and differs only
+    // by name, so the directory is created once.
+    const parts: string[] = [];
+    for (let depth = 0; depth < 13; depth += 1) {
+      parts.push(`component${String(depth).padStart(4, "0")}`);
+    }
+    const dir = path.join(this.worktreeRoot, ...parts);
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < count; i += 1) {
+      fs.writeFileSync(path.join(dir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
+    }
   }
 
   destroy(): void {

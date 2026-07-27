@@ -31,7 +31,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     harness = undefined;
   });
 
-  it("matches the committed baseline and preserves the status tokens", async () => {
+  it("drops gitStateToken and derives sodaStateToken from counts", async () => {
     const full = await harness!.runStatus({ heapMb: 256, collectOutput: true });
     assert.equal(full.status, 0, `expected full status to exit 0, got ${full.status}`);
 
@@ -40,30 +40,59 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
 
     const fullPayload = JSON.parse(full.stdout) as {
       data: {
-        summary: {
-          snapshotToken: string;
-          gitStateToken: string;
-          sodaStateToken: string;
-        };
+        summary: Record<string, unknown>;
       };
     };
     const summaryPayload = JSON.parse(summary.stdout) as {
       data: {
-        summary: {
-          snapshotToken: string;
-          gitStateToken: string;
-          sodaStateToken: string;
-        };
+        summary: Record<string, unknown>;
       };
     };
+
+    const fullSummary = fullPayload.data.summary;
+    const summarySummary = summaryPayload.data.summary;
+
+    assert.ok(!("gitStateToken" in summarySummary), "expected the `sd status -s` summary to omit gitStateToken, but the key is present with a git-porcelain-derived hash value");
+    assert.ok(!("gitStateToken" in fullSummary), "expected the full status summary to omit gitStateToken, but the key is present with a git-porcelain-derived hash value");
+
+    assert.equal(fullSummary.added, summarySummary.added);
+    assert.equal(fullSummary.changed, summarySummary.changed);
+    assert.equal(fullSummary.deleted, summarySummary.deleted);
+    assert.equal(fullSummary.conflicts, summarySummary.conflicts);
+    assert.equal(fullSummary.opened, summarySummary.opened);
+    assert.equal(summarySummary.snapshotToken, fullSummary.snapshotToken);
+    assert.equal(summarySummary.sodaStateToken, fullSummary.sodaStateToken);
+
+    const repeatedFull = await harness!.runStatus({ heapMb: 256, collectOutput: true });
+    const repeatedFullPayload = JSON.parse(repeatedFull.stdout) as {
+      data: {
+        summary: Record<string, unknown>;
+      };
+    };
+    assert.equal(repeatedFullPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
+    assert.equal(repeatedFullPayload.data.summary.snapshotToken, fullSummary.snapshotToken);
+
+    fs.writeFileSync(path.join(harness!.worktreeRoot, "untracked-ζ.txt"), "zeta\n", "utf8");
+
+    const mutated = await harness!.runStatus({ heapMb: 256, collectOutput: true });
+    const mutatedPayload = JSON.parse(mutated.stdout) as {
+      data: {
+        summary: Record<string, unknown>;
+      };
+    };
+
+    assert.notEqual(mutatedPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
+    assert.notEqual(mutatedPayload.data.summary.snapshotToken, fullSummary.snapshotToken);
+    assert.equal(mutatedPayload.data.summary.added, (fullSummary.added as number) + 1);
+    assert.equal(mutatedPayload.data.summary.changed, fullSummary.changed);
+    assert.equal(mutatedPayload.data.summary.deleted, fullSummary.deleted);
+    assert.equal(mutatedPayload.data.summary.conflicts, fullSummary.conflicts);
+    assert.equal(mutatedPayload.data.summary.opened, (fullSummary.opened as number) + 1);
 
     const normalizedFull = normalizeStatusPayload(fullPayload, harness!.worktreeRoot, harness!.home);
     const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as Record<string, unknown>;
 
     assert.deepEqual(normalizedFull.data, baseline);
-    assert.equal(summaryPayload.data.summary.snapshotToken, fullPayload.data.summary.snapshotToken);
-    assert.equal(summaryPayload.data.summary.gitStateToken, fullPayload.data.summary.gitStateToken);
-    assert.equal(summaryPayload.data.summary.sodaStateToken, fullPayload.data.summary.sodaStateToken);
   });
 });
 
@@ -81,6 +110,12 @@ function normalizeValue(value: unknown, worktreeRoot: string, home: string, base
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
       if (key === "timingMs" && typeof inner === "number") {
         result[key] = 0;
+      } else if ((key === "snapshotToken" || key === "sodaStateToken") && typeof inner === "string") {
+        // The freshness tokens are content hashes whose exact bytes are an
+        // implementation detail. The golden asserts their structure here while
+        // the test body separately asserts they stay stable across identical
+        // runs and change when a count changes.
+        result[key] = "<token>";
       } else {
         result[key] = normalizeValue(inner, worktreeRoot, home, baseName);
       }
