@@ -4,6 +4,13 @@
 // before the first `@@`). This test locks in the hunk stream emitted by the
 // in-memory `diffNoIndex` implementation using deterministic fixtures and seeded
 // scenarios, avoiding any real subprocesses.
+//
+// Scope warning: this is a GOLDEN test of the in-process implementation, not a
+// comparison with git. Passing here proves the hunk stream is stable, not that
+// it agrees with what real git would emit. Agreement is asserted separately in
+// test/contracts/git/diff-noindex-parity.test.ts, which runs real git. That
+// distinction matters because the memory PAL renders every component-test diff
+// with this implementation while production uses git.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

@@ -170,7 +170,9 @@ function formatHunks(aLines: string[], bLines: string[]): string {
     for (let j = aStart - 1; j >= 0; j -= 1) {
       const content = aLines[j].endsWith("\n") ? aLines[j].slice(0, -1) : aLines[j];
       if (FUNC.test(content)) {
-        heading = content;
+        // git trims the carriage return and any trailing blanks from the
+        // heading, then emits at most 80 characters of what is left.
+        heading = content.replace(/\s+$/, "").slice(0, 80);
         break;
       }
     }
@@ -188,29 +190,65 @@ function formatHunks(aLines: string[], bLines: string[]): string {
   return out;
 }
 
+/** Render one already-read file pair exactly as `diff --no-index` would. */
+function diffFilePair(left: string, right: string, leftBuf: Buffer, rightBuf: Buffer): string {
+  if (isBinary(leftBuf) || isBinary(rightBuf)) {
+    if (leftBuf.equals(rightBuf)) {
+      return "";
+    }
+    return `diff --git a/${left} b/${right}\nBinary files a/${left} and b/${right} differ\n`;
+  }
+  const body = formatHunks(splitLines(leftBuf), splitLines(rightBuf));
+  if (body === "") {
+    return "";
+  }
+  return `diff --git a/${left} b/${right}\n--- a/${left}\n+++ b/${right}\n${body}`;
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Entry names directly under a directory, ignoring nested directories. */
+function fileNamesIn(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir).filter((name) => !isDirectory(`${dir}/${name}`));
+  } catch {
+    return [];
+  }
+}
+
 /** Run `git diff --no-index` in-process; exit 1 when differences exist, else 0. */
 export function diffNoIndex(args: string[]): BackendResult {
   const paths = args.slice(1).filter((a) => !a.startsWith("-"));
   const [left, right] = paths;
-  const leftBuf = fs.readFileSync(left);
-  const rightBuf = fs.readFileSync(right);
-  if (isBinary(leftBuf) || isBinary(rightBuf)) {
-    if (leftBuf.equals(rightBuf)) {
-      return { status: 0, stdout: Buffer.alloc(0), stderr: "" };
+  const done = (text: string): BackendResult =>
+    text === ""
+      ? { status: 0, stdout: Buffer.alloc(0), stderr: "" }
+      : { status: 1, stdout: Buffer.from(text, "utf8"), stderr: "" };
+
+  // Directory form: git pairs entries by their path relative to each root and
+  // emits one section per differing pair, in sorted order. A name present on
+  // only one side diffs against empty content. Callers that batch many file
+  // pairs into two directories depend on this.
+  if (isDirectory(left) || isDirectory(right)) {
+    const names = [...new Set([...fileNamesIn(left), ...fileNamesIn(right)])].sort();
+    let out = "";
+    for (const name of names) {
+      const leftPath = `${left}/${name}`;
+      const rightPath = `${right}/${name}`;
+      const leftBuf = fs.existsSync(leftPath) ? fs.readFileSync(leftPath) : Buffer.alloc(0);
+      const rightBuf = fs.existsSync(rightPath) ? fs.readFileSync(rightPath) : Buffer.alloc(0);
+      out += diffFilePair(leftPath, rightPath, leftBuf, rightBuf);
     }
-    const header = `diff --git a/${left} b/${right}\n`;
-    return {
-      status: 1,
-      stdout: Buffer.from(`${header}Binary files a/${left} and b/${right} differ\n`, "utf8"),
-      stderr: "",
-    };
+    return done(out);
   }
-  const body = formatHunks(splitLines(leftBuf), splitLines(rightBuf));
-  if (body === "") {
-    return { status: 0, stdout: Buffer.alloc(0), stderr: "" };
-  }
-  const header = `diff --git a/${left} b/${right}\n--- a/${left}\n+++ b/${right}\n`;
-  return { status: 1, stdout: Buffer.from(header + body, "utf8"), stderr: "" };
+
+  return done(diffFilePair(left, right, fs.readFileSync(left), fs.readFileSync(right)));
 }
 
 /** The hunk stream only (from the first `@@`), for callers that strip the header. */

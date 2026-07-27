@@ -59,12 +59,13 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, o
   const inlineText = options?.fullText ? toFullText : toTextContent;
   const tmpDir = runPerfSpan(options?.perf, "vdiff:render-targets:setup", () => fs.mkdtempSync(path.join(os.tmpdir(), "soda-diff-")));
   try {
-    const emptyPath = path.join(tmpDir, "empty");
     const bundleStore = createBundleStore();
-    fs.writeFileSync(emptyPath, "");
+    const gitBodies = runPerfSpan(options?.perf, "vdiff:render-targets:batch-diff", () =>
+      batchedGitDiffBodies(targets, tmpDir, repoRoot));
     return targets.map((target, index) => {
       const diffSpanName = usesInProcessTextDiff(target) ? "vdiff:render-targets:text-diff" : "vdiff:render-targets:diff-body";
-      const rawDiff = runPerfSpan(options?.perf, diffSpanName, () => renderDiffBody(target, index, emptyPath, tmpDir, repoRoot));
+      const rawDiff = runPerfSpan(options?.perf, diffSpanName, () =>
+        usesInProcessTextDiff(target) ? inProcessTextDiffBody(target) : gitBodies.get(index) ?? "");
       const diff = runPerfSpan(options?.perf, "vdiff:render-targets:chunk-only", () => chunkOnly(rawDiff));
       const counts = runPerfSpan(options?.perf, "vdiff:render-targets:count-lines", () => countLineChanges(diff));
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
@@ -157,56 +158,102 @@ function isTextBlob(blob: Buffer | undefined): blob is Buffer {
   return !!blob && !blob.includes(0);
 }
 
-function renderDiffBody(
-  target: ClDiffTarget,
-  index: number,
-  emptyPath: string,
-  tmpDir: string,
-  repoRoot: string,
-): string {
-  if (usesInProcessTextDiff(target)) {
-    const oldText = target.action === "add" ? "" : target.baseBlob?.toString("utf8") ?? "";
-    const newText = target.action === "delete" ? "" : target.targetBlob?.toString("utf8") ?? "";
-    return fullContextUnifiedDiff(oldText, newText);
-  }
-  if (target.action === "add") {
-    const targetPath = materializeTarget(target, index, tmpDir);
-    return targetPath ? diffNoIndex(emptyPath, targetPath, repoRoot) : "";
-  }
-  if (target.action === "delete") {
-    const basePath = materializeBlob(target.baseBlob, index, "base", tmpDir);
-    return basePath ? diffNoIndex(basePath, emptyPath, repoRoot) : "";
-  }
+const NO_BASELINE_BODY = "(no have-revision; opened-for-edit without baseline)";
 
-  const basePath = materializeBlob(target.baseBlob, index, "base", tmpDir);
-  if (!basePath) {
-    return `(no have-revision; opened-for-edit without baseline)`;
-  }
-  const targetPath = materializeTarget(target, index, tmpDir);
-  return targetPath ? diffNoIndex(basePath, targetPath, repoRoot) : "";
+function inProcessTextDiffBody(target: ClDiffTarget): string {
+  const oldText = target.action === "add" ? "" : target.baseBlob?.toString("utf8") ?? "";
+  const newText = target.action === "delete" ? "" : target.targetBlob?.toString("utf8") ?? "";
+  return fullContextUnifiedDiff(oldText, newText);
 }
 
-function materializeTarget(target: ClDiffTarget, index: number, tmpDir: string): string | undefined {
+/**
+ * Materialize every git-diffed target into two sibling directories and read all
+ * of their patches from ONE `git diff --no-index`.
+ *
+ * git compares two directories by matching relative paths, so each target takes
+ * its index as its name on both sides. Every target is written to both sides,
+ * using an empty file where a side has no content, which is what the per-target
+ * form did with a shared empty file. Because no path is ever missing from one
+ * side, git never sees an add or delete here and never runs rename detection,
+ * so each emitted patch is byte-identical to the per-file invocation it
+ * replaces. The subprocess count drops from one per opened file to one.
+ *
+ * cwd stays repoRoot so repo-local diff configuration resolves exactly as
+ * before.
+ */
+function batchedGitDiffBodies(targets: ClDiffTarget[], tmpDir: string, repoRoot: string): Map<number, string> {
+  const bodies = new Map<number, string>();
+  const baseDir = path.join(tmpDir, "base");
+  const targetDir = path.join(tmpDir, "target");
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  let pending = 0;
+  targets.forEach((target, index) => {
+    if (usesInProcessTextDiff(target)) {
+      return;
+    }
+    const basePath = path.join(baseDir, String(index));
+    const targetPath = path.join(targetDir, String(index));
+    if (target.action === "delete") {
+      if (!target.baseBlob) {
+        return;
+      }
+      fs.writeFileSync(basePath, target.baseBlob);
+      fs.writeFileSync(targetPath, "");
+    } else if (target.action === "add") {
+      // The target side is written first so a target that cannot be
+      // materialized leaves neither side behind, which would otherwise read as
+      // a one-sided delete.
+      if (!materializeTargetInto(target, targetPath)) {
+        return;
+      }
+      fs.writeFileSync(basePath, "");
+    } else {
+      if (!target.baseBlob) {
+        bodies.set(index, NO_BASELINE_BODY);
+        return;
+      }
+      if (!materializeTargetInto(target, targetPath)) {
+        return;
+      }
+      fs.writeFileSync(basePath, target.baseBlob);
+    }
+    pending += 1;
+  });
+
+  if (pending === 0) {
+    return bodies;
+  }
+
+  const out = git(["diff", "--no-index", "--no-color", "--", baseDir, targetDir], { cwd: repoRoot }).stdout;
+  for (const section of out.split(/^diff --git /m)) {
+    if (!section) {
+      continue;
+    }
+    const newline = section.indexOf("\n");
+    const header = newline === -1 ? section : section.slice(0, newline);
+    // Each side is named for its target index, so the trailing number on the
+    // header identifies the section however git quoted or escaped the path.
+    const match = header.match(/(\d+)"?\s*$/);
+    if (!match) {
+      continue;
+    }
+    bodies.set(Number(match[1]), `diff --git ${section}`);
+  }
+  return bodies;
+}
+
+function materializeTargetInto(target: ClDiffTarget, destPath: string): boolean {
   if (target.targetBlob) {
-    return materializeBlob(target.targetBlob, index, "target", tmpDir);
+    fs.writeFileSync(destPath, target.targetBlob);
+    return true;
   }
   if (target.targetWorkspacePath && fs.existsSync(target.targetWorkspacePath)) {
-    return target.targetWorkspacePath;
+    fs.copyFileSync(target.targetWorkspacePath, destPath);
+    return true;
   }
-  return undefined;
-}
-
-function materializeBlob(blob: Buffer | undefined, index: number, label: string, tmpDir: string): string | undefined {
-  if (!blob) {
-    return undefined;
-  }
-  const blobPath = path.join(tmpDir, `${index}-${label}`);
-  fs.writeFileSync(blobPath, blob);
-  return blobPath;
-}
-
-function diffNoIndex(left: string, right: string, repoRoot: string): string {
-  return git(["diff", "--no-index", "--no-color", "--", left, right], { cwd: repoRoot }).stdout;
+  return false;
 }
 
 function chunkOnly(diff: string): string {
