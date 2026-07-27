@@ -1,10 +1,5 @@
 import type { VdiffRecord } from "./html.js";
-
-// LCS full-context diff is O(oldLines * newLines) in time and memory. Above this
-// product we keep the engine's truncated git diff rather than risk a multi-second
-// stall or a huge matrix on a pathologically large edited file. The vast majority
-// of source files are far under this bound.
-export const FULL_CONTEXT_CELL_CAP = 4_000_000;
+import { diffTokens } from "../diff/myers.js";
 
 function splitContentLines(text: string): string[] {
   const lines = String(text == null ? "" : text).split(/\r?\n/);
@@ -17,9 +12,19 @@ function splitContentLines(text: string): string[] {
 /**
  * A unified diff that keeps EVERY line of the file as context, so the viewer can
  * always reach the head and tail of a file instead of only the git default
- * three lines around each hunk. Mirrors the client buildFullContextDiff LCS so a
- * server-expanded diff and a client-derived one agree. The single hunk header
- * spans the whole file: `@@ -1,<old> +1,<new> @@`.
+ * three lines around each hunk. The single hunk header spans the whole file:
+ * `@@ -1,<old> +1,<new> @@`.
+ *
+ * This is the authoritative full-context diff. It runs on the shared
+ * linear-space engine, so memory is linear and no size gate is needed. Cost is
+ * driven by edit distance rather than file size, so the expensive shape is a
+ * file whose lines were reordered wholesale: nothing is one-sided, nothing can
+ * be reduced away, and 40,000 such lines take about 11 s. A cell-count gate
+ * cannot express that, since it would also reject a large file with scattered
+ * edits, which is the case that reduces to nearly free. The viewer keeps a
+ * bounded fallback of its own for records that reach the page without a diff,
+ * but that fallback is an approximation and this result wins wherever both
+ * exist.
  */
 export function fullContextUnifiedDiff(oldText: string, newText: string): string {
   const oldLines = splitContentLines(oldText);
@@ -27,26 +32,20 @@ export function fullContextUnifiedDiff(oldText: string, newText: string): string
   if (oldLines.length === 0 && newLines.length === 0) {
     return "";
   }
-  const memo: number[][] = Array.from({ length: oldLines.length + 1 }, () => new Array<number>(newLines.length + 1).fill(0));
-  for (let i = oldLines.length - 1; i >= 0; i--) {
-    for (let j = newLines.length - 1; j >= 0; j--) {
-      memo[i][j] = oldLines[i] === newLines[j] ? memo[i + 1][j + 1] + 1 : Math.max(memo[i + 1][j], memo[i][j + 1]);
-    }
-  }
   const out: string[] = [`@@ -1,${oldLines.length} +1,${newLines.length} @@`];
   let i = 0;
   let j = 0;
-  while (i < oldLines.length || j < newLines.length) {
-    if (i < oldLines.length && j < newLines.length && oldLines[i] === newLines[j]) {
+  for (const op of diffTokens(oldLines, newLines)) {
+    if (op === "=") {
       out.push(" " + newLines[j]);
-      i++;
-      j++;
-    } else if (j < newLines.length && (i === oldLines.length || memo[i][j + 1] >= memo[i + 1][j])) {
-      out.push("+" + newLines[j]);
-      j++;
-    } else if (i < oldLines.length) {
+      i += 1;
+      j += 1;
+    } else if (op === "-") {
       out.push("-" + oldLines[i]);
-      i++;
+      i += 1;
+    } else {
+      out.push("+" + newLines[j]);
+      j += 1;
     }
   }
   return out.join("\n");
@@ -137,14 +136,11 @@ function expandFileRecord(record: VdiffRecord): VdiffRecord {
     return { ...record, diff: inflateUnifiedDiffToFullContext(diff, newContent) };
   }
   // Fallback: no usable git diff but both sides are present (captured input).
-  // LCS full context, capped because it is O(old * new).
+  // The full-context LCS is linear-space now, so there is no size gate here and
+  // no record is handed to the viewer without a diff because it was too large.
   const oldContent = record.oldContent;
   if (typeof oldContent === "string" && typeof newContent === "string") {
-    const oldCount = splitContentLines(oldContent).length;
-    const newCount = splitContentLines(newContent).length;
-    if (oldCount * newCount <= FULL_CONTEXT_CELL_CAP) {
-      return { ...record, diff: fullContextUnifiedDiff(oldContent, newContent) };
-    }
+    return { ...record, diff: fullContextUnifiedDiff(oldContent, newContent) };
   }
   return record;
 }

@@ -95,10 +95,9 @@ describe("sd diff attributes every batched file to the right record", () => {
     const r = new RealSdRepo();
     try {
       // Big enough to exercise the batched materialization on real content,
-      // small enough to stay fast. sd diff has a pre-existing memory ceiling
-      // above roughly twenty thousand lines, which this deliberately stays
-      // well under.
-      const lines = 1200;
+      // and past the twenty thousand lines where the diff engines used to run
+      // out of heap, so this covers the linear-space alignment as well.
+      const lines = 40000;
       const body = Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n");
       r.writeFile("big/data.txt", `${body}\n`);
       r.writeFile("small.txt", "small\n");

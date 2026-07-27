@@ -1,4 +1,5 @@
 import { splitLines } from "./lines.js";
+import { diffTokens } from "../diff/myers.js";
 import type { Region } from "./materialize.js";
 
 /**
@@ -24,31 +25,22 @@ function key(b: Buffer): string {
 }
 
 /**
- * Line-level alignment of HEAD against the worktree via a longest-common-
- * subsequence backtrace. Returns the change/common segmentation in worktree
- * order. Adjacent deletes and inserts coalesce into one `change` segment so a
- * replaced region is a single unit.
+ * Line-level alignment of HEAD against the worktree via a minimal edit script.
+ * Returns the change/common segmentation in worktree order. Adjacent deletes
+ * and inserts coalesce into one `change` segment so a replaced region is a
+ * single unit.
  *
- * The dynamic-programming table is O(headLines x worktreeLines); a linear-space
- * Myers variant is a later optimization if large-file performance demands it.
+ * The edit script comes from the shared linear-space Myers engine, so memory
+ * stays O(lines) instead of the O(headLines x worktreeLines) table this used to
+ * build. That table exhausted a 4 GB heap at around 40,000 lines, which aborted
+ * `sd diff` on the whole repo rather than just on the large file.
  * Correctness first: the round-trip invariant (base == HEAD, union == worktree)
  * is what every downstream reconstruction depends on.
  */
 export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
   const a = splitLines(head);
   const b = splitLines(work);
-  const ak = a.map(key);
-  const bk = b.map(key);
-  const n = a.length;
-  const m = b.length;
-
-  // dp[i][j] = LCS length of a[i..n) and b[j..m).
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = ak[i] === bk[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
+  const ops = diffTokens(a.map(key), b.map(key));
 
   const segs: DiffSegment[] = [];
   let pendHead: Buffer[] = [];
@@ -71,15 +63,13 @@ export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
 
   let i = 0;
   let j = 0;
-  while (i < n && j < m) {
-    if (ak[i] === bk[j]) {
+  for (const op of ops) {
+    if (op === "=") {
       flushChange();
       commonRun.push(a[i]);
       i++;
       j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      // Deterministic tie-break: prefer advancing HEAD (a delete) so the same
-      // input always yields the same segmentation.
+    } else if (op === "-") {
       flushCommon();
       pendHead.push(a[i]);
       i++;
@@ -90,14 +80,6 @@ export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
     }
   }
   flushCommon();
-  while (i < n) {
-    pendHead.push(a[i]);
-    i++;
-  }
-  while (j < m) {
-    pendNew.push(b[j]);
-    j++;
-  }
   flushChange();
 
   // Position pass: stamp each segment's HEAD and worktree line offsets so
