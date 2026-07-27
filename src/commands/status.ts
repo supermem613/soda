@@ -17,7 +17,7 @@ import { readStreams } from "../workspace/streams.js";
 import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
 import { listShelves } from "../workspace/shelves-list.js";
-import { createStreamingStringFieldHasher, LazyJsonArray, streamingHashJson } from "../util/streamingJsonHash.js";
+import { createStreamingStringFieldHasher, LazyJsonArray } from "../util/streamingJsonHash.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type SidequestRegistryEntry } from "../sidequest/active.js";
 import type { CarryConflict } from "../domain/types.js";
@@ -122,6 +122,14 @@ async function statusPerfSpanAsync<T>(name: string, fn: () => Promise<T>, payloa
   }
 }
 
+interface StatusSummaryCounts {
+  added: number;
+  changed: number;
+  deleted: number;
+  total: number;
+  pendingSeen: Set<string>;
+}
+
 interface StatusGitState {
   upstream: string;
   ahead: number;
@@ -130,6 +138,7 @@ interface StatusGitState {
   discovered: StatusFile[];
   caseCollisions: CaseCollision[];
   token: string;
+  summaryCounts?: StatusSummaryCounts;
 }
 
 interface StreamBindingState {
@@ -202,8 +211,6 @@ function statusMainRepoRoot(repoRoot: string): string {
  * been released when buildStatus returned. Declaring them at module scope means
  * they capture nothing and the builder frame dies on return.
  */
-const projectTokenTuple = (file: StatusFile): unknown[] => [file.cl, file.action, file.path, file.type, file.auto];
-
 const projectFileRecord = (file: StatusFile): Record<string, unknown> => ({
   cl: file.cl,
   action: file.action,
@@ -259,11 +266,13 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = statusPerfSpan("status:read-pending", () => readPending(workspaceDir, wtName));
   const diagnostics = statusPerfSpan("status:stale-diagnostics", () => readPendingStaleOpenedDiagnostics(pending, repoRoot));
-  const gitState = await readStatusGitState(repoRoot, pending);
-  const files = statusPerfSpan(
-    "status:current-files",
-    () => currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered),
-  );
+  const gitState = await readStatusGitState(repoRoot, pending, { summary });
+  const files = summary
+    ? undefined
+    : statusPerfSpan(
+      "status:current-files",
+      () => currentStatusFiles(repoRoot, pending, gitState.changedPaths, gitState.discovered),
+    );
   const caseCollisions = gitState.caseCollisions.map((c) => {
     const dirtyPath = dirtyCollisionVariant(repoRoot, c);
     return {
@@ -276,12 +285,66 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   });
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   const conflicts = carried.length;
-  const defaultOpened = files.filter((file) => file.cl === DEFAULT_CL).length;
-  const namedChangelists = new Set(files.filter((file) => file.cl !== DEFAULT_CL).map((file) => file.cl));
-  const changelists = namedChangelists.size + (defaultOpened > 0 ? 1 : 0);
-  const actions = countActions(files);
+  let opened: number;
+  let defaultOpened: number;
+  let changelists: number;
+  let addedCount: number;
+  let changedCount: number;
+  let deletedCount: number;
+  if (summary) {
+    // Fold the pending records into the streamed discovered counts without
+    // materializing either list. The auto default-changelist visibility filter
+    // that the full path applies via changedPaths is reproduced here with the
+    // set of pending keys git reported as changed during the same stream.
+    const sc = gitState.summaryCounts!;
+    let pendingTotal = 0;
+    let pendingDefault = 0;
+    const pendingNamed = new Set<string>();
+    let pendingAdded = 0;
+    let pendingChanged = 0;
+    let pendingDeleted = 0;
+    for (const [cl, ch] of Object.entries(pending.changelists)) {
+      for (const file of ch.files) {
+        if (!fileVisibleForChangelist(pending, repoRoot, cl, file)) {
+          continue;
+        }
+        const key = statusFileKey(repoRoot, file.workspacePath);
+        if (cl === DEFAULT_CL && file.auto && !sc.pendingSeen.has(key)) {
+          continue;
+        }
+        pendingTotal += 1;
+        if (cl === DEFAULT_CL) {
+          pendingDefault += 1;
+        } else {
+          pendingNamed.add(cl);
+        }
+        if (file.action === "add") {
+          pendingAdded += 1;
+        } else if (file.action === "delete") {
+          pendingDeleted += 1;
+        } else {
+          pendingChanged += 1;
+        }
+      }
+    }
+    opened = pendingTotal + sc.total;
+    defaultOpened = pendingDefault + sc.total;
+    changelists = pendingNamed.size + (defaultOpened > 0 ? 1 : 0);
+    addedCount = pendingAdded + sc.added;
+    changedCount = pendingChanged + sc.changed;
+    deletedCount = pendingDeleted + sc.deleted;
+  } else {
+    defaultOpened = files!.filter((file) => file.cl === DEFAULT_CL).length;
+    const namedChangelists = new Set(files!.filter((file) => file.cl !== DEFAULT_CL).map((file) => file.cl));
+    changelists = namedChangelists.size + (defaultOpened > 0 ? 1 : 0);
+    const actions = countActions(files!);
+    opened = files!.length;
+    addedCount = actions.added;
+    changedCount = actions.changed;
+    deletedCount = actions.deleted;
+  }
   const shelves = listShelves(workspaceDir).length;
-  const clean = files.length === 0 && conflicts === 0 && caseCollisions.length === 0;
+  const clean = opened === 0 && conflicts === 0 && caseCollisions.length === 0;
   const blockedSubmit = Object.entries(pending.changelists)
     .filter(([, ch]) => readStatusBlockMetadata(ch).blockedOperations.some((operation) => operation.toLowerCase() === "submit"))
     .map(([cl]) => cl)
@@ -290,11 +353,20 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   const prView = binding?.pr
     ? { sourceRef: binding.pr.sourceRef ?? "", targetRef: binding.pr.targetRef ?? "", lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "" }
     : undefined;
-  const sodaStateToken = statusPerfSpan("status:soda-state-token", () => streamingHashJson({
-    pending: new LazyJsonArray(files, projectTokenTuple),
+  const sodaStateToken = statusPerfSpan("status:soda-state-token", () => hashJson({
+    counts: {
+      opened,
+      defaultOpened,
+      changelists,
+      added: addedCount,
+      changed: changedCount,
+      deleted: deletedCount,
+      staleOpened: diagnostics.length,
+      conflicts,
+      shelves,
+    },
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
     caseCollisions: caseCollisions.map((c) => [c.path, c.dirtyPath]),
-    shelves,
     stream,
     remoteBranch: binding?.remoteBranch ?? "",
     prSourceRef: binding?.pr?.sourceRef ?? "",
@@ -304,7 +376,6 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   }));
   const snapshotToken = hashJson({
     head: head.sha ?? "",
-    gitState: gitState.token,
     sodaState: sodaStateToken,
   });
 
@@ -334,14 +405,13 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     changelists,
     defaultOpened,
     staleOpened: diagnostics.length,
-    opened: files.length,
-    added: actions.added,
-    changed: actions.changed,
-    deleted: actions.deleted,
+    opened,
+    added: addedCount,
+    changed: changedCount,
+    deleted: deletedCount,
     conflicts,
     shelves,
     snapshotToken,
-    gitStateToken: gitState.token,
     sodaStateToken,
   };
   if (blockedSubmit.length > 0) {
@@ -355,14 +425,14 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   // the conflict list are already computed above.
   const fileRecords = summary
     ? undefined
-    : new LazyJsonArray(files, projectFileRecord, true);
+    : new LazyJsonArray(files!, projectFileRecord, true);
 
   const output = summary
     ? { summary: summaryView }
     : {
       summary: summaryView,
       files: fileRecords!,
-      conflicts: buildStatusConflicts(carried, files),
+      conflicts: buildStatusConflicts(carried, files!),
       caseCollisions,
       diagnostics,
     };
@@ -388,17 +458,29 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
   const actions = countActions(files);
   const clean = files.length === 0;
   const defaultOpened = files.length;
-  const sodaStateToken = streamingHashJson({
-    pending: new LazyJsonArray(files, projectTokenTuple),
+  const sodaStateToken = hashJson({
+    counts: {
+      opened: files.length,
+      defaultOpened,
+      changelists: defaultOpened > 0 ? 1 : 0,
+      added: actions.added,
+      changed: actions.changed,
+      deleted: actions.deleted,
+      staleOpened: 0,
+      conflicts: 0,
+      shelves: 0,
+    },
     conflicts: [],
-    shelves: 0,
+    caseCollisions: [],
     stream: DEFAULT_STREAM,
     remoteBranch: "",
+    prSourceRef: "",
+    prTargetRef: "",
+    prLastSeenRemoteTip: "",
     blockedSubmit: [],
   });
   const snapshotToken = hashJson({
     head: head.sha ?? "",
-    gitState: gitState.token,
     sodaState: sodaStateToken,
   });
 
@@ -430,7 +512,6 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
     conflicts: 0,
     shelves: 0,
     snapshotToken,
-    gitStateToken: gitState.token,
     sodaStateToken,
   };
   attachOrphanedSidequestSummary(summaryView, repoRoot, wtName, homeDir);
@@ -612,7 +693,8 @@ function statusFileKey(repoRoot: string, workspacePath: string): string {
   return normalizePath(path.relative(repoRoot, workspacePath));
 }
 
-async function readStatusGitState(repoRoot: string, pending: PendingState): Promise<StatusGitState> {
+async function readStatusGitState(repoRoot: string, pending: PendingState, options?: { summary?: boolean }): Promise<StatusGitState> {
+  const summary = options?.summary === true;
   // Keys throughout this function are repo-relative (see discoveredEntryKey), so
   // pending entries are folded into the same space before they are compared.
   const alreadyOpened = statusPerfSpan("status:already-opened-index", () => new Set(
@@ -627,6 +709,16 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
   const changedPaths = new Set<string>();
   const discovered = new Map<string, StatusFile>();
   const isWin32 = process.platform === "win32";
+  // Summary mode counts as the git stream flows and never materializes the
+  // per-path discovered map, so peak memory stays flat as the untracked count
+  // grows. The dominant workload is untracked adds, which are pure counter
+  // increments. Edit and delete paths are few and are retained only so the same
+  // phantom-edit and case-collision adjustments the full path makes can be
+  // reproduced on the counts.
+  let summaryAdded = 0;
+  let summaryDeleted = 0;
+  const summaryEditKeys = new Map<string, string>();
+  const summaryPendingSeen = new Set<string>();
 
   // The freshness token stays sha256 over JSON.stringify({ stdout: <whole git
   // output> }), byte for byte. Feeding the hasher chunk by chunk reproduces
@@ -660,6 +752,21 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
       return;
     }
     const key = discoveredEntryKey(rel, isWin32);
+    if (summary) {
+      if (alreadyOpened.has(key)) {
+        summaryPendingSeen.add(key);
+        return;
+      }
+      const action = classifyStatusAction(parsed.xy);
+      if (action === "add") {
+        summaryAdded += 1;
+      } else if (action === "delete") {
+        summaryDeleted += 1;
+      } else {
+        summaryEditKeys.set(key, rel);
+      }
+      return;
+    }
     changedPaths.add(key);
     if (alreadyOpened.has(key)) {
       return;
@@ -696,7 +803,10 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
   );
 
   if (streamResult.status !== 0) {
-    return { upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable" };
+    return {
+      upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable",
+      ...(summary ? { summaryCounts: { added: 0, changed: 0, deleted: 0, total: 0, pendingSeen: summaryPendingSeen } } : {}),
+    };
   }
   // git -z terminates every entry, so a non-empty carry means trailing output
   // with no terminator. String.split would have yielded it as a final element.
@@ -708,8 +818,17 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
   // opened. Drop discovered edits absent from git's own HEAD diff. Costs one
   // `git diff` spawn only when discovered edits exist; explicit pending records
   // are unaffected because they are not part of `discovered`.
-  const editEntries = [...discovered.entries()].filter(([, f]) => f.action === "edit");
-  if (editEntries.length > 0) {
+  const editEntries = summary ? [] : [...discovered.entries()].filter(([, f]) => f.action === "edit");
+  if (summary) {
+    if (summaryEditKeys.size > 0) {
+      const phantoms = phantomEditPaths(repoRoot, [...summaryEditKeys.values()]);
+      for (const [key, rel] of [...summaryEditKeys]) {
+        if (phantoms.has(rel)) {
+          summaryEditKeys.delete(key);
+        }
+      }
+    }
+  } else if (editEntries.length > 0) {
     const phantoms = phantomEditPaths(repoRoot, editEntries.map(([, f]) => f.path));
     for (const [key, f] of editEntries) {
       if (phantoms.has(f.path)) {
@@ -725,8 +844,33 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
   const caseCollisions = statusPerfSpan("status:case-collisions", () => caseCollidingEntries(repoRoot));
   for (const c of caseCollisions) {
     for (const v of c.variants) {
-      discovered.delete(normalizePath(v.path));
+      const vk = normalizePath(v.path);
+      if (summary) {
+        summaryEditKeys.delete(vk);
+      } else {
+        discovered.delete(vk);
+      }
     }
+  }
+  const token = statusPerfSpan("status:git-state-token", () => tokenHasher.digest());
+  if (summary) {
+    const changed = summaryEditKeys.size;
+    return {
+      upstream,
+      ahead,
+      behind,
+      changedPaths: null,
+      discovered: [],
+      caseCollisions,
+      token,
+      summaryCounts: {
+        added: summaryAdded,
+        changed,
+        deleted: summaryDeleted,
+        total: summaryAdded + changed + summaryDeleted,
+        pendingSeen: summaryPendingSeen,
+      },
+    };
   }
   return {
     upstream,
@@ -735,7 +879,7 @@ async function readStatusGitState(repoRoot: string, pending: PendingState): Prom
     changedPaths,
     discovered: [...discovered.values()],
     caseCollisions,
-    token: statusPerfSpan("status:git-state-token", () => tokenHasher.digest()),
+    token,
   };
 }
 
