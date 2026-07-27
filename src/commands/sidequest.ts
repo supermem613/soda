@@ -65,7 +65,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
     name: string | undefined,
-    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; abandoned?: boolean },
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean },
   ) => {
     const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
@@ -94,7 +94,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream);
         }
         if (verb === "finish") {
-          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all);
+          return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all, cmdOpts.description);
         }
         if (verb === "refresh") {
           return refreshSidequest(ctx, name);
@@ -1305,14 +1305,21 @@ async function finishSidequest(
   force: boolean,
   owner?: string,
   all?: boolean,
+  description?: string,
 ): Promise<StructuredResult> {
   // Batch fan-in: `--owner <id>` or `--all` finish every matching sidequest in
   // this repo. A name always names a single target and wins over batch flags.
+  if (description && !name && (owner || all)) {
+    throw new SodaError({
+      sdMessage: "soda: description cannot be applied to a batch finish. One authored description cannot describe several independent folds.",
+      hint: "Finish each sidequest by name with its own description.",
+    });
+  }
   if (!name && (owner || all)) {
     return finishBatch(ctx, dryRun, force, owner);
   }
   const entry = resolveFinishTarget(ctx, name);
-  return finishEntry(ctx, entry, dryRun, force);
+  return finishEntry(ctx, entry, dryRun, force, description);
 }
 
 /**
@@ -1363,7 +1370,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
   return structured("sidequest", records);
 }
 
-async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolean, force: boolean): Promise<StructuredResult> {
+async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolean, force: boolean, description?: string): Promise<StructuredResult> {
 
   // An orphaned sidequest is terminal: its work was already folded (or
   // discarded) and only the directory husk remains, awaiting reclaim. Re-running
@@ -1521,7 +1528,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
     // into the origin worktree, so keep this guard broad and refuse any real
     // dirt rather than advancing the ref then failing the sync.
     assertOriginClean(entry.repoRoot, entry.name);
-    return await finishFromInside(ctx, entry, { ours, theirs, bypassCheck });
+    return await finishFromInside(ctx, entry, { ours, theirs, bypassCheck, description });
   }
 
   // From the origin worktree the fold writes into the checked-out tree, so only
@@ -1624,7 +1631,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
 
   // Clean merge: finalize the 2-parent commit now. The attached-branch guard in
   // finalizeMerge keeps HEAD attached when the target is the default branch.
-  const finishDescription = buildFinishSidequestDescription(entry, currentRef.name, theirs, bypassCheck);
+  const finishDescription = buildFinishSidequestDescription(entry, currentRef.name, theirs, bypassCheck, description);
   await finalizeMerge(ctx, { d: finishDescription });
   const mergeCommit = revParse("HEAD", ctx.repoRoot);
 
@@ -1922,9 +1929,9 @@ function assertOriginClean(originWorktree: string, name: string, footprint?: Set
 async function finishFromInside(
   ctx: SdContext,
   entry: SidequestEntry,
-  args: { ours: string; theirs: string; bypassCheck: boolean },
+  args: { ours: string; theirs: string; bypassCheck: boolean; description?: string },
 ): Promise<StructuredResult> {
-  const { ours, theirs, bypassCheck } = args;
+  const { ours, theirs, bypassCheck, description } = args;
   const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
   const { tree, conflicts } = await mergeCommits(entry.repoRoot, { base: entry.baseSha, ours, theirs }, scratchIndex);
   if (conflicts.length > 0) {
@@ -1939,8 +1946,8 @@ async function finishFromInside(
     ]);
   }
   const resolver = new ConfigResolver({ repoRoot: entry.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
-  const description = buildFinishSidequestDescription(entry, originRefLabel(entry), theirs, bypassCheck);
-  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, [ours, theirs], { cwd: entry.repoRoot });
+  const descriptionText = buildFinishSidequestDescription(entry, originRefLabel(entry), theirs, bypassCheck, description);
+  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, descriptionText, [ours, theirs], { cwd: entry.repoRoot });
   if (ct.status !== 0) {
     throw new SodaError({ sdMessage: `soda: failed to record the finish merge commit: ${ct.stderr.trim()}` });
   }
@@ -2179,10 +2186,8 @@ function reviewCommandsForStream(stream: string): string[] {
   return [`sd diff --stream ${stream}`, `sd vdiff --stream ${stream}`];
 }
 
-function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string, checkBypassed: boolean): string {
-  const lines = [
-    `Finish sidequest ${entry.name} into ${currentRefName}`,
-    "",
+function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string, checkBypassed: boolean, description?: string): string {
+  const trailerLines = [
     `Sidequest-Name: ${entry.name}`,
     `Sidequest-Base: ${entry.baseSha}`,
     `Sidequest-Tip: ${tip}`,
@@ -2193,9 +2198,12 @@ function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: 
   // Durable audit: a --force fold records the skipped gate on the merge commit
   // itself, so history shows a sidequest finish without passing its check.
   if (checkBypassed) {
-    lines.push("Sidequest-Finish-Check: bypassed via --force");
+    trailerLines.push("Sidequest-Finish-Check: bypassed via --force");
   }
-  return lines.join("\n");
+  if (description) {
+    return [description, "", ...trailerLines].join("\n");
+  }
+  return [`Finish sidequest ${entry.name} into ${currentRefName}`, "", ...trailerLines].join("\n");
 }
 
 function finishResult(
