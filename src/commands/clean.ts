@@ -8,6 +8,8 @@ import { profileDir } from "../config/paths.js";
 import { writeArchive, type DpkEntry } from "../pack/zip.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
+import { isProtectedCleanPath, pruneEmptyDirs } from "../util/pruneEmptyDirs.js";
+export { isProtectedCleanPath } from "../util/pruneEmptyDirs.js";
 
 /**
  * sd clean [-n] [-x] — remove untracked files from the working tree, the
@@ -30,20 +32,6 @@ import type { SdGlobalOpts } from "../domain/types.js";
 type CleanCommandOpts = { n?: boolean; x?: boolean; [key: string]: unknown };
 
 const RECOVERY_MANIFEST_ENTRY = "_CLEAN_RECOVERY.json";
-
-/**
- * True when a repo-relative path is soda- or git-owned and must never be
- * removed by clean. The first path segment is the sole determinant: a file that
- * merely contains `.sd` or `.git` deeper in its path is an ordinary file.
- */
-export function isProtectedCleanPath(rel: string): boolean {
-  const normalized = rel.split("\\").join("/").replace(/\/+$/, "");
-  if (normalized.length === 0) {
-    return false;
-  }
-  const first = normalized.split("/")[0];
-  return first === ".sd" || first === ".git";
-}
 
 function parsePorcelainZ(raw: string): Array<{ xy: string; rel: string }> {
   const out: Array<{ xy: string; rel: string }> = [];
@@ -78,31 +66,6 @@ function collectFilesUnder(repoRoot: string, rel: string): string[] {
     out.push(...collectFilesUnder(repoRoot, `${rel}/${name}`));
   }
   return out;
-}
-
-function pruneEmptyDirs(repoRoot: string, removed: string[]): void {
-  const dirs = new Set<string>();
-  for (const rel of removed) {
-    let dir = path.posix.dirname(rel.split("\\").join("/"));
-    while (dir && dir !== "." && dir !== "/") {
-      dirs.add(dir);
-      dir = path.posix.dirname(dir);
-    }
-  }
-  // Deepest first so a parent can become empty once its children are gone.
-  for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
-    if (isProtectedCleanPath(dir)) {
-      continue;
-    }
-    const abs = path.join(repoRoot, dir);
-    try {
-      if (fs.existsSync(abs) && fs.readdirSync(abs).length === 0) {
-        fs.rmdirSync(abs);
-      }
-    } catch {
-      // Best-effort tidy-up. A non-empty or vanished dir is not a clean failure.
-    }
-  }
 }
 
 function recoveryArchivePath(ctx: SdContext): string {

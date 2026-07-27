@@ -2,6 +2,7 @@ import { readState, mutateState } from "../workspace/pending.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { SodaError } from "../errors.js";
+import { pruneEmptyDirs } from "../util/pruneEmptyDirs.js";
 
 export type StaleCheckoutResult =
   | { refreshed: false }
@@ -71,6 +72,21 @@ export async function refreshStaleCheckout(
       sdMessage: `soda: could not sync the origin worktree at ${repoRoot} to the folded sidequest commit ${to}: ${reset.stderr.trim()}`,
     });
   }
+
+  const delta = pal.diff.nameStatusZBetween(from, to, repoRoot);
+  if (delta.status === 0) {
+    const deletedPaths = [] as string[];
+    const parts = delta.stdout.split("\0");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const status = parts[i];
+      const rel = parts[i + 1];
+      if (status.startsWith("D") && rel.length > 0) {
+        deletedPaths.push(rel);
+      }
+    }
+    pruneEmptyDirs(repoRoot, deletedPaths);
+  }
+
   await clearMarker(workspaceDir, wtName);
   return { refreshed: true, from, to };
 }

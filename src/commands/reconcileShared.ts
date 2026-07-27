@@ -24,6 +24,7 @@ import { mergeTips } from "../merge/mergeTips.js";
 import { mergeCommits, buildTree } from "../merge/mergeCommits.js";
 import type { CleanWrite, MergeConflictRecord } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
+import { pruneEmptyDirs } from "../util/pruneEmptyDirs.js";
 import { writeMergeTransactionDirect, mergeTransactionExists, readMergeTransaction } from "../workspace/mergeTransaction.js";
 import { readResolutionCache, lookupInCache } from "../workspace/resolutionCache.js";
 import { preResolveChunks } from "../merge/chunkRerere.js";
@@ -1381,11 +1382,13 @@ export async function recordMerge(
     // Flush the clean merged paths into the worktree (it sits at `ours`), then the
     // conflict markers, then flip viewFlushed. Each write carries its file mode so
     // an exec bit survives the merge.
+    const deletedPaths = new Set<string>();
     for (const w of merge.cleanWrites) {
       const abs = path.join(ctx.repoRoot, w.path);
       if (w.bytes === null) {
         if (fs.existsSync(abs)) {
           fs.rmSync(abs);
+          deletedPaths.add(w.path.split("\\").join("/"));
         }
       } else {
         writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
@@ -1400,12 +1403,14 @@ export async function recordMerge(
       if (w.bytes === null) {
         if (fs.existsSync(abs)) {
           fs.rmSync(abs);
+          deletedPaths.add(w.path.split("\\").join("/"));
         }
       } else {
         writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
         applyFileMode(abs, w.mode);
       }
     }
+    pruneEmptyDirs(ctx.repoRoot, [...deletedPaths]);
     await awaitConflictBarrier(ctx.workspaceDir);
     for (const u of unresolved) {
       const abs = path.join(ctx.repoRoot, u.c.path);

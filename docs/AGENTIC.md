@@ -175,7 +175,11 @@ cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 cd <origin-repo>
 sd sidequest finish feature-x --dry-run   # preview; also tells you if it is stale
 sd sidequest finish feature-x             # 2-parent local merge commit, then prunes it
+sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real subject and body
 ```
+
+Pass `-d`/`--description` so the merge commit lands with a subject describing the
+change instead of the generated one. A batch finish refuses it.
 
 If the origin moved while the sidequest ran, `finish` refuses until you refresh.
 `sd sidequest refresh feature-x` brings the origin changes into the sidequest and
