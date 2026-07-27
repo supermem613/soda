@@ -18,6 +18,8 @@ import {
   type PackAction,
 } from "./manifest.js";
 import type { DpkEntry } from "./zip.js";
+import { blobForm } from "../git/materialize.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import type { ChunkAssignment, OpenAction, OpenedFile, PendingState } from "../domain/types.js";
@@ -195,11 +197,17 @@ function pushRecordFromOpenedFile(
     // Buffer; only the synthesized case is buffered.
     const synthesized = action === "edit" && type === "text" && assignments.length > 0;
     if (synthesized) {
-      const headBytes = readHeadBlobBuf(f.workspacePath, repoRoot);
+      // The chunk ranges being rebuilt are recorded against the checkout form,
+      // so the rebuild runs in that form and its result is cleaned back for the
+      // archive. Rebuilding against a raw blob pre-image mis-segments the file
+      // wherever eol conversion, LFS or a custom filter applies, and packs
+      // content the author never selected.
+      const rel = path.relative(repoRoot, f.workspacePath).split(path.sep).join("/");
+      const headBytes = readHeadWorktreeForm(repoRoot, rel);
       const worktree = fs.readFileSync(f.workspacePath);
       const changed =
         headBytes !== null
-          ? materializeWithOwnership(headBytes, worktree, assignments, cl, DEFAULT_CL)
+          ? blobForm(repoRoot, rel, materializeWithOwnership(headBytes, worktree, assignments, cl, DEFAULT_CL))
           : worktree;
       entries.push({ name: names.changed, data: changed });
     } else {

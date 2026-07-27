@@ -96,8 +96,8 @@ An entry is present in the zip if and only if the corresponding OCD position is 
 
 Facet contents:
 
-- `orig` — exact bytes of the file at `base` revision. Raw bytes; no line-ending normalization.
-- `changed` — exact bytes of the file in the change package.
+- `orig` — exact bytes of the file at `base` revision, in git's stored blob (clean) form. No line-ending normalization is applied on top.
+- `changed` — exact bytes of the file in the change package, also in stored blob form, so both facets of a record share one form. For a text edit whose chunks are split across changelists the facet is not the working-tree file: it is rebuilt as `orig` plus only that changelist's chunks. That rebuild runs in the working tree's checkout form, because chunk ranges are recorded against that form, and the result is cleaned back to blob form for the archive.
 - `diff` — a diff-style facet when present. soda does not generate diff facets and does not apply records that depend on them.
 
 `base` revision policy: soda emits a synthetic integer (`1` for edit and delete records, `0` for add records). The true content identity check on apply is byte-for-byte comparison of the `orig` facet against the working tree, not the integer value.

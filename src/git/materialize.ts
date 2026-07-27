@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
-import { catFileFiltered, hashObjectWrite } from "./plumbing.js";
+import { catBlob, catFileFiltered, hashObjectForPath, hashObjectWrite } from "./plumbing.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -31,6 +31,18 @@ export type MaterializeSource = { blobSha: string } | { bytes: Buffer };
 export function worktreeForm(repoRoot: string, repoRel: string, src: MaterializeSource): Buffer {
   const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
   return catFileFiltered(sha, repoRel, repoRoot);
+}
+
+/**
+ * Working-tree content in the form git stores for repoRel: the per-path clean
+ * filter plus eol conversion applied. This is the counterpart of worktreeForm,
+ * for content that was assembled in checkout form but is handed to a consumer
+ * that expects stored blob form, such as a pack facet. Round-tripping through
+ * the object store is what applies the filter, so the result matches the blob
+ * git itself would record for these bytes at this path.
+ */
+export function blobForm(repoRoot: string, repoRel: string, bytes: Buffer): Buffer {
+  return catBlob(hashObjectForPath(bytes, repoRoot, repoRel), repoRoot);
 }
 
 /**

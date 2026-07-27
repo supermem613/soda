@@ -49,13 +49,9 @@ const INTENTIONAL_BLOB: SiteCounts = {
   },
 };
 
-const KNOWN_DEFERRED: SiteCounts = {
-  // Rebuilds the changed facet with materializeWithOwnership against a raw
-  // pre-image; the rebuild must run in checkout form and be cleaned back.
-  "src/pack/pending.ts": {
-    "const headBytes = readHeadBlobBuf(f.workspacePath, repoRoot);": 1,
-  },
-};
+// Empty: every raw HEAD read that mixes forms has been repaired. A new entry
+// here should be temporary and carry the reason it cannot be fixed yet.
+const KNOWN_DEFERRED: SiteCounts = {};
 
 // Calls to the shared reader and to any file-local duplicate of it.
 const RAW_HEAD_CALL = /\breadHeadBlob(?:Buf)?\s*\(/;
