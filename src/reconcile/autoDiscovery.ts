@@ -2,6 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
+import { statusPorcelainV1ZStream, statusPorcelainV1ZScopedStream } from "../git/ops.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { mutatePendingIfChanged, normalizePath, writeJsonAtomic } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
@@ -452,6 +453,156 @@ function classify(
     out.push({ rel, abs, depot, action, type });
   }
   return out;
+}
+
+/**
+ * Streaming, bounded-memory discovery for the read-only `sd opened` view. It
+ * reproduces classify's per-entry decisions but never materializes the git
+ * output, the parsed entry array, or a discovered array: each true change is
+ * handed to onEntry as it is parsed from the git stream. Untracked adds, which
+ * are the workload that grows without bound on a pathological tree, are emitted
+ * inline; the few edits are buffered only so the same phantom-edit filter can
+ * run, then emitted. Callers that need the persisted pending mutated must use
+ * autoDiscoverPending; this path never writes.
+ */
+export async function streamDefaultDiscovery(
+  repoRoot: string,
+  scopeRepoRel: string | undefined,
+  skipKeys: ReadonlySet<string>,
+  skipDepots: ReadonlySet<string>,
+  onEntry: (entry: DiscoveredEntry) => void,
+  onProgress?: (message: string) => void,
+): Promise<{ warnings: string[]; large: boolean; rebase: Map<string, string> }> {
+  const warnings: string[] = [];
+  if (isOrphanedSidequestWorktree(repoRoot, worktreeName(repoRoot))) {
+    return { warnings, large: false, rebase: new Map() };
+  }
+  const head = readHeadDirect(repoRoot);
+  const headSet = head.sha ? headTreePathSet(head.sha, repoRoot) : new Set<string>();
+  const collisions = caseCollidingEntries(repoRoot);
+  const collisionKeys = new Set(
+    collisions.flatMap((c) => c.variants.map((v) => normalizePath(path.resolve(repoRoot, v.path)))),
+  );
+
+  let count = 0;
+  const editBuffer: DiscoveredEntry[] = [];
+  const rebase = new Map<string, string>();
+
+  const handle = (record: string): void => {
+    if (record.length < 3) {
+      return;
+    }
+    const xy = record.slice(0, 2);
+    const pathRel = record.slice(3);
+    const x = xy[0];
+    const y = xy[1];
+    if (x === "!" && y === "!") {
+      return;
+    }
+    if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) {
+      warnings.push(`soda: skipping unmerged path ${pathRel}; resolve the conflict first.`);
+      return;
+    }
+    if (x === "T" || y === "T") {
+      warnings.push(`soda: skipping type-change at ${pathRel}; not yet supported.`);
+      return;
+    }
+    const rel = pathRel.split("\\").join("/");
+    if (rel.endsWith("/")) {
+      return;
+    }
+    count += 1;
+    if (count === UNTRACKED_FAST_PATH_THRESHOLD + 1) {
+      onProgress?.("building changelist");
+    }
+    const abs = path.resolve(repoRoot, rel);
+    let depot: string;
+    try {
+      depot = workspaceToDepot(abs, repoRoot);
+    } catch {
+      return;
+    }
+    const key = normalizePath(abs);
+    if (skipKeys.has(key) || collisionKeys.has(key)) {
+      return;
+    }
+    if (skipDepots.has(depot)) {
+      // Already open under a different workspace path (its directory moved).
+      // Record the current path so the caller can rebase the explicit record,
+      // and do not re-list it as newly discovered.
+      rebase.set(depot, abs);
+      return;
+    }
+    const untracked = xy === "??";
+    const inHead = headSet.has(rel);
+    // Untracked entries skip the per-file lstat: git already proved the worktree
+    // file exists, and probing a million paths is the cost this path avoids.
+    const inWorktree = untracked ? true : isRegularFile(abs);
+    let action: OpenAction;
+    if (!inHead && inWorktree) {
+      action = "add";
+    } else if (inHead && !inWorktree) {
+      action = "delete";
+    } else if (inHead && inWorktree) {
+      action = "edit";
+    } else {
+      warnings.push(`soda: ${rel} reported by git status but neither in HEAD nor workspace; skipping.`);
+      return;
+    }
+    let type: string;
+    if (action === "delete") {
+      type = "text";
+    } else if (action === "add") {
+      type = guessTypeByExtension(abs);
+    } else {
+      type = resolveFileType(abs);
+    }
+    const entry: DiscoveredEntry = { rel, abs, depot, action, type };
+    if (action === "edit") {
+      editBuffer.push(entry);
+      return;
+    }
+    onEntry(entry);
+  };
+
+  let carry = "";
+  const onText = (text: string): void => {
+    let start = 0;
+    for (;;) {
+      const nul = text.indexOf("\0", start);
+      if (nul === -1) {
+        break;
+      }
+      handle(carry + text.slice(start, nul));
+      carry = "";
+      start = nul + 1;
+    }
+    carry += text.slice(start);
+  };
+  const result = scopeRepoRel !== undefined && scopeRepoRel !== ""
+    ? await statusPorcelainV1ZScopedStream(repoRoot, [scopeRepoRel], onText)
+    : await statusPorcelainV1ZStream(repoRoot, onText);
+  if (carry.length > 0) {
+    handle(carry);
+  }
+  if (result.status !== 0) {
+    return { warnings, large: false, rebase };
+  }
+
+  if (editBuffer.length > 0) {
+    const phantoms = phantomEditPaths(repoRoot, editBuffer.map((e) => e.rel));
+    for (const e of editBuffer) {
+      if (!phantoms.has(e.rel)) {
+        onEntry(e);
+      }
+    }
+  }
+  for (const c of collisions) {
+    warnings.push(
+      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert <path> -f`,
+    );
+  }
+  return { warnings, large: count > UNTRACKED_FAST_PATH_THRESHOLD, rebase };
 }
 
 function isRegularFile(abs: string): boolean {
