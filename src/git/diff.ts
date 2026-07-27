@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
+import { diffTokens } from "../diff/myers.js";
 
 interface BackendResult {
   status: number;
@@ -29,69 +30,31 @@ function splitLines(buf: Buffer): string[] {
   return lines;
 }
 
-/** Myers O(ND) shortest edit script over line arrays. */
+/**
+ * Minimal edit script over line arrays, via the shared linear-space Myers
+ * engine. This used to keep one frontier snapshot per edit-distance step, which
+ * is quadratic in memory: two disjoint 12,000-line files cost 4.7 GB and 14 s
+ * before the process died. The script it produces is still minimal, and
+ * compactOps canonicalizes the delete/insert ordering afterwards, so the
+ * rendered hunks are unchanged.
+ */
 function myers(a: string[], b: string[]): Op[] {
-  const n = a.length;
-  const m = b.length;
-  const max = n + m;
-  const offset = max;
-  const trace: Int32Array[] = [];
-  let v = new Int32Array(2 * max + 1);
-  for (let d = 0; d <= max; d += 1) {
-    trace.push(v.slice());
-    for (let k = -d; k <= d; k += 2) {
-      let x: number;
-      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
-        x = v[offset + k + 1];
-      } else {
-        x = v[offset + k - 1] + 1;
-      }
-      let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
-        x += 1;
-        y += 1;
-      }
-      v[offset + k] = x;
-      if (x >= n && y >= m) {
-        return backtrack(trace, a, b, offset);
-      }
-    }
-    v = v.slice();
-  }
-  return [];
-}
-
-function backtrack(trace: Int32Array[], a: string[], b: string[], offset: number): Op[] {
   const ops: Op[] = [];
-  let x = a.length;
-  let y = b.length;
-  for (let d = trace.length - 1; d >= 0; d -= 1) {
-    const v = trace[d];
-    const k = x - y;
-    let prevK: number;
-    if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
-      prevK = k + 1;
+  let i = 0;
+  let j = 0;
+  for (const op of diffTokens(a, b)) {
+    if (op === "=") {
+      ops.push({ t: "=", s: a[i] });
+      i += 1;
+      j += 1;
+    } else if (op === "-") {
+      ops.push({ t: "-", s: a[i] });
+      i += 1;
     } else {
-      prevK = k - 1;
-    }
-    const prevX = v[offset + prevK];
-    const prevY = prevX - prevK;
-    while (x > prevX && y > prevY) {
-      ops.push({ t: "=", s: a[x - 1] });
-      x -= 1;
-      y -= 1;
-    }
-    if (d > 0) {
-      if (x === prevX) {
-        ops.push({ t: "+", s: b[y - 1] });
-        y -= 1;
-      } else {
-        ops.push({ t: "-", s: a[x - 1] });
-        x -= 1;
-      }
+      ops.push({ t: "+", s: b[j] });
+      j += 1;
     }
   }
-  ops.reverse();
   return ops;
 }
 
