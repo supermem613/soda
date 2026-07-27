@@ -135,4 +135,43 @@ describe("diff/myers edit script", () => {
     }
     assert.ok(runs > 14_000, `expected many separate matched runs, found ${runs}`);
   });
+
+  it("stays minimal when most tokens exist on only one side", () => {
+    // Tokens absent from the other side are dropped before the search and
+    // spliced back after, so a wide alphabet is what exercises that path. The
+    // narrow-alphabet case above drops nothing.
+    let seed = 987_654_321;
+    const rnd = (n: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff;
+      return seed % n;
+    };
+    for (const alphabet of [8, 40, 400]) {
+      for (let trial = 0; trial < 300; trial += 1) {
+        const a = Array.from({ length: rnd(30) }, () => `t${rnd(alphabet)}`);
+        const b = Array.from({ length: rnd(30) }, () => `t${rnd(alphabet)}`);
+        const { out, keeps } = apply(a, b, diffTokens(a, b));
+        assert.deepEqual(out, b);
+        assert.equal(keeps, lcsLength(a, b), `not minimal for ${JSON.stringify({ a, b })}`);
+      }
+    }
+  });
+
+  it("aligns a file rewritten on every other line without a quadratic stall", () => {
+    // A regenerated file changes a large share of its lines, which drives the
+    // edit distance up with the file size. That shape cost 17 s at this size
+    // before one-sided tokens were removed ahead of the search.
+    const a: string[] = [];
+    const b: string[] = [];
+    for (let i = 0; i < 60_000; i += 1) {
+      a.push(`line ${i}`);
+      b.push(i % 2 === 0 ? `changed ${i}` : `line ${i}`);
+    }
+    const started = Date.now();
+    const ops = diffTokens(a, b);
+    const elapsed = Date.now() - started;
+    const { out, keeps } = apply(a, b, ops);
+    assert.deepEqual(out, b, "applying the script must produce b");
+    assert.equal(keeps, 30_000, "every unchanged line must still be matched");
+    assert.ok(elapsed < 5_000, `scattered changes should stay fast, took ${elapsed} ms`);
+  });
 });

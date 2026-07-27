@@ -171,14 +171,14 @@ function middleSnake(
 }
 
 /**
- * Compute the edit script that turns `a` into `b`.
+ * Compute a minimal edit script over two token arrays.
  *
  * The result has one entry per token of the alignment, in order: `=` consumes
  * one token from each side, `-` one from `a`, `+` one from `b`. Its length is
  * therefore bounded by `a.length + b.length`. The script is minimal except
  * inside regions whose sides differ by more than 2 * MAX_EDIT_DISTANCE edits.
  */
-export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[] {
+function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
   const ops: EditOp[] = [];
   if (a.length === 0 && b.length === 0) {
     return ops;
@@ -239,6 +239,97 @@ export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[]
       stack.push({ kind: "run", op: "=", count: snake.aEnd - snake.aStart });
     }
     stack.push({ kind: "split", aLo, aHi: snake.aStart, bLo, bHi: snake.bStart });
+  }
+  return ops;
+}
+
+/**
+ * Compute the edit script that turns `a` into `b`.
+ *
+ * A token that occurs on only one side cannot appear in any common subsequence,
+ * so removing it before the search and splicing it back afterwards leaves the
+ * longest common subsequence, and therefore the length of the script, exactly
+ * as it was. What it does change is cost: Myers is O(ND), so it is priced by
+ * how many edits separate the two sides, and one-sided tokens are pure edits.
+ * A file regenerated with a change on every other line has an edit distance of
+ * roughly N before the reduction and near zero after it, which is the
+ * difference between quadratic and linear on the shapes that actually hurt.
+ * git reduces its own input the same way.
+ *
+ * Trimming the common prefix and suffix first keeps the ordinary case, a small
+ * edit in a large file, from hashing the whole file to learn nothing.
+ */
+export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[] {
+  const ops: EditOp[] = [];
+  const aLen = a.length;
+  const bLen = b.length;
+
+  let head = 0;
+  while (head < aLen && head < bLen && a[head] === b[head]) {
+    head += 1;
+  }
+  let tail = 0;
+  while (tail < aLen - head && tail < bLen - head && a[aLen - 1 - tail] === b[bLen - 1 - tail]) {
+    tail += 1;
+  }
+  for (let i = 0; i < head; i += 1) {
+    ops.push("=");
+  }
+
+  const aMid = a.slice(head, aLen - tail);
+  const bMid = b.slice(head, bLen - tail);
+  const inA = new Set(aMid);
+  const inB = new Set(bMid);
+
+  const aKeep: string[] = [];
+  for (const token of aMid) {
+    if (inB.has(token)) {
+      aKeep.push(token);
+    }
+  }
+  const bKeep: string[] = [];
+  for (const token of bMid) {
+    if (inA.has(token)) {
+      bKeep.push(token);
+    }
+  }
+
+  // Replay the reduced script over the full middle, emitting each removed token
+  // as the edit it was always going to be just before the op that follows it.
+  let i = 0;
+  let j = 0;
+  for (const op of diffMinimal(aKeep, bKeep)) {
+    if (op !== "+") {
+      while (i < aMid.length && !inB.has(aMid[i])) {
+        ops.push("-");
+        i += 1;
+      }
+    }
+    if (op !== "-") {
+      while (j < bMid.length && !inA.has(bMid[j])) {
+        ops.push("+");
+        j += 1;
+      }
+    }
+    ops.push(op);
+    if (op !== "+") {
+      i += 1;
+    }
+    if (op !== "-") {
+      j += 1;
+    }
+  }
+  while (i < aMid.length) {
+    ops.push("-");
+    i += 1;
+  }
+  while (j < bMid.length) {
+    ops.push("+");
+    j += 1;
+  }
+
+  for (let k = 0; k < tail; k += 1) {
+    ops.push("=");
   }
   return ops;
 }

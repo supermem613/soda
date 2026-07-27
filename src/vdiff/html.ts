@@ -1691,33 +1691,43 @@ function buildCanonicalDiff(oldText,newText,fullContext){
 }
 
 function buildFullContextDiff(oldLines,newLines){
-  var memo=Array.from({length:oldLines.length+1},function(){return Array(newLines.length+1).fill(0);});
-  for(var i=oldLines.length-1;i>=0;i--){
-    for(var j=newLines.length-1;j>=0;j--){
-      if(oldLines[i]===newLines[j])memo[i][j]=memo[i+1][j+1]+1;
-      else memo[i][j]=Math.max(memo[i+1][j],memo[i][j+1]);
+  var out=['@@ -1,'+oldLines.length+' +1,'+newLines.length+' @@'];
+  var head=0;
+  while(head<oldLines.length&&head<newLines.length&&oldLines[head]===newLines[head])head++;
+  var tail=0;
+  while(tail<oldLines.length-head&&tail<newLines.length-head&&oldLines[oldLines.length-1-tail]===newLines[newLines.length-1-tail])tail++;
+  for(var p=0;p<head;p++)out.push(' '+oldLines[p]);
+  var oldMid=oldLines.slice(head,oldLines.length-tail);
+  var newMid=newLines.slice(head,newLines.length-tail);
+  // This runs only for a record that reached the page without a server diff.
+  // The server ships an exact full-context diff at any size, so the honest
+  // trade here is a coarse middle over a table that would freeze the tab.
+  if(oldMid.length*newMid.length>4000000){
+    for(var d=0;d<oldMid.length;d++)out.push('-'+oldMid[d]);
+    for(var a=0;a<newMid.length;a++)out.push('+'+newMid[a]);
+  }else{
+    var memo=Array.from({length:oldMid.length+1},function(){return Array(newMid.length+1).fill(0);});
+    for(var i=oldMid.length-1;i>=0;i--){
+      for(var j=newMid.length-1;j>=0;j--){
+        if(oldMid[i]===newMid[j])memo[i][j]=memo[i+1][j+1]+1;
+        else memo[i][j]=Math.max(memo[i+1][j],memo[i][j+1]);
+      }
+    }
+    var x=0,y=0;
+    while(x<oldMid.length||y<newMid.length){
+      if(x<oldMid.length&&y<newMid.length&&oldMid[x]===newMid[y]){
+        out.push(' '+newMid[y]);
+        x++;y++;
+      }else if(y<newMid.length&&(x===oldMid.length||memo[x][y+1]>=memo[x+1][y])){
+        out.push('+'+newMid[y]);
+        y++;
+      }else if(x<oldMid.length){
+        out.push('-'+oldMid[x]);
+        x++;
+      }
     }
   }
-  var ops=[];
-  var i=0,j=0;
-  while(i<oldLines.length||j<newLines.length){
-    if(i<oldLines.length&&j<newLines.length&&oldLines[i]===newLines[j]){
-      ops.push({kind:'ctx',text:newLines[j]});
-      i++;j++;
-    }else if(j<newLines.length&&(i===oldLines.length||memo[i][j+1]>=memo[i+1][j])){
-      ops.push({kind:'add',text:newLines[j]});
-      j++;
-    }else if(i<oldLines.length){
-      ops.push({kind:'del',text:oldLines[i]});
-      i++;
-    }
-  }
-  var header='@@ -1,'+oldLines.length+' +1,'+newLines.length+' @@';
-  var out=[header];
-  for(var k=0;k<ops.length;k++){
-    var op=ops[k];
-    out.push((op.kind==='add'?'+':op.kind==='del'?'-':' ')+op.text);
-  }
+  for(var s=oldLines.length-tail;s<oldLines.length;s++)out.push(' '+oldLines[s]);
   return out.join('\\n');
 }
 
