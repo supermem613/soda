@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { git } from "../git/plumbing.js";
 import type { SdDiffContentReference, SdDiffContext, SdDiffSourceMetadata } from "../domain/types.js";
 import { buildContentReference, createBundleStore, toTextContent, toFullText, type DiffBundleStore } from "../diff/bundleStore.js";
@@ -167,93 +168,262 @@ function inProcessTextDiffBody(target: ClDiffTarget): string {
 }
 
 /**
- * Materialize every git-diffed target into two sibling directories and read all
- * of their patches from ONE `git diff --no-index`.
+ * Materialize every git-diffed target into two sibling directory trees and read
+ * their patches from as few `git diff --no-index` invocations as the size
+ * budget allows.
  *
- * git compares two directories by matching relative paths, so each target takes
- * its index as its name on both sides. Every target is written to both sides,
- * using an empty file where a side has no content, which is what the per-target
- * form did with a shared empty file. Because no path is ever missing from one
- * side, git never sees an add or delete here and never runs rename detection,
- * so each emitted patch is byte-identical to the per-file invocation it
- * replaces. The subprocess count drops from one per opened file to one.
+ * Layout matters for correctness, not just tidiness. git resolves diff
+ * attributes from the filespec it is handed, so a copy has to carry the path
+ * the `.gitattributes` patterns expect. Materializing under a bare index
+ * silently drops every name-driven attribute: a `diff=<driver>` funcname
+ * heading falls back to git's default rule and a `-diff` path renders as text
+ * instead of binary. Each side therefore keeps the target's repo-relative path
+ * beneath a per-target index directory.
+ *
+ * Every target is written to BOTH sides, using an empty file where a side has
+ * no content, which is what the per-target form did with a shared empty file.
+ * No path is ever one-sided, so git never emits an add or delete here and never
+ * runs rename detection.
  *
  * cwd stays repoRoot so repo-local diff configuration resolves exactly as
  * before.
  */
 function batchedGitDiffBodies(targets: ClDiffTarget[], tmpDir: string, repoRoot: string): Map<number, string> {
   const bodies = new Map<number, string>();
-  const baseDir = path.join(tmpDir, "base");
-  const targetDir = path.join(tmpDir, "target");
-  fs.mkdirSync(baseDir, { recursive: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  const prepared: PreparedTarget[] = [];
 
-  let pending = 0;
   targets.forEach((target, index) => {
     if (usesInProcessTextDiff(target)) {
       return;
     }
-    const basePath = path.join(baseDir, String(index));
-    const targetPath = path.join(targetDir, String(index));
-    if (target.action === "delete") {
-      if (!target.baseBlob) {
-        return;
-      }
-      fs.writeFileSync(basePath, target.baseBlob);
-      fs.writeFileSync(targetPath, "");
-    } else if (target.action === "add") {
-      // The target side is written first so a target that cannot be
-      // materialized leaves neither side behind, which would otherwise read as
-      // a one-sided delete.
-      if (!materializeTargetInto(target, targetPath)) {
-        return;
-      }
-      fs.writeFileSync(basePath, "");
-    } else {
-      if (!target.baseBlob) {
-        bodies.set(index, NO_BASELINE_BODY);
-        return;
-      }
-      if (!materializeTargetInto(target, targetPath)) {
-        return;
-      }
-      fs.writeFileSync(basePath, target.baseBlob);
+    if (target.action !== "delete" && target.action !== "add" && !target.baseBlob) {
+      bodies.set(index, NO_BASELINE_BODY);
+      return;
     }
-    pending += 1;
+    const source = targetSourceFor(target);
+    if (target.action !== "delete" && source === undefined) {
+      return;
+    }
+    if (target.action === "delete" && !target.baseBlob) {
+      return;
+    }
+    const baseBytes = target.action === "add" ? 0 : target.baseBlob?.length ?? 0;
+    const targetBytes = target.action === "delete" ? 0 : sourceSize(source);
+    prepared.push({ index, target, source, name: materializedName(target, repoRoot, index), weight: baseBytes + targetBytes });
   });
 
-  if (pending === 0) {
+  if (prepared.length === 0) {
     return bodies;
   }
 
-  const out = git(["diff", "--no-index", "--no-color", "--", baseDir, targetDir], { cwd: repoRoot }).stdout;
-  for (const section of out.split(/^diff --git /m)) {
-    if (!section) {
-      continue;
-    }
-    const newline = section.indexOf("\n");
-    const header = newline === -1 ? section : section.slice(0, newline);
-    // Each side is named for its target index, so the trailing number on the
-    // header identifies the section however git quoted or escaped the path.
-    const match = header.match(/(\d+)"?\s*$/);
-    if (!match) {
-      continue;
-    }
-    bodies.set(Number(match[1]), `diff --git ${section}`);
+  for (const [groupIndex, group] of chunkByWeight(prepared, BATCH_CONTENT_BUDGET_BYTES).entries()) {
+    runDiffGroup(group, groupIndex, bodies, tmpDir, repoRoot);
   }
   return bodies;
 }
 
-function materializeTargetInto(target: ClDiffTarget, destPath: string): boolean {
+/**
+ * An ASCII marker placed in the scratch directory names.
+ *
+ * Section attribution reads the index out of the path git printed, so the part
+ * of that path it anchors on must survive git's quoting. git C-escapes any byte
+ * outside ASCII, and it escapes the WHOLE path when any component needs it, so
+ * anchoring on the absolute scratch path breaks on a machine whose temp
+ * directory contains a non-ASCII character. Every such batch would quietly take
+ * the per-file fallback and give up the whole point of batching. The marker is
+ * generated per process, is always ASCII, and sits after the temp root, so
+ * git never escapes it.
+ */
+const SCRATCH_MARKER = `sd${randomBytes(5).toString("hex")}`;
+
+interface PreparedTarget {
+  index: number;
+  target: ClDiffTarget;
+  source: TargetSource | undefined;
+  name: string;
+  weight: number;
+}
+
+type TargetSource = { kind: "blob"; blob: Buffer } | { kind: "path"; path: string };
+
+/**
+ * Content bytes allowed through one `git diff --no-index`. The batched call
+ * inherits the same stdout cap the per-file call had, but now carries every
+ * file's patch at once, so a wide changelist could overflow a limit that the
+ * per-file form never approached. Grouping keeps each invocation's output in
+ * the same range a handful of files always produced. A single target heavier
+ * than the budget still runs alone, which is exactly what it did before.
+ */
+const BATCH_CONTENT_BUDGET_BYTES = 64 * 1024 * 1024;
+
+function chunkByWeight(items: PreparedTarget[], budget: number): PreparedTarget[][] {
+  const groups: PreparedTarget[][] = [];
+  let current: PreparedTarget[] = [];
+  let total = 0;
+  for (const item of items) {
+    if (current.length > 0 && total + item.weight > budget) {
+      groups.push(current);
+      current = [];
+      total = 0;
+    }
+    current.push(item);
+    total += item.weight;
+  }
+  if (current.length > 0) {
+    groups.push(current);
+  }
+  return groups;
+}
+
+function targetSourceFor(target: ClDiffTarget): TargetSource | undefined {
   if (target.targetBlob) {
-    fs.writeFileSync(destPath, target.targetBlob);
-    return true;
+    return { kind: "blob", blob: target.targetBlob };
   }
   if (target.targetWorkspacePath && fs.existsSync(target.targetWorkspacePath)) {
-    fs.copyFileSync(target.targetWorkspacePath, destPath);
+    return { kind: "path", path: target.targetWorkspacePath };
+  }
+  return undefined;
+}
+
+function sourceSize(source: TargetSource | undefined): number {
+  if (!source) {
+    return 0;
+  }
+  if (source.kind === "blob") {
+    return source.blob.length;
+  }
+  try {
+    return fs.statSync(source.path).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The repo-relative path to materialize a target under, or its base name when
+ * that path cannot be used safely.
+ *
+ * A path that escapes the repo would place the copy outside the scratch tree,
+ * and an over-long one fails to create on Windows, so both fall back to the
+ * base name. That still matches the extension patterns attributes are usually
+ * written against; only a path-anchored pattern degrades, and only for a target
+ * that could not have been materialized at all otherwise.
+ */
+function materializedName(target: ClDiffTarget, repoRoot: string, index: number): string {
+  const absolute = target.targetWorkspacePath ?? target.workspacePath;
+  const relative = absolute ? path.relative(repoRoot, absolute).split(path.sep).join("/") : "";
+  const usable =
+    relative.length > 0 &&
+    !relative.startsWith("../") &&
+    relative !== ".." &&
+    !path.isAbsolute(relative) &&
+    !relative.split("/").includes("..");
+  const candidate = usable ? relative : path.basename(absolute ?? String(index));
+  if (candidate.length === 0) {
+    return String(index);
+  }
+  return MATERIALIZED_NAME_BUDGET < candidate.length ? path.basename(candidate) || String(index) : candidate;
+}
+
+// Keeps the scratch path clear of the Windows MAX_PATH limit once the temp
+// root, the side directory and the index segment are added.
+const MATERIALIZED_NAME_BUDGET = 150;
+
+function runDiffGroup(
+  group: PreparedTarget[],
+  groupIndex: number,
+  bodies: Map<number, string>,
+  tmpDir: string,
+  repoRoot: string,
+): void {
+  const root = path.join(tmpDir, `g${groupIndex}`);
+  const baseDir = path.join(root, `${SCRATCH_MARKER}a`);
+  const targetDir = path.join(root, `${SCRATCH_MARKER}b`);
+  const written: PreparedTarget[] = [];
+
+  for (const item of group) {
+    const basePath = path.join(baseDir, String(item.index), item.name);
+    const targetPath = path.join(targetDir, String(item.index), item.name);
+    if (item.target.action === "delete") {
+      writeMaterialized(basePath, item.target.baseBlob ?? Buffer.alloc(0));
+      writeMaterialized(targetPath, Buffer.alloc(0));
+    } else if (item.target.action === "add") {
+      // The target side is written first so a target that cannot be
+      // materialized leaves neither side behind, which would otherwise read as
+      // a one-sided delete and shift every later section's attribution.
+      if (!writeSource(targetPath, item.source)) {
+        continue;
+      }
+      writeMaterialized(basePath, Buffer.alloc(0));
+    } else {
+      if (!writeSource(targetPath, item.source)) {
+        continue;
+      }
+      writeMaterialized(basePath, item.target.baseBlob ?? Buffer.alloc(0));
+    }
+    written.push(item);
+  }
+
+  if (written.length === 0) {
+    return;
+  }
+
+  const out = git(["diff", "--no-index", "--no-color", "--", baseDir, targetDir], { cwd: repoRoot }).stdout;
+  const sections = out.split(/^diff --git /m).filter((section) => section.length > 0);
+  const attributed = new Map<number, string>();
+  const fallBack = (): void => {
+    for (const item of written) {
+      bodies.set(item.index, singleDiffBody(item, baseDir, targetDir, repoRoot));
+    }
+  };
+  // Both sides are read. A section whose two sides disagree is not a plain
+  // modification, which is the only shape this layout is meant to produce, so
+  // it must not be attributed to either index.
+  const fromSide = new RegExp(`${SCRATCH_MARKER}a/(\\d+)/`, "g");
+  const toSide = new RegExp(`${SCRATCH_MARKER}b/(\\d+)/`, "g");
+  for (const section of sections) {
+    const newline = section.indexOf("\n");
+    const header = newline === -1 ? section : section.slice(0, newline);
+    const from = [...header.matchAll(fromSide)].map((m) => Number(m[1]));
+    const to = [...header.matchAll(toSide)].map((m) => Number(m[1]));
+    const indices = new Set([...from, ...to]);
+    if (indices.size !== 1) {
+      // Either the header could not be read, or it spans two targets, which a
+      // rename section would do. Attributing it would leave another target
+      // rendering an empty diff, so read this group one file at a time instead.
+      fallBack();
+      return;
+    }
+    attributed.set([...indices][0], `diff --git ${section}`);
+  }
+  for (const [index, body] of attributed) {
+    bodies.set(index, body);
+  }
+}
+
+/** Re-read one target on its own, the shape this batching replaces. */
+function singleDiffBody(item: PreparedTarget, baseDir: string, targetDir: string, repoRoot: string): string {
+  const basePath = path.join(baseDir, String(item.index), item.name);
+  const targetPath = path.join(targetDir, String(item.index), item.name);
+  return git(["diff", "--no-index", "--no-color", "--", basePath, targetPath], { cwd: repoRoot }).stdout;
+}
+
+function writeMaterialized(destPath: string, contents: Buffer): void {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, contents);
+}
+
+function writeSource(destPath: string, source: TargetSource | undefined): boolean {
+  if (!source) {
+    return false;
+  }
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  if (source.kind === "blob") {
+    fs.writeFileSync(destPath, source.blob);
     return true;
   }
-  return false;
+  fs.copyFileSync(source.path, destPath);
+  return true;
 }
 
 function chunkOnly(diff: string): string {

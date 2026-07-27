@@ -157,3 +157,99 @@ describe("in-process diff matches real git for the behaviors soda relies on", ()
     });
   }
 });
+
+// The directory form is what clDiff batches through, and it is compared here on
+// its FULL output rather than the hunk stream, because the parts chunkOnly
+// discards are exactly where it used to drift: the `index` line, the file mode
+// lines, and the /dev/null naming for a path present on only one side.
+describe("in-process directory diff matches real git", () => {
+  interface TreeCase {
+    name: string;
+    left: Record<string, string | Buffer>;
+    right: Record<string, string | Buffer>;
+  }
+
+  const trees: TreeCase[] = [
+    {
+      name: "nested paths under per-target directories",
+      left: { "0/src/a.txt": "one\ntwo\n", "1/deep/nested/b.txt": "alpha\n" },
+      right: { "0/src/a.txt": "one\nTWO\n", "1/deep/nested/b.txt": "alpha\nbeta\n" },
+    },
+    {
+      name: "a pair that is identical emits nothing",
+      left: { "0/same.txt": "same\n" },
+      right: { "0/same.txt": "same\n" },
+    },
+    {
+      name: "binary content nested in a subdirectory",
+      left: { "0/bin/blob.dat": Buffer.from([0, 1, 2, 0, 255]) },
+      right: { "0/bin/blob.dat": Buffer.from([0, 9, 2, 0, 254]) },
+    },
+    {
+      name: "a path present only on the right",
+      left: { "0/keep.txt": "keep\n" },
+      right: { "0/keep.txt": "keep\n", "1/added.txt": "brand new\n" },
+    },
+    {
+      name: "a path present only on the left",
+      left: { "0/keep.txt": "keep\n", "1/removed.txt": "going away\n" },
+      right: { "0/keep.txt": "keep\n" },
+    },
+    {
+      name: "empty file against content",
+      left: { "0/x.txt": "" },
+      right: { "0/x.txt": "now has lines\n" },
+    },
+    {
+      name: "a directory sorts before a sibling file of the same stem",
+      left: { "a.txt": "one\n", "a/b.txt": "two\n" },
+      right: { "a.txt": "ONE\n", "a/b.txt": "TWO\n" },
+    },
+    {
+      name: "an empty file present on only one side still gets a section",
+      left: { "0/keep.txt": "keep\n" },
+      right: { "0/keep.txt": "keep\n", "1/blank.txt": "" },
+    },
+    {
+      name: "an empty file removed from one side still gets a section",
+      left: { "0/keep.txt": "keep\n", "1/blank.txt": "" },
+      right: { "0/keep.txt": "keep\n" },
+    },
+  ];
+
+  function materialize(root: string, files: Record<string, string | Buffer>): void {
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(root, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    }
+  }
+
+  for (const tree of trees) {
+    it(`matches git: ${tree.name}`, async () => {
+      const dir = mkTempDir("soda-dirdiff-parity-");
+      const home = mkTempDir("soda-dirdiff-parity-home-");
+      try {
+        const leftRoot = path.join(dir, "base");
+        const rightRoot = path.join(dir, "target");
+        fs.mkdirSync(leftRoot, { recursive: true });
+        fs.mkdirSync(rightRoot, { recursive: true });
+        materialize(leftRoot, tree.left);
+        materialize(rightRoot, tree.right);
+
+        const real = await runGit(["diff", "--no-index", "--no-color", "--", leftRoot, rightRoot], dir, makeEnv(home));
+        const inProcess = diffNoIndex(["diff", "--no-index", "--no-color", "--", leftRoot, rightRoot]);
+
+        assert.equal(
+          inProcess.stdout.toString("utf8"),
+          real.stdout,
+          "in-process directory diff must match real git in full, headers included",
+        );
+        assert.equal(inProcess.status, real.status, "exit status must match real git");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+});

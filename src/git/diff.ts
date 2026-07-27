@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 
 interface BackendResult {
@@ -347,19 +348,86 @@ function formatHunks(aLines: string[], bLines: string[]): string {
   return out;
 }
 
+/**
+ * Quote a diff path the way git does.
+ *
+ * git wraps a path in double quotes and C-escapes it as soon as it contains a
+ * quote, a backslash, a control character, or a byte outside ASCII, which on
+ * Windows means essentially every absolute path. Emitting the raw path instead
+ * makes every header line differ from git's.
+ */
+function quoteDiffPath(prefixed: string): string {
+  const bytes = Buffer.from(prefixed, "utf8");
+  let needsQuoting = false;
+  for (const byte of bytes) {
+    if (byte === 0x22 || byte === 0x5c || byte < 0x20 || byte >= 0x7f) {
+      needsQuoting = true;
+      break;
+    }
+  }
+  if (!needsQuoting) {
+    return prefixed;
+  }
+  const simple: Record<number, string> = {
+    0x07: "\\a",
+    0x08: "\\b",
+    0x09: "\\t",
+    0x0a: "\\n",
+    0x0b: "\\v",
+    0x0c: "\\f",
+    0x0d: "\\r",
+    0x22: '\\"',
+    0x5c: "\\\\",
+  };
+  let out = '"';
+  for (const byte of bytes) {
+    const escaped = simple[byte];
+    if (escaped !== undefined) {
+      out += escaped;
+    } else if (byte < 0x20 || byte >= 0x7f) {
+      out += `\\${byte.toString(8).padStart(3, "0")}`;
+    } else {
+      out += String.fromCharCode(byte);
+    }
+  }
+  return `${out}"`;
+}
+
 /** Render one already-read file pair exactly as `diff --no-index` would. */
 function diffFilePair(left: string, right: string, leftBuf: Buffer, rightBuf: Buffer): string {
+  const a = quoteDiffPath(`a/${left}`);
+  const b = quoteDiffPath(`b/${right}`);
   if (isBinary(leftBuf) || isBinary(rightBuf)) {
     if (leftBuf.equals(rightBuf)) {
       return "";
     }
-    return `diff --git a/${left} b/${right}\nBinary files a/${left} and b/${right} differ\n`;
+    return `diff --git ${a} ${b}\n${indexLine(leftBuf, rightBuf)}\nBinary files ${a} and ${b} differ\n`;
   }
   const body = formatHunks(splitLines(leftBuf), splitLines(rightBuf));
   if (body === "") {
     return "";
   }
-  return `diff --git a/${left} b/${right}\n--- a/${left}\n+++ b/${right}\n${body}`;
+  return `diff --git ${a} ${b}\n${indexLine(leftBuf, rightBuf)}\n--- ${a}\n+++ ${b}\n${body}`;
+}
+
+/**
+ * The `index <old>..<new> <mode>` line git emits above every section.
+ *
+ * The ids are real git blob ids, so a caller comparing them against git sees
+ * the same values. The abbreviation is git's default of seven characters, and
+ * the mode is the regular-file mode `--no-index` reports for the scratch copies
+ * this backend is given.
+ */
+function indexLine(leftBuf: Buffer, rightBuf: Buffer): string {
+  return `index ${blobId(leftBuf).slice(0, 7)}..${blobId(rightBuf).slice(0, 7)} 100644`;
+}
+
+function blobId(content: Buffer): string {
+  return crypto
+    .createHash("sha1")
+    .update(`blob ${content.length}\0`)
+    .update(content)
+    .digest("hex");
 }
 
 function isDirectory(p: string): boolean {
@@ -370,10 +438,51 @@ function isDirectory(p: string): boolean {
   }
 }
 
-/** Entry names directly under a directory, ignoring nested directories. */
-function fileNamesIn(dir: string): string[] {
+/**
+ * Directory test that does NOT follow symlinks. git treats a symlink as a file
+ * to diff rather than a tree to walk, and following one here would also let a
+ * cyclic link spin the recursion forever.
+ */
+function isDirectoryNoFollow(p: string): boolean {
   try {
-    return fs.readdirSync(dir).filter((name) => !isDirectory(`${dir}/${name}`));
+    return fs.lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Every file at or below a directory, as paths relative to it. git recurses
+ * when handed a directory, so this has to as well: callers materialize their
+ * files into nested trees, and a flat listing would silently skip all of them.
+ */
+/**
+ * Relative paths of every file under the two roots, in git's order.
+ *
+ * git walks the two trees together, sorting entry names at each level and
+ * recursing where it meets a directory, so the directory `a` sorts before the
+ * file `a.txt` and its contents are emitted first. Flattening the paths and
+ * sorting those instead reverses that pair, because `a.` sorts before `a/`.
+ */
+function pairedNamesInGitOrder(left: string, right: string, prefix = ""): string[] {
+  const names = new Set<string>([...safeReadDir(left), ...safeReadDir(right)]);
+  const out: string[] = [];
+  for (const name of [...names].sort()) {
+    const leftPath = `${left}/${name}`;
+    const rightPath = `${right}/${name}`;
+    const relative = prefix === "" ? name : `${prefix}/${name}`;
+    if (isDirectoryNoFollow(leftPath) || isDirectoryNoFollow(rightPath)) {
+      out.push(...pairedNamesInGitOrder(leftPath, rightPath, relative));
+    } else {
+      out.push(relative);
+    }
+  }
+  return out;
+}
+
+function safeReadDir(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
   } catch {
     return [];
   }
@@ -388,24 +497,57 @@ export function diffNoIndex(args: string[]): BackendResult {
       ? { status: 0, stdout: Buffer.alloc(0), stderr: "" }
       : { status: 1, stdout: Buffer.from(text, "utf8"), stderr: "" };
 
-  // Directory form: git pairs entries by their path relative to each root and
-  // emits one section per differing pair, in sorted order. A name present on
-  // only one side diffs against empty content. Callers that batch many file
-  // pairs into two directories depend on this.
   if (isDirectory(left) || isDirectory(right)) {
-    const names = [...new Set([...fileNamesIn(left), ...fileNamesIn(right)])].sort();
     let out = "";
-    for (const name of names) {
+    for (const name of pairedNamesInGitOrder(left, right)) {
       const leftPath = `${left}/${name}`;
       const rightPath = `${right}/${name}`;
-      const leftBuf = fs.existsSync(leftPath) ? fs.readFileSync(leftPath) : Buffer.alloc(0);
-      const rightBuf = fs.existsSync(rightPath) ? fs.readFileSync(rightPath) : Buffer.alloc(0);
-      out += diffFilePair(leftPath, rightPath, leftBuf, rightBuf);
+      const leftExists = fs.existsSync(leftPath);
+      const rightExists = fs.existsSync(rightPath);
+      const leftBuf = leftExists ? fs.readFileSync(leftPath) : Buffer.alloc(0);
+      const rightBuf = rightExists ? fs.readFileSync(rightPath) : Buffer.alloc(0);
+      if (leftExists && rightExists) {
+        out += diffFilePair(leftPath, rightPath, leftBuf, rightBuf);
+      } else {
+        out += oneSidedSection(leftExists ? leftPath : rightPath, leftExists, leftExists ? leftBuf : rightBuf);
+      }
     }
     return done(out);
   }
 
   return done(diffFilePair(left, right, fs.readFileSync(left), fs.readFileSync(right)));
+}
+
+/**
+ * A path present under only one root. git reports it as a creation or a
+ * deletion against /dev/null, and names BOTH sides of the header with the path
+ * that actually exists rather than inventing one under the other root. An empty
+ * file still gets a section carrying its mode and index lines, so it is never
+ * silently omitted.
+ */
+function oneSidedSection(existingPath: string, onLeft: boolean, content: Buffer): string {
+  const empty = Buffer.alloc(0);
+  const a = quoteDiffPath(`a/${existingPath}`);
+  const b = quoteDiffPath(`b/${existingPath}`);
+  const mode = onLeft ? "deleted file mode 100644\n" : "new file mode 100644\n";
+  const ids = onLeft
+    ? `index ${blobId(content).slice(0, 7)}..0000000\n`
+    : `index 0000000..${blobId(content).slice(0, 7)}\n`;
+  const head = `diff --git ${a} ${b}\n${mode}${ids}`;
+  if (isBinary(content)) {
+    const from = onLeft ? a : "/dev/null";
+    const to = onLeft ? "/dev/null" : b;
+    return `${head}Binary files ${from} and ${to} differ\n`;
+  }
+  const body = onLeft
+    ? formatHunks(splitLines(content), splitLines(empty))
+    : formatHunks(splitLines(empty), splitLines(content));
+  if (body === "") {
+    return head;
+  }
+  const from = onLeft ? `--- ${a}\n` : "--- /dev/null\n";
+  const to = onLeft ? "+++ /dev/null\n" : `+++ ${b}\n`;
+  return `${head}${from}${to}${body}`;
 }
 
 /** The hunk stream only (from the first `@@`), for callers that strip the header. */

@@ -25,7 +25,9 @@ export interface RealSdRepoOptions {
  * the final variable name, so `soda.gitInterlock.allow` must become
  * `[soda "gitInterlock"]` and not a flat `[soda]` entry. Values are always
  * quoted and escaped so a Windows path or a value with trailing whitespace
- * survives the round trip.
+ * survives the round trip. Newlines and tabs take git's own escapes: a raw
+ * newline inside a quoted value makes git reject the whole file, which would
+ * fail every later git call in the fixture rather than just this one read.
  */
 function configFileEntry(key: string, value: string): string {
   const parts = key.split(".");
@@ -33,7 +35,11 @@ function configFileEntry(key: string, value: string): string {
   const name = parts[parts.length - 1];
   const subsection = parts.slice(1, -1).join(".");
   const header = subsection ? `[${section} "${subsection}"]` : `[${section}]`;
-  const quoted = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const quoted = value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t");
   return `${header}\n\t${name} = "${quoted}"\n`;
 }
 

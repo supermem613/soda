@@ -24,10 +24,16 @@ const isStagedProbe = (args: string[]): boolean =>
 // is what makes the assertion sensitive to a revert back to per-path reads.
 const isBlobRead = (args: string[]): boolean =>
   args[0] === "ls-tree" || args[0] === "show" || args[0] === "cat-file";
+// The rendered patch is read through `diff --no-index`. This used to be one
+// invocation per opened file; it is now one per batch. Counting it guards
+// against the batching silently falling back to per-file, which produces
+// correct output at the old cost and so is invisible to a content assertion.
+const isPatchRead = (args: string[]): boolean => args[0] === "diff" && args.includes("--no-index");
 
 interface DiffShape {
   staged: number;
   blobReads: number;
+  patchReads: number;
   fileRecords: number;
 }
 
@@ -49,6 +55,7 @@ async function diffCallShape(fileCount: number): Promise<DiffShape> {
     return {
       staged: countCalls(calls, isStagedProbe),
       blobReads: countCalls(calls, isBlobRead),
+      patchReads: countCalls(calls, isPatchRead),
       fileRecords: payload.data.filter((d) => d.kind === "file").length,
     };
   } finally {
@@ -76,6 +83,16 @@ describe("sd diff spawn economy", () => {
       narrow.blobReads,
       `blob content is read in a fixed number of git invocations (narrow ${narrow.blobReads}, wide ${wide.blobReads})`,
     );
+    assert.equal(
+      wide.patchReads,
+      narrow.patchReads,
+      `patches are read in a fixed number of git invocations (narrow ${narrow.patchReads}, wide ${wide.patchReads})`,
+    );
+  });
+
+  it("reads every patch of a wide changelist from a single invocation", async () => {
+    const wide = await diffCallShape(8);
+    assert.equal(wide.patchReads, 1, "one diff --no-index serves every target");
   });
 
   it("runs the staged-index probe once for a diff over many opened files", async () => {
