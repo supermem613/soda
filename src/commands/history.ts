@@ -1,5 +1,5 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
-import { runCommand } from "../runtime.js";
+import { runReadCommand } from "../runtime.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
@@ -54,7 +54,7 @@ export interface SubmittedHistoryEntry {
 export function registerHistory(globals: SdGlobalOpts) {
   return async (...args: unknown[]) => {
     const { cmdOpts } = extractHistoryArgs(args);
-    return runCommand("history", globals, async (ctx) => {
+    return runReadCommand("history", globals, async (ctx) => {
       const state = readStreams(ctx.workspaceDir);
       const current = currentStream(state, ctx.wtName);
       const head = readHeadDirect(ctx.repoRoot);

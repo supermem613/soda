@@ -1,7 +1,8 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../runtime.js";
+import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import { readPending } from "../workspace/pending.js";
 import { readHeadBlob } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";
@@ -21,8 +22,16 @@ import { invocationWorkingDir } from "./pathPolicy.js";
  */
 export function registerChunks(globals: SdGlobalOpts) {
   return async (file: string | undefined) => {
-    return runCommand("chunks", globals, async (ctx) => {
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+    return runReadCommand("chunks", globals, async (ctx) => {
+      // Read-only runners skip auto-discovery, so a raw worktree edit is folded
+      // in as an overlay here instead of being persisted into pending state.
+      const pending = previewAutoDiscoveredPending(
+        readPending(ctx.workspaceDir, ctx.wtName),
+        ctx.repoRoot,
+        undefined,
+        undefined,
+        { persistExplicitRebase: false },
+      ).pending;
       const rs = new ResultSet("chunks");
 
       // One entry per opened text file. A chunk-split file is opened in several
