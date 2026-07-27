@@ -96,6 +96,135 @@ function backtrack(trace: Int32Array[], a: string[], b: string[], offset: number
 
 const FUNC = /^[A-Za-z$_]/;
 
+/**
+ * Normalize a Myers edit script the way git presents one.
+ *
+ * git compacts each side separately. Where a deleted or inserted line could
+ * equally well be its neighbour, git slides the change so it joins an adjacent
+ * change on the same side, which is why a deletion can move up to meet another
+ * deletion while an insertion in the same neighbourhood stays where it is.
+ * Myers leaves the context line stranded in the middle instead. Sliding is only
+ * applied when it closes a one-line gap between two changed runs, because an
+ * isolated run keeps the position Myers already gave it.
+ *
+ * Working on per-side changed flags rather than on the op list is what makes
+ * this safe: the lines never move, only the flags, so the file each side
+ * describes cannot drift.
+ */
+function compactOps(ops: Op[]): Op[] {
+  const aLines: string[] = [];
+  const bLines: string[] = [];
+  const aChanged: boolean[] = [];
+  const bChanged: boolean[] = [];
+  for (const op of ops) {
+    if (op.t !== "+") {
+      aLines.push(op.s);
+      aChanged.push(op.t === "-");
+    }
+    if (op.t !== "-") {
+      bLines.push(op.s);
+      bChanged.push(op.t === "+");
+    }
+  }
+
+  slideAllRuns(aLines, aChanged, bLines, bChanged);
+
+  const out: Op[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < aLines.length || j < bLines.length) {
+    if (i < aLines.length && aChanged[i]) {
+      out.push({ t: "-", s: aLines[i] });
+      i += 1;
+      continue;
+    }
+    if (j < bLines.length && bChanged[j]) {
+      out.push({ t: "+", s: bLines[j] });
+      j += 1;
+      continue;
+    }
+    out.push({ t: "=", s: aLines[i] });
+    i += 1;
+    j += 1;
+  }
+  return out;
+}
+
+/**
+ * Pair the unchanged lines of the two sides. Unchanged lines match up in order,
+ * so this gives, for each unchanged line, the index of the line it appears
+ * beside in the rendered diff.
+ */
+function pairUnchanged(aChanged: boolean[], bChanged: boolean[]): { aToB: number[]; bToA: number[] } {
+  const aToB = new Array<number>(aChanged.length).fill(-1);
+  const bToA = new Array<number>(bChanged.length).fill(-1);
+  let i = 0;
+  let j = 0;
+  while (i < aChanged.length && j < bChanged.length) {
+    if (aChanged[i]) {
+      i += 1;
+    } else if (bChanged[j]) {
+      j += 1;
+    } else {
+      aToB[i] = j;
+      bToA[j] = i;
+      i += 1;
+      j += 1;
+    }
+  }
+  return { aToB, bToA };
+}
+
+/**
+ * Slide one changed run up by one, on either side, when doing so joins it to an
+ * adjacent change. The neighbouring change may be on the same side or on the
+ * other one: a lone insertion still slides up to sit beside the deletion it
+ * replaces, which is what makes a replaced line render as one group.
+ */
+function slideOnce(
+  lines: string[],
+  changed: boolean[],
+  otherChanged: boolean[],
+  toOther: number[],
+): boolean {
+  for (let start = 0; start < changed.length; start += 1) {
+    if (!changed[start] || (start > 0 && changed[start - 1]) || start === 0) {
+      continue;
+    }
+    let end = start;
+    while (end < changed.length && changed[end]) {
+      end += 1;
+    }
+    if (lines[start - 1] !== lines[end - 1]) {
+      continue;
+    }
+    const sameSide = start >= 2 && changed[start - 2];
+    const partner = toOther[start - 1];
+    const otherSide = partner > 0 && otherChanged[partner - 1];
+    if (!sameSide && !otherSide) {
+      continue;
+    }
+    changed[start - 1] = true;
+    changed[end - 1] = false;
+    return true;
+  }
+  return false;
+}
+
+/** Slide runs on both sides until nothing else joins up. */
+function slideAllRuns(aLines: string[], aChanged: boolean[], bLines: string[], bChanged: boolean[]): void {
+  for (;;) {
+    const { aToB, bToA } = pairUnchanged(aChanged, bChanged);
+    if (slideOnce(aLines, aChanged, bChanged, aToB)) {
+      continue;
+    }
+    if (slideOnce(bLines, bChanged, aChanged, bToA)) {
+      continue;
+    }
+    return;
+  }
+}
+
 /** git treats a blob as binary if it has a NUL byte in the first 8000 bytes. */
 function isBinary(buf: Buffer): boolean {
   const n = Math.min(buf.length, 8000);
@@ -114,7 +243,7 @@ function isBinary(buf: Buffer): boolean {
  * no-newline marker.
  */
 function formatHunks(aLines: string[], bLines: string[]): string {
-  const ops = myers(aLines, bLines);
+  const ops = compactOps(myers(aLines, bLines));
   const ctx = 3;
   const changeIdx: number[] = [];
   ops.forEach((op, i) => {

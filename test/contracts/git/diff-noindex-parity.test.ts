@@ -101,6 +101,23 @@ const cases: ParityCase[] = [
     left: Buffer.from([0, 1, 2, 3, 0, 255]),
     right: Buffer.from([0, 9, 2, 3, 0, 254]),
   },
+  // One live sample per group-compaction behavior. The bulk of that coverage
+  // lives in the zero-IO golden test; these keep it anchored to real git.
+  {
+    name: "a replaced line keeps its deletion and insertion adjacent",
+    left: "b\nc\n",
+    right: "c\nc\n",
+  },
+  {
+    name: "adjacent deletions merge into one group",
+    left: "\tt\na\na\n",
+    right: "a\n",
+  },
+  {
+    name: "each side compacts independently",
+    left: "  ret\nx\n",
+    right: "y\n  ret\n  ret\n",
+  },
 ];
 
 describe("in-process diff matches real git for the behaviors soda relies on", () => {
