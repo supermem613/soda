@@ -117,6 +117,10 @@ merge commit with `sd sidequest inspect <mergeCommit>` or review it with
 how you recover the merge commit, and after finish that merge commit is the single
 source of truth.
 
+Applying a merge no longer leaves empty directories behind after deletions. The
+merge application prunes the directories its own deletions emptied, so the
+worktree keeps only the directories the merged tree still contains.
+
 ## Reading conflicts
 
 ```text

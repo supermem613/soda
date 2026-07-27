@@ -261,6 +261,11 @@ sd sidequest finish feat-parser             # 2-parent local merge, prunes the s
 sd sync                                      # pull-union + CAS fast-forward push
 ```
 
+Each fold in a multi-agent flow carries its own authored description. A single
+`--description` is accepted for one sidequest finish, but a batch finish refuses
+a single shared description because one authored description cannot describe
+several independent folds.
+
 Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 
 ---
