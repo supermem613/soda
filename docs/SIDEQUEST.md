@@ -449,6 +449,14 @@ refused, so a sidequest never folds into the wrong line of work.
   main" case). Either way it finalizes a **2-parent merge commit**, so the
   sidequest boundary is preserved in history.
 - A **clean** merge finalizes immediately and prunes the sidequest.
+- `-d, --description <text>` sets the merge commit subject and body, and the
+  `Sidequest-*` trailers stay below a blank line as the durable machine receipt.
+  It is refused together with a batch finish (`--owner` or `--all`) because one
+  authored description cannot describe several independent folds.
+- A finish leaves no empty directories behind: the origin worktree keeps only the
+  directories the fold's tree still contains. If a fold removes the last file in a
+  directory, that emptied directory is removed too, on both the origin-side and
+  the from-inside finish paths.
 - A conflicted finish is still represented as a transaction and `sd continue`
   runs the same prune path after resolution. In the normal user flow, however,
   stale content conflicts should be found during refresh first.
@@ -638,7 +646,7 @@ reports `orphaned`, and the directory can be reclaimed later with
 | --- | --- |
 | `sd sidequest start <name> [--root <dir>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `--from-stream`, and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all] [-d <text> | --description <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `-d, --description <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sidequest sync <name>` | For a PR-backed sidequest, reconcile the remote review branch, return structured conflicts or a pending merge when needed, then publish local fixes. |

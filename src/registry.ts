@@ -500,6 +500,8 @@ const rawCommandSpecs: RawCommandSpec[] = [
         { name: "--sparse", type: "string", value: "<paths...>", summary: "Start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse." },
         { name: "--to", type: "string", summary: "Recover a sidequest stream/worktree to a known-good commit." },
         { name: "--all", type: "boolean", summary: "Finish: fold every sidequest in this repo in one batch." },
+        { name: "-d", type: "string", value: "<text>", summary: "Finish: authored description used as the merge subject and body. Refused with a batch finish." },
+        { name: "--description", type: "string", value: "<text>", summary: "Finish: authored description used as the merge subject and body. Refused with a batch finish." },
         { name: "--dry-run", type: "boolean", summary: "Finish: report the plan without mutating." },
         { name: "--force", type: "boolean", summary: "Finish: skip the configured finish check and record the bypass on the merge commit." },
         { name: "-f", type: "boolean", summary: "Force abandon even if the sidequest has uncommitted work." },

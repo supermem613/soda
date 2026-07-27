@@ -16,6 +16,10 @@ function parseOwnerFromRemaining(remaining: string[]): string | undefined {
   return undefined;
 }
 
+function parseAllFromRemaining(remaining: string[]): boolean {
+  return remaining.includes("--all");
+}
+
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
 
@@ -28,6 +32,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
     .option("--all", "finish: fold every sidequest in this repo")
+    .option("-d, --description <text>", "finish: use this authored description as the merge subject and body")
     .option("--sparse <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse")
     .option("--dry-run", "finish: report the finish plan without mutating")
     .option("--force", "finish: skip the configured finish check and record the bypass on the merge commit")
@@ -36,8 +41,9 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;
       const owner = parseOwnerFromRemaining(remaining);
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[] } = {}) => {
-        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner });
+      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean } = {}) => {
+        const all = Boolean(cmdOpts.all) || parseAllFromRemaining(remaining);
+        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description });
       }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();
