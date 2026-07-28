@@ -1,0 +1,58 @@
+import nodeFs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+
+import { RealSdRepo } from "../../support/realSdRepo.js";
+
+const OVER_SYNC_BUFFER_BYTES = 257 * 1024 * 1024;
+const LEAD_SENTINEL = 0x41;
+const TAIL_SENTINEL = 0x5a;
+
+describe("sd revert large blob contract", () => {
+  it("restores a committed file larger than the sync git buffer cap", async () => {
+    const r = new RealSdRepo();
+    try {
+      r.commit("seed.txt", "seed\n", "init");
+
+      const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
+      buf[0] = LEAD_SENTINEL;
+      buf[buf.length - 1] = TAIL_SENTINEL;
+      nodeFs.writeFileSync(path.join(r.cwd, "big.bin"), buf);
+
+      const asg = await r.runSd(["assign", "-c", "default", "big.bin"]);
+      assert.equal(asg.status, 0, `setup: sd assign must succeed: ${asg.stdout}${asg.stderr}`);
+
+      const submit = await r.runSd(["submit", "-d", "large blob"]);
+      assert.equal(submit.status, 0, `setup: sd submit must succeed: ${submit.stdout}${submit.stderr}`);
+
+      nodeFs.rmSync(path.join(r.cwd, "big.bin"));
+
+      const status = await r.runSd(["status"]);
+      const statusData = JSON.parse(status.stdout);
+      assert.ok(statusData.data.summary.opened >= 1, `setup: status should report the deleted file as opened work: ${status.stdout}`);
+
+      const rv = await r.runSd(["revert", "-a"]);
+      assert.equal(rv.status, 0, `sd revert -a must exit 0: ${rv.stdout}${rv.stderr}`);
+      assert.equal(JSON.parse(rv.stdout).ok, true, `sd revert -a should report ok: ${rv.stdout}`);
+      assert.equal(nodeFs.statSync(path.join(r.cwd, "big.bin")).size, OVER_SYNC_BUFFER_BYTES, `sd revert -a should restore the full payload: ${rv.stdout}`);
+
+      let fd: number | undefined;
+      try {
+        fd = nodeFs.openSync(path.join(r.cwd, "big.bin"), "r");
+        const lead = Buffer.alloc(1);
+        nodeFs.readSync(fd, lead, 0, 1, 0);
+        assert.equal(lead[0], LEAD_SENTINEL, `lead sentinel should survive revert: ${lead[0]}`);
+        const tail = Buffer.alloc(1);
+        nodeFs.readSync(fd, tail, 0, 1, OVER_SYNC_BUFFER_BYTES - 1);
+        assert.equal(tail[0], TAIL_SENTINEL, `tail sentinel should survive revert: ${tail[0]}`);
+      } finally {
+        if (fd !== undefined) {
+          nodeFs.closeSync(fd);
+        }
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+});

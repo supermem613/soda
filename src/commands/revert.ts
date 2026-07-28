@@ -13,9 +13,9 @@ import { readHeadDirect } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { resolveHaveBlob, worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
+import { resolveHaveBlob, worktreeFormAsync, writeWorktreeBytes } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadBlob, readHeadBlobAsync } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
@@ -36,10 +36,11 @@ import type { SdContext } from "../context.js";
  * Failure classification (recovery matters more than blind progress):
  *   - source-read failure (catBlob throws, haveRev invalid)
  *       → DO NOT remove from pending; fail loudly with per-file error.
- *   - destination failure (file locked, EACCES, mkdir failed)
- *       → REMOVE from pending; emit a warning record. This mirrors SD,
- *         which still un-opens the file even when the workspace write
- *         can't happen (e.g., the user has the file open in another tool).
+ *   - destination failure
+ *       → LEFT OPEN in pending. Emit a warning record. Revert still exits 0.
+ *         The caller is expected to retry or run its own recovery check.
+ *         sd shelf save relies on this. It verifies the restored paths itself
+ *         and raises its own not-fully-restored error.
  *
  * `-a`           revert every opened file (all CLs).
  * `-a -c <cl>`   revert every opened file in <cl>.
@@ -245,7 +246,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
   const rs = new ResultSet("revert");
   const restoreErrors: string[] = [];
 
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, async (state) => {
     const targets: { cl: string; file: OpenedFile }[] = [];
 
     if (all) {
@@ -303,12 +304,13 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
       const hasChunkAssignments = assigns.length > 0;
       const visibleToCl = hasChunkAssignments && fileHasVisibleChunksForChangelist(state, ctx.repoRoot, t.cl, t.file);
-      const outcome =
+      const outcome = await (
         t.file.action === "edit" && t.file.type === "text" && hasChunkAssignments
           ? visibleToCl
             ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
             : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
-          : applyRestore(t.file, ctx.repoRoot);
+          : applyRestore(t.file, ctx.repoRoot)
+      );
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
         successes.push(t);
@@ -446,12 +448,12 @@ function applyChunkRestore(
   return { removeFromPending: true };
 }
 
-function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
+async function applyRestore(file: OpenedFile, repoRoot: string): Promise<RestoreOutcome> {
   switch (file.action) {
     case "edit": {
       if (!file.haveRev || file.haveRev === "0") {
         const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-        const headBytes = readHeadBlob(repoRoot, rel);
+        const headBytes = await readHeadBlobAsync(repoRoot, rel);
         if (headBytes === null) {
           return {
             removeFromPending: false,
@@ -476,21 +478,32 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
         };
       }
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+      let editBytes: Buffer;
       try {
-        writeWorktreeFiltered(repoRoot, editRel, { blobSha: resolveHaveBlob(file.haveRev, editRel, repoRoot) });
+        editBytes = await worktreeFormAsync(repoRoot, editRel, {
+          blobSha: resolveHaveBlob(file.haveRev, editRel, repoRoot),
+        });
       } catch (err) {
         return {
           removeFromPending: false,
           error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
         };
       }
-      const editHeadBytes = readHeadBlob(repoRoot, editRel);
+      try {
+        writeWorktreeBytes(repoRoot, editRel, editBytes);
+      } catch (err) {
+        return {
+          removeFromPending: false,
+          warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
+        };
+      }
+      const editHeadBytes = await readHeadBlobAsync(repoRoot, editRel);
       if (editHeadBytes !== null) {
         try {
           // Compare against HEAD in the same checkout (filter-applied) form we
           // just wrote, so a byte-clean restore is not misread as stale HEAD on
           // autocrlf/smudge repos.
-          const expected = worktreeForm(repoRoot, editRel, { bytes: editHeadBytes });
+          const expected = await worktreeFormAsync(repoRoot, editRel, { bytes: editHeadBytes });
           const restored = fs.readFileSync(file.workspacePath);
           if (!expected.equals(restored)) {
             return { removeFromPending: true, staleHead: true };
@@ -512,18 +525,29 @@ function applyRestore(file: OpenedFile, repoRoot: string): RestoreOutcome {
         };
       }
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
+      let deleteBytes: Buffer;
       try {
-        writeWorktreeFiltered(repoRoot, deleteRel, { blobSha: resolveHaveBlob(file.haveRev, deleteRel, repoRoot) });
+        deleteBytes = await worktreeFormAsync(repoRoot, deleteRel, {
+          blobSha: resolveHaveBlob(file.haveRev, deleteRel, repoRoot),
+        });
       } catch (err) {
         return {
           removeFromPending: false,
           error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
         };
       }
-      const deleteHeadBytes = readHeadBlob(repoRoot, deleteRel);
+      try {
+        writeWorktreeBytes(repoRoot, deleteRel, deleteBytes);
+      } catch (err) {
+        return {
+          removeFromPending: false,
+          warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
+        };
+      }
+      const deleteHeadBytes = await readHeadBlobAsync(repoRoot, deleteRel);
       if (deleteHeadBytes !== null) {
         try {
-          const expected = worktreeForm(repoRoot, deleteRel, { bytes: deleteHeadBytes });
+          const expected = await worktreeFormAsync(repoRoot, deleteRel, { bytes: deleteHeadBytes });
           const restored = fs.readFileSync(file.workspacePath);
           if (!expected.equals(restored)) {
             return { removeFromPending: true, staleHead: true };

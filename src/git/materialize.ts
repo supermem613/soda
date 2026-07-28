@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
-import { catFileFiltered, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
+import { catFileFiltered, catFileFilteredAsync, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -59,6 +59,21 @@ export function worktreeForm(repoRoot: string, repoRel: string, src: Materialize
 }
 
 /**
+ * Uncapped async twin of worktreeForm; use it when materializing a blob that
+ * may exceed the synchronous git buffer cap.
+ */
+export async function worktreeFormAsync(repoRoot: string, repoRel: string, src: MaterializeSource): Promise<Buffer> {
+  const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
+  // Only an object id may reach the filter plumbing. Git resolves a rev such
+  // as "head" to a commit and cat-file still exits 0, so an unvalidated value
+  // silently materializes commit-object text over the tracked file.
+  if ("blobSha" in src && !isBlobId(sha)) {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  }
+  return catFileFilteredAsync(sha, repoRel, repoRoot);
+}
+
+/**
  * Write committed content to the worktree in git's checkout form for repoRel,
  * so soda-written files are byte-identical to a native `git checkout`. Writing
  * raw blob bytes instead bypasses git's eol/clean-smudge filters and leaves the
@@ -72,6 +87,16 @@ export function writeWorktreeFiltered(repoRoot: string, repoRel: string, src: Ma
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, bytes);
   return bytes;
+}
+
+/**
+ * Performs only the worktree write half of materialization so callers can
+ * classify a read failure and a write failure differently.
+ */
+export function writeWorktreeBytes(repoRoot: string, repoRel: string, bytes: Buffer): void {
+  const abs = path.join(repoRoot, ...repoRel.split("/"));
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, bytes);
 }
 
 function isBlobId(value: string): boolean {
