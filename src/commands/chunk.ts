@@ -5,7 +5,7 @@ import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runt
 import { ensureChangelist, findOpenedFile, mutatePending, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature } from "../chunks/ownership.js";
 import { assertConcreteRepoFileArg } from "./pathPolicy.js";
 import type { ChunkAssignment, SdGlobalOpts } from "../domain/types.js";
@@ -62,7 +62,7 @@ export function registerChunk(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: `soda: ${fileArg} does not exist.` });
       }
 
-      const headBytes = readHeadBlob(ctx.repoRoot, rel);
+      const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
       if (headBytes === null) {
         throw new SodaError({
           sdMessage: `soda: ${fileArg} has no HEAD version; chunk assignment needs an existing text file.`,

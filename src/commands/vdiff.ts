@@ -17,7 +17,7 @@ import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOp
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
@@ -925,7 +925,7 @@ async function moveChunkToChangelist(ctx: SdContext, target: string, file: strin
     throw new SodaError({ sdMessage: `soda: ${file} does not exist.` });
   }
 
-  const headBytes = readHeadBlob(ctx.repoRoot, rel);
+  const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
   if (headBytes === null) {
     throw new SodaError({ sdMessage: `soda: ${file} has no HEAD version; chunk assignment needs an existing text file.` });
   }

@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import { fs } from "../platform/hostFs.js";
 import { runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
-import { localConfigValue } from "./configCache.js";
+import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 
 /**
@@ -375,6 +375,80 @@ export function phantomEditPaths(cwd: string, editRels: string[]): Set<string> {
     }
   }
   return phantoms;
+}
+
+/**
+ * The subset of `repoRelPaths` whose checked-out bytes can differ from their
+ * stored blob, so a caller comparing against the working tree must read them
+ * through the smudge filter instead of raw.
+ *
+ * Deciding this is worth one spawn because reading through the filter is not
+ * batchable: `cat-file --filters` resolves the filter from the path it is given,
+ * one path at a time, while the raw readers resolve many paths at once. On a
+ * repo with no eol conversion, no LFS and no attribute-driven filter the smudge
+ * is the identity, so the raw batched read is already correct and the caller
+ * keeps it. `check-attr` answers for every path in a single invocation, so the
+ * probe costs a fixed spawn rather than one per path.
+ *
+ * A path is affected when a filter or ident attribute applies, when an eol or
+ * text attribute applies (git converts line endings on checkout for those), or
+ * when `core.autocrlf`/`core.eol` is configured, which reaches every path git
+ * detects as text. An explicit `-text` path is binary to git and is never
+ * converted, so it stays on the fast path even under autocrlf.
+ */
+export function filterAffectedPaths(repoRoot: string, repoRelPaths: string[]): Set<string> {
+  const affected = new Set<string>();
+  const paths = [...new Set(repoRelPaths)].filter((p) => p.length > 0 && !p.includes("\0"));
+  if (paths.length === 0) {
+    return affected;
+  }
+  const autocrlf = (bootstrapConfigEntry(repoRoot, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  const eolConfig = (bootstrapConfigEntry(repoRoot, "core.eol")?.value ?? "").trim().toLowerCase();
+  const conversionConfigured =
+    autocrlf === "true" || autocrlf === "input" || (eolConfig !== "" && eolConfig !== "native");
+
+  const attrs = ["filter", "ident", "text", "eol"];
+  const r = gitBuf(["check-attr", "--stdin", "-z", ...attrs], {
+    cwd: repoRoot,
+    stdin: Buffer.from(paths.join("\0"), "utf8"),
+  });
+  if (r.status !== 0) {
+    // Never suppress on a failed probe: treat every path as filtered so a
+    // comparison is correct at the old cost rather than fast and wrong.
+    for (const p of paths) {
+      affected.add(p);
+    }
+    return affected;
+  }
+
+  // -z output is a flat NUL-separated stream of path, attribute, value triples.
+  const fields = r.stdout.toString("utf8").split("\0");
+  const seen = new Map<string, Map<string, string>>();
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    const [p, attr, value] = [fields[i], fields[i + 1], fields[i + 2]];
+    if (p.length === 0) {
+      continue;
+    }
+    const row = seen.get(p) ?? new Map<string, string>();
+    row.set(attr, value);
+    seen.set(p, row);
+  }
+
+  for (const p of paths) {
+    const row = seen.get(p);
+    const text = row?.get("text");
+    if (text === "unset") {
+      continue;
+    }
+    const specified = (name: string): boolean => {
+      const v = row?.get(name);
+      return v !== undefined && v !== "unspecified" && v !== "unset";
+    };
+    if (specified("filter") || specified("ident") || specified("eol") || specified("text") || conversionConfigured) {
+      affected.add(p);
+    }
+  }
+  return affected;
 }
 
 /**
