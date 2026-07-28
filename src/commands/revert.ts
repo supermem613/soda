@@ -243,6 +243,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
   }
 
   const rs = new ResultSet("revert");
+  const restoreErrors: string[] = [];
 
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const targets: { cl: string; file: OpenedFile }[] = [];
@@ -316,7 +317,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
         warnings.push(`${t.file.depotPath}: ${outcome.warning}`);
       }
       if (outcome.error) {
-        warnings.push(`${t.file.depotPath}: ${outcome.error}`);
+        restoreErrors.push(`${t.file.depotPath}: ${outcome.error}`);
       }
       if (outcome.staleHead) {
         warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be assigned by auto-discovery`);
@@ -360,7 +361,16 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     for (const w of warnings) {
       rs.addRecord([{ tag: "warning", value: w }], `warning: ${w}`);
     }
+    for (const entry of restoreErrors) {
+      rs.addRecord([{ tag: "error", value: entry }], `error: ${entry}`);
+    }
   });
+  if (restoreErrors.length > 0) {
+    throw new SodaError({
+      sdMessage: `soda: revert could not restore ${restoreErrors.length} path(s): ${restoreErrors.join("; ")}`,
+      hint: "The listed paths are still open and the worktree does not match HEAD.",
+    });
+  }
   return rs;
 }
 
