@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
-import { worktreeForm } from "../git/materialize.js";
+import { resolveHaveBlob, worktreeForm } from "../git/materialize.js";
 import type { PendingState } from "../domain/types.js";
 
 /**
@@ -39,12 +39,23 @@ export function collectUnrestoredPaths(pending: PendingState, cl: string, repoRo
     if (!f.haveRev || f.haveRev === "0") {
       continue;
     }
+    // An unresolvable have-revision must fail loudly. Save promises it restored
+    // every file to committed content, so a have-revision naming no committed
+    // content cannot be reported as a clean result.
+    let blobSha: string;
+    try {
+      blobSha = resolveHaveBlob(f.haveRev, rel, repoRoot);
+    } catch {
+      unrestored.push(rel);
+      continue;
+    }
     let expected: Buffer;
     try {
-      expected = worktreeForm(repoRoot, rel, { blobSha: f.haveRev });
+      expected = worktreeForm(repoRoot, rel, { blobSha });
     } catch {
-      // Cannot compute the expected form; leave detection to the recovery scan
-      // rather than misreport a clean path as broken.
+      // Save cannot certify restored content it could not materialize so an
+      // unreadable have-revision is reported rather than passed as clean.
+      unrestored.push(rel);
       continue;
     }
     let actual: Buffer;

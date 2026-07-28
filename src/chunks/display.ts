@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { readHeadBlob } from "./reconstruct.js";
+import { readHeadWorktreeForm } from "./reconstruct.js";
 import { formatOwnedRanges, ownedChunkRanges, unresolvedAssignments } from "./ownership.js";
 import { DEFAULT_CL, type ChunkOwnership } from "../domain/types.js";
 import { depotToRepoRel, depotToWorkspace } from "../domain/depotPath.js";
@@ -29,7 +29,7 @@ export function ownedChunksLabel(
     return null;
   }
   const rel = path.relative(repoRoot, workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadBlob(repoRoot, rel);
+  const headBytes = readHeadWorktreeForm(repoRoot, rel);
   if (headBytes === null || !fs.existsSync(workspacePath)) {
     return null;
   }
@@ -55,7 +55,7 @@ export function unresolvedChunkWarnings(chunkOwnership: ChunkOwnership | undefin
       continue;
     }
     const rel = path.relative(repoRoot, abs).split(path.sep).join("/");
-    const headBytes = readHeadBlob(repoRoot, rel);
+    const headBytes = readHeadWorktreeForm(repoRoot, rel);
     if (headBytes === null || !fs.existsSync(abs)) {
       continue;
     }

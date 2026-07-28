@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
-import { catFileFiltered, hashObjectWrite } from "./plumbing.js";
+import { catBlob, catFileFiltered, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -23,6 +23,25 @@ export function toRepoRel(repoRoot: string, abs: string): string {
 export type MaterializeSource = { blobSha: string } | { bytes: Buffer };
 
 /**
+ * Resolve a recorded have-revision to a blob sha before materialization. A
+ * changelist entry's have-revision is "0", a blob sha, or the literal "head"
+ * sentinel that `sd apply` stamps for every non-add entry. Git resolves that
+ * sentinel as a rev to the HEAD commit, so it must become a blob sha before any
+ * materialization. Every caller passing a recorded have-revision into
+ * worktreeForm must route through this.
+ */
+export function resolveHaveBlob(haveRev: string, repoRel: string, repoRoot: string): string {
+  if (haveRev.toLowerCase() !== "head") {
+    return haveRev;
+  }
+  const blobSha = lookupBlobAt("HEAD", repoRel, repoRoot);
+  if (blobSha === null) {
+    throw new Error(`cannot resolve have-revision "head" to a blob for ${repoRel}`);
+  }
+  return blobSha;
+}
+
+/**
  * Committed content in the working-tree form git would write for repoRel: the
  * per-path smudge filter plus eol/autocrlf conversion applied. This is the
  * checkout-parity form that git compares the working tree against, so callers
@@ -30,7 +49,25 @@ export type MaterializeSource = { blobSha: string } | { bytes: Buffer };
  */
 export function worktreeForm(repoRoot: string, repoRel: string, src: MaterializeSource): Buffer {
   const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
+  // Only an object id may reach the filter plumbing. Git resolves a rev such
+  // as "head" to a commit and cat-file still exits 0, so an unvalidated value
+  // silently materializes commit-object text over the tracked file.
+  if ("blobSha" in src && !isBlobId(sha)) {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  }
   return catFileFiltered(sha, repoRel, repoRoot);
+}
+
+/**
+ * Working-tree content in the form git stores for repoRel: the per-path clean
+ * filter plus eol conversion applied. This is the counterpart of worktreeForm,
+ * for content that was assembled in checkout form but is handed to a consumer
+ * that expects stored blob form, such as a pack facet. Round-tripping through
+ * the object store is what applies the filter, so the result matches the blob
+ * git itself would record for these bytes at this path.
+ */
+export function blobForm(repoRoot: string, repoRel: string, bytes: Buffer): Buffer {
+  return catBlob(hashObjectForPath(bytes, repoRoot, repoRel), repoRoot);
 }
 
 /**
@@ -47,4 +84,8 @@ export function writeWorktreeFiltered(repoRoot: string, repoRel: string, src: Ma
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, bytes);
   return bytes;
+}
+
+function isBlobId(value: string): boolean {
+  return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
 }

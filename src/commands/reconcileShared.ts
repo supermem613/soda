@@ -13,7 +13,7 @@ import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadBlob, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 import { hasConflictMarkers } from "../git/conflictMarkers.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
@@ -1812,7 +1812,12 @@ function captureCarried(
   for (const { repoRel, action, cls } of opened) {
     const abs = path.join(ctx.repoRoot, repoRel);
     const liveWork = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
-    const liveHead = readHeadBlob(ctx.repoRoot, repoRel);
+    // The captured sides are merged against the worktree bytes above and are
+    // written back to the worktree afterwards, so HEAD is captured in the form
+    // git checks out. Capturing a raw blob makes every line differ under eol
+    // conversion, LFS or a custom filter, which silently discards the carried
+    // edit instead of merging it.
+    const liveHead = readHeadWorktreeForm(ctx.repoRoot, repoRel);
 
     const p = prior.get(repoRel);
     // Reuse the stored sides only when the worktree still holds exactly what we
@@ -1924,7 +1929,7 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
   const markerWrites: Array<{ abs: string; bytes: Buffer }> = [];
   const now = new Date().toISOString();
   for (const c of carried) {
-    const newHead = readHeadBlob(ctx.repoRoot, c.repoRel);
+    const newHead = readHeadWorktreeForm(ctx.repoRoot, c.repoRel);
     const base = c.oldHead;
     const ours = c.work;
     const theirs = newHead;
@@ -1937,7 +1942,13 @@ function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
       continue;
     }
     if (outcome.kind === "clean-write") {
-      writeWorktreeFiltered(ctx.repoRoot, c.repoRel, { bytes: outcome.bytes });
+      // Every side of this merge is already in the worktree's checkout form, so
+      // the result is written as-is. Routing it through writeWorktreeFiltered
+      // would smudge bytes that were never cleaned, which double-applies a
+      // non-idempotent filter. This mirrors the conflict path below, which also
+      // writes its marker bytes directly.
+      fs.mkdirSync(path.dirname(c.abs), { recursive: true });
+      fs.writeFileSync(c.abs, outcome.bytes);
       continue;
     }
 

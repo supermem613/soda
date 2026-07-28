@@ -223,6 +223,16 @@ export class RealSdRepo {
     return { status, stdout: out.join(""), stderr: err.join("") };
   }
 
+  /** Reads pending.json directly for inspection and bypasses locks, mirroring the TestRepo helper. */
+  readPending(): { changelists: Record<string, { files: Array<{ depotPath: string; action: string; haveRev: string }> }> } {
+    const dir = path.join(this.cwd, ".sd", "worktrees");
+    const entries = nodeFs.readdirSync(dir);
+    if (entries.length !== 1) {
+      throw new Error(`expected exactly one workspace worktree dir, found ${entries.length}`);
+    }
+    return JSON.parse(nodeFs.readFileSync(path.join(dir, entries[0], "pending.json"), "utf8"));
+  }
+
   destroy(): void {
     const removeOptions = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
     nodeFs.rmSync(this.cwd, removeOptions);

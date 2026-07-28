@@ -4,7 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runMutatingCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending } from "../workspace/pending.js";
 import { readShelf, deleteShelf, type ShelfFile } from "../workspace/shelves.js";
-import { catBlob, lookupBlobAt } from "../git/plumbing.js";
+import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
+import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { removeManifestEntry } from "../workspace/shelfManifest.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
@@ -67,7 +68,7 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
           // be lost.
           const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
           const haveBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
-          const haveContent = haveBlob ? catBlob(haveBlob, ctx.repoRoot) : null;
+          const haveContent = haveBlob ? worktreeForm(ctx.repoRoot, rel, { blobSha: haveBlob }) : null;
           const isPristine = haveContent !== null && current.equals(haveContent);
           if (!isPristine) {
             throw new SodaError({
@@ -88,15 +89,15 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
       applyShelfBlockMetadata(state.changelists[dst], shelf.provenance);
       const now = new Date().toISOString();
       for (const { f, abs } of steps) {
+        const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
         if (f.action !== "delete" && f.content) {
           fs.mkdirSync(path.dirname(abs), { recursive: true });
-          fs.writeFileSync(abs, f.content);
+          writeWorktreeFiltered(ctx.repoRoot, rel, { bytes: f.content });
         }
         // Record the real HEAD have-revision so a later revert can rebuild HEAD
         // content. An added file has no HEAD blob, so it keeps "0". Edit and
         // delete resolve the HEAD blob sha and fall back to "0" when the file is
         // absent at HEAD, letting revert's workspace==HEAD path handle it.
-        const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
         const headBlob =
           head.sha && f.action !== "add" ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
         const haveRev = headBlob ?? "0";

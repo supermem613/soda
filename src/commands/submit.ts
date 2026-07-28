@@ -10,13 +10,14 @@ import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatchAsync, readBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatchAsync, lookupBlobsAtBatch, revParse } from "../git/plumbing.js";
 import { resolveRefViaFs } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
 import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { worktreeForm } from "../git/materialize.js";
 import { materializeWithOwnership, dropAssignments } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
@@ -245,9 +246,19 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
           (lockedPending.chunkOwnership?.[f.depotPath]?.length ?? 0) > 0,
       )
       .map((f) => relRepoPath(f.workspacePath, ctx.repoRoot));
-    const headBlobs = head.sha && headBlobRels.length > 0
-      ? await readBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
-      : new Map<string, Buffer | null>();
+    // The pre-image must be in the same form as the worktree bytes it is
+    // reassembled with, and as the line ranges recorded in chunk ownership.
+    // Raw blob bytes are in git's clean form, so on a repo with autocrlf, LFS,
+    // or a custom smudge filter they disagree with both, and the synthesized
+    // content silently drops the edit. Shas come from one batched lookup so the
+    // filtered read is paid only for files that actually carry ownership.
+    const headBlobShas = head.sha && headBlobRels.length > 0
+      ? lookupBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
+      : new Map<string, string | null>();
+    const headBlobs = new Map<string, Buffer | null>();
+    for (const [rel, sha] of headBlobShas) {
+      headBlobs.set(rel, sha === null ? null : worktreeForm(ctx.repoRoot, rel, { blobSha: sha }));
+    }
 
     interface FileRecord {
       depotPath: string;
@@ -546,7 +557,7 @@ function assertDefaultSubmitDescription(cmdOpts: { c?: string; d?: string }, cl:
  */
 function isConsumedBySubmit(repoRoot: string, absPath: string): boolean {
   const rel = relRepoPath(absPath, repoRoot);
-  const headBytes = readHeadBlob(repoRoot, rel);
+  const headBytes = readHeadWorktreeForm(repoRoot, rel);
   if (!fs.existsSync(absPath)) {
     return headBytes === null;
   }
