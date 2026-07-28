@@ -152,6 +152,7 @@ sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
+sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
 sd diff --from <a> --to <b>          # committed delta between two revisions (read-only)
 sd diff --from <a> --to <b> src/...  # narrow the range diff to a pathspec
 sd diff --from-dpk <file.dpk>        # diff the reconstructed contents of a portable pack (read-only)
