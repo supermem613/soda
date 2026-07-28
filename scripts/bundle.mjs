@@ -1,10 +1,18 @@
 import { build } from "esbuild";
 import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const outdir = join(root, "dist", "bundle");
+
+// The output directory is wiped before every build, so two builds sharing one
+// directory will delete a bundle another process is executing. Callers that can
+// run concurrently, such as the child-CLI test harness, must pass their own.
+const args = process.argv.slice(2);
+const outdirIndex = args.indexOf("--outdir");
+const outdir = outdirIndex >= 0 && args[outdirIndex + 1]
+  ? resolve(args[outdirIndex + 1])
+  : join(root, "dist", "bundle");
 
 rmSync(outdir, { recursive: true, force: true });
 

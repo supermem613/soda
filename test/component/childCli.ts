@@ -44,6 +44,11 @@ export class ChildCliHarness {
   readonly repoRoot: string;
   worktreeRoot = "";
   home = "";
+  // Each harness bundles into its own directory. scripts/bundle.mjs wipes its
+  // output directory first, so two harnesses sharing one would delete a CLI the
+  // other is executing. The directory must stay inside the repo because the
+  // bundled CLI locates its install root by walking up from its own location.
+  bundleDir = "";
   env: NodeJS.ProcessEnv = {};
 
   constructor(repoRoot = resolveRepoRoot()) {
@@ -59,6 +64,9 @@ export class ChildCliHarness {
   create(): this {
     this.worktreeRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-worktree-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-home-")));
+    const distRoot = path.join(this.repoRoot, "dist");
+    fs.mkdirSync(distRoot, { recursive: true });
+    this.bundleDir = fs.realpathSync(fs.mkdtempSync(path.join(distRoot, "child-bundle-")));
     fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
     this.env = {
       ...process.env,
@@ -91,7 +99,7 @@ export class ChildCliHarness {
   }
 
   buildBundle(): void {
-    const result = spawnSync(process.execPath, ["scripts/bundle.mjs"], {
+    const result = spawnSync(process.execPath, ["scripts/bundle.mjs", "--outdir", this.bundleDir], {
       cwd: this.repoRoot,
       env: this.env,
       encoding: "utf8",
@@ -118,7 +126,7 @@ export class ChildCliHarness {
   }
 
   adopt(): void {
-    const cliPath = path.join(this.repoRoot, "dist", "bundle", "cli.js");
+    const cliPath = path.join(this.bundleDir, "cli.js");
     const result = spawnSync(process.execPath, [cliPath, "init"], {
       cwd: this.worktreeRoot,
       env: this.env,
@@ -138,7 +146,7 @@ export class ChildCliHarness {
   }
 
   private async runCli(command: string, { heapMb, args = [], collectOutput = false }: RunStatusOptions): Promise<RunStatusResult> {
-    const cliPath = path.join(this.repoRoot, "dist", "bundle", "cli.js");
+    const cliPath = path.join(this.bundleDir, "cli.js");
     const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, cliPath, command, ...args], {
       cwd: this.worktreeRoot,
       env: this.env,
@@ -191,7 +199,11 @@ export class ChildCliHarness {
   }
 
   async destroy(): Promise<void> {
-    await Promise.all([removeTreePooled(this.worktreeRoot), removeTreePooled(this.home)]);
+    await Promise.all([
+      removeTreePooled(this.worktreeRoot),
+      removeTreePooled(this.home),
+      removeTreePooled(this.bundleDir),
+    ]);
   }
 }
 
