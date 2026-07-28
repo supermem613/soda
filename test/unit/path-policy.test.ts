@@ -8,38 +8,46 @@ import {
   type PathPolicyFamily,
 } from "../../src/commands/pathPolicy.js";
 
-const expectedFamilyMeanings: Record<PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string }> = {
+const expectedFamilyMeanings: Record<PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }> = {
   "opened-file-set": {
     dotMeaning: "opened files under the invocation working directory",
     ellipsisMeaning: "opened files recursively under the invocation working directory",
+    bareDirectoryMeaning: "rejected: a bare directory is not a selector, use dir/... to select the opened files under it",
   },
   "tracked-file-set": {
     dotMeaning: "tracked files under the invocation working directory",
     ellipsisMeaning: "tracked files recursively under the invocation working directory",
+    bareDirectoryMeaning: "accepted as a directory selector for tracked files under it",
   },
   "single-repo-file": {
     dotMeaning: "invalid because the command requires one concrete repo file",
     ellipsisMeaning: "invalid because the command requires one concrete repo file",
+    bareDirectoryMeaning: "invalid because the command requires one concrete repo file",
   },
   "filesystem-artifact": {
     dotMeaning: "literal filesystem path resolved from the invocation working directory",
     ellipsisMeaning: "literal filesystem path segment, not a recursive selector",
+    bareDirectoryMeaning: "literal path segment, not a directory selector",
   },
   "repo-worktree-path": {
     dotMeaning: "the invocation working directory",
     ellipsisMeaning: "literal filesystem path segment, not a recursive selector",
+    bareDirectoryMeaning: "literal path segment, not a directory selector",
   },
   "stream-name-alias": {
     dotMeaning: "the current stream",
     ellipsisMeaning: "literal stream name",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
   identifier: {
     dotMeaning: "literal identifier",
     ellipsisMeaning: "literal identifier",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
   "shelf-id": {
     dotMeaning: "literal shelf id",
     ellipsisMeaning: "literal shelf id",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
 };
 
@@ -115,9 +123,10 @@ function commandSpec(path: string) {
 describe("path policy inventory", () => {
   it("declares the eight prepared path policy families and selector meanings", () => {
     assert.deepEqual(Object.keys(PATH_POLICY_FAMILIES).sort(), Object.keys(expectedFamilyMeanings).sort());
-    for (const [family, expected] of Object.entries(expectedFamilyMeanings) as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string }]>) {
+    for (const [family, expected] of Object.entries(expectedFamilyMeanings) as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }]>) {
       assert.equal(PATH_POLICY_FAMILIES[family].dotMeaning, expected.dotMeaning);
       assert.equal(PATH_POLICY_FAMILIES[family].ellipsisMeaning, expected.ellipsisMeaning);
+      assert.equal(PATH_POLICY_FAMILIES[family].bareDirectoryMeaning, expected.bareDirectoryMeaning);
     }
   });
 

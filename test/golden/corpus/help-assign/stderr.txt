@@ -1,11 +1,11 @@
 Usage:
-  sd assign
+  sd assign <files>
 
 Description
 Move opened files between pending changelists.
 
 Arguments
-None.
+- files: Opened file paths or selectors (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it.
 
 Flags
 - -c: Target changelist.
