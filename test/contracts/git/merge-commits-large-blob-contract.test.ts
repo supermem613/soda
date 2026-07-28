@@ -3,17 +3,24 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { runGitCard, type GitCardDefinition } from "./harness.js";
+import { setMaxGitBuffer } from "../../../src/platform/proc.js";
 import { mergeCommits } from "../../../src/merge/mergeCommits.js";
 
 // mergeCommits prefetches every blob the merge needs across base, ours, and
 // theirs through one `git cat-file --batch`, so its stdout is the concatenation
 // of all those blob contents. On the synchronous git path that stdout is
-// captured by a spawnSync buffer capped at 256MiB, so a divergence whose
-// changed blobs exceed the cap (886MiB across 1,866 blobs in the field) crashed
-// `sd sync` with `spawnSync git ENOBUFS`. The streaming async git path has no
-// such cap. This contract pins that a merge needing more blob content than the
-// sync cap completes, which is only true off the capped path.
-const OVER_SYNC_BUFFER_BYTES = 257 * 1024 * 1024;
+// captured by a spawnSync buffer, so a divergence whose changed blobs exceed
+// the cap (886MiB across 1,866 blobs in the field) crashed `sd sync` with
+// `spawnSync git ENOBUFS`. The streaming async git path has no such cap. This
+// contract pins that a merge needing more blob content than the sync cap
+// completes, which is only true off the capped path.
+//
+// The cap is lowered for the assertion rather than met with a 257MB blob. What
+// the contract pins is the branch taken when content exceeds the CONFIGURED
+// buffer, so a 2MiB blob against a 1MiB cap exercises exactly the same branch
+// and still fails loudly if this ever regresses onto the sync path.
+const SYNC_BUFFER_LIMIT_BYTES = 1024 * 1024;
+const OVER_SYNC_BUFFER_BYTES = 2 * 1024 * 1024;
 const LEAD_SENTINEL = 0x41;
 const TAIL_SENTINEL = 0x5a;
 
@@ -43,7 +50,13 @@ const largeBlobMergeCard: GitCardDefinition = {
         const ours = ctx.runCommand(["rev-parse", "HEAD"]).stdout.trim();
 
         const scratchIndex = path.join(ctx.repoRoot, ".merge-index");
-        const result = await mergeCommits(ctx.repoRoot, { base, ours, theirs: base }, scratchIndex);
+        setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);
+        let result;
+        try {
+          result = await mergeCommits(ctx.repoRoot, { base, ours, theirs: base }, scratchIndex);
+        } finally {
+          setMaxGitBuffer();
+        }
 
         assert.equal(result.conflicts.length, 0, "an ours-only add is not a conflict");
         const merged = ctx.runCommand(["ls-tree", "-r", "--name-only", result.tree]).stdout.split("\n");
