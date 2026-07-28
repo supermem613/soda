@@ -178,4 +178,31 @@ describe("handrolled merge-file uses in-memory mergeBlobs", () => {
     }
     assert.equal(cases, 40, "ran all randomized cases");
   });
+
+  it("merges a large file without a quadratic table", () => {
+    // The line matching used to build a full old-by-new LCS table, which cost
+    // 1.6 GB at 20,000 lines and exhausted the heap at 40,000 even when each
+    // side moved a single line.
+    const lines = 40_000;
+    const baseLines = Array.from({ length: lines }, (_, i) => `line ${i}\n`);
+    const oursLines = baseLines.slice();
+    const theirsLines = baseLines.slice();
+    oursLines[5] = "ours edit\n";
+    theirsLines[lines - 5] = "theirs edit\n";
+
+    const before = process.memoryUsage().heapUsed;
+    const result = mergeBlobs(
+      Buffer.from(oursLines.join(""), "utf8"),
+      Buffer.from(baseLines.join(""), "utf8"),
+      Buffer.from(theirsLines.join(""), "utf8"),
+      { diff3: false },
+    );
+    const grew = process.memoryUsage().heapUsed - before;
+
+    assert.equal(result.conflicts, 0, "edits at opposite ends must merge cleanly");
+    const merged = result.bytes.toString("utf8").split("\n");
+    assert.equal(merged[5], "ours edit", "our edit must survive the merge");
+    assert.equal(merged[lines - 5], "theirs edit", "their edit must survive the merge");
+    assert.ok(grew < 500_000_000, `merge should stay well under 500 MB, grew ${grew} bytes`);
+  });
 });

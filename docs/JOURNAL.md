@@ -57,7 +57,12 @@ HEAD, so its capture also records the pre-command bytes it overwrites and rebuil
 the pre-command snapshot from the settled workspace, letting undo restore the
 earlier revision along with any unrelated pending edits and redo re-apply the
 rewound one. `read-preserves-redo` commands, including `sd vdiff`, run without
-disturbing redo history. Each `explicit-exception` entry must declare a typed
+disturbing redo history. Commands in that category that can never change
+workspace state are listed in `src/journal/readOnlyCommands.ts` and skip undo
+capture entirely, so they write no snapshot at all. Membership there requires
+that the command run through `runReadCommand`, which keeps `buildContext` from
+reconciling or persisting auto-discovery, and that its own body write nothing for
+any argument or flag it accepts. Each `explicit-exception` entry must declare a typed
 `workflow` drawn from the closed allowlist in
 `src/journal/undoRedoExemptionWorkflows.ts`, and that workflow must list the
 command. The human-readable reason is documentation only, so a local mutation

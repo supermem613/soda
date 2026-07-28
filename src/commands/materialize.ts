@@ -1,7 +1,8 @@
 import { fs } from "../platform/hostFs.js";
 import { ResultSet } from "../domain/ResultSet.js";
-import { resolveFileArg, repoRelative, runCommand, depotToRepoRel } from "../runtime.js";
+import { resolveFileArg, repoRelative, runReadCommand, depotToRepoRel } from "../runtime.js";
 import { findOpenedFile, normalizePath, readPending } from "../workspace/pending.js";
+import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
 import { hashObjectForPathNoWrite, lookupBlobAt } from "../git/plumbing.js";
@@ -36,9 +37,17 @@ const MATERIALIZE_SCHEMA_VERSION = 2 as const;
  */
 export function registerMaterialize(globals: SdGlobalOpts) {
   return async (file: string, cmdOpts: { c?: string }) => {
-    return runCommand("materialize", globals, async (ctx) => {
+    return runReadCommand("materialize", globals, async (ctx) => {
       const cl = cmdOpts.c ?? DEFAULT_CL;
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+      // Read-only runners skip auto-discovery, so a raw worktree edit is folded
+      // in as an overlay here instead of being persisted into pending state.
+      const pending = previewAutoDiscoveredPending(
+        readPending(ctx.workspaceDir, ctx.wtName),
+        ctx.repoRoot,
+        undefined,
+        undefined,
+        { persistExplicitRebase: false },
+      ).pending;
       const ch = pending.changelists[cl];
       if (!ch) {
         throw new SodaError({

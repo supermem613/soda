@@ -31,9 +31,8 @@
     "deleted": 1,
     "conflicts": 0,
     "shelves": 0,
-    "snapshotToken": "2d5cb5b6c18da5789433d012b9c9566b61783acdb5709e4aa4843e90bbf66b5b",
-    "gitStateToken": "6d379b1e267ba2c5a0f1be46f283580e111026f30afebb5c8085e445d284f792",
-    "sodaStateToken": "c0aff1557430d599a7f13b2aef011124eef4d29145bcb72a59971c63e74b941b"
+    "snapshotToken": "<token>",
+    "sodaStateToken": "<token>"
   },
   "files": [
     {

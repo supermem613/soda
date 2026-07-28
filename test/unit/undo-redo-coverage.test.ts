@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 
 import { commandSpecs } from "../../src/registry.js";
 import { exemptionWorkflowAllowsCommand, isExemptionWorkflow } from "../../src/journal/undoRedoExemptionWorkflows.js";
+import { READ_ONLY_COMMANDS } from "../../src/journal/readOnlyCommands.js";
 import { UNDO_REDO_COVERAGE, type UndoRedoCoverageCategory } from "../fixtures/undoRedoCoverage.js";
 
 const registryCommands = commandSpecs.filter((command) => command.path.length === 1).map((command) => command.path[0]);
@@ -132,5 +133,16 @@ describe("undo/redo coverage manifest", () => {
     }
 
     assert.deepEqual(violations, [], `Explicit exceptions must be authorized by a typed workflow allowlist:\n${violations.join("\n")}`);
+  });
+
+  it("classifies every undo-capture-exempt read-only command as read-preserves-redo", () => {
+    const readPreservesRedo = new Set(UNDO_REDO_COVERAGE["read-preserves-redo"].commands.map((entry) => entry.command));
+    const misclassified = sorted(READ_ONLY_COMMANDS.filter((command) => !readPreservesRedo.has(command)));
+
+    assert.deepEqual(
+      misclassified,
+      [],
+      `Commands exempted from undo capture as read-only must be classified read-preserves-redo: ${misclassified.join(", ")}`,
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { fs } from "../platform/hostFs.js";
+import { diffTokens } from "../diff/myers.js";
 
 interface BackendResult {
   status: number;
@@ -29,25 +30,23 @@ function splitLines(buf: Buffer): string[] {
   return out;
 }
 
-/** Map each base line index to its matched index in `other` (LCS), or -1. */
+/**
+ * Map each base line index to its matched index in `other` (LCS), or -1.
+ *
+ * The matching comes from the shared linear-space engine. A full LCS table here
+ * cost 4 bytes per cell pair, which is 1.6 GB at 20,000 lines and exhausts the
+ * heap at 40,000 even when both sides differ by a single line.
+ */
 function matchMap(base: string[], other: string[]): number[] {
-  const n = base.length;
-  const m = other.length;
-  const dp: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      dp[i][j] = base[i] === other[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-  const map = new Array<number>(n).fill(-1);
+  const map = new Array<number>(base.length).fill(-1);
   let i = 0;
   let j = 0;
-  while (i < n && j < m) {
-    if (base[i] === other[j]) {
+  for (const op of diffTokens(base, other)) {
+    if (op === "=") {
       map[i] = j;
       i += 1;
       j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (op === "-") {
       i += 1;
     } else {
       j += 1;
