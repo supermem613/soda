@@ -100,6 +100,11 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     // the workspace's default changelist. Explicit user-promised entries
     // are preserved across reconciles.
     await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+    // The undo before-snapshot was written at begin, ahead of everything above.
+    // Settle it now that reconcile and auto-discovery have mirrored raw worktree
+    // changes into pending, so the snapshot covers the same state a later
+    // undo/redo reconstructs. This must run before the command mutates anything.
+    opts.globals.undoWorktreeRecorder?.settle();
   }
 
   return {

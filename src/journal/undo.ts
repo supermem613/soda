@@ -202,6 +202,7 @@ export function finishUndoCapture(
   status: "ok" | "error",
   handle: UndoCaptureHandle | undefined,
   extraWorktreeRels: string[] = [],
+  settle: { rewritten: boolean; failure?: string } = { rewritten: false },
 ): UndoCaptureOutcome {
   void argv;
   if (isNonUndoableCommand(command)) {
@@ -211,6 +212,14 @@ export function finishUndoCapture(
     return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };
   }
   try {
+    // Settling the before snapshot failed partway, so it may no longer describe
+    // any state the repo was ever in. Recording an entry against it could make a
+    // later undo write those bytes over the user's work, which is worse than
+    // having no undo entry at all.
+    if (settle.failure !== undefined) {
+      cleanupEventSnapshots(ctx, eventId);
+      return { eligible: false, reason: settle.failure };
+    }
     // Every no-change exit below runs BEFORE the after image is written. A
     // command that changed nothing must not pay a full snapshot write and a
     // recursive delete to discover that, and the checks need only the live
@@ -221,13 +230,18 @@ export function finishUndoCapture(
     }
     // A command that overwrites tracked bytes outside any changelist leaves the
     // pending-file view untouched, so the semantic fingerprint cannot see it.
-    // Skip that short-circuit when such paths were recorded and let the
-    // byte-level state hash below be the sole authority on whether state moved.
-    if (extraWorktreeRels.length === 0 && handle.semanticFingerprint === semanticFingerprint(ctx)) {
+    // The fingerprint is also a begin-time value, so it predates the settling
+    // that context build performs. Skip that short-circuit in both cases and let
+    // the byte-level state hash below be the sole authority on whether state
+    // moved.
+    if (extraWorktreeRels.length === 0 && !settle.rewritten && handle.semanticFingerprint === semanticFingerprint(ctx)) {
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because semantic state did not change" };
     }
-    const before = extraWorktreeRels.length > 0
+    // handle.before records the begin-time hash. Settling rewrote the snapshot
+    // afterwards, so re-derive the hash from what is actually on disk or the
+    // guard below would compare against a state that no longer exists.
+    const before = extraWorktreeRels.length > 0 || settle.rewritten
       ? rehashBeforeSnapshot(ctx, eventId, handle.stateInfo)
       : handle.before;
     if (computeCurrentStateHash(ctx, extraWorktreeRels) === before.stateHash) {
@@ -598,25 +612,45 @@ export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string
     WORKTREE_PREFIX.slice(0, -1),
   );
   let beforeSettled = false;
+  let beforeRewritten = false;
+  let settleFailure: string | undefined;
   // The before snapshot is written at begin, before buildContext runs
-  // autoDiscoverPending. A file edited raw outside any changelist only becomes
-  // pending during that context build, so at begin neither its pending entry nor
-  // its worktree bytes are captured, while the settled steady state a later
-  // undo/redo reconstructs holds both. That asymmetry made redo's
-  // current-vs-before guard see phantom drift, and made undo's git reset --hard
-  // overlay drop the raw bytes of any file rewind does not itself overwrite.
-  // record runs after buildContext and before rewind overwrites its targets, so
-  // rebuild the whole before snapshot from the settled state here. This captures
-  // every settled workspace file and every pending worktree file, so before
-  // equals the settled pre-command state. The per-path stash below still covers
-  // files rewind overwrites that are not pending, such as a rewind whose
-  // pre-command bytes already match HEAD.
+  // autoDiscoverPending. A file edited or deleted raw outside any changelist
+  // only becomes pending during that context build, so at begin neither its
+  // pending entry nor its worktree bytes are captured, while the settled steady
+  // state a later undo/redo reconstructs holds both. That asymmetry made redo's
+  // current-vs-before guard see phantom drift, made undo's git reset --hard
+  // overlay drop the raw bytes of any file rewind does not itself overwrite, and
+  // hid raw worktree changes from the state hash entirely, so a command that
+  // only restored them looked like it changed nothing. Rebuilding the whole
+  // before snapshot from the settled state captures every settled workspace file
+  // and every pending worktree file, so before equals the settled pre-command
+  // state. Settling is idempotent and must run before any command mutation, so
+  // both the context build hook and rewind's per-path stash below drive it. The
+  // per-path stash still covers files rewind overwrites that are not pending,
+  // such as a rewind whose pre-command bytes already match HEAD.
   const settleBefore = (): void => {
     if (beforeSettled) {
       return;
     }
     beforeSettled = true;
-    writeUndoSnapshot(ctx, eventId, "before");
+    try {
+      // Rewriting a snapshot copies every captured file, so skip it when the
+      // context build moved nothing. The begin snapshot already describes the
+      // settled state in that case, and its recorded hash proves it.
+      if (snapshotStateHashOnDisk(ctx, eventId) === computeCurrentStateHash(ctx)) {
+        return;
+      }
+      beforeRewritten = true;
+      writeUndoSnapshot(ctx, eventId, "before");
+    } catch (err) {
+      // Undo capture is forensic. It must never fail the user's command, so
+      // swallow the failure and report it instead. A rewrite that threw partway
+      // leaves a snapshot that may not describe any real state, so the caller
+      // must refuse to record an undo entry rather than record one backed by
+      // bytes it cannot trust.
+      settleFailure = err instanceof Error ? err.message : String(err);
+    }
   };
   return {
     record(repoRel: string): void {
@@ -637,7 +671,30 @@ export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string
     entries(): string[] {
       return [...seen];
     },
+    settle(): void {
+      settleBefore();
+    },
+    settled(): boolean {
+      return beforeRewritten;
+    },
+    failure(): string | undefined {
+      return settleFailure;
+    },
   };
+}
+
+/**
+ * Read the hash a snapshot directory recorded for itself. Returns undefined when
+ * the manifest is absent or unreadable so callers fall back to rebuilding rather
+ * than trusting a hash they cannot verify.
+ */
+function snapshotStateHashOnDisk(ctx: SnapshotContext, eventId: string): string | undefined {
+  const manifestPath = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX, `${eventId}-before`, MANIFEST);
+  try {
+    return (JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest).stateHash;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -698,6 +755,30 @@ function isExcludedRegisteredTempResidue(sourcePath: string, ctx: SnapshotContex
   return descriptor.classification === "ephemeral" && descriptor.doctorAction !== "none" && descriptor.matchMode === "custom";
 }
 
+/**
+ * Reduce one snapshot entry to the bytes the state hash covers.
+ *
+ * Workspace JSON stores carry bookkeeping timestamps that move whenever a
+ * command rewrites the file, even when it rewrites identical content. Hashing
+ * those raw bytes makes a command that changed nothing look like a state
+ * change, which puts a spurious entry on the strict-LIFO undo stack and buries
+ * the operation the user actually wants to undo. Canonicalize such a store the
+ * same way semanticFingerprint canonicalizes streams.json so only semantic
+ * content reaches the hash. Worktree bytes are user content and are never
+ * canonicalized. A store that does not parse is hashed raw, because its bytes
+ * are then the only meaning available.
+ */
+function entryHashBytes(entry: SnapshotEntry, data: Buffer): Buffer {
+  if (!entry.name.startsWith(WORKSPACE_PREFIX) || !entry.name.endsWith(".json")) {
+    return data;
+  }
+  try {
+    return Buffer.from(stableStringify(normalizeStateValue(JSON.parse(data.toString("utf8")))), "utf8");
+  } catch {
+    return data;
+  }
+}
+
 function hashEntries(entries: SnapshotEntry[], stateInfo?: string, skipMissing = false): string {
   const hash = crypto.createHash("sha256");
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -715,7 +796,7 @@ function hashEntries(entries: SnapshotEntry[], stateInfo?: string, skipMissing =
     }
     hash.update(entry.name, "utf8");
     hash.update("\0");
-    hash.update(data);
+    hash.update(entryHashBytes(entry, data));
     hash.update("\0");
   }
   if (stateInfo !== undefined) {
