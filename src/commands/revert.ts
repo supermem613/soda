@@ -327,10 +327,15 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     }
 
     for (const [cl, ch] of Object.entries(state.changelists)) {
-      ch.files = ch.files.filter(
+      const kept = ch.files.filter(
         (f) => !removeFromPending.has(`${cl}::${normalizePath(f.workspacePath)}`),
       );
-      ch.updatedAt = new Date().toISOString();
+      // updatedAt records when this changelist last changed. Stamping one the
+      // revert never touched would misreport it as edited.
+      if (kept.length !== ch.files.length) {
+        ch.files = kept;
+        ch.updatedAt = new Date().toISOString();
+      }
     }
 
     for (const t of successes) {

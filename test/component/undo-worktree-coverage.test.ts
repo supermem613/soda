@@ -90,11 +90,14 @@ describe("undo coverage of raw worktree changes", () => {
     }
   });
 
-  // pending.json stamps an updatedAt on every write, including writes that leave
-  // the semantic content identical. Hashing that timestamp minted an undo entry
-  // for a command that changed nothing, which pushed junk onto the strict-LIFO
-  // stack and buried the entry the user actually wanted to undo.
-  it("records nothing for a revert that only rewrites bookkeeping timestamps", async () => {
+  // pending.json used to be stamped with a fresh updatedAt on every revert, even
+  // for changelists the revert never touched, which minted an undo entry for a
+  // command that changed nothing and buried the entry the user wanted. Two
+  // independent fixes now cover this: the state hash ignores bookkeeping
+  // timestamps, and revert no longer writes them for untouched changelists. The
+  // second means the cheap semantic short-circuit fires first, before the
+  // command pays for an after-snapshot write.
+  it("records nothing for a revert that changes nothing", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "a1\n", "seed a"]] });
     try {
       await repo.open("edit", ["a.txt"], { content: "a2\n" });
@@ -112,7 +115,8 @@ describe("undo coverage of raw worktree changes", () => {
         .find((op) => op.command === "revert");
       assert.ok(revertOp, "expected the revert to appear in the journal");
       assert.equal(revertOp.undoable, false);
-      assert.equal(revertOp.undoReason, "no undo record because state did not change");
+      // Either short-circuit is correct here; both report that nothing moved.
+      assert.match(revertOp.undoReason ?? "", /state did not change/);
 
       const undoable = journalOperations((await repo.runSd(["journal", "undoable", "--limit", "30"])).stdout);
       assert.equal(undoable.at(0)?.command, "submit");
