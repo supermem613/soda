@@ -65,6 +65,7 @@ function cleanupEventSnapshots(ctx: SnapshotContext, eventId: string): void {
   const snapshotRoot = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX);
   fs.rmSync(path.join(snapshotRoot, `${eventId}-before`), { recursive: true, force: true });
   fs.rmSync(path.join(snapshotRoot, `${eventId}-after`), { recursive: true, force: true });
+  fs.rmSync(path.join(snapshotRoot, `${eventId}-current`), { recursive: true, force: true });
 }
 
 export interface UndoCaptureHandle {
@@ -103,10 +104,19 @@ export interface UndoOperation {
    * such paths never enter the pending-file view.
    */
   worktreeExtra?: string[];
+  /**
+   * Workspace and worktree drift that was set aside so this move could run
+   * despite the state guard. Present only when the user explicitly asked for
+   * that. The snapshot is reachable history, so hygiene must not reclaim it and
+   * retention must count its bytes.
+   */
+  stash?: UndoSnapshotRef;
 }
 
 export interface UndoHistoryMoveOutcome extends UndoOperation {
   cleanupReason?: string;
+  /** Set on a dry run that would have had to set workspace drift aside. */
+  wouldStashDrift?: boolean;
 }
 
 export interface UndoHistory {
@@ -375,13 +385,14 @@ function inspectUndoHygiene(
   const candidates: UndoHygieneCandidate[] = [];
   const history = readUndoHistory(workspaceDir);
   const reachable = new Set<string>();
-  for (const operation of history.undo) {
+  for (const operation of [...history.undo, ...history.redo]) {
     reachable.add(path.basename(operation.before.rel));
     reachable.add(path.basename(operation.after.rel));
-  }
-  for (const operation of history.redo) {
-    reachable.add(path.basename(operation.before.rel));
-    reachable.add(path.basename(operation.after.rel));
+    // A stash holds workspace drift the user was told would be recoverable, so
+    // it is reachable history and must never be reclaimed as an orphan.
+    if (operation.stash) {
+      reachable.add(path.basename(operation.stash.rel));
+    }
   }
   const undoDir = path.dirname(undoHistoryPath(workspaceDir));
   const snapshotRoot = path.join(undoDir, "snapshots");
@@ -430,29 +441,62 @@ function inspectUndoHygiene(
   return { scan: result, candidates };
 }
 
-export async function undoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoHistoryMoveOutcome> {
-  return moveHistoryEntry(ctx, "undo", eventId, dryRun);
+export async function undoLast(
+  ctx: SnapshotContext,
+  eventId: string,
+  dryRun = false,
+  stashWorkspaceChanges = false,
+): Promise<UndoHistoryMoveOutcome> {
+  return moveHistoryEntry(ctx, "undo", eventId, dryRun, stashWorkspaceChanges);
 }
 
-export async function redoLast(ctx: SnapshotContext, eventId: string, dryRun = false): Promise<UndoHistoryMoveOutcome> {
-  return moveHistoryEntry(ctx, "redo", eventId, dryRun);
+export async function redoLast(
+  ctx: SnapshotContext,
+  eventId: string,
+  dryRun = false,
+  stashWorkspaceChanges = false,
+): Promise<UndoHistoryMoveOutcome> {
+  return moveHistoryEntry(ctx, "redo", eventId, dryRun, stashWorkspaceChanges);
 }
 
+/**
+ * Move one entry between the undo and redo stacks.
+ *
+ * The state guard and the strict-LIFO guard are independent. Satisfying the
+ * state guard by hand requires a mutating command, and every mutating command
+ * appends a new stack top, which then violates the LIFO guard. That pair is
+ * jointly unsatisfiable, so a user who dirties the tree after an operation can
+ * never reach it again. stashWorkspaceChanges cuts that knot by folding the
+ * cleanup INTO this move: the drift is copied to a stash the operation keeps a
+ * reference to, the deterministic restore runs, and exactly one entry moves. No
+ * intervening entry is ever created, so strict LIFO is untouched. Only the state
+ * guard is relaxed, and it is safe to relax because restoreUndoSnapshot is a
+ * total reconstruction: the tree lands on the target snapshot by construction,
+ * so the moved entry's own state precondition holds afterwards.
+ */
 async function moveHistoryEntry(
   ctx: SnapshotContext,
   direction: "undo" | "redo",
   eventId: string,
   dryRun = false,
+  stashWorkspaceChanges = false,
 ): Promise<UndoHistoryMoveOutcome> {
   if (!eventId) {
     throw new SodaError({ sdMessage: `soda: ${direction} requires an eventId positional argument.` });
   }
 
   if (dryRun) {
-    return prepareHistoryMove(ctx, direction, eventId).op;
+    const prepared = prepareHistoryMove(ctx, direction, eventId, stashWorkspaceChanges);
+    return prepared.drift ? { ...prepared.op, wouldStashDrift: true } : prepared.op;
   }
   return withUndoWriterLeaseAsync(ctx.workspaceDir, async () => {
-    const { history, from, to, op, target } = prepareHistoryMove(ctx, direction, eventId);
+    const { history, from, to, op, target, drift } = prepareHistoryMove(ctx, direction, eventId, stashWorkspaceChanges);
+    // Stash before restoring. This step only reads the worktree and writes into
+    // the journal, so a failure here aborts with the tree untouched, exactly as
+    // a refused move does today.
+    if (drift) {
+      op.stash = writeUndoSnapshot(ctx, op.eventId, "current");
+    }
     await restoreUndoSnapshot(ctx, target.file);
     from.pop();
     if (direction === "redo") {
@@ -469,12 +513,14 @@ function prepareHistoryMove(
   ctx: SnapshotContext,
   direction: "undo" | "redo",
   eventId: string,
+  allowDrift = false,
 ): {
   history: UndoHistory;
   from: UndoOperation[];
   to: UndoOperation[];
   op: UndoOperation;
   target: UndoSnapshotRef;
+  drift: boolean;
 } {
   const history = readUndoHistory(ctx.workspaceDir);
   const from = direction === "undo" ? history.undo : history.redo;
@@ -483,6 +529,8 @@ function prepareHistoryMove(
   if (!op) {
     throw new SodaError({ sdMessage: `soda: nothing to ${direction}.` });
   }
+  // The LIFO guard is never relaxed. Reaching past the stack top would leave
+  // entries whose recorded before-state no longer describes anything.
   if (op.eventId !== eventId) {
     throw new SodaError({
       sdMessage: `soda: event id ${JSON.stringify(eventId)} does not match the next ${direction}able event ${JSON.stringify(op.eventId)}.`,
@@ -491,13 +539,14 @@ function prepareHistoryMove(
   const expected = direction === "undo" ? op.after : op.before;
   const target = direction === "undo" ? op.before : op.after;
   const currentHash = computeCurrentStateHash(ctx, op.worktreeExtra ?? []);
-  if (currentHash !== expected.stateHash) {
+  const drift = currentHash !== expected.stateHash;
+  if (drift && !allowDrift) {
     throw new SodaError({
       sdMessage: `soda: cannot ${direction}; workspace changed after ${op.command}.`,
-      hint: "Run sd status, then submit, revert, or finish newer work before retrying.",
+      hint: `Re-run with --stash-workspace-changes to set those changes aside and ${direction} anyway. Cleaning the workspace with another command instead will take the top of the ${direction} stack and put ${op.command} further out of reach.`,
     });
   }
-  return { history, from, to, op, target };
+  return { history, from, to, op, target, drift };
 }
 
 export function writeUndoSnapshot(
@@ -1193,6 +1242,7 @@ function measureOperationSnapshotBytes(
   const stack = [
     path.join(snapshotRoot, `${operation.eventId}-before`),
     path.join(snapshotRoot, `${operation.eventId}-after`),
+    path.join(snapshotRoot, `${operation.eventId}-current`),
   ];
   while (stack.length > 0) {
     const current = stack.pop()!;
