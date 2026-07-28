@@ -89,7 +89,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("undo <eventId>")
     .description("Undo a specific undoable sd operation in this workspace by event ID")
     .option("--dry-run", "preview the targeted undo event without restoring state")
-    .option("--stash-workspace-changes", "set aside workspace changes made after the operation so the undo can run")
     .action(lazyAction(async () => {
       const { registerUndo } = await import("../commands/undoRedo.js");
       return registerUndo(globals) as CommandAction;
@@ -99,7 +98,6 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("redo <eventId>")
     .description("Redo a specific operation undone by sd undo by event ID")
     .option("--dry-run", "preview the targeted redo event without restoring state")
-    .option("--stash-workspace-changes", "set aside workspace changes made after the operation so the redo can run")
     .action(lazyAction(async () => {
       const { registerRedo } = await import("../commands/undoRedo.js");
       return registerRedo(globals) as CommandAction;
