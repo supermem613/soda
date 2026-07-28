@@ -318,34 +318,48 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
   return resolvedEnv;
 }
 
+const capturedPriorHooksWorkspaces = new Set<string>();
+
 function capturePriorHooks(cwd: string): void {
   if (!fs.existsSync(path.join(cwd, ".git"))) {
     return;
   }
 
   const workspaceDir = repoWorkspaceDir(cwd);
-  const interlockMeta = readInterlockMeta(workspaceDir);
-  if (!interlockMeta) {
-    return;
-  }
-
-  const hooksDir = gitInterlockHooksDir(workspaceDir);
-  fs.mkdirSync(hooksDir, { recursive: true });
-  for (const hookName of ["pre-commit", "reference-transaction", "pre-push"]) {
-    const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
-    if (!fs.existsSync(priorHookPath)) {
-      continue;
+  const perf = getActivePerf();
+  perf?.startSpan("capture-prior-hooks");
+  try {
+    if (capturedPriorHooksWorkspaces.has(workspaceDir)) {
+      return;
     }
-    const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
-    const body = fs.readFileSync(priorHookPath, "utf8");
-    if (fs.existsSync(delegatedHookPath)) {
-      const existing = fs.readFileSync(delegatedHookPath, "utf8");
-      if (existing === body) {
+
+    const interlockMeta = readInterlockMeta(workspaceDir);
+    if (!interlockMeta) {
+      return;
+    }
+
+    capturedPriorHooksWorkspaces.add(workspaceDir);
+
+    const hooksDir = gitInterlockHooksDir(workspaceDir);
+    fs.mkdirSync(hooksDir, { recursive: true });
+    for (const hookName of ["pre-commit", "reference-transaction", "pre-push", "post-merge", "post-checkout"]) {
+      const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
+      if (!fs.existsSync(priorHookPath)) {
         continue;
       }
+      const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
+      const body = fs.readFileSync(priorHookPath, "utf8");
+      if (fs.existsSync(delegatedHookPath)) {
+        const existing = fs.readFileSync(delegatedHookPath, "utf8");
+        if (existing === body) {
+          continue;
+        }
+      }
+      fs.writeFileSync(delegatedHookPath, body, "utf8");
+      fs.chmodSync(delegatedHookPath, 0o755);
     }
-    fs.writeFileSync(delegatedHookPath, body, "utf8");
-    fs.chmodSync(delegatedHookPath, 0o755);
+  } finally {
+    perf?.endSpan("capture-prior-hooks");
   }
 }
 
