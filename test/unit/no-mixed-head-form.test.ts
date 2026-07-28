@@ -34,6 +34,13 @@ const INTENTIONAL_BLOB: SiteCounts = {
     "const editHeadBytes = readHeadBlob(repoRoot, editRel);": 1,
     "const deleteHeadBytes = readHeadBlob(repoRoot, deleteRel);": 1,
   },
+  // Reached only for a path this invocation already proved no filter applies to,
+  // where the smudge is the identity and the raw read is the correct fast path.
+  // It exists because a path containing a newline cannot be addressed through
+  // the batched tree read.
+  "src/commands/diff.ts": {
+    'return rel.includes("\\n") || rel.includes("\\r") ? readHeadBlob(ctx.repoRoot, rel) : headBlobs.get(rel) ?? null;': 1,
+  },
   // The result is used only as a null test to choose between removing the path
   // and restoring it. The restore itself goes through pal.worktree.checkoutPath,
   // so git writes the checkout form and no byte comparison happens here.
