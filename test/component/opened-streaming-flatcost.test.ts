@@ -17,7 +17,7 @@ describe("opened streaming flat cost", { timeout: 900_000 }, () => {
         fs.writeFileSync(path.join(harness.worktreeRoot, "seed.txt"), "seed\n", "utf8");
         harness.seedCommit(["seed.txt"], "seed");
         harness.adopt();
-        harness.seedUntracked(n);
+        await harness.seedUntracked(n);
 
         let floor: number | undefined;
         for (const cap of CAP_LADDER) {
@@ -33,7 +33,7 @@ describe("opened streaming flat cost", { timeout: 900_000 }, () => {
         );
         measured[n] = floor;
       } finally {
-        harness.destroy();
+        await harness.destroy();
       }
     }
 
