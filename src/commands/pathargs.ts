@@ -58,6 +58,19 @@ export function expandPathArgs(
       continue;
     }
     if (!hasWildcard(arg)) {
+      const depotRel = depotLiteralRel(arg);
+      if (depotRel !== null) {
+        if (opened.some((o) => normalizeRel(o.rel) === normalizeRel(depotRel))) {
+          expanded.push(arg);
+          continue;
+        }
+        if (opened.some((o) => normalizeRel(o.rel) !== normalizeRel(depotRel) && isRelWithin(o.rel, depotRel))) {
+          throwDirectorySelectorError(arg);
+        }
+        expanded.push(arg);
+        continue;
+      }
+
       const argAbs = path.resolve(cwdAbs, arg);
       if (opened.some((o) => normalizePath(o.abs) === normalizePath(argAbs))) {
         expanded.push(arg);
@@ -68,17 +81,12 @@ export function expandPathArgs(
       if (!openedUnderArg) {
         try {
           argStats = fs.statSync(argAbs, { throwIfNoEntry: false });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-            throw error;
-          }
+        } catch {
+          argStats = undefined;
         }
       }
       if (openedUnderArg || argStats?.isDirectory()) {
-        throw new SodaError({
-          sdMessage: `soda: ${arg} is a directory, not an opened-file selector.`,
-          hint: `Use ${arg}/... to select the opened files under it, or name an opened file.`,
-        });
+        throwDirectorySelectorError(arg);
       }
       expanded.push(arg);
       continue;
@@ -100,6 +108,38 @@ export function expandPathArgs(
 function isPathWithin(abs: string, cwdAbs: string): boolean {
   const rel = path.relative(cwdAbs, abs);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function isRelWithin(relPath: string, parentRel: string): boolean {
+  const child = normalizeRel(relPath);
+  const parent = normalizeRel(parentRel);
+  return child.startsWith(`${parent}/`);
+}
+
+function depotLiteralRel(arg: string): string | null {
+  if (!arg.startsWith("//depot/")) {
+    return null;
+  }
+  return arg.slice("//depot/".length);
+}
+
+function selectorHint(arg: string): string {
+  const depotRel = depotLiteralRel(arg);
+  const raw = depotRel ?? arg;
+  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/g, "");
+  return `${normalized}/...`;
+}
+
+function throwDirectorySelectorError(arg: string): never {
+  throw new SodaError({
+    sdMessage: `soda: ${arg} is a directory, not a file selector.`,
+    hint: `Use ${selectorHint(arg)} to select files under it, or name a file.`,
+  });
+}
+
+function normalizeRel(relPath: string): string {
+  const canonical = relPath.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/g, "").normalize("NFC");
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 
 function normalizePath(abs: string): string {

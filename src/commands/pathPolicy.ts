@@ -65,7 +65,7 @@ export const PATH_POLICY_FAMILIES: Record<PathPolicyFamily, PathPolicyFamilySpec
     family: "tracked-file-set",
     dotMeaning: "tracked files under the invocation working directory",
     ellipsisMeaning: "tracked files recursively under the invocation working directory",
-    bareDirectoryMeaning: "rejected: a bare directory is not a selector, use dir/... to select the tracked files under it",
+    bareDirectoryMeaning: "accepted as a directory selector for tracked files under it",
   },
   "single-repo-file": {
     family: "single-repo-file",

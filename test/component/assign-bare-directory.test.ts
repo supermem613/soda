@@ -20,7 +20,7 @@ describe("opened-file commands reject bare directories", () => {
       const envelope = errorEnvelope(result.stdout);
 
       assert.equal(result.status, 1, result.stdout || result.stderr);
-      assert.match(envelope.error ?? "", /dir is a directory, not an opened-file selector/);
+      assert.match(envelope.error ?? "", /dir is a directory, not a file selector/);
       assert.match(envelope.hint ?? "", /dir\/\.\.\./);
     } finally {
       repo.destroy();
@@ -40,7 +40,7 @@ describe("opened-file commands reject bare directories", () => {
       const envelope = errorEnvelope(result.stdout);
 
       assert.equal(result.status, 1, result.stdout || result.stderr);
-      assert.match(envelope.error ?? "", /dir is a directory, not an opened-file selector/);
+      assert.match(envelope.error ?? "", /dir is a directory, not a file selector/);
       assert.match(envelope.hint ?? "", /dir\/\.\.\./);
     } finally {
       repo.destroy();
@@ -61,6 +61,42 @@ describe("opened-file commands reject bare directories", () => {
 
       assert.equal(result.status, 1, result.stdout || result.stderr);
       assert.match(envelope.error ?? "", /not opened/i);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("sd assign accepts a depot-form opened file literal", async () => {
+    const repo = new TestRepo({
+      seed: [
+        ["dir/a.txt", "a\n", "seed"],
+        ["root.txt", "root\n", "seed"],
+      ],
+    });
+    try {
+      await repo.open("edit", ["dir/a.txt"], { content: "A\n" });
+      const result = await repo.runSd(["assign", "-c", await repo.newCl(), "//depot/dir/a.txt"]);
+      const envelope = JSON.parse(result.stdout) as { data?: Array<{ path?: string }> };
+
+      assert.equal(result.status, 0, result.stdout || result.stderr);
+      assert.deepEqual((envelope.data ?? []).map((entry) => entry.path), ["dir/a.txt"]);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("sd diff range pathspec rejects a bare directory with generic selector wording", async () => {
+    const repo = new TestRepo({ seed: [["root.txt", "root\n", "seed"]] });
+    try {
+      repo.writeFile("dir/a.txt", "a\n");
+      repo.runGit(["add", "dir/a.txt"]);
+      repo.runGit(["commit", "-qm", "add-dir"]);
+      const result = await repo.runSd(["diff", "--from", "HEAD~1", "--to", "HEAD", "dir"]);
+      const envelope = errorEnvelope(result.stdout);
+
+      assert.equal(result.status, 1, result.stdout || result.stderr);
+      assert.match(envelope.error ?? "", /dir is a directory, not a file selector/);
+      assert.match(envelope.hint ?? "", /dir\/\.\.\./);
     } finally {
       repo.destroy();
     }

@@ -17,7 +17,7 @@ const expectedFamilyMeanings: Record<PathPolicyFamily, { dotMeaning: string; ell
   "tracked-file-set": {
     dotMeaning: "tracked files under the invocation working directory",
     ellipsisMeaning: "tracked files recursively under the invocation working directory",
-    bareDirectoryMeaning: "rejected: a bare directory is not a selector, use dir/... to select the tracked files under it",
+    bareDirectoryMeaning: "accepted as a directory selector for tracked files under it",
   },
   "single-repo-file": {
     dotMeaning: "invalid because the command requires one concrete repo file",
