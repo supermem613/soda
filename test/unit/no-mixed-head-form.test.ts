@@ -27,15 +27,19 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 type SiteCounts = Record<string, Record<string, number>>;
 
 const INTENTIONAL_BLOB: SiteCounts = {
-  // All three read HEAD raw and then immediately convert with
+  // Both read HEAD raw and then immediately convert with
   // worktreeFormAsync(repoRoot, rel, { bytes }) before comparing, which is the
   // documented way to compare against the checkout form just written. They use
   // the uncapped async twin because a restored blob may exceed the synchronous
   // git buffer cap, which previously failed a 264.8 MB restore outright.
+  //
+  // The edit and delete restores used to hold one such read each. They now
+  // share confirmRestoredAgainstHead, which reaches this read only when the
+  // restored blob differs from HEAD; when they match it compares the bytes it
+  // already wrote and reads no HEAD at all.
   "src/commands/revert.ts": {
     "const headBlob = await readHeadBlobAsync(repoRoot, rel);": 1,
-    "const editHeadBytes = await readHeadBlobAsync(repoRoot, editRel);": 1,
-    "const deleteHeadBytes = await readHeadBlobAsync(repoRoot, deleteRel);": 1,
+    "const headBytes = await readHeadBlobAsync(repoRoot, rel);": 1,
   },
   // Reached only for a path this invocation already proved no filter applies to,
   // where the smudge is the identity and the raw read is the correct fast path.

@@ -7,7 +7,7 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
@@ -300,6 +300,15 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     const warnings: string[] = [];
     const successes: { cl: string; file: OpenedFile }[] = [];
 
+    // Resolve every target's HEAD blob in one spawn. Each restore otherwise
+    // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
+    // which costs three spawns per file.
+    const headShaByRel = lookupBlobsAtBatch(
+      "HEAD",
+      targets.map((t) => path.relative(ctx.repoRoot, t.file.workspacePath).split(path.sep).join("/")),
+      ctx.repoRoot,
+    );
+
     for (const t of targets) {
       const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
       const hasChunkAssignments = assigns.length > 0;
@@ -309,7 +318,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
           ? visibleToCl
             ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
             : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
-          : applyRestore(t.file, ctx.repoRoot)
+          : applyRestore(t.file, ctx.repoRoot, headShaByRel)
       );
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
@@ -453,7 +462,60 @@ function applyChunkRestore(
   return { removeFromPending: true };
 }
 
-async function applyRestore(file: OpenedFile, repoRoot: string): Promise<RestoreOutcome> {
+/**
+ * Confirm a restored file still matches HEAD, reporting stale HEAD when it does
+ * not. Returns null when there is nothing to report.
+ *
+ * `restoredBytes` is what was just written, materialized from `haveSha`. When
+ * HEAD holds that same blob for this path, the checkout form git would produce
+ * for HEAD is by definition those same bytes, so the comparison needs no git at
+ * all. Re-deriving it costs three spawns per file (read the HEAD blob, hash it
+ * back, smudge it), which is why sha equality is settled first.
+ *
+ * `headSha` is the caller's batched lookup: a sha to compare, null when the
+ * path is absent from HEAD, or undefined when it was not resolved and this must
+ * fall back to reading HEAD directly.
+ */
+async function confirmRestoredAgainstHead(
+  repoRoot: string,
+  rel: string,
+  workspacePath: string,
+  haveSha: string,
+  restoredBytes: Buffer,
+  headSha: string | null | undefined,
+): Promise<RestoreOutcome | null> {
+  if (headSha === null) {
+    return null;
+  }
+  try {
+    let expected: Buffer;
+    if (headSha !== undefined && headSha === haveSha) {
+      expected = restoredBytes;
+    } else {
+      const headBytes = await readHeadBlobAsync(repoRoot, rel);
+      if (headBytes === null) {
+        return null;
+      }
+      expected = await worktreeFormAsync(repoRoot, rel, { bytes: headBytes });
+    }
+    const restored = fs.readFileSync(workspacePath);
+    if (!expected.equals(restored)) {
+      return { removeFromPending: true, staleHead: true };
+    }
+  } catch (err) {
+    return {
+      removeFromPending: true,
+      warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+    };
+  }
+  return null;
+}
+
+async function applyRestore(
+  file: OpenedFile,
+  repoRoot: string,
+  headShaByRel?: Map<string, string | null>,
+): Promise<RestoreOutcome> {
   switch (file.action) {
     case "edit": {
       if (!file.haveRev || file.haveRev === "0") {
@@ -489,10 +551,10 @@ async function applyRestore(file: OpenedFile, repoRoot: string): Promise<Restore
       }
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let editBytes: Buffer;
+      let editHaveSha: string;
       try {
-        editBytes = await worktreeFormAsync(repoRoot, editRel, {
-          blobSha: resolveHaveBlob(file.haveRev, editRel, repoRoot),
-        });
+        editHaveSha = resolveHaveBlob(file.haveRev, editRel, repoRoot);
+        editBytes = await worktreeFormAsync(repoRoot, editRel, { blobSha: editHaveSha });
       } catch (err) {
         return {
           removeFromPending: false,
@@ -507,23 +569,19 @@ async function applyRestore(file: OpenedFile, repoRoot: string): Promise<Restore
           warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
         };
       }
-      const editHeadBytes = await readHeadBlobAsync(repoRoot, editRel);
-      if (editHeadBytes !== null) {
-        try {
-          // Compare against HEAD in the same checkout (filter-applied) form we
-          // just wrote, so a byte-clean restore is not misread as stale HEAD on
-          // autocrlf/smudge repos.
-          const expected = await worktreeFormAsync(repoRoot, editRel, { bytes: editHeadBytes });
-          const restored = fs.readFileSync(file.workspacePath);
-          if (!expected.equals(restored)) {
-            return { removeFromPending: true, staleHead: true };
-          }
-        } catch (err) {
-          return {
-            removeFromPending: true,
-            warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
-          };
-        }
+      // Compare against HEAD in the same checkout (filter-applied) form we just
+      // wrote, so a byte-clean restore is not misread as stale HEAD on
+      // autocrlf/smudge repos.
+      const editOutcome = await confirmRestoredAgainstHead(
+        repoRoot,
+        editRel,
+        file.workspacePath,
+        editHaveSha,
+        editBytes,
+        headShaByRel?.get(editRel),
+      );
+      if (editOutcome) {
+        return editOutcome;
       }
       return { removeFromPending: true };
     }
@@ -536,10 +594,10 @@ async function applyRestore(file: OpenedFile, repoRoot: string): Promise<Restore
       }
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let deleteBytes: Buffer;
+      let deleteHaveSha: string;
       try {
-        deleteBytes = await worktreeFormAsync(repoRoot, deleteRel, {
-          blobSha: resolveHaveBlob(file.haveRev, deleteRel, repoRoot),
-        });
+        deleteHaveSha = resolveHaveBlob(file.haveRev, deleteRel, repoRoot);
+        deleteBytes = await worktreeFormAsync(repoRoot, deleteRel, { blobSha: deleteHaveSha });
       } catch (err) {
         return {
           removeFromPending: false,
@@ -554,20 +612,16 @@ async function applyRestore(file: OpenedFile, repoRoot: string): Promise<Restore
           warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
         };
       }
-      const deleteHeadBytes = await readHeadBlobAsync(repoRoot, deleteRel);
-      if (deleteHeadBytes !== null) {
-        try {
-          const expected = await worktreeFormAsync(repoRoot, deleteRel, { bytes: deleteHeadBytes });
-          const restored = fs.readFileSync(file.workspacePath);
-          if (!expected.equals(restored)) {
-            return { removeFromPending: true, staleHead: true };
-          }
-        } catch (err) {
-          return {
-            removeFromPending: true,
-            warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
-          };
-        }
+      const deleteOutcome = await confirmRestoredAgainstHead(
+        repoRoot,
+        deleteRel,
+        file.workspacePath,
+        deleteHaveSha,
+        deleteBytes,
+        headShaByRel?.get(deleteRel),
+      );
+      if (deleteOutcome) {
+        return deleteOutcome;
       }
       return { removeFromPending: true };
     }
