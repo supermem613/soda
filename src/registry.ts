@@ -550,6 +550,7 @@ const rawCommandSpecs: RawCommandSpec[] = [
     criticalCases: [
       "A sidequest blocks raw remote pull/push/sync while it is active; PR-backed sidequests use 'sd sidequest sync' instead.",
       "Published sidequests cannot be finished locally; close them after review completion or abandon them if the review was discarded.",
+      "A finish from inside checks the broad origin-clean precondition before the configured finishCheck gate, so a dirty origin is refused immediately.",
     ],
     pitfalls: [
       "Run sidequest finish with --dry-run before changing local-only sidequest state.",
@@ -666,9 +667,10 @@ export function buildSchema(cliVersion: string, pathPrefix: string[] = [], summa
     schemaVersion: SCHEMA_VERSION,
     cliVersion,
     envelope: {
-      stdout: "Every command emits a JSON envelope: success is { ok:true, command, schemaVersion, timingMs, data }; error is { ok:false, command, schemaVersion, timingMs, error, hint }. Invalid non-help usage returns a JSON error envelope and may include optional top-level `missingParameter`, `schema`, or `help` fields. timingMs is the command's execution time in milliseconds. `data` is one of three shapes per command: a list (T[]), a tree ({ <plural>: Node[] } with nested child arrays), or a single object. soda is JSON-only; only `sd help` and explicit `--help` screens are plain text. The global --version flag is the text exception and stays human-readable. `sd schema` itself is the self-describing catalog and is emitted unwrapped (with schemaVersion and timingMs).",
+      stdout: "Every command emits a JSON envelope: success is { ok:true, command, schemaVersion, timingMs, data }; error is { ok:false, command, schemaVersion, timingMs, error, hint }. Invalid non-help usage returns a JSON error envelope and may include optional top-level `missingParameter`, `schema`, or `help` fields. timingMs is the command's execution time in milliseconds. `data` is one of three shapes per command: a list (T[]), a tree ({ <plural>: Node[] } with nested child arrays), or a single object. Some success envelopes also carry an optional top-level `meta` object when a command has cross-cutting information to report; it is absent when there is nothing to report. soda is JSON-only; only `sd help` and explicit `--help` screens are plain text. The global --version flag is the text exception and stays human-readable. `sd schema` itself is the self-describing catalog and is emitted unwrapped (with schemaVersion and timingMs).",
       stderr: "explicit help text and command-specific non-help diagnostics",
       successEnvelope: ["ok", "command", "schemaVersion", "timingMs", "data"],
+      optionalSuccessEnvelope: ["meta"],
       errorEnvelope: ["ok", "command", "schemaVersion", "timingMs", "error", "hint", "schema"],
     },
     globalFlags: [
