@@ -418,8 +418,12 @@ sd resolve app.txt --current
 sd continue
 ```
 
-After `sd continue`, the sidequest remains active with an updated base. Return to
-the origin worktree and finish it.
+After `sd continue`, the sidequest remains active with an updated base. A
+resolved refresh can also be landed with `sd submit`; that now completes the
+sidequest-level refresh and records `baseSha`, just as `sd continue` did, so the
+sidequest no longer reports stale afterwards. A sidequest-finish transaction from
+`sd submit` is unchanged in this release. Return to the origin worktree and
+finish it.
 
 ---
 
@@ -435,9 +439,13 @@ refused, so a sidequest never folds into the wrong line of work.
   proceeds when the origin worktree's dirt does not overlap the fold footprint
   (the paths the finish merge writes) and blocks when that overlap exists.
 - **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
-  builds the merged tree at the object level, advances the origin ref by CAS, and
-  then syncs the origin worktree to the fold in the same process. It still blocks
-  on any origin dirt to avoid resetting over uncommitted work, so rerun from the origin worktree if you want to preserve unrelated changes.
+  checks the broad origin-clean precondition before the configured
+  `sidequest.finishCheck` gate, so a finish that will be refused for a dirty
+  origin is refused immediately. It then builds the merged tree at the object
+  level, advances the origin ref by CAS, and then syncs the origin worktree to
+  the fold in the same process. It still blocks on any origin dirt to avoid
+  resetting over uncommitted work, so rerun from the origin worktree if you want
+  to preserve unrelated changes.
 - `--dry-run` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
   (`configured`, `mode`, `command`, `cwd`).
@@ -533,9 +541,9 @@ Normal sidequest finish flows auto-resolve the origin tip for the baseline.
 Where and when the check runs:
 
 - The check runs in the **refreshed sidequest worktree** (where dependencies are
-  installed), **before the merge commit exists**. A failing check blocks the
-  fold, leaves origin untouched, and keeps the sidequest **active** so you can
-  fix it and finish again.
+  installed), **after the broad origin-clean precondition passes and before the
+  merge commit exists**. A failing check blocks the fold, leaves origin untouched,
+  and keeps the sidequest **active** so you can fix it and finish again.
 - After the check passes, `finish` re-reads the origin tip and re-checks
   staleness before merging, so an origin that advanced **during** a long check
   run is never silently overwritten.
@@ -565,12 +573,15 @@ sd sidequest finish feature-x
 
 - **Finish runs from the origin worktree or from inside the sidequest, never
   from an unrelated worktree.** From the origin the merge writes into the
-  checked-out tree and proceeds when the origin worktree's dirt does not overlap
-  the fold footprint (the paths the finish merge writes); it blocks when that
-  overlap exists. From inside it advances the origin ref at the object level and
-  then syncs the origin worktree to the fold in the same process; it still blocks
-  on any origin dirt to avoid resetting over uncommitted work, so rerun from the origin worktree if you need to preserve unrelated changes. Any third worktree is
-  refused, so a fold never lands on the wrong line of work.
+  checked-out tree and uses the same fold-footprint-scoped dirt guard as before:
+  it proceeds when the origin worktree's dirt does not overlap the fold footprint
+  (the paths the finish merge writes) and blocks when that overlap exists. From
+  inside it checks the broad origin-clean precondition before the configured
+  `sidequest.finishCheck` gate, then advances the origin ref at the object level
+  and syncs the origin worktree to the fold in the same process; it still blocks
+  on any origin dirt to avoid resetting over uncommitted work, so rerun from the
+  origin worktree if you need to preserve unrelated changes. Any third worktree
+  is refused, so a fold never lands on the wrong line of work.
 - **Source lease on prune.** Before deleting the sidequest stream ref, `finish`
   compare-and-swaps it to the exact tip it merged. If a still-running agent
   committed more after the merge, the sidequest is **not** pruned and the later
