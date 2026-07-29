@@ -276,6 +276,8 @@ sd assign -c <cl> <files...>   # move this step's files into their own CL
 sd pack <cl> -o "$STEPS/NN-slug.dpk"
 ```
 
+A bare directory argument is rejected with a hint pointing at `dir/...`; `dir/...` selects the opened files under it.
+
 This costs more bookkeeping and works against auto-discovery, so prefer the
 cumulative-snapshot loop unless you specifically need per-step isolation.
 

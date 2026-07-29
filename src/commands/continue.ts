@@ -3,7 +3,7 @@ import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readMergeTransaction } from "../workspace/mergeTransaction.js";
 import { finalizeMerge } from "./submit.js";
-import { completeSidequestFinishAfterContinue, completeSidequestRefreshAfterContinue, sidequestNameForTransaction } from "./sidequest.js";
+import { completeSidequestFinishAfterContinue, sidequestNameForTransaction } from "./sidequest.js";
 import { pushFf, pushFailedMessage } from "../git/divergence.js";
 import type { SdGlobalOpts, MergeTransaction } from "../domain/types.js";
 
@@ -23,8 +23,6 @@ export function registerContinue(globals: SdGlobalOpts) {
         commit = (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       }
       if (txn.origin === "sidequest-refresh") {
-        const sidequestName = sidequestNameForTransaction(ctx, txn, "active");
-        await completeSidequestRefreshAfterContinue(ctx, sidequestName, txn.incomingCommit);
         const rs = new ResultSet("continue");
         rs.addRecord(
           [

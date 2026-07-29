@@ -180,8 +180,16 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
   const worktree = begin?.worktree ?? null;
   const status = end?.status ?? null;
   const recordedAt = end?.ts ?? begin?.ts ?? sentinel?.ts ?? new Date(0).toISOString();
-  const undoable = begin?.undo?.eligible === true;
-  const undoReason = begin?.undo?.reason;
+  // The begin record only says an undo capture was STARTED. finishUndoCapture
+  // decides after the command runs whether an entry actually entered the undo
+  // history, and runtime writes that outcome onto the end record. Reporting the
+  // begin flag makes `sd journal undoable` list operations `sd undo` will
+  // reject, and hides the finish-time reason. The end record is authoritative
+  // whenever it exists; a crashed operation has none, so its begin flag is all
+  // that survives.
+  const undoMeta = end?.undo ?? begin?.undo;
+  const undoable = undoMeta?.eligible === true;
+  const undoReason = undoMeta?.reason;
   const detail = parseOutputPreviewDetail(end?.outputPreview);
   return {
     eventId: begin?.eventId ?? end?.eventId ?? sentinel?.eventId ?? "",

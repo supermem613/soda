@@ -4,6 +4,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import { TestRepo } from "./harness.js";
+import { readUndoHistory } from "../../src/journal/undo.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 
 type JournalRecord =
   | { type: "begin"; eventId: string; command: string; undo?: { eligible: boolean; reason?: string } }
@@ -111,6 +113,13 @@ describe("undo runtime guards", () => {
       fs.writeFileSync(path.join(repo.cwd, "README.md"), "# first change\n", "utf8");
       assert.equal((await repo.runSd(["revert", "README.md"])).status, 0);
 
+      // The snapshot the retention sweep will evict belongs to this first
+      // revert. Scope the injected failure to that directory so the sweep is
+      // what trips it, rather than any snapshot write the next command makes
+      // for its own event.
+      const evictedEventId = readUndoHistory(repoWorkspaceDir(repo.cwd)).undo.at(-1)?.eventId;
+      assert.ok(evictedEventId, "the first revert should be undoable");
+
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let cleanupFailed = false;
       const failingFs = new Proxy(memFs, {
@@ -124,6 +133,7 @@ describe("undo runtime guards", () => {
               prop === "rmSync"
               && typeof args[0] === "string"
               && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
+              && path.basename(path.resolve(args[0])).startsWith(evictedEventId)
               && fs.existsSync(args[0])
               && !cleanupFailed
             ) {

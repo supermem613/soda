@@ -1469,6 +1469,12 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   // red or unrunnable check. It is only a real bypass when a check is actually
   // configured; on off/unset there is nothing to skip, so no bypass is recorded.
   const bypassCheck = force && planSidequestCheck(entry.path, finishCheckConfig).configured;
+  // Front-run the from-inside unscoped guard with identical arguments: this
+  // pre-check is provably no stricter, and it leaves the origin-worktree path
+  // untouched because its narrower scoping is intentional.
+  if (fromInside) {
+    assertOriginClean(entry.repoRoot, entry.name);
+  }
   if (!force) {
     const finishCheck = runSidequestCheck(entry.path, finishCheckConfig);
     if (finishCheck.status === "failed") {
@@ -1780,6 +1786,14 @@ export function sidequestNameForTransaction(ctx: SdContext, txn: { sidequest?: {
 export async function completeSidequestRefreshAfterContinue(ctx: SdContext, sidequestName: string, baseSha: string): Promise<void> {
   const entry = sidequestByName(ctx, sidequestName, "active");
   await markRefreshed(entry.name, baseSha, ctx.homeDir);
+}
+
+export async function completeSidequestRefreshAfterMerge(
+  ctx: SdContext,
+  txn: { sidequest?: { name: string }; targetRef: string; incomingCommit: string },
+): Promise<void> {
+  const sidequestName = sidequestNameForTransaction(ctx, txn, "active");
+  await completeSidequestRefreshAfterContinue(ctx, sidequestName, txn.incomingCommit);
 }
 
 export async function reactivateSidequestFinishAfterAbort(ctx: SdContext, sidequestName: string): Promise<void> {

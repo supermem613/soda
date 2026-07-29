@@ -687,21 +687,8 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
     return backend.init(repoRoot, opts);
   }
   const root = path.resolve(repoRoot);
-  const gitDir = path.join(path.dirname(root), `.${path.basename(root)}.git`);
   if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.existsSync(path.join(root, ".git"))) {
     return { status: 0, stdout: "", stderr: "" };
-  }
-  if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.readdirSync(root).length > 0) {
-    const parent = path.dirname(root);
-    fs.mkdirSync(parent, { recursive: true });
-    fs.mkdirSync(gitDir, { recursive: true });
-    const result = spawnSync("git", ["init", "--separate-git-dir", gitDir, root], hiddenSpawnSyncOptions({
-      cwd: root,
-      env: opts.env ?? process.env,
-      input: opts.stdin,
-      maxBuffer: maxGitBuffer,
-    }));
-    return commandResult(result);
   }
   return commandResult(spawnSync("git", ["init", "--initial-branch=main"], hiddenSpawnSyncOptions({
     cwd: root,

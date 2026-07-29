@@ -49,9 +49,12 @@ Field rules:
 
 The base envelope key set is **frozen**. Do not add top-level fields outside the
 base success/error shape; usage-error subtypes may add the optional
-`missingParameter` / `schema` / `help` fields above. A cross-cutting field
-(warnings, etc.) belongs in a new `meta` object, not as a loose sibling — and
-that itself requires a `schemaVersion` bump.
+`missingParameter` / `schema` / `help` fields above. A command may also add an
+optional top-level `meta` object when it has something cross-cutting to report.
+`meta` is absent from every envelope with no gap. The only shipped `meta` key is
+`undoCaptureGap`, whose exact shape is `{ command, eventId, reason }`. This is
+additive, so `SCHEMA_VERSION` stays at 2 here; the bump-only-for-breaking-changes
+rule is in §11.
 
 ## 2. One chokepoint, no exceptions
 
@@ -134,9 +137,18 @@ single-object commands with `StructuredResult` (`src/domain/StructuredResult.ts`
 
 Status and prompt consumers should treat the `status` payload as stream-first. The
 current stream identity is the primary location, `default` is the reserved base
-stream, and any branch field is only the backing implementation detail for that
+stream, and the branch field is the backing implementation detail for that
 stream. Prompt integrations and shell prompts should read the status summary's
 stream/prompt identity instead of assuming a no-stream or branch-only state.
+
+The branch is still worth showing when it contradicts that identity. Compare
+`branch` against the stream name and against `defaultBranch`: when it matches
+either, the stream name already says everything, and when it matches neither,
+the pairing is real state and the branch belongs in the prompt. `defaultBranch`
+is captured the first time a worktree leaves the default stream, so consumers
+fall back to `main` when it is absent. A plain git repo reports `initialized:
+false` with the reserved `default` stream, so consumers show its branch rather
+than the literal word `default`.
 
 `status.summary.repoRoot` is always the inspected worktree root. In a sidequest,
 that is the sidequest worktree. Consumers that need the owning main repository
@@ -234,7 +246,10 @@ contract agents trust, so it must match reality:
   `"{ streams: { name, current, ahead, commits: { sha, subject }[] }[] }"`), not
   a stale free-text type name.
 - `envelope.successEnvelope` / `errorEnvelope` must list the **exact** keys the
-  formatter emits — no phantom fields.
+  formatter emits — no phantom fields. The catalog also declares any optional
+  success-envelope keys separately in `envelope.optionalSuccessEnvelope`, so the
+  strict key-equality guard compares a real envelope against the frozen base
+  success-envelope list plus the explicit optional list.
 - Bump the catalog `schemaVersion` with the wire contract (§4).
 
 These are enforced by tests (§10); a drift is caught, not discovered later.
@@ -267,7 +282,7 @@ same commit. Known in-repo consumers:
 
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
-| `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.branch` summary) | update the field path |
+| `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
 | `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
 | `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
