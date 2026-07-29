@@ -59,6 +59,7 @@ Known keys:
 | `journal.undo.maxEntries` | Maximum retained undo operations before oldest-first eviction. Default: `50`. |
 | `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
 | `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
+| `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream <name>` moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `--no-hooks` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
 
 Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
 to see whether a value came from built-in defaults, profile config, workspace

@@ -159,6 +159,47 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
   };
 }
 
+export interface RunProcessResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+export function runProcessCommand(command: string, args: string[], cwd: string): RunProcessResult {
+  const direct = spawnSync(command, args, hiddenSpawnSyncOptions({ cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: maxGitBuffer }));
+  if (process.platform !== "win32" || !direct.error) {
+    return {
+      status: typeof direct.status === "number" ? direct.status : null,
+      stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+      stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+      error: direct.error as Error | undefined,
+    };
+  }
+  const code = (direct.error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
+    const fallbackCommand = resolveShellExecutable();
+    const fallback = spawnSync(fallbackCommand, [normalizeShellPath(command), ...args], hiddenSpawnSyncOptions({
+      cwd,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: maxGitBuffer,
+    }));
+    return {
+      status: typeof fallback.status === "number" ? fallback.status : null,
+      stdout: typeof fallback.stdout === "string" ? fallback.stdout : fallback.stdout?.toString("utf8") ?? "",
+      stderr: typeof fallback.stderr === "string" ? fallback.stderr : fallback.stderr?.toString("utf8") ?? "",
+      error: fallback.error as Error | undefined,
+    };
+  }
+  return {
+    status: typeof direct.status === "number" ? direct.status : null,
+    stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+    stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+    error: direct.error as Error | undefined,
+  };
+}
+
 // Run a command trying the direct launch first, then retrying through a shell
 // only when Windows fails to resolve the executable. A bare binary like `node`
 // runs fine without a shell, but a Windows package-manager shim like `npm.cmd`
@@ -174,6 +215,46 @@ function spawnSyncWithShellFallback(tool: string, args: string[], options: Spawn
     return spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: true }));
   }
   return direct;
+}
+
+function normalizeShellPath(target: string): string {
+  if (process.platform !== "win32") {
+    return target;
+  }
+  const normalized = target.replace(/\\/g, "/");
+  const driveMatch = normalized.match(/^([a-zA-Z]):\/(.*)$/);
+  if (driveMatch) {
+    return `/${driveMatch[1].toLowerCase()}/${driveMatch[2]}`;
+  }
+  return normalized;
+}
+
+function resolveShellExecutable(): string {
+  if (process.platform !== "win32") {
+    return "sh";
+  }
+
+  const candidates = [
+    process.env.GIT_BASH,
+    process.env.GIT_SHELL,
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "Git", "bin", "bash.exe") : undefined,
+    process.env["ProgramFiles(x86)"] ? path.join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe") : undefined,
+    process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "bash.exe") : undefined,
+  ];
+
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    if (candidate === "bash" || candidate === "sh") {
+      return candidate;
+    }
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "bash.exe") : "bash";
 }
 
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
@@ -291,6 +372,24 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
   }
 }
 
+export function resolveRepoHooksPath(cwd: string): string {
+  if (!fs.existsSync(path.join(cwd, ".git"))) {
+    return path.join(cwd, ".git", "hooks");
+  }
+
+  const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
+  if (interlockMeta) {
+    return interlockMeta.resolvedHooksPath;
+  }
+
+  const configuredHooksPath = readConfiguredGitHooksPath(cwd);
+  if (configuredHooksPath) {
+    return configuredHooksPath;
+  }
+
+  return path.join(cwd, ".git", "hooks");
+}
+
 /**
  * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
  * integrated repos route through the managed dispatcher and set the allow flag,
@@ -318,34 +417,48 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
   return resolvedEnv;
 }
 
+const capturedPriorHooksWorkspaces = new Set<string>();
+
 function capturePriorHooks(cwd: string): void {
   if (!fs.existsSync(path.join(cwd, ".git"))) {
     return;
   }
 
   const workspaceDir = repoWorkspaceDir(cwd);
-  const interlockMeta = readInterlockMeta(workspaceDir);
-  if (!interlockMeta) {
-    return;
-  }
-
-  const hooksDir = gitInterlockHooksDir(workspaceDir);
-  fs.mkdirSync(hooksDir, { recursive: true });
-  for (const hookName of ["pre-commit", "reference-transaction", "pre-push"]) {
-    const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
-    if (!fs.existsSync(priorHookPath)) {
-      continue;
+  const perf = getActivePerf();
+  perf?.startSpan("capture-prior-hooks");
+  try {
+    if (capturedPriorHooksWorkspaces.has(workspaceDir)) {
+      return;
     }
-    const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
-    const body = fs.readFileSync(priorHookPath, "utf8");
-    if (fs.existsSync(delegatedHookPath)) {
-      const existing = fs.readFileSync(delegatedHookPath, "utf8");
-      if (existing === body) {
+
+    const interlockMeta = readInterlockMeta(workspaceDir);
+    if (!interlockMeta) {
+      return;
+    }
+
+    capturedPriorHooksWorkspaces.add(workspaceDir);
+
+    const hooksDir = gitInterlockHooksDir(workspaceDir);
+    fs.mkdirSync(hooksDir, { recursive: true });
+    for (const hookName of ["pre-commit", "reference-transaction", "pre-push", "post-merge", "post-checkout"]) {
+      const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
+      if (!fs.existsSync(priorHookPath)) {
         continue;
       }
+      const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
+      const body = fs.readFileSync(priorHookPath, "utf8");
+      if (fs.existsSync(delegatedHookPath)) {
+        const existing = fs.readFileSync(delegatedHookPath, "utf8");
+        if (existing === body) {
+          continue;
+        }
+      }
+      fs.writeFileSync(delegatedHookPath, body, "utf8");
+      fs.chmodSync(delegatedHookPath, 0o755);
     }
-    fs.writeFileSync(delegatedHookPath, body, "utf8");
-    fs.chmodSync(delegatedHookPath, 0o755);
+  } finally {
+    perf?.endSpan("capture-prior-hooks");
   }
 }
 

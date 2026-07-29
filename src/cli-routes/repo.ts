@@ -1,7 +1,17 @@
 // Route leanness invariant: never statically import from ../commands here. Load
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
+import { Option } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+
+function createNoHooksOption(): Option {
+  const option = new Option("--no-hooks", "skip lifecycle hooks for this command");
+  option.negate = false;
+  option.defaultValue = false;
+  option.attributeName = () => "noHooks";
+  Object.defineProperty(option, "isBoolean", { value: () => true });
+  return option;
+}
 
 export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
   const program = createRouteProgram();
@@ -45,6 +55,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
     .option("--fetch-only", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged")
+    .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerPull } = await import("../commands/pull.js");
       return registerPull(globals) as CommandAction;
@@ -76,11 +87,12 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-f", "force overwrite of local changes")
     .option("-n", "preview without applying")
+    .addOption(createNoHooksOption())
     .allowExcessArguments(true)
     .action(lazyAction(async () => {
       const { registerSync } = await import("../commands/sync.js");
       return ((cmdOpts: unknown, command: { args: string[] }) =>
-        registerSync(globals)(command.args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
+        registerSync(globals)(command.args, cmdOpts as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean })) as CommandAction;
     }));
 
   program
@@ -108,6 +120,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("stream [name]")
     .description("List streams, or create/switch to a named stream (hidden line of work)")
     .option("-d", "delete the named stream")
+    .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       return registerStream(globals) as CommandAction;

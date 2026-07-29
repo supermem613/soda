@@ -4,7 +4,12 @@ import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const MAX_GATE_MS = 285_000;
+// The gate runs the full precompiled suite once per side, so its floor is two
+// suite runs plus two builds. Keep this aligned with the allowance the repo
+// already grants this same command in finishCheckTimeoutMs, which is 600_000ms
+// for a direct `node scripts/perf-gate.mjs` invocation. A ceiling below that
+// makes the gate abort itself before the harness would ever stop it.
+const MAX_GATE_MS = 600_000;
 const CLEANUP_RESERVE_MS = 15_000;
 
 export function npmCommand(platform = process.platform, nodeExecutable = process.execPath, hostPath = path) {
@@ -270,7 +275,7 @@ function runProcess(executable, args, options = {}) {
 function remainingBudget(deadline) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    throw new Error('Performance gate exceeded 300000ms');
+    throw new Error(`Performance gate exceeded ${MAX_GATE_MS}ms`);
   }
   return remaining;
 }
