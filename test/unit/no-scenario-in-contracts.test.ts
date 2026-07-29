@@ -90,6 +90,24 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 3,
     reason: "case-collision revert scenario; the boundary is the filesystem case property, the rest is scenario",
   },
+  // Arrived from main after this ledger was seeded, and caught by this guard on
+  // the next refresh. Real hook bodies are executed, so a residue of these must
+  // stay on real git: a hook process cannot run under MemoryPal. The bulk is
+  // soda policy though (flag and config skips, non-moving switches, nonzero exit
+  // treated as a warning), which is observable from the envelope and journal and
+  // belongs in MemoryPal.
+  "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+    count: 14,
+    reason: "70.2s/6 tests; keep 'runs once after a moving stream switch' and the git argument contract as cards, move the --no-hooks, config-disabled and non-moving-switch policy to MemoryPal",
+  },
+  "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
+    count: 9,
+    reason: "54.7s/6 tests; keep 'runs once after a fast-forward pull' as a card, move the --no-hooks, preview, nonzero-exit-warning and JSON-envelope policy to MemoryPal",
+  },
+  "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
+    count: 7,
+    reason: "27.9s/3 tests; 'reports lifecycleHooks.enabled through sd config list' spends 2.9s of real git on a config read and is pure MemoryPal work",
+  },
 };
 
 // Matches both runSd and its working-directory variant runSdIn.
@@ -192,7 +210,7 @@ describe("contracts stay git-boundary shaped", () => {
     const remaining = Object.keys(KNOWN_DEFERRED).length;
     assert.equal(
       remaining,
-      13,
+      16,
       `KNOWN_DEFERRED holds ${remaining} contracts. Update this count as the migration burns down; the target is 0.`,
     );
   });
