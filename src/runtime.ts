@@ -3,7 +3,7 @@ import { fs } from "./platform/hostFs.js";
 import type { SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
 import { StructuredResult } from "./domain/StructuredResult.js";
-import { formatErrorJson, resultOrStructuredFragments } from "./formatters/index.js";
+import { formatErrorJson, resultOrStructuredFragments, type SuccessEnvelopeMeta } from "./formatters/index.js";
 import { OUTPUT_PREVIEW_CAP_BYTES } from "./journal/limits.js";
 import { SodaError } from "./errors.js";
 import { buildContext } from "./context.js";
@@ -121,6 +121,7 @@ async function runCommandWithContextMode(
   }
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
+  const undoCaptureGap = buildUndoCaptureGapMeta(capture, name);
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   let ctx: SdContext;
   let finishBuildContext: (() => void) | undefined;
@@ -141,7 +142,7 @@ async function runCommandWithContextMode(
   try {
     finishCommand = startPerfSpan(globals.perf, "runtime:command");
     const rs = await fn(ctx);
-    const out = await emitResult(rs, io);
+    const out = await emitResult(rs, io, undoCaptureGap);
     // Capture the output only AFTER it is already on stdout, so recording never
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
@@ -194,11 +195,12 @@ export async function runGlobalCommand(
   }
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
+  const undoCaptureGap = buildUndoCaptureGapMeta(capture, name);
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
     const rs = await fn(ctx);
-    const out = await emitResult(rs, io);
+    const out = await emitResult(rs, io, undoCaptureGap);
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
   } catch (err) {
     return handleError(name, err, capture, io);
@@ -357,9 +359,13 @@ export const beginBlackboxCapture = beginJournalCapture;
  * at the journal's own cap, so the envelope for a huge worktree is never
  * retained whole just to record 32KB of it.
  */
-async function emitResult(rs: ResultSet | StructuredResult, io: PlatformHost): Promise<string> {
+async function emitResult(
+  rs: ResultSet | StructuredResult,
+  io: PlatformHost,
+  meta?: SuccessEnvelopeMeta["undoCaptureGap"],
+): Promise<string> {
   let preview = "";
-  for (const fragment of resultOrStructuredFragments(rs)) {
+  for (const fragment of resultOrStructuredFragments(rs, meta ? { undoCaptureGap: meta } : undefined)) {
     if (preview.length < OUTPUT_PREVIEW_CAP_BYTES) {
       preview += fragment;
     }
@@ -505,6 +511,20 @@ function shouldWarnForUndoCaptureGap(command: string, reason?: string): boolean 
     return false;
   }
   return true;
+}
+
+function buildUndoCaptureGapMeta(
+  capture: JournalCapture | null,
+  command: string,
+): SuccessEnvelopeMeta["undoCaptureGap"] | undefined {
+  if (!capture?.undo || capture.undo.eligible) {
+    return undefined;
+  }
+  const reason = capture.undo.reason ?? "snapshot unavailable";
+  if (!shouldWarnForUndoCaptureGap(command, reason)) {
+    return undefined;
+  }
+  return { command, eventId: capture.eventId, reason };
 }
 
 function readRecoveryMeta(repoRoot: string, workspaceDir: string, worktree: string | null): JournalBeginRecord["recovery"] {
