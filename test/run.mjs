@@ -889,7 +889,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
       if (spawnViolations.length || laneExceeded) {
         exitCode = 1;
-        log(style.red("# contract spawn budget"));
+        log(style.red("# contract spawn budget exceeded"));
         for (const v of spawnViolations) {
           log(style.red(`#   ${v.file} issued ${v.spawns} git spawns (budget ${v.allowed}).`));
         }
@@ -898,10 +898,25 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         }
         log(
           style.yellow(
-            "#   A contract verifies what real git does, not what an sd lifecycle does. Move the scenario\n" +
-            "#   to a MemoryPal component test under test/component/. If the spawns are genuinely the\n" +
-            "#   boundary being proven, raise the entry in test/perf-budgets.json contracts.spawnWaivers\n" +
-            "#   and say why. The lane ceiling only ever ratchets DOWN.",
+            "#\n" +
+            "#   WHY THIS FAILS: test/contracts runs on the production PAL, so each spawn is a real process\n" +
+            "#   costing roughly 90ms. Spawn count is budgeted instead of wall time because a count is exact\n" +
+            "#   and does not move with machine load, so it can gate reliably in CI.\n" +
+            "#\n" +
+            "#   THE TEST: if an assertion stays true when git's clean/smudge/eol/attribute filters are the\n" +
+            "#   identity, it is a scenario, not a git boundary.\n" +
+            "#\n" +
+            "#   CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n" +
+            "#   only the git-boundary assertion in the contract.\n" +
+            "#\n" +
+            "#   DO NOT raise laneSpawnCeiling. It is absolute and only ever ratchets DOWN. A ceiling that\n" +
+            "#   follows the code is not a ceiling, and a relative gate is exactly what let contracts grow to\n" +
+            "#   55% of suite work before this existed.\n" +
+            "#\n" +
+            "#   DO NOT add or raise a contracts.spawnWaivers entry to silence a NEW violation. That map is a\n" +
+            "#   snapshot of debt that predates this budget. Raise an existing entry only if the extra spawns\n" +
+            "#   are genuinely the boundary being proven (a real hook process, a filter, a buffer cap), and\n" +
+            "#   say which behaviour in the comment.",
           ),
         );
       } else if (laneChecked) {

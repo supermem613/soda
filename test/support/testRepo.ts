@@ -357,7 +357,14 @@ export class TestRepo {
   private async runInProcIn(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
     const command = firstCommand(args);
     if (requiresSubprocess(command, args) || opts.input !== undefined || opts.extraEnv !== undefined) {
-      throw new Error(`the no-subprocess component harness cannot run '${command ?? "<none>"}' via a subprocess`);
+      throw new Error(
+        `the no-subprocess component harness cannot run '${command ?? "<none>"}' via a subprocess.\n` +
+          `    WHY: component tests run in-process on MemoryPal so they stay fast and hermetic; spawning a\n` +
+          `    real process here would silently reintroduce the cost this lane exists to avoid.\n` +
+          `    CORRECT FIX: if the behaviour genuinely needs a real process, it is a git-boundary concern\n` +
+          `    and belongs in a contract under test/contracts/ on the production PAL. Otherwise drive the\n` +
+          `    same behaviour through an in-process command that does not require a subprocess.`,
+      );
     }
 
     await this.ensureAutoInit(cwd, command);

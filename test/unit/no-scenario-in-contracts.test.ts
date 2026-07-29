@@ -23,6 +23,10 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 // child process). That is why the budget is a small number rather than zero.
 const MAX_RUNSD_CALLS = 2;
 
+// The number of contracts still carrying scenario debt. Checked directionally
+// so that paying debt down and taking debt on give different instructions.
+const EXPECTED_DEFERRED = 16;
+
 interface Waiver {
   count: number;
   reason: string;
@@ -155,10 +159,19 @@ describe("contracts stay git-boundary shaped", () => {
       }
       offenders.push(
         `${rel} makes ${count} runSd calls (budget ${MAX_RUNSD_CALLS}).\n` +
-          `    A contract verifies what real git does, not what an sd lifecycle does.\n` +
-          `    Move the scenario to a MemoryPal component test under test/component/ and keep only\n` +
-          `    the git-boundary assertion here. If those calls genuinely observe a real-git behaviour\n` +
-          `    MemoryPal cannot model, add an INTENTIONAL_BOUNDARY entry naming that behaviour.`,
+          `    WHY THIS FAILS: test/contracts runs on the production PAL, so every git call here is a real\n` +
+          `    process costing roughly 90ms. A contract is meant to assert what real git does, not to\n` +
+          `    re-enact an sd lifecycle. Driving a lifecycle here pays that tax dozens of times to prove\n` +
+          `    behaviour that has nothing to do with the git boundary.\n` +
+          `    THE TEST: if the assertion stays true when git's clean/smudge/eol/attribute filters are the\n` +
+          `    identity, it is a scenario and does not belong on the production PAL.\n` +
+          `    CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n` +
+          `    only the git-boundary assertion here. Split rather than delete: the boundary card stays, the\n` +
+          `    lifecycle moves.\n` +
+          `    IF IT IS GENUINELY A BOUNDARY: add an INTENTIONAL_BOUNDARY entry in this file naming the\n` +
+          `    real-git behaviour MemoryPal cannot model (a hook process, a filter, a buffer cap).\n` +
+          `    DO NOT add a KNOWN_DEFERRED entry for new work. That bucket is the burndown ledger for debt\n` +
+          `    that predates this guard, not a place to park new violations.`,
       );
     }
     assert.deepEqual(offenders, [], `scenario execution leaked into contracts:\n  ${offenders.join("\n  ")}`);
@@ -172,7 +185,12 @@ describe("contracts stay git-boundary shaped", () => {
     ] as Array<[string, Record<string, Waiver>]>) {
       for (const rel of Object.keys(entries)) {
         if (!existsSync(path.join(repoRoot, rel))) {
-          stale.push(`${bucket} lists ${rel}, which no longer exists; remove the entry.`);
+          stale.push(
+            `${bucket} lists ${rel}, which no longer exists.\n` +
+              `    CORRECT FIX: delete the entry. A waiver outliving its file hides whether the debt was\n` +
+              `    actually migrated or the contract was simply dropped, and a stale entry silently\n` +
+              `    reserves budget nothing is using.`,
+          );
         }
       }
     }
@@ -196,8 +214,15 @@ describe("contracts stay git-boundary shaped", () => {
         }
         drifted.push(
           actual > waiver.count
-            ? `${bucket} ${rel}: runSd calls grew ${waiver.count} -> ${actual}. A waived contract must not take on more scenario work.`
-            : `${bucket} ${rel}: runSd calls shrank ${waiver.count} -> ${actual}. Lower the recorded count, and drop the entry entirely once it is at or under ${MAX_RUNSD_CALLS}.`,
+            ? `${bucket} ${rel}: runSd calls grew ${waiver.count} -> ${actual}.\n` +
+              `    A waived contract must not take on MORE scenario work; the waiver was a snapshot of\n` +
+              `    existing debt, not a licence to add to it.\n` +
+              `    CORRECT FIX: move the new scenario work to a MemoryPal component test under test/component/.\n` +
+              `    DO NOT raise the recorded count to match. That converts a one-time exception into a\n` +
+              `    growing allowance and is how contracts reached 55% of suite work.`
+            : `${bucket} ${rel}: runSd calls shrank ${waiver.count} -> ${actual}. That is the intended direction.\n` +
+              `    CORRECT FIX: set the recorded count to ${actual}, and delete the entry entirely once the file\n` +
+              `    is at or under ${MAX_RUNSD_CALLS} calls.`,
         );
       }
     }
@@ -205,13 +230,25 @@ describe("contracts stay git-boundary shaped", () => {
   });
 
   it("records how much scenario debt is left to migrate", () => {
-    // Not a threshold: this pins the burndown so a reader sees the ledger shrink
-    // and so re-adding a migrated file fails loudly. Terminal state is 0.
     const remaining = Object.keys(KNOWN_DEFERRED).length;
-    assert.equal(
-      remaining,
-      16,
-      `KNOWN_DEFERRED holds ${remaining} contracts. Update this count as the migration burns down; the target is 0.`,
-    );
+    if (remaining === EXPECTED_DEFERRED) {
+      return;
+    }
+    // A bare "expected N, got M" invites the reader to re-point the constant at
+    // whatever the new number is, which is exactly how a ratchet rots. Paying
+    // debt down and taking debt on are different acts, so they get different
+    // instructions.
+    const paidDown =
+      `Scenario debt went DOWN: ${EXPECTED_DEFERRED} -> ${remaining}. That is the intended direction.\n` +
+      `    CORRECT FIX: set EXPECTED_DEFERRED to ${remaining} in this file. The target is 0.`;
+    const tookOn =
+      `Scenario debt went UP: ${EXPECTED_DEFERRED} -> ${remaining}. A contract that drives an sd lifecycle\n` +
+      `    was added or waived. Contracts run on the production PAL, where every git call is a real process\n` +
+      `    of roughly 90ms, so this is the single biggest driver of suite time.\n` +
+      `    CORRECT FIX: move the scenario to a MemoryPal component test under test/component/ and leave only\n` +
+      `    the git-boundary assertion in the contract, then drop its KNOWN_DEFERRED entry.\n` +
+      `    DO NOT raise EXPECTED_DEFERRED to make this pass. This counter exists to make new debt visible;\n` +
+      `    raising it silences the only signal that the ledger grew.`;
+    assert.fail(remaining < EXPECTED_DEFERRED ? paidDown : tookOn);
   });
 });
