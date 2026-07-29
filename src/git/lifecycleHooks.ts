@@ -24,8 +24,12 @@ export interface LifecycleHookEntry {
 export interface RunLifecycleHookOpts {
   noHooks?: boolean;
   preview?: boolean;
-  /** False when `lifecycleHooks.enabled` is configured off for this repo. */
-  configEnabled?: boolean;
+  /**
+   * Whether `lifecycleHooks.enabled` permits running hooks for this repo.
+   * Required, not optional: a new verb boundary that forgot to resolve the key
+   * would otherwise silently ignore a repo's configured opt-out.
+   */
+  configEnabled: boolean;
   argv?: string[];
 }
 
@@ -82,7 +86,7 @@ export function runLifecycleHook(
   cwd: string,
   hookName: string,
   argv: string[] = [],
-  opts: RunLifecycleHookOpts = {},
+  opts: RunLifecycleHookOpts,
 ): LifecycleHookEntry {
   if (opts.noHooks) {
     return {
@@ -94,7 +98,7 @@ export function runLifecycleHook(
       skipped: "flag",
     };
   }
-  if (opts.configEnabled === false) {
+  if (!opts.configEnabled) {
     return {
       hook: hookName,
       ran: false,

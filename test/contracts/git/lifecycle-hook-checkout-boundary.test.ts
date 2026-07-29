@@ -254,4 +254,30 @@ describe("lifecycle hook checkout boundary", () => {
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
     }
   });
+
+  it("skips the post-checkout hook when lifecycleHooks.enabled is false", async () => {
+    const fixture = await createHookBoundaryFixture();
+    try {
+      const disable = await fixture.repo.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
+      assert.equal(disable.status, 0, `setup: disabling lifecycleHooks.enabled must succeed: ${combineOutput(disable)}`);
+
+      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
+      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
+      await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
+      nodeFs.rmSync(fixture.markerPath, { force: true });
+      const beforeSwitchCount = countMarkerLines(fixture.markerPath);
+
+      const stream = await fixture.repo.runSd(["stream", "default"]);
+      assert.equal(stream.status, 0, `setup: sd stream default must succeed: ${combineOutput(stream)}`);
+
+      const postCheckout = getHookEntry(parseEnvelope(stream.stdout), "post-checkout");
+      assert.ok(postCheckout, "AssertionError: expected a post-checkout entry reporting that config disabled the hook");
+      assert.equal(postCheckout!.ran, false, "AssertionError: expected ran false when lifecycleHooks.enabled is false");
+      assert.equal(postCheckout!.skipped, "config", "AssertionError: expected the skipped reason to be config for the post-checkout boundary");
+      assert.equal(countMarkerLines(fixture.markerPath), beforeSwitchCount, "AssertionError: expected the post-checkout hook never to have run when disabled by config");
+    } finally {
+      fixture.repo.destroy();
+      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
+    }
+  });
 });

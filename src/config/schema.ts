@@ -451,32 +451,18 @@ function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: 
   return { match, values };
 }
 
+/**
+ * Deep-copy the whole config document.
+ *
+ * This used to copy section by section, which silently dropped any section the
+ * copy did not enumerate. Because every write goes through here, a newly added
+ * section vanished before the file was written while `sd config set` still
+ * reported success and echoed the value back. Cloning the document wholesale
+ * removes that failure mode for every future section.
+ */
 function cloneConfig(config: SodaConfigFile): SodaConfigFile {
-  const next: SodaConfigFile = { version: CONFIG_VERSION };
-  if (config.repoDefaults !== undefined) {
-    next.repoDefaults = config.repoDefaults.map((entry) => ({ match: entry.match, values: { ...entry.values } }));
-  }
-  if (config.user !== undefined) {
-    next.user = config.user ? { ...config.user } : undefined;
-  }
-  if (config.pack !== undefined) {
-    next.pack = config.pack ? { ...config.pack } : undefined;
-  }
-  if (config.sidequest !== undefined) {
-    next.sidequest = config.sidequest ? { ...config.sidequest } : undefined;
-  }
-  if (config.journal !== undefined) {
-    next.journal = { ...config.journal };
-    if (config.journal.undo !== undefined) {
-      next.journal.undo = { ...config.journal.undo };
-    }
-  }
-  if (config.lifecycleHooks !== undefined) {
-    next.lifecycleHooks = { ...config.lifecycleHooks };
-  }
-  return next;
+  return { ...structuredClone(config), version: CONFIG_VERSION };
 }
-
 function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   const next = cloneConfig(config);
   if (next.user && next.user.name === undefined && next.user.email === undefined) {
