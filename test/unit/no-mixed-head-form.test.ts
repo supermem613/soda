@@ -27,12 +27,15 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 type SiteCounts = Record<string, Record<string, number>>;
 
 const INTENTIONAL_BLOB: SiteCounts = {
-  // Both read HEAD raw and then immediately convert with
-  // worktreeForm(repoRoot, rel, { bytes }) before comparing, which is the
-  // documented way to compare against the checkout form just written.
+  // All three read HEAD raw and then immediately convert with
+  // worktreeFormAsync(repoRoot, rel, { bytes }) before comparing, which is the
+  // documented way to compare against the checkout form just written. They use
+  // the uncapped async twin because a restored blob may exceed the synchronous
+  // git buffer cap, which previously failed a 264.8 MB restore outright.
   "src/commands/revert.ts": {
-    "const editHeadBytes = readHeadBlob(repoRoot, editRel);": 1,
-    "const deleteHeadBytes = readHeadBlob(repoRoot, deleteRel);": 1,
+    "const headBlob = await readHeadBlobAsync(repoRoot, rel);": 1,
+    "const editHeadBytes = await readHeadBlobAsync(repoRoot, editRel);": 1,
+    "const deleteHeadBytes = await readHeadBlobAsync(repoRoot, deleteRel);": 1,
   },
   // Reached only for a path this invocation already proved no filter applies to,
   // where the smudge is the identity and the raw read is the correct fast path.
@@ -60,10 +63,12 @@ const INTENTIONAL_BLOB: SiteCounts = {
 // here should be temporary and carry the reason it cannot be fixed yet.
 const KNOWN_DEFERRED: SiteCounts = {};
 
-// Calls to the shared reader and to any file-local duplicate of it.
-const RAW_HEAD_CALL = /\breadHeadBlob(?:Buf)?\s*\(/;
+// Calls to the shared reader and to any file-local duplicate of it. The async
+// twin is included: it returns the same blob form and carries the same
+// mis-segmentation hazard, so it must be listed just as deliberately.
+const RAW_HEAD_CALL = /\breadHeadBlob(?:Buf|Async)?\s*\(/;
 // The declarations themselves, which are not call sites.
-const RAW_HEAD_DECL = /\bfunction\s+readHeadBlob(?:Buf)?\b/;
+const RAW_HEAD_DECL = /\bfunction\s+readHeadBlob(?:Buf|Async)?\b/;
 // A bespoke HEAD blob read spelled inline rather than routed through the shared
 // reader. Three exist and each is a duplicate of the same three lines, so they
 // are listed individually: a fourth should be a deliberate decision, not a
@@ -71,9 +76,11 @@ const RAW_HEAD_DECL = /\bfunction\s+readHeadBlob(?:Buf)?\b/;
 const INLINE_HEAD_BLOB = /["'`]HEAD:/;
 
 const INTENTIONAL_INLINE: SiteCounts = {
-  // The shared reader itself.
+  // The shared reader itself, and its uncapped async twin for blobs past the
+  // synchronous git buffer cap.
   "src/chunks/reconstruct.ts": {
     "const r = pal.objects.showBlob(`HEAD:${repoRel}`, repoRoot);": 1,
+    "const r = await pal.objects.showBlobAsync(`HEAD:${repoRel}`, repoRoot);": 1,
   },
   // Reads by workspace path to build the blob-form orig facet.
   "src/pack/pending.ts": {
