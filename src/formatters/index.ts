@@ -5,6 +5,14 @@ import { jsonFragments } from "../util/streamingJsonHash.js";
 
 type JsonScalar = string | number | boolean | null;
 
+export interface SuccessEnvelopeMeta {
+  undoCaptureGap?: {
+    command: string;
+    eventId: string;
+    reason: string;
+  };
+}
+
 /**
  * Wire-contract version. Bump on any breaking change to the envelope or to any
  * command's `data` shape so consumers can gate on it.
@@ -29,10 +37,22 @@ function elapsedMs(): number {
  * snapshot diff. `timingMs` is non-deterministic and is scrubbed by the golden
  * normalizer.
  */
-export function successEnvelope(command: string, data: unknown): string {
-  return (
-    JSON.stringify({ ok: true, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), data }) + "\n"
-  );
+function buildSuccessEnvelopePayload(command: string, data: unknown, meta?: SuccessEnvelopeMeta): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    ok: true,
+    command,
+    schemaVersion: SCHEMA_VERSION,
+    timingMs: elapsedMs(),
+    data,
+  };
+  if (meta !== undefined) {
+    payload.meta = meta;
+  }
+  return payload;
+}
+
+export function successEnvelope(command: string, data: unknown, meta?: SuccessEnvelopeMeta): string {
+  return JSON.stringify(buildSuccessEnvelopePayload(command, data, meta)) + "\n";
 }
 
 /**
@@ -46,8 +66,8 @@ export function successEnvelope(command: string, data: unknown): string {
  * nothing. Rendering only reads already-built data, so the throw would have to
  * come from a `toJSON` hook.
  */
-export function* successEnvelopeFragments(command: string, data: unknown): Generator<string> {
-  yield* jsonFragments({ ok: true, command, schemaVersion: SCHEMA_VERSION, timingMs: elapsedMs(), data });
+export function* successEnvelopeFragments(command: string, data: unknown, meta?: SuccessEnvelopeMeta): Generator<string> {
+  yield* jsonFragments(buildSuccessEnvelopePayload(command, data, meta));
   yield "\n";
 }
 
@@ -58,8 +78,8 @@ export function* successEnvelopeFragments(command: string, data: unknown): Gener
  * and usage screens are the sole text surface and are produced by commander,
  * not here.
  */
-export function formatResult(rs: ResultSet): string {
-  return successEnvelope(rs.command, resultSetData(rs));
+export function formatResult(rs: ResultSet, meta?: SuccessEnvelopeMeta): string {
+  return successEnvelope(rs.command, resultSetData(rs), meta);
 }
 
 function resultSetData(rs: ResultSet): Record<string, JsonScalar | JsonScalar[]>[] {
@@ -85,24 +105,24 @@ function resultSetData(rs: ResultSet): Record<string, JsonScalar | JsonScalar[]>
   });
 }
 
-export function formatStructured(result: StructuredResult): string {
-  return successEnvelope(result.command, result.data);
+export function formatStructured(result: StructuredResult, meta?: SuccessEnvelopeMeta): string {
+  return successEnvelope(result.command, result.data, meta);
 }
 
 /** Streaming counterpart of `formatStructured`; yields identical bytes. */
-export function structuredFragments(result: StructuredResult): Iterable<string> {
-  return successEnvelopeFragments(result.command, result.data);
+export function structuredFragments(result: StructuredResult, meta?: SuccessEnvelopeMeta): Iterable<string> {
+  return successEnvelopeFragments(result.command, result.data, meta);
 }
 
-export function formatResultOrStructured(result: ResultSet | StructuredResult): string {
-  return result instanceof StructuredResult ? formatStructured(result) : formatResult(result);
+export function formatResultOrStructured(result: ResultSet | StructuredResult, meta?: SuccessEnvelopeMeta): string {
+  return result instanceof StructuredResult ? formatStructured(result, meta) : formatResult(result, meta);
 }
 
 /** Streaming counterpart of `formatResultOrStructured`; yields identical bytes. */
-export function resultOrStructuredFragments(result: ResultSet | StructuredResult): Iterable<string> {
+export function resultOrStructuredFragments(result: ResultSet | StructuredResult, meta?: SuccessEnvelopeMeta): Iterable<string> {
   return result instanceof StructuredResult
-    ? successEnvelopeFragments(result.command, result.data)
-    : successEnvelopeFragments(result.command, resultSetData(result));
+    ? successEnvelopeFragments(result.command, result.data, meta)
+    : successEnvelopeFragments(result.command, resultSetData(result), meta);
 }
 
 export interface StructuredErrorEnvelopeDetails {

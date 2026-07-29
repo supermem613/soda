@@ -728,6 +728,11 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       }
     }
 
+    if (t.origin === "sidequest-refresh") {
+      const { completeSidequestRefreshAfterMerge } = await import("./sidequest.js");
+      await completeSidequestRefreshAfterMerge(ctx, t);
+    }
+
     // The merge is durable; drop the transaction.
     deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
 

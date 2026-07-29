@@ -49,9 +49,12 @@ Field rules:
 
 The base envelope key set is **frozen**. Do not add top-level fields outside the
 base success/error shape; usage-error subtypes may add the optional
-`missingParameter` / `schema` / `help` fields above. A cross-cutting field
-(warnings, etc.) belongs in a new `meta` object, not as a loose sibling — and
-that itself requires a `schemaVersion` bump.
+`missingParameter` / `schema` / `help` fields above. A command may also add an
+optional top-level `meta` object when it has something cross-cutting to report.
+`meta` is absent from every envelope with no gap. The only shipped `meta` key is
+`undoCaptureGap`, whose exact shape is `{ command, eventId, reason }`. This is
+additive, so `SCHEMA_VERSION` stays at 2 here; the bump-only-for-breaking-changes
+rule is in §11.
 
 ## 2. One chokepoint, no exceptions
 
@@ -217,7 +220,10 @@ contract agents trust, so it must match reality:
   `"{ streams: { name, current, ahead, commits: { sha, subject }[] }[] }"`), not
   a stale free-text type name.
 - `envelope.successEnvelope` / `errorEnvelope` must list the **exact** keys the
-  formatter emits — no phantom fields.
+  formatter emits — no phantom fields. The catalog also declares any optional
+  success-envelope keys separately in `envelope.optionalSuccessEnvelope`, so the
+  strict key-equality guard compares a real envelope against the frozen base
+  success-envelope list plus the explicit optional list.
 - Bump the catalog `schemaVersion` with the wire contract (§4).
 
 These are enforced by tests (§10); a drift is caught, not discovered later.
