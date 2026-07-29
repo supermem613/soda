@@ -1,6 +1,16 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { resolveRepoHooksPath, runProcessCommand } from "../platform/proc.js";
+import { ConfigResolver } from "../config/resolver.js";
+
+/**
+ * Whether the repo lets sd run lifecycle hooks at all. Defaults to enabled, so
+ * a repo that never sets the key keeps the boundary behavior.
+ */
+export function lifecycleHooksEnabled(opts: { repoRoot: string; workspaceDir: string; homeDir: string }): boolean {
+  const entry = new ConfigResolver(opts).resolve("lifecycleHooks.enabled");
+  return (entry?.value ?? "true").trim().toLowerCase() !== "false";
+}
 
 export interface LifecycleHookEntry {
   hook: string;
@@ -8,12 +18,14 @@ export interface LifecycleHookEntry {
   exitCode: number;
   durationMs: number;
   outputPreview: string;
-  skipped?: "flag" | "preview" | "missing";
+  skipped?: "flag" | "preview" | "missing" | "config";
 }
 
 export interface RunLifecycleHookOpts {
   noHooks?: boolean;
   preview?: boolean;
+  /** False when `lifecycleHooks.enabled` is configured off for this repo. */
+  configEnabled?: boolean;
   argv?: string[];
 }
 
@@ -80,6 +92,16 @@ export function runLifecycleHook(
       durationMs: 0,
       outputPreview: "",
       skipped: "flag",
+    };
+  }
+  if (opts.configEnabled === false) {
+    return {
+      hook: hookName,
+      ran: false,
+      exitCode: 0,
+      durationMs: 0,
+      outputPreview: "",
+      skipped: "config",
     };
   }
   if (opts.preview) {

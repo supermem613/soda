@@ -10,7 +10,7 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor } from "../sidequest/active.js";
-import { runLifecycleHook, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
+import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 import { buildLifecycleEnvelopeFromBase } from "./reconcileShared.js";
 import { createCapturingHost, productionHost, ExitSignal } from "../platform/host.js";
 
@@ -133,6 +133,9 @@ async function runStreamSwitch(globals: SdGlobalOpts, name: string, noHooks: boo
     throw invalidPendingClName(name);
   }
   const hookEntries: LifecycleHookEntry[] = [];
+  // The runtime writes the journal end record from inside runCommand, so hand it
+  // the same array the boundary populates rather than parsing it back out of stdout.
+  globals.lifecycleHooks = hookEntries;
   const previousHost = globals.host;
   const capture = createCapturingHost(previousHost ?? productionHost);
   globals.host = capture.host;
@@ -266,7 +269,10 @@ async function switchStream(
   // branch checkout from a file checkout misbehaves without it.
   if (opts.hookEntries && head.sha && movedTo && head.sha !== movedTo) {
     opts.hookEntries.push(
-      runLifecycleHook(ctx.repoRoot, "post-checkout", [head.sha, movedTo, "1"], { noHooks: opts.noHooks }),
+      runLifecycleHook(ctx.repoRoot, "post-checkout", [head.sha, movedTo, "1"], {
+        noHooks: opts.noHooks,
+        configEnabled: lifecycleHooksEnabled({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir }),
+      }),
     );
   }
 

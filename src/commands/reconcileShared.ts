@@ -53,7 +53,7 @@ import {
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
-import { runLifecycleHook, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
+import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -124,7 +124,9 @@ function recordHookEntry(
   if (!opts.hookEntries || opts.preview || opts.noHooks || !shouldIncludeLifecycleHookEnvelope(ctx.repoRoot)) {
     return;
   }
-  opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", [], {}));
+  opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", [], {
+    configEnabled: lifecycleHooksEnabled({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir }),
+  }));
 }
 
 export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {

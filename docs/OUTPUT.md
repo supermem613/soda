@@ -157,13 +157,14 @@ outcome on `data.hooks`, an array of entries shaped:
 | `exitCode` | `number` | The hook's exit code. `0` when it was not launched. |
 | `durationMs` | `number` | Wall time of the hook process. `0` when it was not launched. |
 | `outputPreview` | `string` | Captured stdout and stderr, joined and trimmed. |
-| `skipped` | `"flag" \| "preview" \| "missing"` | Present only when `ran` is `false`. |
+| `skipped` | `"flag" \| "preview" \| "missing" \| "config"` | Present only when `ran` is `false`. |
 
 `sd pull` and `sd sync` report `post-merge`; `sd stream <name>` reports
 `post-checkout`. The array is empty when HEAD did not move, because the hook
 belongs to a real worktree change and nothing ran. `skipped` distinguishes the
-three reasons a hook did not run: `flag` for `--no-hooks`, `preview` for `-n`,
-and `missing` when the repo has no such hook.
+four reasons a hook did not run: `flag` for `--no-hooks`, `preview` for `-n`,
+`config` for `lifecycleHooks.enabled=false`, and `missing` when the repo has no
+such hook.
 
 Hook stdout and stderr are captured into `outputPreview`, never inherited, so the
 command still emits exactly one JSON document. A non-zero `exitCode` is reported

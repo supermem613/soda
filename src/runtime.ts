@@ -144,7 +144,12 @@ async function runCommandWithContextMode(
     const out = await emitResult(rs, io);
     // Capture the output only AFTER it is already on stdout, so recording never
     // delays the user-visible result. appendRecord caps it to stay space-bounded.
-    writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);
+    writeJournalEnd(capture, {
+      status: "ok",
+      exitCode: 0,
+      outputPreview: out,
+      lifecycleHooks: globals.lifecycleHooks?.length ? globals.lifecycleHooks : undefined,
+    }, io);
   } catch (err) {
     finishCommand?.();
     return handleError(name, err, capture, io);
@@ -374,7 +379,7 @@ async function emitResult(rs: ResultSet | StructuredResult, io: PlatformHost): P
 
 export function writeJournalEnd(
   capture: JournalCapture | null,
-  end: Pick<JournalEndRecord, "status" | "exitCode" | "errorMessage" | "error" | "outputPreview">,
+  end: Pick<JournalEndRecord, "status" | "exitCode" | "errorMessage" | "error" | "outputPreview" | "lifecycleHooks">,
   io?: PlatformHost,
 ): void {
   if (capture === null) {
@@ -395,6 +400,7 @@ export function writeJournalEnd(
       errorMessage: end.errorMessage,
       error: end.error,
       outputPreview: end.outputPreview,
+      lifecycleHooks: end.lifecycleHooks,
       recovery,
       undo: toUndoRecordMeta(outcome ?? capture.undo, capture.command, capture.eventId),
     });

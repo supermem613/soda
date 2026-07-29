@@ -502,6 +502,7 @@ export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 
 import type { PlatformHost } from "../platform/host.js";
 import type { PerfRecorder } from "../platform/perf.js";
+import type { JournalLifecycleHook } from "../journal/types.js";
 
 export interface RepoMeta {
   version: 1;
@@ -532,6 +533,12 @@ export interface SdGlobalOpts {
   workingDir?: string;
   host?: PlatformHost;
   journalEventId?: string;
+  /**
+   * Lifecycle hook results for the command in flight. The command that owns the
+   * verb boundary populates this before the runtime writes the journal end
+   * record, so the journal records what ran without parsing stdout.
+   */
+  lifecycleHooks?: JournalLifecycleHook[];
   iniFile?: string;
   maxResults?: number;
   verbose?: boolean;

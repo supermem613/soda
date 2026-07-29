@@ -30,6 +30,9 @@ import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
 export function registerPull(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean; fetchOnly?: boolean; noHooks?: boolean }) => {
     const hookEntries: LifecycleHookEntry[] = [];
+    // The runtime writes the journal end record from inside runCommand, so hand it
+    // the same array the boundary populates rather than parsing it back out of stdout.
+    globals.lifecycleHooks = hookEntries;
     if (shouldIncludeLifecycleHookEnvelope(globals.workingDir)) {
       if (cmdOpts.n) {
         hookEntries.push({

@@ -37,6 +37,7 @@ type JournalOperation = {
   errorMessage?: string;
   error?: JournalEndRecord["error"];
   recovery?: JournalBeginRecord["recovery"] | JournalEndRecord["recovery"];
+  lifecycleHooks?: JournalEndRecord["lifecycleHooks"];
   undoable: boolean;
   undoReason?: string;
   redoable: boolean;
@@ -196,6 +197,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     errorMessage: end?.errorMessage,
     error: end?.error,
     recovery: end?.recovery ?? begin?.recovery,
+    lifecycleHooks: end?.lifecycleHooks,
     undoable,
     undoReason,
     redoable: false,
