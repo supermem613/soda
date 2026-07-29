@@ -72,6 +72,17 @@ export class RealSdRepo {
       // signing keys, or autocrlf defaults never leak into a fixture repo.
       GIT_CONFIG_GLOBAL: path.join(this.home, ".gitconfig-empty"),
       GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+      // A fixture that seeds an upstream runs git directly inside the bare
+      // remote, which git refuses by default (`safe.bareRepository` defaults to
+      // `explicit`). Git honours this key ONLY from the GIT_CONFIG_* override
+      // slots: writing `[safe] bareRepository = all` into the file named by
+      // GIT_CONFIG_GLOBAL is silently ignored, which was verified directly.
+      // These slots are safe to hold here because trustedGitEnvFor reassigns
+      // slot 0 for soda's own trusted calls, and soda never runs *inside* the
+      // bare remote, only fetches from it.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "safe.bareRepository",
+      GIT_CONFIG_VALUE_0: "all",
     };
     this.git(["init", "-q"]);
     // Detached Git housekeeping can keep fixture directories open on Windows

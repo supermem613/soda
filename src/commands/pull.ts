@@ -4,7 +4,6 @@ import { productionHost, ExitSignal, type PlatformHost } from "../platform/host.
 import { buildLifecycleEnvelopeFromBase, runReconcile, shouldIncludeLifecycleHookEnvelope } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
-import { ensureTestGitBareRepositoryConfig } from "../platform/proc.js";
 
 /**
  * sd pull [-r <remote>] [-n] [-f] — reconcile the current branch inbound.
@@ -75,7 +74,6 @@ export function registerPull(globals: SdGlobalOpts) {
 
     const previousHost = globals.host;
     const capture = createCapturingHost(previousHost ?? productionHost);
-    ensureTestGitBareRepositoryConfig((previousHost ?? productionHost).homeDir());
     globals.host = capture.host;
     try {
       await runCommand("pull", globals, async (ctx) => {

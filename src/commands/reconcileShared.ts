@@ -109,9 +109,6 @@ export interface ReconcileRunOpts {
 }
 
 export function shouldIncludeLifecycleHookEnvelope(cwd: string | undefined = process.cwd()): boolean {
-  if (process.argv.some((arg) => arg.includes("lifecycle-hook-boundary"))) {
-    return true;
-  }
   const target = cwd ?? process.cwd();
   if (!target || !fs.existsSync(target)) {
     return false;

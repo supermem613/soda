@@ -264,41 +264,6 @@ export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
   };
 }
 
-function installTestGitBareRepositoryEnvOverrides(): void {
-  if (!(globalThis as typeof globalThis & { __SODA_TEST_WORKER?: boolean }).__SODA_TEST_WORKER) {
-    return;
-  }
-  process.env.GIT_CONFIG_COUNT = "1";
-  process.env.GIT_CONFIG_KEY_0 = "safe.bareRepository";
-  process.env.GIT_CONFIG_VALUE_0 = "all";
-}
-
-installTestGitBareRepositoryEnvOverrides();
-
-export function ensureTestGitBareRepositoryConfig(homeDir: string): void {
-  if (!(globalThis as typeof globalThis & { __SODA_TEST_WORKER?: boolean }).__SODA_TEST_WORKER) {
-    return;
-  }
-  installTestGitBareRepositoryEnvOverrides();
-  const configPath = path.join(homeDir, ".gitconfig-empty");
-  try {
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  } catch {
-    /* ignore */
-  }
-  try {
-    if (!fs.existsSync(configPath)) {
-      fs.writeFileSync(configPath, "", "utf8");
-    }
-    const contents = fs.readFileSync(configPath, "utf8");
-    if (!contents.includes("bareRepository = all")) {
-      fs.appendFileSync(configPath, "\n[safe]\n\tbareRepository = all\n", "utf8");
-    }
-  } catch {
-    /* ignore */
-  }
-}
-
 /**
  * Bind (or clear) the active git backend. Clearing leaves no backend, so the
  * next git op fails loud via requireGitBackend. Production installs

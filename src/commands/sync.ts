@@ -9,7 +9,6 @@ import { buildLifecycleEnvelopeFromBase, runReconcile, shouldIncludeLifecycleHoo
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
 import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
-import { ensureTestGitBareRepositoryConfig } from "../platform/proc.js";
 
 /**
  * sd sync — reconcile inbound and publish in one step (pull + push).
@@ -78,7 +77,6 @@ export function registerSync(globals: SdGlobalOpts) {
 
     const previousHost = globals.host;
     const capture = createCapturingHost(previousHost ?? productionHost);
-    ensureTestGitBareRepositoryConfig((previousHost ?? productionHost).homeDir());
     globals.host = capture.host;
     try {
       await runCommand("sync", globals, async (ctx) => {
