@@ -133,6 +133,22 @@ removes reclaimable orphan ledgers so `sd status`, `sd push`, and the managed
 hooks stay aligned.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
+Your repo's own **lifecycle hooks still run**. soda captures the repo's
+`post-merge` and `post-checkout` bodies and invokes them itself, exactly once, at
+the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync`
+fast-forwards, and `post-checkout` after `sd stream <name>` moves the worktree.
+They run only when HEAD actually moved, their output is captured into the JSON
+envelope as `data.hooks[]` instead of being printed, and a failing hook is a
+warning rather than a rollback. Skip them for a single command with `--no-hooks`.
+
+```bash
+sd sync --no-hooks             # reconcile without running post-merge
+sd stream feature-x --no-hooks # switch without running post-checkout
+```
+
+See [`docs/GIT-INTERLOCK.md`](./docs/GIT-INTERLOCK.md) for why these two hooks are
+captured but never given a managed dispatcher.
+
 ---
 
 See [`docs/SCENARIOS.md`](./docs/SCENARIOS.md) for durable workflows for

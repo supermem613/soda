@@ -145,6 +145,31 @@ should read `status.summary.mainRepo`, which contains `root`, `name`,
 `null` when no origin remote is configured, while `mainRepo.name` falls back to
 the owning root basename.
 
+### `data.hooks[]` — repo lifecycle hook results
+
+Commands that can run a repo lifecycle hook at their verb boundary report the
+outcome on `data.hooks`, an array of entries shaped:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `hook` | `string` | Hook name, `post-merge` or `post-checkout`. |
+| `ran` | `boolean` | Whether the hook process was launched. |
+| `exitCode` | `number` | The hook's exit code. `0` when it was not launched. |
+| `durationMs` | `number` | Wall time of the hook process. `0` when it was not launched. |
+| `outputPreview` | `string` | Captured stdout and stderr, joined and trimmed. |
+| `skipped` | `"flag" \| "preview" \| "missing"` | Present only when `ran` is `false`. |
+
+`sd pull` and `sd sync` report `post-merge`; `sd stream <name>` reports
+`post-checkout`. The array is empty when HEAD did not move, because the hook
+belongs to a real worktree change and nothing ran. `skipped` distinguishes the
+three reasons a hook did not run: `flag` for `--no-hooks`, `preview` for `-n`,
+and `missing` when the repo has no such hook.
+
+Hook stdout and stderr are captured into `outputPreview`, never inherited, so the
+command still emits exactly one JSON document. A non-zero `exitCode` is reported
+alongside a top-level `warning` and does **not** fail the command: the reconcile
+or switch already succeeded before the hook ran.
+
 ## 6. Nest hierarchical data; keep render streams flat
 
 **Nest when the data is a tree an agent consumes.** A flat `kind`-discriminated
