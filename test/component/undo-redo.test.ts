@@ -293,7 +293,11 @@ describe("undo/redo operation history", () => {
     }
   });
 
-  it("refuses undo when newer workspace state is present", async () => {
+  // Undo no longer refuses when the workspace has moved on. It sets the newer
+  // state aside and redo brings it back, so the pair is a round trip rather than
+  // a discard. The unrelated edit to b.txt is the interesting part: it was never
+  // touched by the submit, and it must survive the trip intact.
+  it("sets newer workspace state aside on undo and restores it on redo", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"], ["b.txt", "base\n", "base b"]] });
     try {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
@@ -303,12 +307,17 @@ describe("undo/redo operation history", () => {
       repo.writeFile("b.txt", "newer\n");
       const undoEventId = latestUndoEventId(repo);
       const undo = await repo.runSd(["undo", undoEventId]);
-      assert.equal(undo.status, 1);
-      const envelope = parseEnvelope<unknown>(undo.stdout);
-      assert.equal(envelope.ok, false);
-      assert.match(undo.stdout, /workspace changed after submit/);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      const envelope = parseEnvelope<{ stashedWorkspaceChanges: string | null }>(undo.stdout);
+      assert.equal(envelope.ok, true);
+      assert.ok(envelope.data.stashedWorkspaceChanges, "the newer state was set aside, not discarded");
+      assert.equal(repo.readFile("b.txt"), "base\n", "the undo really did move the workspace back");
+
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
       assert.equal(repo.readFile("a.txt"), "pending\n");
-      assert.equal(repo.readFile("b.txt"), "newer\n");
+      assert.equal(repo.readFile("b.txt"), "newer\n", "the unrelated newer edit came back");
     } finally {
       repo.destroy();
     }

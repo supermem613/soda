@@ -122,4 +122,23 @@ elapsed-time, RSS, and truncation fields. It is not part of `npm test`.
 - `sd history` — stream-first history view.
 - `sd journal` — inspect the local journal and query events.
 - `sd undo <event-id>` / `sd redo <event-id>` — replay snapshot-backed recovery
-  by exact event ID.
+  by exact event ID. Both take `--dry-run` to preview without restoring.
+
+### Undoing across a dirtied workspace
+
+Undo requires its target to be the top of the undo stack, and that rule is
+absolute: an event buried under a newer one is refused.
+
+It does not require a clean workspace. Cleaning by hand could never work, because
+every command that cleans the tree is itself recorded and takes the top of the
+stack, putting the intended target further out of reach. So `sd undo` captures
+whatever the workspace has drifted to, restores its target, and reports what it
+set aside. `sd redo` then restores that drift along with the operation's own
+state, which makes the two an exact round trip.
+
+The captured drift lives in a `<event-id>-current` snapshot beside the
+operation's `-before` and `-after` pair. Recording any new operation invalidates
+the redo entry, but the drift is uncommitted user work rather than history, so it
+moves to a retained list instead of being reclaimed with the entry. That list is
+bounded by `journal.undo.maxEntries`, and the hygiene sweep treats everything on
+it as reachable.

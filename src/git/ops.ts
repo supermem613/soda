@@ -6,7 +6,7 @@ import {
   CHECKOUT_WORKERS_CONFIG_KEY,
   CHECKOUT_WORKERS_DEFAULT,
 } from "../config/schema.js";
-import { git, gitBuf, gitStreamAsync, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
+import { git, gitBuf, gitBufAsync, gitStreamAsync, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -371,4 +371,9 @@ export function statusPorcelainV1ZScopedStream(
 
 export function showBlobBuf(spec: string, cwd: string): { status: number; stdout: Buffer; stderr: string } {
   return gitBuf(["show", spec], { cwd });
+}
+
+/** Uncapped async twin of showBlobBuf for blobs that may exceed the synchronous git buffer cap. */
+export async function showBlobBufAsync(spec: string, cwd: string): Promise<{ status: number; stdout: Buffer; stderr: string }> {
+  return gitBufAsync(["show", spec], { cwd });
 }

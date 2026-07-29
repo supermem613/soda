@@ -144,11 +144,11 @@ export function readState(workspaceDir: string, wtName: string): WorkspaceState 
 export async function mutatePending(
   workspaceDir: string,
   wtName: string,
-  fn: (state: PendingState) => PendingState | void,
+  fn: (state: PendingState) => PendingState | void | Promise<PendingState | void>,
 ): Promise<PendingState> {
   return withLock(worktreeDir(workspaceDir, wtName), async () => {
     const cur = readPending(workspaceDir, wtName);
-    const next = fn(cur) ?? cur;
+    const next = (await fn(cur)) ?? cur;
     writeJsonAtomic(pendingPath(workspaceDir, wtName), next);
     return next;
   });

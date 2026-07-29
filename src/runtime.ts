@@ -415,6 +415,10 @@ export function writeJournalEnd(
       status,
       capture.undo,
       capture.undoWorktreeRecorder?.entries() ?? [],
+      {
+        rewritten: capture.undoWorktreeRecorder?.settled() ?? false,
+        failure: capture.undoWorktreeRecorder?.failure(),
+      },
     );
   }
 }
