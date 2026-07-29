@@ -1469,6 +1469,12 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   // red or unrunnable check. It is only a real bypass when a check is actually
   // configured; on off/unset there is nothing to skip, so no bypass is recorded.
   const bypassCheck = force && planSidequestCheck(entry.path, finishCheckConfig).configured;
+  // Front-run the from-inside unscoped guard with identical arguments: this
+  // pre-check is provably no stricter, and it leaves the origin-worktree path
+  // untouched because its narrower scoping is intentional.
+  if (fromInside) {
+    assertOriginClean(entry.repoRoot, entry.name);
+  }
   if (!force) {
     const finishCheck = runSidequestCheck(entry.path, finishCheckConfig);
     if (finishCheck.status === "failed") {
