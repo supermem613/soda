@@ -87,7 +87,7 @@ workspace.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git clone <url>` | `sd clone <url>` | ✅ `sd clone` uses the remote's humanish repository name when you omit a target directory, then adopts the fresh clone as its final step so the new checkout is immediately soda-ready. |
-| `git init` | `sd init [path]` | ✅ Initializes the Git repo through soda. Existing raw-Git repos are bootstrapped on first `sd` use. |
+| `git init` | `sd init [path]` | ✅ soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |
 
