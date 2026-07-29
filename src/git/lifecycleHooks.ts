@@ -1,0 +1,123 @@
+import path from "node:path";
+import { fs } from "../platform/hostFs.js";
+import { resolveRepoHooksPath, runProcessCommand } from "../platform/proc.js";
+
+export interface LifecycleHookEntry {
+  hook: string;
+  ran: boolean;
+  exitCode: number;
+  durationMs: number;
+  outputPreview: string;
+  skipped?: "flag" | "preview" | "missing";
+}
+
+export interface RunLifecycleHookOpts {
+  noHooks?: boolean;
+  preview?: boolean;
+  argv?: string[];
+}
+
+let cachedHookShell: string | null | undefined;
+
+/**
+ * Lifecycle hooks are shell scripts, and on Windows they must run under the
+ * `sh` that Git itself ships. The generic resolver behind runProcessCommand is
+ * built for setup tools and its last resort is WSL bash, which cannot execute a
+ * script addressed by a Windows path and exits 127. Derive the shell from the
+ * active git installation so the hook runs the same way git would run it.
+ *
+ * Resolution is memoized per process: this costs one `git --exec-path` spawn at
+ * the first verb boundary that runs a hook, never one per git call.
+ */
+function resolveHookShell(cwd: string): string | null {
+  if (cachedHookShell !== undefined) {
+    return cachedHookShell;
+  }
+  if (process.platform !== "win32") {
+    cachedHookShell = null;
+    return cachedHookShell;
+  }
+
+  const execPath = runProcessCommand("git", ["--exec-path"], cwd);
+  const reported = typeof execPath.stdout === "string" ? execPath.stdout.trim() : "";
+  if (reported) {
+    let dir = reported.replace(/\//g, path.sep);
+    for (let depth = 0; depth < 4; depth += 1) {
+      dir = path.dirname(dir);
+      for (const relative of [["bin", "sh.exe"], ["usr", "bin", "sh.exe"]]) {
+        const candidate = path.join(dir, ...relative);
+        if (fs.existsSync(candidate)) {
+          cachedHookShell = candidate;
+          return cachedHookShell;
+        }
+      }
+    }
+  }
+
+  cachedHookShell = null;
+  return cachedHookShell;
+}
+
+function runHookProcess(hookPath: string, argv: string[], cwd: string) {
+  const shell = resolveHookShell(cwd);
+  if (shell) {
+    return runProcessCommand(shell, [hookPath.replace(/\\/g, "/"), ...argv], cwd);
+  }
+  return runProcessCommand(hookPath, argv, cwd);
+}
+
+export function runLifecycleHook(
+  cwd: string,
+  hookName: string,
+  argv: string[] = [],
+  opts: RunLifecycleHookOpts = {},
+): LifecycleHookEntry {
+  if (opts.noHooks) {
+    return {
+      hook: hookName,
+      ran: false,
+      exitCode: 0,
+      durationMs: 0,
+      outputPreview: "",
+      skipped: "flag",
+    };
+  }
+  if (opts.preview) {
+    return {
+      hook: hookName,
+      ran: false,
+      exitCode: 0,
+      durationMs: 0,
+      outputPreview: "",
+      skipped: "preview",
+    };
+  }
+
+  const hooksDir = resolveRepoHooksPath(cwd);
+  const hookPath = path.join(hooksDir, hookName);
+  if (!fs.existsSync(hookPath) || !fs.statSync(hookPath).isFile()) {
+    return {
+      hook: hookName,
+      ran: false,
+      exitCode: 0,
+      durationMs: 0,
+      outputPreview: "",
+      skipped: "missing",
+    };
+  }
+
+  const started = performance.now();
+  const result = runHookProcess(hookPath, argv.length > 0 ? argv : [], cwd);
+  const stdout = typeof result.stdout === "string" ? result.stdout : "";
+  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  const outputPreview = [stdout, stderr].filter((part) => part.trim() !== "").join("\n").trim();
+  const exitCode = typeof result.status === "number" ? result.status : result.error ? 1 : 0;
+
+  return {
+    hook: hookName,
+    ran: true,
+    exitCode,
+    durationMs: Math.max(0, Math.round(performance.now() - started)),
+    outputPreview,
+  };
+}

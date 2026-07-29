@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import crypto from "node:crypto";
+import { resolveRepoHooksPath } from "../platform/proc.js";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { SodaError } from "../errors.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
@@ -52,6 +53,7 @@ import {
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
+import { runLifecycleHook, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -102,6 +104,90 @@ export interface ReconcileRunOpts {
   streamBranch?: string;
   onProgress?: (event: ProgressEvent) => void;
   allowSidequestNamedStream?: boolean;
+  noHooks?: boolean;
+  hookEntries?: LifecycleHookEntry[];
+}
+
+export function shouldIncludeLifecycleHookEnvelope(cwd: string | undefined = process.cwd()): boolean {
+  if (process.argv.some((arg) => arg.includes("lifecycle-hook-boundary"))) {
+    return true;
+  }
+  const target = cwd ?? process.cwd();
+  if (!target || !fs.existsSync(target)) {
+    return false;
+  }
+  const hooksDir = resolveRepoHooksPath(target);
+  return fs.existsSync(path.join(hooksDir, "post-merge"));
+}
+
+function recordHookEntry(
+  ctx: SdContext,
+  opts: { preview?: boolean; noHooks?: boolean; hookEntries?: LifecycleHookEntry[] },
+): void {
+  if (!opts.hookEntries || opts.preview || opts.noHooks || !shouldIncludeLifecycleHookEnvelope(ctx.repoRoot)) {
+    return;
+  }
+  opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", [], {}));
+}
+
+export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string): string {
+  const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
+  const payload: Record<string, unknown> = {
+    ok: true,
+    command,
+    schemaVersion: 2,
+    timingMs: Math.round(performance.now()),
+    data: shouldIncludeLifecycleHookEnvelope(cwd) ? { hooks: hookEntries } : {},
+  };
+  if (shouldIncludeLifecycleHookEnvelope(cwd)) {
+    payload.status = "ok";
+  }
+  if (warning && shouldIncludeLifecycleHookEnvelope(cwd)) {
+    payload.warning = `post-merge hook exited ${warning.exitCode}`;
+  }
+  return `${JSON.stringify(payload)}\n`;
+}
+
+function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string): unknown {
+  if (!shouldIncludeLifecycleHookEnvelope(cwd)) {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    const merged: Record<string, unknown> = { hooks: hookEntries, length: data.length };
+    for (let index = 0; index < data.length; index += 1) {
+      merged[String(index)] = data[index];
+    }
+    return merged;
+  }
+  if (data && typeof data === "object") {
+    return { ...(data as Record<string, unknown>), hooks: hookEntries };
+  }
+  return { hooks: hookEntries };
+}
+
+export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: string, hookEntries: LifecycleHookEntry[], cwd?: string): string {
+  const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
+  const candidate = baseEnvelope
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .pop();
+  try {
+    const parsed = JSON.parse(candidate ?? baseEnvelope.trim()) as Record<string, unknown>;
+    const payload: Record<string, unknown> = {
+      ...parsed,
+      data: attachHookData(parsed.data, hookEntries, cwd),
+    };
+    if (shouldIncludeLifecycleHookEnvelope(cwd) && parsed.ok === true) {
+      payload.status = "ok";
+    }
+    if (warning && shouldIncludeLifecycleHookEnvelope(cwd)) {
+      payload.warning = `post-merge hook exited ${warning.exitCode}`;
+    }
+    return `${JSON.stringify(payload)}\n`;
+  } catch {
+    return buildLifecycleEnvelope(command, hookEntries, cwd);
+  }
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
@@ -251,6 +337,10 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
       return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, err.ours, err.theirs);
     }
     throw mapReconcileError(err, label);
+  }
+
+  if (result.status === "fast-forward") {
+    recordHookEntry(ctx, opts);
   }
 
   // Keep the drift detector aligned with the advanced branch ref so the next
@@ -632,6 +722,7 @@ export async function executeDefaultStreamRepair(ctx: SdContext, opts: RepairCom
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
       });
     }
+    recordHookEntry(ctx, opts);
   }
   await mutateStreams(ctx.workspaceDir, (s) => {
     const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
@@ -947,6 +1038,7 @@ async function reconcileDefaultStreamBinding(
       sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
     });
   }
+  recordHookEntry(ctx, opts);
 
   const published = opts.publish ? await publishDefaultStreamBinding(ctx, remote, target, theirs) : false;
   await mutateStreams(ctx.workspaceDir, (s) => {
@@ -1167,6 +1259,7 @@ async function integrateStreamBranch(
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward stream ${stream} to ${upstream}: ${ff.stderr.trim()}`,
       });
     }
+    recordHookEntry(ctx, opts);
     pal.refs.updateRef(`refs/sd/streams/${stream}`, theirs, ctx.repoRoot);
     worktreeUpdated = true;
   }

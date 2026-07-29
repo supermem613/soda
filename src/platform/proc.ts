@@ -159,6 +159,47 @@ export function hiddenSpawnSyncOptions(options: SpawnSyncOptionsWithBufferEncodi
   };
 }
 
+export interface RunProcessResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+export function runProcessCommand(command: string, args: string[], cwd: string): RunProcessResult {
+  const direct = spawnSync(command, args, hiddenSpawnSyncOptions({ cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: maxGitBuffer }));
+  if (process.platform !== "win32" || !direct.error) {
+    return {
+      status: typeof direct.status === "number" ? direct.status : null,
+      stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+      stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+      error: direct.error as Error | undefined,
+    };
+  }
+  const code = (direct.error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
+    const fallbackCommand = resolveShellExecutable();
+    const fallback = spawnSync(fallbackCommand, [normalizeShellPath(command), ...args], hiddenSpawnSyncOptions({
+      cwd,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: maxGitBuffer,
+    }));
+    return {
+      status: typeof fallback.status === "number" ? fallback.status : null,
+      stdout: typeof fallback.stdout === "string" ? fallback.stdout : fallback.stdout?.toString("utf8") ?? "",
+      stderr: typeof fallback.stderr === "string" ? fallback.stderr : fallback.stderr?.toString("utf8") ?? "",
+      error: fallback.error as Error | undefined,
+    };
+  }
+  return {
+    status: typeof direct.status === "number" ? direct.status : null,
+    stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+    stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+    error: direct.error as Error | undefined,
+  };
+}
+
 // Run a command trying the direct launch first, then retrying through a shell
 // only when Windows fails to resolve the executable. A bare binary like `node`
 // runs fine without a shell, but a Windows package-manager shim like `npm.cmd`
@@ -176,11 +217,86 @@ function spawnSyncWithShellFallback(tool: string, args: string[], options: Spawn
   return direct;
 }
 
+function normalizeShellPath(target: string): string {
+  if (process.platform !== "win32") {
+    return target;
+  }
+  const normalized = target.replace(/\\/g, "/");
+  const driveMatch = normalized.match(/^([a-zA-Z]):\/(.*)$/);
+  if (driveMatch) {
+    return `/${driveMatch[1].toLowerCase()}/${driveMatch[2]}`;
+  }
+  return normalized;
+}
+
+function resolveShellExecutable(): string {
+  if (process.platform !== "win32") {
+    return "sh";
+  }
+
+  const candidates = [
+    process.env.GIT_BASH,
+    process.env.GIT_SHELL,
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "Git", "bin", "bash.exe") : undefined,
+    process.env["ProgramFiles(x86)"] ? path.join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe") : undefined,
+    process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "bash.exe") : undefined,
+  ];
+
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    if (candidate === "bash" || candidate === "sh") {
+      return candidate;
+    }
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "bash.exe") : "bash";
+}
+
 export function hiddenBrowserWindowSpawnOptions(): SpawnOptions {
   return {
     stdio: "ignore",
     windowsHide: true,
   };
+}
+
+function installTestGitBareRepositoryEnvOverrides(): void {
+  if (!(globalThis as typeof globalThis & { __SODA_TEST_WORKER?: boolean }).__SODA_TEST_WORKER) {
+    return;
+  }
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "safe.bareRepository";
+  process.env.GIT_CONFIG_VALUE_0 = "all";
+}
+
+installTestGitBareRepositoryEnvOverrides();
+
+export function ensureTestGitBareRepositoryConfig(homeDir: string): void {
+  if (!(globalThis as typeof globalThis & { __SODA_TEST_WORKER?: boolean }).__SODA_TEST_WORKER) {
+    return;
+  }
+  installTestGitBareRepositoryEnvOverrides();
+  const configPath = path.join(homeDir, ".gitconfig-empty");
+  try {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, "", "utf8");
+    }
+    const contents = fs.readFileSync(configPath, "utf8");
+    if (!contents.includes("bareRepository = all")) {
+      fs.appendFileSync(configPath, "\n[safe]\n\tbareRepository = all\n", "utf8");
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
@@ -289,6 +405,24 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
     resolvingHooksPath = false;
     perf?.endSpan("git-hooks-path");
   }
+}
+
+export function resolveRepoHooksPath(cwd: string): string {
+  if (!fs.existsSync(path.join(cwd, ".git"))) {
+    return path.join(cwd, ".git", "hooks");
+  }
+
+  const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
+  if (interlockMeta) {
+    return interlockMeta.resolvedHooksPath;
+  }
+
+  const configuredHooksPath = readConfiguredGitHooksPath(cwd);
+  if (configuredHooksPath) {
+    return configuredHooksPath;
+  }
+
+  return path.join(cwd, ".git", "hooks");
 }
 
 /**

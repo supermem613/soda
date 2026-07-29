@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
@@ -92,6 +92,15 @@ function buildUsageErrorDetails(remaining: readonly string[], message: string): 
 
 function isVersionRequest(args: readonly string[]): boolean {
   return args.includes("--version") || args.includes("-V");
+}
+
+function createNoHooksOption(): Option {
+  const option = new Option("--no-hooks", "skip lifecycle hooks for this command");
+  option.negate = false;
+  option.defaultValue = false;
+  option.attributeName = () => "noHooks";
+  Object.defineProperty(option, "isBoolean", { value: () => true });
+  return option;
 }
 
 export function buildProgram(globals: SdGlobalOpts): Command {
@@ -420,6 +429,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
     .option("--fetch-only", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged")
+    .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerPull } = await import("./commands/pull.js");
       return registerPull(globals) as CommandAction;
@@ -501,11 +511,12 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-f", "force overwrite of local changes")
     .option("-n", "preview without applying")
+    .addOption(createNoHooksOption())
     .allowExcessArguments(true)
     .action(lazyAction(async () => {
       const { registerSync } = await import("./commands/sync.js");
       return ((cmdOpts: unknown, command: unknown) =>
-        registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string })) as CommandAction;
+        registerSync(globals)((command as Command).args, cmdOpts as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean })) as CommandAction;
     }));
   program
     .command("rewind <path@rev>")
