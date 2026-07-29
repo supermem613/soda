@@ -15,7 +15,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { resolveHaveBlob, worktreeFormAsync, writeWorktreeBytes } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
-import { readHeadBlob, readHeadBlobAsync } from "../chunks/reconstruct.js";
+import { readHeadBlobAsync, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
@@ -418,7 +418,7 @@ function applyChunkRestore(
   fallbackCl: string = DEFAULT_CL,
 ): RestoreOutcome {
   const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadBlob(repoRoot, rel);
+  const headBytes = readHeadWorktreeForm(repoRoot, rel);
   if (headBytes === null) {
     return { removeFromPending: false, error: "cannot read HEAD version for chunk revert" };
   }
@@ -436,7 +436,7 @@ function applyChunkRestore(
     return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
   }
   const restoredRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const restoredHeadBytes = readHeadBlob(repoRoot, restoredRel);
+  const restoredHeadBytes = readHeadWorktreeForm(repoRoot, restoredRel);
   if (restoredHeadBytes !== null) {
     try {
       const written = fs.readFileSync(file.workspacePath);
@@ -458,13 +458,18 @@ async function applyRestore(file: OpenedFile, repoRoot: string): Promise<Restore
     case "edit": {
       if (!file.haveRev || file.haveRev === "0") {
         const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-        const headBytes = await readHeadBlobAsync(repoRoot, rel);
-        if (headBytes === null) {
+        const headBlob = await readHeadBlobAsync(repoRoot, rel);
+        if (headBlob === null) {
           return {
             removeFromPending: false,
             error: `cannot read HEAD version for ${file.action}`,
           };
         }
+        // Compare against HEAD in the checkout form the working tree actually
+        // holds, or eol and smudge filters read as a content mismatch. Both
+        // reads use the uncapped async twins so a blob past the synchronous git
+        // buffer limit still restores.
+        const headBytes = await worktreeFormAsync(repoRoot, rel, { bytes: headBlob });
         let workBytes: Buffer;
         try {
           workBytes = fs.readFileSync(file.workspacePath);

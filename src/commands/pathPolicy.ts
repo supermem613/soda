@@ -18,6 +18,7 @@ export interface PathPolicyFamilySpec {
   family: PathPolicyFamily;
   dotMeaning: string;
   ellipsisMeaning: string;
+  bareDirectoryMeaning: string;
 }
 
 export interface CommandPathPolicy {
@@ -58,41 +59,49 @@ export const PATH_POLICY_FAMILIES: Record<PathPolicyFamily, PathPolicyFamilySpec
     family: "opened-file-set",
     dotMeaning: "opened files under the invocation working directory",
     ellipsisMeaning: "opened files recursively under the invocation working directory",
+    bareDirectoryMeaning: "rejected: a bare directory is not a selector, use dir/... to select the opened files under it",
   },
   "tracked-file-set": {
     family: "tracked-file-set",
     dotMeaning: "tracked files under the invocation working directory",
     ellipsisMeaning: "tracked files recursively under the invocation working directory",
+    bareDirectoryMeaning: "accepted as a directory selector for tracked files under it",
   },
   "single-repo-file": {
     family: "single-repo-file",
     dotMeaning: "invalid because the command requires one concrete repo file",
     ellipsisMeaning: "invalid because the command requires one concrete repo file",
+    bareDirectoryMeaning: "invalid because the command requires one concrete repo file",
   },
   "filesystem-artifact": {
     family: "filesystem-artifact",
     dotMeaning: "literal filesystem path resolved from the invocation working directory",
     ellipsisMeaning: "literal filesystem path segment, not a recursive selector",
+    bareDirectoryMeaning: "literal path segment, not a directory selector",
   },
   "repo-worktree-path": {
     family: "repo-worktree-path",
     dotMeaning: "the invocation working directory",
     ellipsisMeaning: "literal filesystem path segment, not a recursive selector",
+    bareDirectoryMeaning: "literal path segment, not a directory selector",
   },
   "stream-name-alias": {
     family: "stream-name-alias",
     dotMeaning: "the current stream",
     ellipsisMeaning: "literal stream name",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
   identifier: {
     family: "identifier",
     dotMeaning: "literal identifier",
     ellipsisMeaning: "literal identifier",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
   "shelf-id": {
     family: "shelf-id",
     dotMeaning: "literal shelf id",
     ellipsisMeaning: "literal shelf id",
+    bareDirectoryMeaning: "literal value, not a directory selector",
   },
 };
 

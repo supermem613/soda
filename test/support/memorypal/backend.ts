@@ -494,9 +494,34 @@ export class MemGitBackend {
         return this.updateRef(repo, argv);
       case "commit-tree":
         return this.commitTree(repo, args, opts);
+      case "check-attr":
+        return this.checkAttr(argv, opts);
       default:
         return fail(`memgit: unsupported git subcommand '${sub}'`, 128);
     }
+  }
+
+  /**
+   * This backend owns no .gitattributes and pins eol conversion off, so every
+   * attribute is genuinely unspecified. Answering that, rather than failing as
+   * an unknown verb, is what lets callers that probe for filtered paths take
+   * their unfiltered fast path here exactly as they would on a plain real repo.
+   */
+  private checkAttr(argv: string[], opts: BackendOpts): BackendResult {
+    const nul = argv.includes("-z");
+    const names = argv.filter((a) => !a.startsWith("-") && a !== "--");
+    const fromStdin = argv.includes("--stdin");
+    const raw = fromStdin ? (opts.stdin?.toString("utf8") ?? "") : "";
+    const paths = fromStdin
+      ? raw.split(nul ? "\0" : "\n").filter((p) => p.length > 0)
+      : argv.slice(argv.indexOf("--") + 1).filter((p) => p.length > 0);
+    let out = "";
+    for (const p of paths) {
+      for (const name of names) {
+        out += nul ? `${p}\0${name}\0unspecified\0` : `${p}: ${name}: unspecified\n`;
+      }
+    }
+    return { status: 0, stdout: Buffer.from(out, "utf8"), stderr: "" };
   }
 
   // --- scratch index helpers ---------------------------------------------

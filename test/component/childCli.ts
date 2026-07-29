@@ -1,8 +1,31 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Fixture trees here reach tens of thousands of files, where per-file cost is
+// syscall latency rather than CPU. Issuing the operations through a bounded
+// pool overlaps that latency instead of paying it serially. The bound is
+// deliberately small: the test runner already runs several files at once, and a
+// wide pool starves those sibling processes for disk more than it saves here.
+const FIXTURE_IO_CONCURRENCY = 8;
+
+async function forEachPooled<T>(items: readonly T[], worker: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(FIXTURE_IO_CONCURRENCY, items.length) }, async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) {
+        return;
+      }
+      await worker(items[index]!);
+    }
+  });
+  await Promise.all(runners);
+}
 
 export interface RunStatusResult {
   status: number;
@@ -21,6 +44,11 @@ export class ChildCliHarness {
   readonly repoRoot: string;
   worktreeRoot = "";
   home = "";
+  // Each harness bundles into its own directory. scripts/bundle.mjs wipes its
+  // output directory first, so two harnesses sharing one would delete a CLI the
+  // other is executing. The directory must stay inside the repo because the
+  // bundled CLI locates its install root by walking up from its own location.
+  bundleDir = "";
   env: NodeJS.ProcessEnv = {};
 
   constructor(repoRoot = resolveRepoRoot()) {
@@ -36,6 +64,9 @@ export class ChildCliHarness {
   create(): this {
     this.worktreeRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-worktree-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-home-")));
+    const distRoot = path.join(this.repoRoot, "dist");
+    fs.mkdirSync(distRoot, { recursive: true });
+    this.bundleDir = fs.realpathSync(fs.mkdtempSync(path.join(distRoot, "child-bundle-")));
     fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
     this.env = {
       ...process.env,
@@ -68,7 +99,7 @@ export class ChildCliHarness {
   }
 
   buildBundle(): void {
-    const result = spawnSync(process.execPath, ["scripts/bundle.mjs"], {
+    const result = spawnSync(process.execPath, ["scripts/bundle.mjs", "--outdir", this.bundleDir], {
       cwd: this.repoRoot,
       env: this.env,
       encoding: "utf8",
@@ -95,7 +126,7 @@ export class ChildCliHarness {
   }
 
   adopt(): void {
-    const cliPath = path.join(this.repoRoot, "dist", "bundle", "cli.js");
+    const cliPath = path.join(this.bundleDir, "cli.js");
     const result = spawnSync(process.execPath, [cliPath, "init"], {
       cwd: this.worktreeRoot,
       env: this.env,
@@ -115,7 +146,7 @@ export class ChildCliHarness {
   }
 
   private async runCli(command: string, { heapMb, args = [], collectOutput = false }: RunStatusOptions): Promise<RunStatusResult> {
-    const cliPath = path.join(this.repoRoot, "dist", "bundle", "cli.js");
+    const cliPath = path.join(this.bundleDir, "cli.js");
     const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, cliPath, command, ...args], {
       cwd: this.worktreeRoot,
       env: this.env,
@@ -149,8 +180,8 @@ export class ChildCliHarness {
     };
   }
 
-  /** Write `count` small untracked files into the worktree iteratively. */
-  seedUntracked(count: number): void {
+  /** Write `count` small untracked files into the worktree. */
+  async seedUntracked(count: number): Promise<void> {
     // Long repo-relative paths are what peak memory retains per entry, so the
     // fixture mirrors the benchmark harness with a deep component path around
     // 195 characters. Every file shares the one deep directory and differs only
@@ -161,15 +192,45 @@ export class ChildCliHarness {
     }
     const dir = path.join(this.worktreeRoot, ...parts);
     fs.mkdirSync(dir, { recursive: true });
-    for (let i = 0; i < count; i += 1) {
-      fs.writeFileSync(path.join(dir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
-    }
+    const indices = Array.from({ length: count }, (_, i) => i);
+    await forEachPooled(indices, async (i) => {
+      await fsp.writeFile(path.join(dir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
+    });
   }
 
-  destroy(): void {
-    fs.rmSync(this.worktreeRoot, { recursive: true, force: true, maxRetries: 5 });
-    fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5 });
+  async destroy(): Promise<void> {
+    await Promise.all([
+      removeTreePooled(this.worktreeRoot),
+      removeTreePooled(this.home),
+      removeTreePooled(this.bundleDir),
+    ]);
   }
+}
+
+// Unlinking the leaves through a pool first turns the recursive remove into a
+// walk over empty directories, which is what makes teardown of a large fixture
+// cheap. Git marks its object files read-only on Windows, so a leaf unlink is
+// allowed to fail; the recursive remove below is still responsible for the
+// tree, and it retries and forces.
+async function removeTreePooled(root: string): Promise<void> {
+  let entries;
+  try {
+    entries = await fsp.readdir(root, { recursive: true, withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
+  const files = entries.filter((entry) => entry.isFile() || entry.isSymbolicLink());
+  await forEachPooled(files, async (entry) => {
+    try {
+      await fsp.unlink(path.join(entry.parentPath, entry.name));
+    } catch {
+      // Leave stubborn leaves to the forced recursive remove.
+    }
+  });
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 5 });
 }
 
 function resolveRepoRoot(startDir = process.cwd()): string {

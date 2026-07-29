@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { chunkViews, dropAllAssignmentsForCls } from "../chunks/ownership.js";
 import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
@@ -223,7 +223,12 @@ export function fileVisibleForChangelist(
     return true;
   }
   const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadBlob(repoRoot, rel);
+  // Chunk ownership records line ranges against the checkout form, and the
+  // worktree bytes below are in that form too. Reading HEAD in raw blob form
+  // makes every line look changed on an autocrlf, LFS, or smudge-filter repo,
+  // so no recorded chunk matches and the file wrongly reports no visible chunks
+  // for its own changelist.
+  const headBytes = readHeadWorktreeForm(repoRoot, rel);
   if (headBytes === null || headBytes === undefined) {
     return true;
   }

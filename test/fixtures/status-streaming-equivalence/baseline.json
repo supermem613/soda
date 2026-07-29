@@ -5,6 +5,7 @@
     "initialized": true,
     "branch": "master",
     "stream": "default",
+    "defaultBranch": "main",
     "identity": "default",
     "streamIdentity": "default",
     "attachedRef": "master",

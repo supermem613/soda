@@ -5,8 +5,9 @@ import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../
 import { fileNotOpened, SodaError } from "../errors.js";
 import { fileVisibleForChangelist, findOpenedFile, readPending, readPendingStaleOpenedDiagnostics, type PendingStaleOpenedDiagnostic } from "../workspace/pending.js";
 import { pal } from "../git/pal.js";
-import { catBlobsBatch, readBlobsAtBatch } from "../git/plumbing.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadBlob, readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { worktreeForm } from "../git/materialize.js";
+import { catBlobsBatch, filterAffectedPaths, readBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
@@ -355,24 +356,33 @@ export async function buildDiffResultSet(
   // blob, so a wide changelist paid one subprocess per path per read. submit
   // already hoists the staged set, and the batched readers are the same
   // primitives submit and the tree-level merge engine use.
+  //
+  // The batched readers return stored blob bytes, and every value below is
+  // compared against or rendered beside working-tree bytes. Those agree only
+  // where no filter applies, so one `check-attr` probe names the paths that need
+  // the smudge and those alone fall back to the per-path filtered read. The
+  // probe is a single spawn regardless of changelist width, so the batched shape
+  // survives on a repo with no eol conversion, LFS or attribute-driven filter.
   const stagedPaths = targets.length > 0 ? stagedIndexPaths(ctx.repoRoot) : new Set<string>();
-  const headBlobs = await readBlobsAtBatch(
-    "HEAD",
-    [...new Set(targets.map((t) => repoRelPath(ctx, t)))],
-    ctx.repoRoot,
-  );
+  const targetRels = [...new Set(targets.map((t) => repoRelPath(ctx, t)))];
+  const filtered = filterAffectedPaths(ctx.repoRoot, targetRels);
+  const headBlobs = await readBlobsAtBatch("HEAD", targetRels, ctx.repoRoot);
   const baseBlobs = await catBlobsBatch(
     [...new Set(targets.map((t) => t.haveRev).filter((rev) => isBlobId(rev)))],
     ctx.repoRoot,
   );
   // A path containing a newline cannot be addressed through the batched
   // ls-tree read, so it keeps the single read that always served it.
-  const headBlobFor = (rel: string): Buffer | null =>
-    rel.includes("\n") || rel.includes("\r") ? readHeadBlob(ctx.repoRoot, rel) : headBlobs.get(rel) ?? null;
+  const headBlobFor = (rel: string): Buffer | null => {
+    if (filtered.has(rel)) {
+      return readHeadWorktreeForm(ctx.repoRoot, rel);
+    }
+    return rel.includes("\n") || rel.includes("\r") ? readHeadBlob(ctx.repoRoot, rel) : headBlobs.get(rel) ?? null;
+  };
 
   const diffTargets = targets.map((t): ClDiffTarget => {
     assertPathNotStaged(t.depot, repoRelPath(ctx, t), stagedPaths);
-    const baseBlob = baseBlobForTarget(ctx, t, baseBlobs, headBlobFor);
+    const baseBlob = baseBlobForTarget(ctx, t, baseBlobs, headBlobFor, filtered);
     const dt: ClDiffTarget = {
       depotPath: t.depot,
       workspacePath: t.abs,
@@ -458,7 +468,7 @@ export async function buildDiffResultSet(
         continue;
       }
       seen.add(t.depot);
-      const headBytes = headBlobFor(repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t, baseBlobs, headBlobFor) ?? null;
+      const headBytes = headBlobFor(repoRelPath(ctx, t)) ?? baseBlobForTarget(ctx, t, baseBlobs, headBlobFor, filtered) ?? null;
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
@@ -503,11 +513,19 @@ function baseBlobForTarget(
   target: { abs: string; haveRev: string },
   baseBlobs: Map<string, Buffer | null>,
   headBlobFor: (rel: string) => Buffer | null,
+  filtered: Set<string>,
 ): Buffer | undefined {
   if (!target.haveRev || target.haveRev === "0") {
     return undefined;
   }
   if (isBlobId(target.haveRev)) {
+    const rel = repoRelPath(ctx, target);
+    // The other side of this diff is the working tree. Where a filter applies,
+    // the stored blob is smudged into that same form first, because diffing
+    // stored bytes against checkout bytes reports every line as changed.
+    if (filtered.has(rel)) {
+      return worktreeForm(ctx.repoRoot, rel, { blobSha: target.haveRev });
+    }
     // A batch miss falls back to the single read so a missing or non-blob
     // object still throws the same fail-loud error it always did.
     return baseBlobs.get(target.haveRev) ?? pal.objects.catBlob(target.haveRev, ctx.repoRoot);

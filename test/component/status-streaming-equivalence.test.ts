@@ -26,8 +26,8 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     fs.writeFileSync(path.join(harness.worktreeRoot, "untracked-β.txt"), "beta\n", "utf8");
   });
 
-  after(() => {
-    harness?.destroy();
+  after(async () => {
+    await harness?.destroy();
     harness = undefined;
   });
 

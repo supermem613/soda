@@ -3,9 +3,9 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { resolveFileArg, repoRelative, runReadCommand, depotToRepoRel } from "../runtime.js";
 import { findOpenedFile, normalizePath, readPending } from "../workspace/pending.js";
 import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
-import { readHeadBlob } from "../chunks/reconstruct.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { materializeWithOwnership } from "../chunks/ownership.js";
-import { hashObjectNoWrite } from "../git/plumbing.js";
+import { hashObjectForPathNoWrite, lookupBlobAt } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { SodaError } from "../errors.js";
 import { assertConcreteRepoFileArg } from "./pathPolicy.js";
@@ -77,7 +77,14 @@ export function registerMaterialize(globals: SdGlobalOpts) {
 
       const depot = opened.depotPath;
       const rel = repoRelative(opened.workspacePath, ctx);
-      const headBytes = readHeadBlob(ctx.repoRoot, rel);
+      // base and post are rendered side by side by the client, so both must be
+      // in the form git checks out; a blob-form base would show every line as
+      // changed on an autocrlf, LFS or custom-filter repo. The ids stay in git's
+      // stored blob form, because a client compares them against git's own
+      // object ids: baseSha is HEAD's blob id, and postSha is what
+      // `git hash-object <path>` reports for the post-image.
+      const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
+      const baseSha = lookupBlobAt("HEAD", rel, ctx.repoRoot);
       const postBytes = opened.action === "delete" ? null : clOwnedPostImage(opened, depot, cl, headBytes, pending);
 
       // Renderability gate: binary-typed, or any present side is not valid UTF-8.
@@ -99,8 +106,8 @@ export function registerMaterialize(globals: SdGlobalOpts) {
           { tag: "post", value: binary ? null : postStr },
           { tag: "baseSize", value: headBytes !== null ? headBytes.length : null },
           { tag: "postSize", value: postBytes !== null ? postBytes.length : null },
-          { tag: "baseSha", value: headBytes !== null ? hashObjectNoWrite(headBytes, ctx.repoRoot) : null },
-          { tag: "postSha", value: postBytes !== null ? hashObjectNoWrite(postBytes, ctx.repoRoot) : null },
+          { tag: "baseSha", value: baseSha },
+          { tag: "postSha", value: postBytes !== null ? hashObjectForPathNoWrite(postBytes, ctx.repoRoot, rel) : null },
         ],
         `${depotToRepoRel(depot)} @ ${cl} (${opened.action})`,
       );

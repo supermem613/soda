@@ -109,7 +109,28 @@ export interface GitBackend {
   launchWindow?(url: string): WindowLaunch;
 }
 
-const MAX_GIT_BUFFER = 256 * 1024 * 1024;
+// The synchronous git path buffers a whole command's stdout in memory, so this
+// cap is what makes an oversized read fail loudly instead of truncating. It is
+// a seam rather than a constant so the contracts that pin the over-buffer
+// branch can prove it against a small blob. Without the seam each of those two
+// contracts has to push 257MB through allocation, disk, zlib and read-back on
+// every single test run just to cross a fixed 256MB line.
+const DEFAULT_MAX_GIT_BUFFER = 256 * 1024 * 1024;
+let maxGitBuffer = DEFAULT_MAX_GIT_BUFFER;
+
+/** Bytes of stdout the synchronous git path will buffer before failing. */
+export function maxGitBufferBytes(): number {
+  return maxGitBuffer;
+}
+
+/**
+ * Override the synchronous git stdout cap. Pass no argument to restore the
+ * default. Callers must restore it in a finally block, because the bound is
+ * process-wide and every later sync git call observes it.
+ */
+export function setMaxGitBuffer(bytes: number = DEFAULT_MAX_GIT_BUFFER): void {
+  maxGitBuffer = bytes;
+}
 
 let activeBackend: GitBackend | null = null;
 let gitCallSeq = 0;
@@ -337,7 +358,7 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
     cwd: opts.cwd,
     env: trustedGitEnvFor(configuredHooksPath, opts.env),
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   }));
   if (r.error) {
     throw r.error;
@@ -449,7 +470,7 @@ export function realUserGitRun(args: string[], opts: ProcRunOpts): ProcResult {
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   }));
   if (r.error) {
     throw r.error;
@@ -565,7 +586,7 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
       cwd: root,
       env: opts.env ?? process.env,
       input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
+      maxBuffer: maxGitBuffer,
     }));
     return commandResult(result);
   }
@@ -573,7 +594,7 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
     cwd: root,
     env: opts.env ?? process.env,
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   })));
 }
 
@@ -587,7 +608,7 @@ export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcR
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   })));
 }
 
@@ -603,7 +624,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
     cwd: repoRoot,
     env,
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   }));
   let result: ReturnType<typeof spawnSync>;
   if ((check.status ?? -1) === 0) {
@@ -611,14 +632,14 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
       cwd: repoRoot,
       env,
       input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
+      maxBuffer: maxGitBuffer,
     }));
   } else {
     result = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
       input: opts.stdin,
-      maxBuffer: MAX_GIT_BUFFER,
+      maxBuffer: maxGitBuffer,
     }));
   }
   if ((result.status ?? -1) !== 0) {
@@ -628,7 +649,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
     cwd: repoRoot,
     env,
     input: opts.stdin,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   })));
 }
 
@@ -638,7 +659,7 @@ export function selfUpdate(repoRoot: string): CommandResult {
   if (backend.selfUpdate) {
     return backend.selfUpdate(repoRoot);
   }
-  const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: MAX_GIT_BUFFER }));
+  const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: maxGitBuffer }));
   return commandResult(r);
 }
 
@@ -648,11 +669,11 @@ export function selfBuild(repoRoot: string): CommandResult {
   if (backend.selfBuild) {
     return backend.selfBuild(repoRoot);
   }
-  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER }));
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: maxGitBuffer }));
   if ((install.status ?? -1) !== 0) {
     return commandResult(install);
   }
-  return commandResult(spawnSync("npm", ["run", "build"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })));
+  return commandResult(spawnSync("npm", ["run", "build"], hiddenSpawnSyncOptions({ cwd: repoRoot, shell: process.platform === "win32", maxBuffer: maxGitBuffer })));
 }
 
 function commandResult(r: ReturnType<typeof spawnSync>): CommandResult {
@@ -730,7 +751,7 @@ export function runNpm(args: string[], cwd: string): CommandResult {
     return backend.selfBuild(cwd);
   }
   return commandResult(
-    spawnSync("npm", args, hiddenSpawnSyncOptions({ cwd, shell: process.platform === "win32", maxBuffer: MAX_GIT_BUFFER })),
+    spawnSync("npm", args, hiddenSpawnSyncOptions({ cwd, shell: process.platform === "win32", maxBuffer: maxGitBuffer })),
   );
 }
 
@@ -747,7 +768,7 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
     cwd,
     shell: process.platform === "win32",
     timeout: timeoutMs,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   }));
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
@@ -776,7 +797,7 @@ export function realRunCheck(tool: string, args: string[], cwd: string, timeoutM
     cwd,
     env,
     timeout: timeoutMs,
-    maxBuffer: MAX_GIT_BUFFER,
+    maxBuffer: maxGitBuffer,
   });
   if (r.error) {
     const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";

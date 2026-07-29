@@ -36,7 +36,6 @@ function clearReadOnlyRecursive(target: string): void {
 export function removeTempDir(dir: string): void {
   const deadline = Date.now() + (process.platform === "win32" ? 10_000 : 0);
   for (;;) {
-    clearReadOnlyRecursive(dir);
     try {
       fs.rmSync(dir, { recursive: true, force: true });
       return;
@@ -45,6 +44,11 @@ export function removeTempDir(dir: string): void {
       if (!fs.existsSync(dir) || !RETRYABLE_REMOVE_CODES.has(code ?? "") || Date.now() >= deadline) {
         throw err;
       }
+      // Only git object files are normally read-only, so the success path must
+      // not pay for a whole extra lstat-and-chmod walk of the tree. Clearing
+      // the flags is deferred to this retry, which preserves the previous
+      // behaviour for every tree that genuinely needs it.
+      clearReadOnlyRecursive(dir);
       sleepSync(100);
     }
   }

@@ -134,9 +134,18 @@ single-object commands with `StructuredResult` (`src/domain/StructuredResult.ts`
 
 Status and prompt consumers should treat the `status` payload as stream-first. The
 current stream identity is the primary location, `default` is the reserved base
-stream, and any branch field is only the backing implementation detail for that
+stream, and the branch field is the backing implementation detail for that
 stream. Prompt integrations and shell prompts should read the status summary's
 stream/prompt identity instead of assuming a no-stream or branch-only state.
+
+The branch is still worth showing when it contradicts that identity. Compare
+`branch` against the stream name and against `defaultBranch`: when it matches
+either, the stream name already says everything, and when it matches neither,
+the pairing is real state and the branch belongs in the prompt. `defaultBranch`
+is captured the first time a worktree leaves the default stream, so consumers
+fall back to `main` when it is absent. A plain git repo reports `initialized:
+false` with the reserved `default` stream, so consumers show its branch rather
+than the literal word `default`.
 
 `status.summary.repoRoot` is always the inspected worktree root. In a sidequest,
 that is the sidequest worktree. Consumers that need the owning main repository
@@ -241,7 +250,7 @@ same commit. Known in-repo consumers:
 
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
-| `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.branch` summary) | update the field path |
+| `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
 | `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
 | `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 

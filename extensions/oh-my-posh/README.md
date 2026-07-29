@@ -19,11 +19,28 @@ Dirty case:
 <stream> +<added> ~<changed> -<deleted> cl:<active> ?<default> !<conflicts> shelf:<shelves> ↑<ahead> ↓<behind>
 ```
 
+Stream sitting on an unexpected branch:
+
+```text
+<stream> ⎇ <branch>
+```
+
 Rules:
 
 - The extension reads the `sd status` summary from `data.summary`.
 - Use the stream identity for the prompt text. Show the stream name for both
-  `default` and named streams; the branch field is not used for the prompt text.
+  `default` and named streams.
+- Append `⎇ <branch>` when the attached branch is neither the stream's own name
+  nor `defaultBranch`. A stream parked where you expect it adds no information,
+  but a stream pointing anywhere else is state that must stay visible. soda
+  captures `defaultBranch` the first time a worktree leaves the default stream,
+  so the extension falls back to `main` when the field is absent.
+- The branch glyph is deliberate. `->` already means the remote branch a stream
+  publishes to, so an arrow here would read as a push target rather than the
+  local branch HEAD sits on.
+- A plain git repo (`initialized` is false) has no stream registry. soda still
+  reports the `default` stream there, so show the branch alone instead of the
+  literal word `default`.
 - Show `+`, `~`, and `-` only when their file counts are non-zero.
 - Show `cl:<n>` when more than one active changelist exists.
 - Show `?<n>` when the default changelist has files and there is at least one
@@ -37,6 +54,9 @@ Rules:
 - `SD_PROMPT_SYNC_STATUS` reports `diverged`, `ahead`, or `behind` only when
   the repo is otherwise clean. Dirty or conflicted repos keep the local state
   color authoritative while the text still shows pending push and pull counts.
+- `SD_PROMPT_STREAM` and `SD_PROMPT_BRANCH` carry the raw identity parts so a
+  theme can colour or glyph them on its own terms without forking this
+  extension.
 
 Orphaned sidequest husk:
 

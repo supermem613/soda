@@ -332,6 +332,38 @@ working-tree file with the clean filter (`git hash-object --path=<rel> <file>`)
 and compare it to the tree's blob OID (`git rev-parse HEAD:<rel>`). Equal OIDs
 mean the content matches even when the raw on-disk bytes differ by EOL.
 
+## Reading committed content for comparison
+
+Materialization is the write half of one rule; this is the read half. Whenever
+`sd` reads HEAD in order to compare it against the working tree, or to rebuild
+content by combining it with working-tree bytes, it reads through the same
+filters: `readHeadWorktreeForm` resolves the path's HEAD blob and returns it in
+checkout form. Reading the raw blob instead pairs clean-form bytes with
+smudge-form bytes, and on an `core.autocrlf`, LFS or custom-filter repo every
+line then compares as changed.
+
+This matters beyond cosmetics because chunk ownership records **line ranges**,
+and a line range only means something relative to a chosen form. The ranges in
+`pending.json` are expressed against checkout form, so any code that re-segments
+a file, decides which chunks a changelist still owns, or rebuilds a changelist's
+content must use checkout form to agree with them. Mixing the two forms here
+does not merely misreport: it silently rebuilds the wrong content.
+
+Which form a consumer needs is decided by the consumer, not by the reader:
+
+- Chunk alignment, chunk rebuilds, and any comparison against the working tree
+  use **checkout form**.
+- Content that must round-trip through git as a stored object — pack facets,
+  committed blobs, and anything handed to `writeWorktreeFiltered` as raw bytes —
+  uses **blob form**. `blobForm` converts checkout-form content back.
+- Published blob identifiers stay blob-form ids, so they still match
+  `git rev-parse HEAD:<rel>` and `git hash-object --path=<rel>`.
+
+`readHeadBlob` remains for consumers that genuinely want stored blob form. A
+guard test (`test/unit/no-mixed-head-form.test.ts`) lists every raw HEAD read in
+the tree and fails on a new one that is not classified, so the choice stays
+deliberate.
+
 ## Phantom-dirty paths and fast-forward
 
 A **phantom-dirty** path is one `git status` reports as worktree-modified while
