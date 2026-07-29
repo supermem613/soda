@@ -78,6 +78,7 @@ import {
   statusBranchV2Z,
   statusBranchV2ZStream,
   showBlobBuf,
+  showBlobBufAsync,
   blamePorcelain,
   blameRevPath,
 } from './ops.js';
@@ -94,6 +95,7 @@ export const pal = {
     hashObjectWriteBatchAsync,
     catBlob,
     showBlob: showBlobBuf,
+    showBlobAsync: showBlobBufAsync,
   },
   refs: {
     updateRefCas,

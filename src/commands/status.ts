@@ -389,6 +389,10 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     initialized: true,
     branch: identity.branch,
     stream,
+    // Prompt consumers need the expected branch for a stream to decide whether
+    // showing `branch` alongside `stream` adds information or just noise.
+    // streamsState is already in memory here, so this costs no extra read.
+    defaultBranch: streamsState.defaultBranch ?? "main",
     identity: identity.identity,
     streamIdentity: identity.identity,
     attachedRef: identity.attachedRef,
@@ -490,6 +494,9 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
     initialized: false,
     branch: attachedRef,
     stream: DEFAULT_STREAM,
+    // A plain git repo has no soda stream registry, so the branch is the whole
+    // identity. Emit the field anyway to keep one summary shape for consumers.
+    defaultBranch: "main",
     identity: DEFAULT_STREAM,
     streamIdentity: DEFAULT_STREAM,
     attachedRef,

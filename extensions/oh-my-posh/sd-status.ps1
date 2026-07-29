@@ -43,6 +43,49 @@ function Test-SdPromptSidequestPath {
     return $false
 }
 
+function Get-SdPromptIdentity {
+    param(
+        [Parameter(Mandatory)]
+        $View
+    )
+
+    $stream = if ($null -ne $View.stream) { [string]$View.stream } else { '' }
+    $branch = if ($null -ne $View.branch) { [string]$View.branch } else { '' }
+
+    # A plain git repo has no stream registry. soda still reports the `default`
+    # stream there, so keying off the stream name alone would render every plain
+    # repo as the literal word "default". The branch is the whole identity.
+    if ($View.initialized -eq $false) {
+        if (-not [string]::IsNullOrWhiteSpace($branch) -and $branch -ne 'HEAD') {
+            return $branch
+        }
+        return $stream
+    }
+
+    if ([string]::IsNullOrWhiteSpace($stream)) {
+        return $branch
+    }
+    if ([string]::IsNullOrWhiteSpace($branch)) {
+        return $stream
+    }
+
+    # Show the branch only when it is not the one the stream is expected to sit
+    # on. A stream parked on its own branch or on the repo default adds no
+    # information, but a stream pointing somewhere else is state the user must
+    # see. soda captures defaultBranch the first time a worktree leaves the
+    # default stream, so fall back to "main" the way reconcile does.
+    $defaultBranch = if (-not [string]::IsNullOrWhiteSpace($View.defaultBranch)) { [string]$View.defaultBranch } else { 'main' }
+    if ($branch -eq $stream -or $branch -eq $defaultBranch) {
+        return $stream
+    }
+
+    # The branch glyph, not an arrow. statusline.ps1 already spends "->" on the
+    # remote branch a stream publishes to, so reusing it here would read as a
+    # push target rather than the local branch HEAD sits on.
+    $gitBranchGlyph = [char]0x2387
+    return "$stream $gitBranchGlyph $branch"
+}
+
 function Format-SdPromptText {
     param(
         [Parameter(Mandatory)]
@@ -64,7 +107,7 @@ function Format-SdPromptText {
 
     $aheadGlyph = [char]0x2191
     $behindGlyph = [char]0x2193
-    $name = if (-not [string]::IsNullOrWhiteSpace($View.stream)) { $View.stream } elseif (-not [string]::IsNullOrWhiteSpace($View.branch)) { $View.branch } else { '' }
+    $name = Get-SdPromptIdentity -View $View
     $parts = @($name)
     if ($View.added -gt 0) {
         $parts += "+$($View.added)"
@@ -99,6 +142,8 @@ function Format-SdPromptText {
 
 function Clear-SdPromptEnv {
     $env:SD_PROMPT_TEXT = ''
+    $env:SD_PROMPT_STREAM = ''
+    $env:SD_PROMPT_BRANCH = ''
     $env:SD_PROMPT_HAS_CONFLICTS = ''
     $env:SD_PROMPT_HAS_LOCAL_CHANGES = ''
     $env:SD_PROMPT_COLOR_STATUS = ''
@@ -113,6 +158,15 @@ function Set-SdPromptViewEnv {
 
     Clear-SdPromptEnv
     $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View
+
+    # Expose the identity parts separately so a theme can colour or glyph the
+    # stream and the branch on its own terms without forking this extension.
+    if ($null -ne $View.stream) {
+        $env:SD_PROMPT_STREAM = [string]$View.stream
+    }
+    if ($null -ne $View.branch) {
+        $env:SD_PROMPT_BRANCH = [string]$View.branch
+    }
 
     # A terminal orphaned sidequest husk is a distinct dormant state that owns the
     # color ahead of the live conflict, change, and sync signals. Those are all

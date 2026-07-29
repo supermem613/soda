@@ -480,6 +480,19 @@ export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): 
 }
 
 /**
+ * Uncapped async twin of catFileFiltered; callers materializing a blob that may
+ * exceed the synchronous git buffer cap must use it.
+ */
+export async function catFileFilteredAsync(sha: string, repoRelPath: string, cwd: string): Promise<Buffer> {
+  assertRepoRelativePath(repoRelPath);
+  const r = await gitBufAsync(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
+  if (r.status !== 0) {
+    throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
+  }
+  return r.stdout;
+}
+
+/**
  * Resolve a ref (any rev-parse expression) to a SHA. Returns null on failure.
  */
 export function revParse(rev: string, cwd: string): string | null {

@@ -22,7 +22,10 @@ test("undo measurement stops within the file cap and reports truncation", () => 
       maxFiles: 3,
       maxBytes: 1024 * 1024,
       maxMs: 1_000,
-      maxRssMb: 512,
+      // The RSS guard measures whole-process memory and is evaluated before the
+      // file cap. A realistic ceiling would let ambient runner memory decide
+      // this case instead of the file cap this test exercises.
+      maxRssMb: 65_536,
     });
 
     assert.equal(report.truncated, true);

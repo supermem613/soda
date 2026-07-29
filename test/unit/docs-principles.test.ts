@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { commandSpecs } from "../../src/registry.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +32,12 @@ function readDoc(relativePath: string): string {
   return readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
+function commandSpec(command: string) {
+  const spec = commandSpecs.find((candidate) => candidate.path.join(" ") === command);
+  assert.ok(spec, command);
+  return spec;
+}
+
 describe("docs principles", () => {
   it("rejects stale undo/redo/recovery wording in markdown docs", () => {
     const hits: Array<{ file: string; reason: string; match: string }> = [];
@@ -46,6 +53,17 @@ describe("docs principles", () => {
     }
 
     assert.deepEqual(hits, [], `stale docs wording found: ${hits.map((hit) => `${hit.file}: ${hit.reason} (${hit.match})`).join("; ")}`);
+  });
+
+  it("documents the bare-directory rejection for opened-file selectors", () => {
+    for (const command of ["assign", "chunks", "diff", "revert"]) {
+      const summaries = (commandSpec(command).arguments ?? []).map((argument) => argument.summary).join("\n");
+      assert.match(summaries, /dir\/\.\.\./, `${command} should mention dir/...`);
+      assert.match(summaries, /bare directory/i, `${command} should mention bare directories`);
+    }
+
+    assert.match(readDoc("docs/DIFF.md"), /bare directory/i);
+    assert.match(readDoc("docs/AGENTIC.md"), /bare directory/i);
   });
 
   it("keeps the current recovery principle in the core docs", () => {
