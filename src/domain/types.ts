@@ -516,12 +516,16 @@ export interface RepoMeta {
 
 /**
  * Records tracked worktree files a command overwrites outside any changelist so
- * the undo engine can capture their pre-command bytes. rewind is the sole
- * producer today. The undo capture layer owns the concrete implementation.
+ * the undo engine can capture their pre-command bytes, and settles the before
+ * snapshot once auto-discovery has run. rewind is the sole producer of recorded
+ * paths today. The undo capture layer owns the concrete implementation.
  */
 export interface UndoWorktreeRecorder {
   record(repoRel: string): void;
   entries(): string[];
+  settle(): void;
+  settled(): boolean;
+  failure(): string | undefined;
 }
 
 export interface SdGlobalOpts {

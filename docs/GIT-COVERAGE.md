@@ -87,7 +87,7 @@ workspace.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git clone <url>` | `sd clone <url>` | ✅ `sd clone` uses the remote's humanish repository name when you omit a target directory, then adopts the fresh clone as its final step so the new checkout is immediately soda-ready. |
-| `git init` | `sd init [path]` | ✅ Initializes the Git repo through soda. Existing raw-Git repos are bootstrapped on first `sd` use. |
+| `git init` | `sd init [path]` | ✅ soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |
 
@@ -217,10 +217,16 @@ no longer carries any revspec form. See the design note at the end of this file.
 `sd undo` and `sd redo` restore snapshot-backed sd operation state for captured
 local sd operations by exact journal event ID. The journal
 remains the forensic timeline, and the undo snapshots are local workspace
-recovery data, not remote backup. They cannot recover missing git objects,
-cannot undo external non-sd edits made after an operation, do not use
-`outputPreview` as state, and do not turn stack-management or read-only commands
-into undoable operations.
+recovery data, not remote backup. They cannot recover missing git objects, do
+not use `outputPreview` as state, and do not turn stack-management or read-only
+commands into undoable operations.
+
+Edits made outside sd after an operation do not block the undo. `sd undo` sets
+that drift aside and `sd redo` restores it along with the operation's own state,
+so the pair is a round trip rather than a discard. Until the redo runs, the drift
+is held in the journal; recording a new operation invalidates the redo entry, and
+the drift it was holding is retained separately rather than reclaimed with it.
+`sd undo` still refuses any event that is not the top of the undo stack.
 
 ## Undo/redo coverage classification
 

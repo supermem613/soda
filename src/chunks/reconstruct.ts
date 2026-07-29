@@ -33,3 +33,9 @@ export function readHeadWorktreeForm(repoRoot: string, repoRel: string): Buffer 
   }
   return worktreeForm(repoRoot, repoRel, { blobSha: sha });
 }
+
+/** Uncapped async twin used when the HEAD blob may exceed the synchronous git buffer cap. */
+export async function readHeadBlobAsync(repoRoot: string, repoRel: string): Promise<Buffer | null> {
+  const r = await pal.objects.showBlobAsync(`HEAD:${repoRel}`, repoRoot);
+  return r.status === 0 ? r.stdout : null;
+}
