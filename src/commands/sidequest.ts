@@ -1782,6 +1782,14 @@ export async function completeSidequestRefreshAfterContinue(ctx: SdContext, side
   await markRefreshed(entry.name, baseSha, ctx.homeDir);
 }
 
+export async function completeSidequestRefreshAfterMerge(
+  ctx: SdContext,
+  txn: { sidequest?: { name: string }; targetRef: string; incomingCommit: string },
+): Promise<void> {
+  const sidequestName = sidequestNameForTransaction(ctx, txn, "active");
+  await completeSidequestRefreshAfterContinue(ctx, sidequestName, txn.incomingCommit);
+}
+
 export async function reactivateSidequestFinishAfterAbort(ctx: SdContext, sidequestName: string): Promise<void> {
   const entry = sidequestByName(ctx, sidequestName, "finishing");
   await mutateGlobalSidequests(ctx.homeDir, (s) => {
