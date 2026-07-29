@@ -19,6 +19,7 @@ export const CONFIG_KEYS = [
   "journal.undo.maxEntries",
   "journal.undo.maxBytes",
   "journal.undo.minEntries",
+  "lifecycleHooks.enabled",
 ] as const;
 
 export type ConfigKey = typeof CONFIG_KEYS[number];
@@ -58,6 +59,9 @@ export interface SodaConfigFile {
       minEntries?: string;
     };
   };
+  lifecycleHooks?: {
+    enabled?: string;
+  };
 }
 
 export interface ConfigEntry {
@@ -72,6 +76,7 @@ export const CONFIG_DEFAULTS: Partial<Record<ConfigKey, string>> = {
   "user.name": "soda",
   "pack.client": "SODA-CLIENT",
   "sidequest.setup": "auto",
+  "lifecycleHooks.enabled": "true",
 };
 
 export function isConfigKey(key: string): key is ConfigKey {
@@ -114,6 +119,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.journal?.undo?.maxBytes;
     case "journal.undo.minEntries":
       return config.journal?.undo?.minEntries;
+    case "lifecycleHooks.enabled":
+      return config.lifecycleHooks?.enabled;
   }
 }
 
@@ -167,6 +174,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
         ...(next.journal ?? {}),
         undo: { ...(next.journal?.undo ?? {}), minEntries: value },
       };
+      break;
+    case "lifecycleHooks.enabled":
+      next.lifecycleHooks = { ...(next.lifecycleHooks ?? {}), enabled: value };
       break;
   }
   return pruneConfig(next);
@@ -240,6 +250,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
         delete next.journal.undo.minEntries;
       }
       break;
+    case "lifecycleHooks.enabled":
+      if (next.lifecycleHooks) {
+        delete next.lifecycleHooks.enabled;
+      }
+      break;
   }
   return pruneConfig(next);
 }
@@ -252,7 +267,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "sidequest", "journal"]);
+  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "sidequest", "journal", "lifecycleHooks"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
@@ -324,8 +339,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
   if (raw.journal !== undefined) {
     if (!isRecord(raw.journal)) {
       throw new Error(`config file ${sourcePath} field "journal" must be an object.`);
-    }
-    const allowedJournal = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes", "undo"]);
+    }    const allowedJournal = new Set(["ringMaxBytes", "segmentMaxBytes", "outputPreviewCapBytes", "undo"]);
     for (const key of Object.keys(raw.journal)) {
       if (!allowedJournal.has(key)) {
         throw new Error(`config file ${sourcePath} has unknown journal key "${key}".`);
@@ -379,6 +393,21 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
       }
     }
   }
+  if (raw.lifecycleHooks !== undefined) {
+    if (!isRecord(raw.lifecycleHooks)) {
+      throw new Error(`config file ${sourcePath} field "lifecycleHooks" must be an object.`);
+    }
+    const allowedLifecycleHooks = new Set(["enabled"]);
+    for (const key of Object.keys(raw.lifecycleHooks)) {
+      if (!allowedLifecycleHooks.has(key)) {
+        throw new Error(`config file ${sourcePath} has unknown lifecycleHooks key "${key}".`);
+      }
+    }
+    out.lifecycleHooks = {};
+    if (raw.lifecycleHooks.enabled !== undefined) {
+      out.lifecycleHooks.enabled = parseString(raw.lifecycleHooks.enabled, sourcePath, "lifecycleHooks.enabled");
+    }
+  }
   return pruneConfig(out);
 }
 
@@ -422,29 +451,18 @@ function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: 
   return { match, values };
 }
 
+/**
+ * Deep-copy the whole config document.
+ *
+ * This used to copy section by section, which silently dropped any section the
+ * copy did not enumerate. Because every write goes through here, a newly added
+ * section vanished before the file was written while `sd config set` still
+ * reported success and echoed the value back. Cloning the document wholesale
+ * removes that failure mode for every future section.
+ */
 function cloneConfig(config: SodaConfigFile): SodaConfigFile {
-  const next: SodaConfigFile = { version: CONFIG_VERSION };
-  if (config.repoDefaults !== undefined) {
-    next.repoDefaults = config.repoDefaults.map((entry) => ({ match: entry.match, values: { ...entry.values } }));
-  }
-  if (config.user !== undefined) {
-    next.user = config.user ? { ...config.user } : undefined;
-  }
-  if (config.pack !== undefined) {
-    next.pack = config.pack ? { ...config.pack } : undefined;
-  }
-  if (config.sidequest !== undefined) {
-    next.sidequest = config.sidequest ? { ...config.sidequest } : undefined;
-  }
-  if (config.journal !== undefined) {
-    next.journal = { ...config.journal };
-    if (config.journal.undo !== undefined) {
-      next.journal.undo = { ...config.journal.undo };
-    }
-  }
-  return next;
+  return { ...structuredClone(config), version: CONFIG_VERSION };
 }
-
 function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   const next = cloneConfig(config);
   if (next.user && next.user.name === undefined && next.user.email === undefined) {
@@ -452,6 +470,9 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   }
   if (next.pack && next.pack.client === undefined) {
     delete next.pack;
+  }
+  if (next.lifecycleHooks && next.lifecycleHooks.enabled === undefined) {
+    delete next.lifecycleHooks;
   }
   if (
     next.sidequest &&

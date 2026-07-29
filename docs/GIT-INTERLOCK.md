@@ -11,6 +11,18 @@ The managed dispatcher is a small bridge between the repo's Git hooks and the `s
 - `core.hooksPath` is pointed at the managed dispatcher directory, but the dispatcher keeps a record of the previous hooks path and can invoke it when that path is explicitly allowed.
 - If a repository already had its own hooks path, `sd hooks integrate` can adopt that path instead of blindly overwriting it.
 
+## Lifecycle hooks: captured, not dispatched
+
+`post-merge` and `post-checkout` are treated differently from the three guard hooks, and the difference is deliberate.
+
+- The managed hook set stays exactly `pre-commit`, `reference-transaction`, and `pre-push`. No managed dispatcher is installed for `post-merge` or `post-checkout`.
+- The repo's own `post-merge` and `post-checkout` bodies **are** captured into the workspace alongside the guard hooks, so `sd` knows what the repo wants to run.
+- `sd` then invokes them itself, once, at the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync` fast-forwards, and `post-checkout` after `sd stream <name>` moves the worktree.
+
+Installing a managed dispatcher for these two would double-fire them. `sd` routes its own Git calls with `soda.gitInterlock.allow=true`, and that flag is exactly the condition the dispatcher delegates to the prior hooks path on. A managed `post-merge` would therefore run during `sd`'s own reconcile Git call, and then again at the verb boundary. Capturing the body without installing a dispatcher is what makes exactly-once possible.
+
+Hook output is captured into the command's JSON envelope as `data.hooks[]` rather than inherited, so stdout stays a single JSON document. A non-zero hook exit is a warning, not a failure: the reconcile or switch already succeeded, so the command still exits 0 and reports the exit code. Pass `--no-hooks` to skip the invocation for a single command, or set `lifecycleHooks.enabled` to `false` to disable it for the repo (see [`CONFIG.md`](./CONFIG.md)). `sd journal` records what ran on each event's `lifecycleHooks` field.
+
 ## Explicit `sd hooks integrate` workflow
 
 The integration workflow is explicit and reversible.

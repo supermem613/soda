@@ -142,6 +142,32 @@ common "branch off my current work" case, and it stays frictionless.
 
 ---
 
+## The `post-checkout` boundary ✅
+
+When a stream switch actually moves the worktree, soda runs the repo's own
+`post-checkout` hook exactly once, right after the switch settles.
+
+- It runs only when HEAD actually moved. Starting a new stream forks at the
+  current commit, so nothing runs and `data.hooks` is `[]`.
+- It runs once per `sd stream <name>`, not once per internal Git call. soda
+  routes its own Git through an empty `core.hooksPath`, so the hook fires at the
+  verb boundary rather than from inside soda's plumbing.
+- It receives Git's own argument contract, `<previous-HEAD> <new-HEAD> 1`. The
+  trailing `1` marks a branch checkout rather than a file checkout, which is the
+  argument a husky-style hook inspects to decide whether to act.
+- Its stdout and stderr are captured into the JSON envelope as `data.hooks[]`,
+  never printed, so `sd stream` still emits exactly one JSON document.
+- A non-zero exit is a warning, not a failure. The switch already happened, so
+  the command still exits 0 and reports the hook's exit code.
+
+Skip it for a single command with `sd stream <name> --no-hooks`.
+
+```bash
+sd stream feature-x --no-hooks   # switch without running post-checkout
+```
+
+---
+
 ## Where `sd history` (the smartlog) fits ✅
 
 `sd history` is the **smartlog** (the Sapling model): the lens onto your streams.

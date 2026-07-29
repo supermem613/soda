@@ -22,6 +22,14 @@ Each captured command writes a begin and end record. The journal stores:
 - cwd, worktree, stream, sidequest, and event ID
 - timestamps, exit status, and a capped preview of stdout/stderr
 - recovery metadata for snapshot-backed undo/redo
+- `lifecycleHooks`, the repo lifecycle hooks `sd` ran at the command's verb
+  boundary, each with its `hook` name, whether it `ran`, its `exitCode`, its
+  `durationMs`, and a `skipped` reason when it did not run
+
+`lifecycleHooks` is a dedicated end-record field rather than something parsed
+back out of the stdout preview. The preview is capped, so it cannot be relied on
+to prove what ran; without a structured field the journal could not answer
+whether a repo's `post-merge` hook fired after a `sd sync`, or why it did not.
 
 `sd journal <event-id>` derives event detail from the command's JSON output
 preview. If a command refuses to act, the command record should emit structured

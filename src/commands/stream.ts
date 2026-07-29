@@ -10,6 +10,9 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor } from "../sidequest/active.js";
+import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
+import { buildLifecycleEnvelopeFromBase } from "./reconcileShared.js";
+import { createCapturingHost, productionHost, ExitSignal } from "../platform/host.js";
 
 /**
  * sd stream [<name>] — manage hidden, named lines of work.
@@ -22,7 +25,10 @@ import { activeSidequestFor } from "../sidequest/active.js";
  * recorded base branch.
  */
 export function registerStream(globals: SdGlobalOpts) {
-  return async (name: string | undefined, cmdOpts: { d?: boolean }) => {
+  return async (name: string | undefined, cmdOpts: { d?: boolean; noHooks?: boolean }) => {
+    if (!cmdOpts.d && name !== undefined) {
+      return runStreamSwitch(globals, name, !!cmdOpts.noHooks);
+    }
     return runCommand("stream", globals, async (ctx) => {
       if (cmdOpts.d) {
         if (!name) {
@@ -33,18 +39,6 @@ export function registerStream(globals: SdGlobalOpts) {
         }
         return deleteStream(ctx, name);
       }
-      if (name !== undefined) {
-        if (!isValidPendingClName(name)) {
-          throw invalidPendingClName(name);
-        }
-        // Hold the carry guard across the whole stream switch: an interrupted
-        // pull's journal would otherwise be stranded once HEAD moves. The guard
-        // is the outermost lock, so the inner mutateStreams (WORKSPACE) is safe.
-        return guardedMutation(ctx.workspaceDir, ctx.wtName, "switching streams", () =>
-          switchStream(ctx, name),
-        );
-      }
-
       let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
       if (state.current[ctx.wtName] === undefined) {
         state = await mutateStreams(ctx.workspaceDir, (s) => {
@@ -129,9 +123,48 @@ async function deleteStream(
   return rs;
 }
 
+/**
+ * A stream switch buffers its own envelope so the repo's post-checkout hook,
+ * which can only run after HEAD has moved, can still be reported inside the
+ * single JSON envelope this command is allowed to print.
+ */
+async function runStreamSwitch(globals: SdGlobalOpts, name: string, noHooks: boolean): Promise<void> {
+  if (!isValidPendingClName(name)) {
+    throw invalidPendingClName(name);
+  }
+  const hookEntries: LifecycleHookEntry[] = [];
+  // The runtime writes the journal end record from inside runCommand, so hand it
+  // the same array the boundary populates rather than parsing it back out of stdout.
+  globals.lifecycleHooks = hookEntries;
+  const previousHost = globals.host;
+  const capture = createCapturingHost(previousHost ?? productionHost);
+  globals.host = capture.host;
+  try {
+    await runCommand("stream", globals, async (ctx) =>
+      // Hold the carry guard across the whole stream switch: an interrupted
+      // pull's journal would otherwise be stranded once HEAD moves. The guard
+      // is the outermost lock, so the inner mutateStreams (WORKSPACE) is safe.
+      guardedMutation(ctx.workspaceDir, ctx.wtName, "switching streams", () =>
+        switchStream(ctx, name, { noHooks, hookEntries }),
+      ),
+    );
+  } catch (err) {
+    if (!(err instanceof ExitSignal)) {
+      throw err;
+    }
+  } finally {
+    globals.host = previousHost;
+  }
+
+  (previousHost ?? productionHost).out(
+    buildLifecycleEnvelopeFromBase("stream", capture.output(), hookEntries, globals.workingDir, "post-checkout"),
+  );
+}
+
 async function switchStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string; homeDir: string },
   name: string,
+  opts: { noHooks?: boolean; hookEntries?: LifecycleHookEntry[] } = {},
 ): Promise<ResultSet> {
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && name !== sidequest.stream) {
@@ -227,6 +260,21 @@ async function switchStream(
     s.lastKnownHEAD = movedTo;
     s.lastReconcileAt = new Date().toISOString();
   });
+
+  // The repo's own post-checkout hook belongs at this verb boundary, and only
+  // here: soda's internal git calls route through an empty core.hooksPath, so
+  // git never fires it for them. Gate on HEAD actually moving, because starting
+  // a new stream forks at the current commit and leaves the worktree alone.
+  // Pass git's own argument contract, since a hook that inspects $3 to tell a
+  // branch checkout from a file checkout misbehaves without it.
+  if (opts.hookEntries && head.sha && movedTo && head.sha !== movedTo) {
+    opts.hookEntries.push(
+      runLifecycleHook(ctx.repoRoot, "post-checkout", [head.sha, movedTo, "1"], {
+        noHooks: opts.noHooks,
+        configEnabled: lifecycleHooksEnabled({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir }),
+      }),
+    );
+  }
 
   const rs = new ResultSet("stream");
   rs.addRecord(

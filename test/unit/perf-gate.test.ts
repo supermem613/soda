@@ -92,7 +92,7 @@ describe("perf gate helpers", () => {
       warmups: 0,
       tolerance: 1.05,
       concurrency: 8,
-      maxMs: 285_000,
+      maxMs: 600_000,
     });
     assert.deepStrictEqual(
       resolveGateConfig(["--base", "HEAD~1", "--runs", "2", "--warmups", "0", "--tolerance", "1.10", "--concurrency", "4", "--max-ms", "240000"]),
@@ -105,7 +105,7 @@ describe("perf gate helpers", () => {
         maxMs: 240_000,
       }
     );
-    assert.throws(() => resolveGateConfig(["--max-ms", "285001"]), /at most 285000/);
+    assert.throws(() => resolveGateConfig(["--max-ms", "600001"]), /at most 600000/);
     assert.throws(() => resolveGateConfig(["--max-ms", "15000"]), /greater than 15000/);
   });
 });

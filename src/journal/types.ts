@@ -68,4 +68,18 @@ export type JournalEndRecord = JournalUndoPayload & {
   error?: JournalErrorMeta;
   outputPreview?: string;
   recovery?: JournalRecoveryMeta;
+  /**
+   * Repo lifecycle hooks sd ran at this command's verb boundary. Recorded as a
+   * dedicated field rather than left to outputPreview, which is capped and
+   * therefore cannot be relied on as forensics for what actually ran.
+   */
+  lifecycleHooks?: JournalLifecycleHook[];
 };
+
+export interface JournalLifecycleHook {
+  hook: string;
+  ran: boolean;
+  exitCode: number;
+  durationMs: number;
+  skipped?: string;
+}
