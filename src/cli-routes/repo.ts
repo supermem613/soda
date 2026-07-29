@@ -120,6 +120,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .command("stream [name]")
     .description("List streams, or create/switch to a named stream (hidden line of work)")
     .option("-d", "delete the named stream")
+    .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       return registerStream(globals) as CommandAction;

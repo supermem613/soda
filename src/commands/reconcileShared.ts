@@ -108,13 +108,13 @@ export interface ReconcileRunOpts {
   hookEntries?: LifecycleHookEntry[];
 }
 
-export function shouldIncludeLifecycleHookEnvelope(cwd: string | undefined = process.cwd()): boolean {
+export function shouldIncludeLifecycleHookEnvelope(cwd: string | undefined = process.cwd(), hookName = "post-merge"): boolean {
   const target = cwd ?? process.cwd();
   if (!target || !fs.existsSync(target)) {
     return false;
   }
   const hooksDir = resolveRepoHooksPath(target);
-  return fs.existsSync(path.join(hooksDir, "post-merge"));
+  return fs.existsSync(path.join(hooksDir, hookName));
 }
 
 function recordHookEntry(
@@ -127,26 +127,26 @@ function recordHookEntry(
   opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", [], {}));
 }
 
-export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string): string {
+export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {
   const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
   const payload: Record<string, unknown> = {
     ok: true,
     command,
     schemaVersion: 2,
     timingMs: Math.round(performance.now()),
-    data: shouldIncludeLifecycleHookEnvelope(cwd) ? { hooks: hookEntries } : {},
+    data: shouldIncludeLifecycleHookEnvelope(cwd, hookName) ? { hooks: hookEntries } : {},
   };
-  if (shouldIncludeLifecycleHookEnvelope(cwd)) {
+  if (shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
     payload.status = "ok";
   }
-  if (warning && shouldIncludeLifecycleHookEnvelope(cwd)) {
-    payload.warning = `post-merge hook exited ${warning.exitCode}`;
+  if (warning && shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
+    payload.warning = `${warning.hook} hook exited ${warning.exitCode}`;
   }
   return `${JSON.stringify(payload)}\n`;
 }
 
-function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string): unknown {
-  if (!shouldIncludeLifecycleHookEnvelope(cwd)) {
+function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): unknown {
+  if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
     return data;
   }
   if (Array.isArray(data)) {
@@ -162,7 +162,7 @@ function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: 
   return { hooks: hookEntries };
 }
 
-export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: string, hookEntries: LifecycleHookEntry[], cwd?: string): string {
+export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {
   const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
   const candidate = baseEnvelope
     .split(/\r?\n/)
@@ -173,17 +173,17 @@ export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: st
     const parsed = JSON.parse(candidate ?? baseEnvelope.trim()) as Record<string, unknown>;
     const payload: Record<string, unknown> = {
       ...parsed,
-      data: attachHookData(parsed.data, hookEntries, cwd),
+      data: attachHookData(parsed.data, hookEntries, cwd, hookName),
     };
-    if (shouldIncludeLifecycleHookEnvelope(cwd) && parsed.ok === true) {
+    if (shouldIncludeLifecycleHookEnvelope(cwd, hookName) && parsed.ok === true) {
       payload.status = "ok";
     }
-    if (warning && shouldIncludeLifecycleHookEnvelope(cwd)) {
-      payload.warning = `post-merge hook exited ${warning.exitCode}`;
+    if (warning && shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
+      payload.warning = `${warning.hook} hook exited ${warning.exitCode}`;
     }
     return `${JSON.stringify(payload)}\n`;
   } catch {
-    return buildLifecycleEnvelope(command, hookEntries, cwd);
+    return buildLifecycleEnvelope(command, hookEntries, cwd, hookName);
   }
 }
 

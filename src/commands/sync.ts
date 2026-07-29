@@ -4,7 +4,7 @@ import { SodaError } from "../errors.js";
 import { readStreams, currentStream } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { createProgressRenderer } from "../cli/progress.js";
-import { productionHost, ExitSignal, type PlatformHost } from "../platform/host.js";
+import { productionHost, ExitSignal, createCapturingHost } from "../platform/host.js";
 import { buildLifecycleEnvelopeFromBase, runReconcile, shouldIncludeLifecycleHookEnvelope } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
@@ -29,26 +29,6 @@ import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
  *   -n  preview. Lists what would change without applying.
  *   -f  force. Required when there are opened files.
  */
-function createCapturingHost(base: PlatformHost): { host: PlatformHost; output: () => string } {
-  let captured = "";
-  return {
-    host: {
-      out: (s) => {
-        captured += s;
-      },
-      err: (s) => base.err(s),
-      setExitCode: (code) => base.setExitCode(code),
-      exit: (code) => {
-        base.setExitCode(code);
-        throw new ExitSignal(code);
-      },
-      homeDir: () => base.homeDir(),
-      exitCode: () => base.exitCode(),
-      outBackpressure: () => base.outBackpressure?.() ?? null,
-    },
-    output: () => captured,
-  };
-}
 
 export function registerSync(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { f?: boolean; n?: boolean; r?: string; noHooks?: boolean }) => {

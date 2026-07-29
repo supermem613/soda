@@ -85,3 +85,30 @@ export function makeCaptureHost(opts: { homeDir: string }): CaptureHost {
     exitCode: () => capturedExitCode,
   };
 }
+
+/**
+ * Wrap a host so stdout is buffered instead of written, while stderr, exit, and
+ * home resolution still delegate to the base host. A command uses this when it
+ * must rewrite its own envelope after the fact, for example to attach lifecycle
+ * hook results that are only known once the command body has finished.
+ */
+export function createCapturingHost(base: PlatformHost): { host: PlatformHost; output: () => string } {
+  let captured = "";
+  return {
+    host: {
+      out: (s) => {
+        captured += s;
+      },
+      err: (s) => base.err(s),
+      setExitCode: (code) => base.setExitCode(code),
+      exit: (code) => {
+        base.setExitCode(code);
+        throw new ExitSignal(code);
+      },
+      homeDir: () => base.homeDir(),
+      exitCode: () => base.exitCode(),
+      outBackpressure: () => base.outBackpressure?.() ?? null,
+    },
+    output: () => captured,
+  };
+}

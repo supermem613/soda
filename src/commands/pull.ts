@@ -1,6 +1,6 @@
 import { runCommand } from "../runtime.js";
 import { createProgressRenderer } from "../cli/progress.js";
-import { productionHost, ExitSignal, type PlatformHost } from "../platform/host.js";
+import { productionHost, ExitSignal, createCapturingHost } from "../platform/host.js";
 import { buildLifecycleEnvelopeFromBase, runReconcile, shouldIncludeLifecycleHookEnvelope } from "./reconcileShared.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
@@ -26,26 +26,6 @@ import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
  *       and streams are left untouched; nothing is published. This is the
  *       structured substitute for a bare `git fetch`.
  */
-function createCapturingHost(base: PlatformHost): { host: PlatformHost; output: () => string } {
-  let captured = "";
-  return {
-    host: {
-      out: (s) => {
-        captured += s;
-      },
-      err: (s) => base.err(s),
-      setExitCode: (code) => base.setExitCode(code),
-      exit: (code) => {
-        base.setExitCode(code);
-        throw new ExitSignal(code);
-      },
-      homeDir: () => base.homeDir(),
-      exitCode: () => base.exitCode(),
-      outBackpressure: () => base.outBackpressure?.() ?? null,
-    },
-    output: () => captured,
-  };
-}
 
 export function registerPull(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; f?: boolean; fetchOnly?: boolean; noHooks?: boolean }) => {
