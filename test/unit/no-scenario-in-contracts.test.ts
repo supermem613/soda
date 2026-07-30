@@ -52,7 +52,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
   "test/contracts/materialize/pack-facet-form.test.ts": {
     count: 8,
-    reason: "pack facet round-trip lifecycle; split the blob-form boundary from the chunk scenario",
+    reason: "15.2s/2 tests -> 6.8s/1; the chunk-scoped and whole-file round trips now share one author and one recipient instead of building four autocrlf repos. Filter-coupled, so the remaining lifecycle needs the MemoryPal filter shim before it can move",
   },
   "test/contracts/reconcile/carry-worktree-form.test.ts": {
     count: 8,
