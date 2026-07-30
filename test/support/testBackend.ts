@@ -16,6 +16,7 @@ interface RunnerBackendExtras {
 class RecordingGitBackend implements GitBackend {
   private readonly calls: RecordedCall[] = [];
   private readonly innerRecordsCalls: boolean;
+  private spawns = 0;
 
   constructor(private readonly inner: GitBackend) {
     const candidate = inner as GitBackend & Partial<RunnerBackendExtras>;
@@ -131,9 +132,21 @@ class RecordingGitBackend implements GitBackend {
   }
 
   private record(args: string[]): void {
+    this.spawns += 1;
     if (!this.innerRecordsCalls) {
       this.calls.push([...args]);
     }
+  }
+
+  /**
+   * How many times this backend was asked to invoke git for the current file.
+   *
+   * On the production PAL each of these is a real process, and process creation
+   * dominates contract cost. Unlike wall time the count is exact and does not
+   * move with machine load, which is what makes it usable as a budget.
+   */
+  spawnCount(): number {
+    return this.spawns;
   }
 }
 
@@ -188,4 +201,13 @@ export function currentTestPal(): TestPal {
     throw new Error("runner git backend has not been installed");
   }
   return activeRunnerPal;
+}
+
+/**
+ * Git invocations issued since the backend was installed for this file. The
+ * runner reports it per file so contract cost can be budgeted in spawns, which
+ * are exact, rather than in wall time, which is not.
+ */
+export function runnerGitSpawnCount(): number {
+  return activeRunnerBackend ? activeRunnerBackend.spawnCount() : 0;
 }

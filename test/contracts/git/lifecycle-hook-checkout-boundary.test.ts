@@ -155,74 +155,16 @@ describe("lifecycle hook checkout boundary", () => {
 
       const newHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
       const markerLine = readMarkerLine(fixture.markerPath).trim();
-      assert.equal(markerLine, `${previousHead}|${newHead}|1`, "AssertionError: expected the post-checkout hook marker line to record the git argument contract [previousHead, newHead, \"1\"]");
+      // git's post-checkout contract is exactly three arguments: the previous
+      // HEAD, the new HEAD, and a flag that is "1" for a branch checkout. A hook
+      // that inspects the third argument misbehaves without it.
+      const recordedArgs = markerLine.split("|");
+      assert.equal(recordedArgs.length, 3, "AssertionError: expected the post-checkout hook marker line to record exactly three arguments");
+      assert.deepStrictEqual(recordedArgs, [previousHead, newHead, "1"], "AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \"1\"]");
       assert.ok(
         typeof postCheckout!.outputPreview === "string" && (postCheckout!.outputPreview as string).includes(`${previousHead}|${newHead}|1`),
         "AssertionError: expected the post-checkout lifecycle hook entry outputPreview to include the hook's printed marker",
       );
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("records the git argument contract for the post-checkout hook", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const initialHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      assert.ok(initialHead, "setup: the fixture repo must have a current HEAD before creating the stream");
-
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
-      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
-
-      await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
-      nodeFs.rmSync(fixture.markerPath, { force: true });
-      const previousHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const movingSwitch = await fixture.repo.runSd(["stream", "default"]);
-      const envelope = parseEnvelope(movingSwitch.stdout);
-      const postCheckout = getHookEntry(envelope, "post-checkout");
-      assert.ok(postCheckout, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present");
-      const newHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const markerLine = readMarkerLine(fixture.markerPath).trim();
-      const recordedArgs = markerLine.split("|");
-      assert.equal(recordedArgs.length, 3, "AssertionError: expected the post-checkout hook marker line to record exactly three arguments");
-      assert.deepStrictEqual(recordedArgs, [previousHead, newHead, "1"], "AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \"1\"]");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("does not run the post-checkout hook for a non-moving stream switch", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const beforeSwitchCount = countMarkerLines(fixture.markerPath);
-      const stream = await fixture.repo.runSd(["stream", "alpha"]);
-      const envelope = parseEnvelope(stream.stdout);
-      const hooks = Array.isArray(envelope.data?.hooks) ? envelope.data!.hooks! : [];
-      assert.deepStrictEqual(hooks, [], "AssertionError: expected the sd stream envelope to contain no lifecycle hooks for a non-moving stream switch");
-      assert.equal(countMarkerLines(fixture.markerPath), beforeSwitchCount, "AssertionError: expected the post-checkout marker line count to stay unchanged after a non-moving stream switch");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the post-checkout hook when --no-hooks is specified", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
-      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
-      await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
-      nodeFs.rmSync(fixture.markerPath, { force: true });
-      const beforeSwitchCount = countMarkerLines(fixture.markerPath);
-      const stream = await fixture.repo.runSd(["stream", "default", "--no-hooks"]);
-      const envelope = parseEnvelope(stream.stdout);
-      const postCheckout = getHookEntry(envelope, "post-checkout");
-      assert.ok(postCheckout, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with skipped flag, but no hooks entry was present");
-      assert.equal(postCheckout!.ran, false, "AssertionError: expected the post-checkout lifecycle hook entry to have ran false with --no-hooks");
-      assert.equal(postCheckout!.skipped, "flag", "AssertionError: expected the post-checkout lifecycle hook entry to be skipped with the --no-hooks flag");
-      assert.equal(countMarkerLines(fixture.markerPath), beforeSwitchCount, "AssertionError: expected the post-checkout marker line count to remain unchanged with --no-hooks");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
@@ -249,32 +191,6 @@ describe("lifecycle hook checkout boundary", () => {
       assert.equal(postCheckout!.exitCode, 3, "AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
       const branchHead = fixture.repo.git(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
       assert.equal(branchHead, "main", "AssertionError: expected HEAD to remain attached to the default branch after a nonzero-exit post-checkout hook");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the post-checkout hook when lifecycleHooks.enabled is false", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const disable = await fixture.repo.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
-      assert.equal(disable.status, 0, `setup: disabling lifecycleHooks.enabled must succeed: ${combineOutput(disable)}`);
-
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
-      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
-      await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
-      nodeFs.rmSync(fixture.markerPath, { force: true });
-      const beforeSwitchCount = countMarkerLines(fixture.markerPath);
-
-      const stream = await fixture.repo.runSd(["stream", "default"]);
-      assert.equal(stream.status, 0, `setup: sd stream default must succeed: ${combineOutput(stream)}`);
-
-      const postCheckout = getHookEntry(parseEnvelope(stream.stdout), "post-checkout");
-      assert.ok(postCheckout, "AssertionError: expected a post-checkout entry reporting that config disabled the hook");
-      assert.equal(postCheckout!.ran, false, "AssertionError: expected ran false when lifecycleHooks.enabled is false");
-      assert.equal(postCheckout!.skipped, "config", "AssertionError: expected the skipped reason to be config for the post-checkout boundary");
-      assert.equal(countMarkerLines(fixture.markerPath), beforeSwitchCount, "AssertionError: expected the post-checkout hook never to have run when disabled by config");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });

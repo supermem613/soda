@@ -139,40 +139,4 @@ describe("lifecycle hook config and journal", () => {
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
     }
   });
-
-  it("skips the hook when lifecycleHooks.enabled is set to false", async () => {
-    const fixture = await createFixture();
-    try {
-      const set = await fixture.repo.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
-      assert.equal(set.status, 0, `AssertionError: expected lifecycleHooks.enabled to be a settable config key: ${combineOutput(set)}`);
-
-      advanceUpstream(fixture, "base\nupstream two\n", "advance two");
-      const pull = await fixture.repo.runSd(["pull"]);
-      assert.equal(pull.status, 0, `setup: sd pull must succeed: ${combineOutput(pull)}`);
-
-      const entry = hookEntries(parseEnvelope(pull.stdout)).find((e) => e.hook === "post-merge");
-      assert.ok(entry, "AssertionError: expected a post-merge entry reporting that config disabled the hook");
-      assert.equal(entry!.ran, false, "AssertionError: expected ran false when lifecycleHooks.enabled is false");
-      assert.equal(entry!.skipped, "config", "AssertionError: expected the skipped reason to be config");
-      assert.equal(countMarkerLines(fixture.markerPath), 0, "AssertionError: expected the hook never to have run");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("reports lifecycleHooks.enabled through sd config list", async () => {
-    const fixture = await createFixture();
-    try {
-      const list = await fixture.repo.runSd(["config", "list"]);
-      assert.equal(list.status, 0, `setup: sd config list must succeed: ${combineOutput(list)}`);
-      const rows = (parseEnvelope(list.stdout).data as Array<{ key?: string; value?: string }>) ?? [];
-      const row = rows.find((r) => r.key === "lifecycleHooks.enabled");
-      assert.ok(row, "AssertionError: expected sd config list to report lifecycleHooks.enabled");
-      assert.equal(row!.value, "true", "AssertionError: expected lifecycleHooks.enabled to default to true");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
 });

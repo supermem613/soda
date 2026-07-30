@@ -1,5 +1,7 @@
 import path from "node:path";
-import { fs } from "../platform/hostFs.js";
+import { fs, isRealHostFs } from "../platform/hostFs.js";
+
+const SNIFF_BYTES = 8192;
 
 /**
  * Classify a file as "text" or "binary" by sniffing its on-disk bytes, falling
@@ -11,10 +13,36 @@ import { fs } from "../platform/hostFs.js";
  */
 export function detectFileType(absPath: string): string {
   try {
-    const buf = fs.readFileSync(absPath);
-    return isBinary(buf) ? "binary" : "text";
+    return isBinary(readSniffWindow(absPath)) ? "binary" : "text";
   } catch {
     return guessTypeByExtension(absPath);
+  }
+}
+
+/**
+ * Read only the leading bytes `isBinary` actually inspects.
+ *
+ * Reading the whole file to look at its first 8KB makes classification cost
+ * scale with file size, which is pure waste on large blobs.
+ *
+ * INVARIANT: the descriptor path is taken only for the real node fs. A test
+ * backend can inherit node's own `openSync`/`readSync` while storing contents
+ * virtually, so probing for those functions does not prove a descriptor read
+ * would see the file; identity against the real fs does. Both branches must
+ * hand `isBinary` the same leading bytes, so a file's classification must never
+ * depend on which branch ran.
+ */
+function readSniffWindow(absPath: string): Buffer {
+  if (!isRealHostFs()) {
+    return fs.readFileSync(absPath) as Buffer;
+  }
+  const fd = fs.openSync(absPath, "r");
+  try {
+    const buf = Buffer.alloc(SNIFF_BYTES);
+    const read = fs.readSync(fd, buf, 0, SNIFF_BYTES, 0);
+    return buf.subarray(0, read);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -94,7 +122,7 @@ const BINARY_EXT = new Set([
  * git uses internally.
  */
 function isBinary(buf: Buffer): boolean {
-  const limit = Math.min(buf.length, 8192);
+  const limit = Math.min(buf.length, SNIFF_BYTES);
   for (let i = 0; i < limit; i++) {
     if (buf[i] === 0) {
       return true;

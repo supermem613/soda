@@ -256,16 +256,18 @@ function resolveBackendInstallerUrl(cwd) {
 }
 
 function loadBudgets(path) {
+  const empty = { defaultTestMs: 120_000, slowThresholdMs: 10_000, tests: [], contracts: {} };
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return {
       defaultTestMs: Number(parsed.defaultTestMs ?? 120_000),
       slowThresholdMs: Number(parsed.slowThresholdMs ?? 10_000),
       tests: Array.isArray(parsed.tests) ? parsed.tests : [],
+      contracts: parsed.contracts && typeof parsed.contracts === "object" ? parsed.contracts : {},
     };
   } catch (err) {
     if (err && err.code === "ENOENT") {
-      return { defaultTestMs: 120_000, slowThresholdMs: 10_000, tests: [] };
+      return empty;
     }
     throw err;
   }
@@ -615,6 +617,7 @@ reporter.on("end", () => {
      tests: Number(counts.tests ?? 0),
      pass: Number(counts.passed ?? 0),
      fail: failed,
+     gitSpawns: backendModule.runnerGitSpawnCount ? backendModule.runnerGitSpawnCount() : 0,
    },
  });
 });
@@ -656,6 +659,7 @@ reporter.on("end", () => {
             fail: message.result.fail,
             testTimings: parseTapTestTimings(message.result.stdout, file),
             durationMs: Date.now() - startedAt,
+            gitSpawns: Number(message.result.gitSpawns ?? 0),
           });
         });
       } else if (message.type === "error") {
@@ -853,6 +857,70 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
 
       if (budgetViolations.length) {
         exitCode = 1;
+      }
+
+      // Contract spawn budgets. Production-PAL contracts are budgeted in git
+      // spawns rather than wall time: a spawn count is exact and does not move
+      // with machine load, so it can gate in CI where a timing threshold only
+      // flakes. The lane ceiling is absolute, not relative to a base revision,
+      // because a relative gate lets every change add a few percent and permits
+      // unbounded accumulation.
+      const contractCfg = budgets.contracts ?? {};
+      const contractResults = results.filter((r) => String(r.file).startsWith("test/contracts/"));
+      const spawnWaivers = contractCfg.spawnWaivers ?? {};
+      const perFileSpawnBudget = Number(contractCfg.perFileSpawnBudget ?? Number.POSITIVE_INFINITY);
+      const spawnViolations = [];
+      for (const r of contractResults) {
+        const key = String(r.file).replace(/\.test\.js$/, ".test.ts");
+        const allowed = Number(spawnWaivers[key] ?? perFileSpawnBudget);
+        const spawns = Number(r.gitSpawns ?? 0);
+        if (Number.isFinite(allowed) && spawns > allowed) {
+          spawnViolations.push({ file: key, spawns, allowed });
+        }
+      }
+
+      const laneCeiling = Number(contractCfg.laneSpawnCeiling ?? Number.POSITIVE_INFINITY);
+      const laneFileCount = Number(contractCfg.laneFileCount ?? Number.POSITIVE_INFINITY);
+      const laneSpawns = contractResults.reduce((sum, r) => sum + Number(r.gitSpawns ?? 0), 0);
+      // Only a run that covered the whole lane can judge the lane total. Adding
+      // a contract keeps the gate active, so new work cannot slip in under it.
+      const laneChecked = contractResults.length >= laneFileCount;
+      const laneExceeded = laneChecked && Number.isFinite(laneCeiling) && laneSpawns > laneCeiling;
+
+      if (spawnViolations.length || laneExceeded) {
+        exitCode = 1;
+        log(style.red("# contract spawn budget exceeded"));
+        for (const v of spawnViolations) {
+          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns (budget ${v.allowed}).`));
+        }
+        if (laneExceeded) {
+          log(style.red(`#   test/contracts total ${laneSpawns} git spawns exceeds the lane ceiling of ${laneCeiling}.`));
+        }
+        log(
+          style.yellow(
+            "#\n" +
+            "#   WHY THIS FAILS: test/contracts runs on the production PAL, so each spawn is a real process\n" +
+            "#   costing roughly 90ms. Spawn count is budgeted instead of wall time because a count is exact\n" +
+            "#   and does not move with machine load, so it can gate reliably in CI.\n" +
+            "#\n" +
+            "#   THE TEST: if an assertion stays true when git's clean/smudge/eol/attribute filters are the\n" +
+            "#   identity, it is a scenario, not a git boundary.\n" +
+            "#\n" +
+            "#   CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n" +
+            "#   only the git-boundary assertion in the contract.\n" +
+            "#\n" +
+            "#   DO NOT raise laneSpawnCeiling. It is absolute and only ever ratchets DOWN. A ceiling that\n" +
+            "#   follows the code is not a ceiling, and a relative gate is exactly what let contracts grow to\n" +
+            "#   55% of suite work before this existed.\n" +
+            "#\n" +
+            "#   DO NOT add or raise a contracts.spawnWaivers entry to silence a NEW violation. That map is a\n" +
+            "#   snapshot of debt that predates this budget. Raise an existing entry only if the extra spawns\n" +
+            "#   are genuinely the boundary being proven (a real hook process, a filter, a buffer cap), and\n" +
+            "#   say which behaviour in the comment.",
+          ),
+        );
+      } else if (laneChecked) {
+        log(`# contract spawns ${laneSpawns}/${laneCeiling} across ${contractResults.length} files`);
       }
       if (failedFiles.length) {
         exitCode = 1;

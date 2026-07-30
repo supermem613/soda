@@ -1,6 +1,26 @@
 {
   "defaultTestMs": 180000,
   "slowThresholdMs": 10000,
+  "contracts": {
+    "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. Every spawn is a real process, roughly 90ms of creation cost on Windows, so this is also the honest unit for contract cost. laneSpawnCeiling is ABSOLUTE and only ever ratchets DOWN; a gate relative to a base revision lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
+    "perFileSpawnBudget": 40,
+    "laneSpawnCeiling": 940,
+    "laneFileCount": 48,
+    "spawnWaivers": {
+      "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
+      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": 61,
+      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": 62,
+      "test/contracts/materialize/head-worktree-form.test.ts": 83,
+      "test/contracts/reconcile/carry-worktree-form.test.ts": 70,
+      "test/contracts/diff/batched-attribution.test.ts": 24,
+      "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": 26,
+      "test/contracts/materialize/pack-facet-form.test.ts": 53,
+      "test/contracts/revert/apply-revert-haverev.test.ts": 38,
+      "test/contracts/materialize/finish-blob-guarantee.test.ts": 52,
+      "test/contracts/materialize/materialize-eol.test.ts": 47,
+      "test/contracts/revert/haverev-recorded-forms.test.ts": 33
+    }
+  },
   "tests": [
     {
       "file": "test/interop/sd-git-sync-contention.test.ts",

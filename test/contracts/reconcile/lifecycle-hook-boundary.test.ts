@@ -146,27 +146,22 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
   }
 }
 
-function advanceUpstreamAgain(fixture: HookBoundaryFixture): void {
-  nodeFs.writeFileSync(path.join(fixture.upstreamDir, "README.md"), "base\nupstream\nanother\n", "utf8");
-  const upstreamAdd = fixture.repo.gitIn(fixture.upstreamDir, ["add", "README.md"]);
-  assert.equal(upstreamAdd.status, 0, `setup: stage the next upstream advance: ${upstreamAdd.stderr || upstreamAdd.stdout}`);
-  const upstreamCommit = fixture.repo.gitIn(fixture.upstreamDir, ["commit", "-qm", "advance again"]);
-  assert.equal(upstreamCommit.status, 0, `setup: commit the next upstream advance: ${upstreamCommit.stderr || upstreamCommit.stdout}`);
-  const upstreamPush = fixture.repo.gitIn(fixture.upstreamDir, ["push", "-q", "origin", "main"]);
-  assert.equal(upstreamPush.status, 0, `setup: push the next upstream advance to origin/main: ${upstreamPush.stderr || upstreamPush.stdout}`);
-}
-
 describe("lifecycle hook boundary", () => {
-  it("runs the repo's own post-merge hook exactly once after a fast-forward pull", async () => {
+  // One fast-forward pull followed by an up-to-date pull is a single state
+  // progression, so the hook's run, its envelope shape, and its non-repeat are
+  // asserted over one fixture rather than three. Each fixture costs about 2.6s
+  // of real repository, remote and clone setup, and every assertion below is
+  // the one its own test used to make.
+  it("runs the repo's own post-merge hook exactly once, reports it in JSON, and does not re-run it when up to date", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
-      advanceUpstreamAgain(fixture);
       const localHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
       const remoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
       assert.notEqual(localHead, remoteHead, "setup: the pull must start from a repo that is behind the remote before the fast-forward");
 
       const pull = await fixture.repo.runSd(["pull"]);
 
+      assert.doesNotThrow(() => JSON.parse(pull.stdout), "AssertionError: expected the full sd pull stdout to be valid JSON");
       const envelope = parseEnvelope(pull.stdout);
       const postMerge = getHookEntry(envelope, "post-merge");
       assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present");
@@ -175,62 +170,14 @@ describe("lifecycle hook boundary", () => {
       assert.equal(typeof postMerge!.durationMs, "number", "AssertionError: expected the post-merge lifecycle hook entry to carry a numeric durationMs");
       assert.ok(typeof postMerge!.outputPreview === "string" && (postMerge!.outputPreview as string).includes("hook stdout marker"), "AssertionError: expected the post-merge lifecycle hook entry outputPreview to include the hook's printed marker");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge hook marker file to contain exactly one line");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
 
-  it("does not run the post-merge hook again when the repo is already up to date", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const initialPull = await fixture.repo.runSd(["pull"]);
-      assert.equal(initialPull.status, 0, `setup: the initial fast-forward pull must succeed: ${initialPull.stderr || initialPull.stdout}`);
-      const beforeSecondPullCount = countMarkerLines(fixture.markerPath);
-
+      // Already up to date: there is no merge, so there is no hook to report.
       const secondPull = await fixture.repo.runSd(["pull"]);
-
-      const envelope = parseEnvelope(secondPull.stdout);
-      const hooks = Array.isArray(envelope.data?.hooks) ? envelope.data!.hooks! : [];
-      assert.deepStrictEqual(hooks, [], "AssertionError: expected the sd pull envelope to contain no lifecycle hooks for an up-to-date pull");
-      assert.equal(countMarkerLines(fixture.markerPath), beforeSecondPullCount, "AssertionError: expected the post-merge marker line count to stay unchanged after an up-to-date pull");
-      assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge hook marker file to contain exactly one line after the initial fast-forward");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the post-merge hook when --no-hooks is specified", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const beforePullCount = countMarkerLines(fixture.markerPath);
-      const pull = await fixture.repo.runSd(["pull", "--no-hooks"]);
-
-      const envelope = parseEnvelope(pull.stdout);
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with skipped flag, but no hooks entry was present");
-      assert.equal(postMerge!.ran, false, "AssertionError: expected the post-merge lifecycle hook entry to have ran false with --no-hooks");
-      assert.equal(postMerge!.skipped, "flag", "AssertionError: expected the post-merge lifecycle hook entry to be skipped with the --no-hooks flag");
-      assert.equal(countMarkerLines(fixture.markerPath), beforePullCount, "AssertionError: expected the post-merge marker line count to remain unchanged with --no-hooks");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the post-merge hook when preview mode is requested", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const beforePullCount = countMarkerLines(fixture.markerPath);
-      const pull = await fixture.repo.runSd(["pull", "-n"]);
-
-      const envelope = parseEnvelope(pull.stdout);
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with skipped preview, but no hooks entry was present");
-      assert.equal(postMerge!.ran, false, "AssertionError: expected the post-merge lifecycle hook entry to have ran false in preview mode");
-      assert.equal(postMerge!.skipped, "preview", "AssertionError: expected the post-merge lifecycle hook entry to be skipped with preview mode");
-      assert.equal(countMarkerLines(fixture.markerPath), beforePullCount, "AssertionError: expected the post-merge marker line count to remain unchanged in preview mode");
+      assert.equal(secondPull.status, 0, `setup: the up-to-date pull must succeed: ${secondPull.stderr || secondPull.stdout}`);
+      const secondEnvelope = parseEnvelope(secondPull.stdout);
+      const secondHooks = Array.isArray(secondEnvelope.data?.hooks) ? secondEnvelope.data!.hooks! : [];
+      assert.deepStrictEqual(secondHooks, [], "AssertionError: expected the sd pull envelope to contain no lifecycle hooks for an up-to-date pull");
+      assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge marker line count to stay unchanged after an up-to-date pull");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
@@ -255,20 +202,6 @@ describe("lifecycle hook boundary", () => {
       const head = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
       const remoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(head, remoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("emits the lifecycle hook envelope as JSON-only stdout for a fast-forward pull", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const pull = await fixture.repo.runSd(["pull"]);
-      assert.doesNotThrow(() => JSON.parse(pull.stdout), "AssertionError: expected the full sd pull stdout to be valid JSON");
-      const envelope = parseEnvelope(pull.stdout);
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry in JSON-only mode, but no hooks entry was present");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });

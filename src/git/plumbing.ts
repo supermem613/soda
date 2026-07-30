@@ -537,6 +537,18 @@ export function lookupBlobAt(ref: string, repoRelPath: string, cwd: string): str
   return m ? m[1] : null;
 }
 
+// Per-process, per-repo memo of resolved `<commit>:<path>` blob lookups.
+// Self-heal and auto-discovery both resolve HEAD blobs for overlapping path
+// sets inside a single invocation, which cost two identical
+// `cat-file --batch-check` spawns.
+//
+// INVARIANT: only a concrete object id may be memoized. A commit's tree is
+// immutable, so a resolved oid can never go stale, and that is the only reason
+// this is safe to keep for the life of the process. A symbolic ref such as
+// "HEAD" names different trees over time and must always re-resolve.
+const blobLookupMemo = new Map<string, Map<string, string | null>>();
+const CONCRETE_OBJECT_ID = /^[0-9a-f]{40,64}$/;
+
 /**
  * Batched form of `lookupBlobAt`. Resolves many `<ref>:<path>` lookups in a
  * single `git cat-file --batch-check` spawn. Returns a map from input path
@@ -559,6 +571,7 @@ export function lookupBlobsAtBatch(
   if (paths.length === 0) {
     return out;
   }
+  const memo = CONCRETE_OBJECT_ID.test(ref) ? getBlobMemo(cwd, ref) : undefined;
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const p of paths) {
@@ -569,6 +582,11 @@ export function lookupBlobsAtBatch(
       continue;
     }
     seen.add(p);
+    const remembered = memo?.get(p);
+    if (remembered !== undefined) {
+      out.set(p, remembered);
+      continue;
+    }
     unique.push(p);
   }
   if (unique.length === 0) {
@@ -577,6 +595,8 @@ export function lookupBlobsAtBatch(
   const stdin = unique.map((p) => `${ref}:${p}`).join("\n") + "\n";
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
   if (r.status !== 0) {
+    // A failed spawn says nothing about the tree, so its nulls are not
+    // memoized; a later call must be free to ask again.
     for (const p of unique) {
       out.set(p, null);
     }
@@ -586,9 +606,22 @@ export function lookupBlobsAtBatch(
   for (let i = 0; i < unique.length; i += 1) {
     const line = lines[i] ?? "";
     const m = line.match(/^([0-9a-f]{40,64}) blob\b/);
-    out.set(unique[i], m ? m[1] : null);
+    const oid = m ? m[1] : null;
+    out.set(unique[i], oid);
+    memo?.set(unique[i], oid);
   }
   return out;
+}
+
+function getBlobMemo(cwd: string, ref: string): Map<string, string | null> {
+  const key = `${cwd}\u0000${ref}`;
+  const existing = blobLookupMemo.get(key);
+  if (existing) {
+    return existing;
+  }
+  const created = new Map<string, string | null>();
+  blobLookupMemo.set(key, created);
+  return created;
 }
 
 // Windows caps a spawned command line near 32767 bytes. Batched
