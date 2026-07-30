@@ -190,6 +190,7 @@ export interface CliHarnessOptions extends RunOptions {
 
 export interface TestRepoOptions {
   branch?: string;
+  gitConfig?: Record<string, string>;
   /** Optional initial files to commit. Each entry is [relpath, content, msg]. */
   seed?: Array<[string, string, string]>;
   /** Git object format for the repo. Defaults to sha1; pass "sha256" for SHA-256 repos. */
@@ -220,6 +221,33 @@ function copyDirectoryContents(src: string, dest: string): void {
     } else {
       fs.copyFileSync(srcPath, destPath);
     }
+  }
+}
+
+function writeLocalGitConfig(repoDir: string, config: Record<string, string>): void {
+  const grouped = new Map<string, Array<[string, string]>>();
+  for (const [key, value] of Object.entries(config)) {
+    const dot = key.lastIndexOf(".");
+    if (dot <= 0 || dot === key.length - 1) {
+      throw new Error(`invalid git config key: ${key}`);
+    }
+    const section = key.slice(0, dot);
+    const name = key.slice(dot + 1);
+    const entries = grouped.get(section) ?? [];
+    entries.push([name, value]);
+    grouped.set(section, entries);
+  }
+
+  let body = "";
+  for (const [section, entries] of grouped) {
+    body += `[${section}]\n`;
+    for (const [name, value] of entries) {
+      body += `\t${name} = ${value}\n`;
+    }
+  }
+
+  if (body !== "") {
+    fs.appendFileSync(path.join(repoDir, ".git", "config"), body);
   }
 }
 
@@ -281,6 +309,7 @@ export class TestRepo {
     // Copy the pre-initialized template git dir rather than re-running
     // `git init` + 3x `git config` (~500ms saved per test on Windows).
     fs.cpSync(template, this.cwd, { recursive: true });
+    writeLocalGitConfig(this.cwd, { "core.autocrlf": "false", ...(opts.gitConfig ?? {}) });
     if (opts.seed) {
       for (const [rel, content, msg] of opts.seed) {
         this.writeFile(rel, content);
@@ -670,7 +699,7 @@ function ensureTemplate(branch: string, objectFormat: "sha1" | "sha256" = "sha1"
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `soda-tpl-${branch}-${objectFormat}-`)));
   fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
   const cfgPath = path.join(dir, ".git", "config");
-  fs.writeFileSync(cfgPath, `[extensions]\n\tobjectformat = ${objectFormat}\n[core]\n\tautocrlf = false\n`);
+  fs.writeFileSync(cfgPath, `[extensions]\n\tobjectformat = ${objectFormat}\n`);
   fs.writeFileSync(path.join(dir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
   templateCache.set(key, dir);
   if (!templateCleanupRegistered) {
