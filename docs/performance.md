@@ -101,6 +101,47 @@ status while also leaving durable side effects needs a contract card. Consider
 refs, index, objects, worktree, remote state, conflict state, and config as the
 side effects that must be accounted for.
 
+Filter-coupled contracts take one of two outcomes:
+
+- **SPLIT**: when the boundary is behaviour MemoryPal can model, split the
+  contract instead of deleting it. A minimal real-git card keeps the boundary
+  assertion, and the sd lifecycle moves to a MemoryPal component test built with
+  `new TestRepo({ gitConfig: { "core.autocrlf": "true" } })` that asserts the
+  same observable bytes.
+- **BOUNDARY**: when the behaviour cannot be modeled by MemoryPal, keep the
+  contract whole on real git and record it in `INTENTIONAL_BOUNDARY` in
+  `test/unit/no-scenario-in-contracts.test.ts`, with a reason naming the git
+  behaviour that justifies the extra sd calls. Do not leave it in
+  `KNOWN_DEFERRED`; that bucket is a burndown ledger whose terminal state is
+  zero, so a permanent boundary would sit in it forever.
+
+The current split record has one relocation:
+`test/component/shelf-restore-eol-scenario.test.ts` holds the shelf
+save/list/revert/restore lifecycle, alongside the residual card
+`test/contracts/materialize/shelf-restore-eol.test.ts`. The residual card keeps
+the autocrlf checkout-form boundary at a single `runSd` call and dropped from 30
+to 14 `gitSpawns`.
+
+The current boundary record has one reclassification:
+`test/contracts/reconcile/phantom-dirty-fast-forward.test.ts` stays on real git
+as an `INTENTIONAL_BOUNDARY` entry. The contract observes an autocrlf
+status-phantom: real `git status` reports a path modified while
+`git diff --quiet HEAD` is empty, and native `git merge --ff-only` then refuses a
+fast-forward soda considers safe. That requires status and diff to disagree.
+MemoryPal's memgit status hashes the CLEANED worktree bytes before comparing
+them to the index blob, the same normalization git diff applies, so under
+MemoryPal they cannot disagree. No component test was created for this case; it
+is a decision rather than deferred debt.
+
+The two ledger buckets differ in kind and must not be confused.
+`KNOWN_DEFERRED` is debt with a terminal state of zero and is counted by
+`EXPECTED_DEFERRED`. `INTENTIONAL_BOUNDARY` is a permanent decision that must
+name the real-git behaviour it protects.
+
+The contract lane is budgeted in `gitSpawns` rather than wall time.
+`contracts.laneSpawnCeiling` is currently 896. It only ever ratchets down and
+must be re-measured rather than copied.
+
 ## The report
 
 The report is JSON. The top-level object contains:
