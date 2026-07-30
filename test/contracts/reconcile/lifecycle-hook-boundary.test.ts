@@ -201,42 +201,6 @@ describe("lifecycle hook boundary", () => {
     }
   });
 
-  it("skips the post-merge hook when --no-hooks is specified", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const beforePullCount = countMarkerLines(fixture.markerPath);
-      const pull = await fixture.repo.runSd(["pull", "--no-hooks"]);
-
-      const envelope = parseEnvelope(pull.stdout);
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with skipped flag, but no hooks entry was present");
-      assert.equal(postMerge!.ran, false, "AssertionError: expected the post-merge lifecycle hook entry to have ran false with --no-hooks");
-      assert.equal(postMerge!.skipped, "flag", "AssertionError: expected the post-merge lifecycle hook entry to be skipped with the --no-hooks flag");
-      assert.equal(countMarkerLines(fixture.markerPath), beforePullCount, "AssertionError: expected the post-merge marker line count to remain unchanged with --no-hooks");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the post-merge hook when preview mode is requested", async () => {
-    const fixture = await createHookBoundaryFixture();
-    try {
-      const beforePullCount = countMarkerLines(fixture.markerPath);
-      const pull = await fixture.repo.runSd(["pull", "-n"]);
-
-      const envelope = parseEnvelope(pull.stdout);
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with skipped preview, but no hooks entry was present");
-      assert.equal(postMerge!.ran, false, "AssertionError: expected the post-merge lifecycle hook entry to have ran false in preview mode");
-      assert.equal(postMerge!.skipped, "preview", "AssertionError: expected the post-merge lifecycle hook entry to be skipped with preview mode");
-      assert.equal(countMarkerLines(fixture.markerPath), beforePullCount, "AssertionError: expected the post-merge marker line count to remain unchanged in preview mode");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
   it("treats a post-merge hook that exits nonzero as a warning instead of an error", async () => {
     const fixture = await createHookBoundaryFixture({
       hookBody: (markerPath) => buildHookErrorBody(markerPath),

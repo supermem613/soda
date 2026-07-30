@@ -14,7 +14,9 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import os from "node:os";
 import path from "node:path";
+import realFs from "node:fs";
 
 import { TestRepo } from "./harness.js";
 import { fs } from "../../src/platform/hostFs.js";
@@ -163,6 +165,125 @@ describe("lifecycle hook policy", () => {
       assert.match(listed.stdout, /"lifecycleHooks\.enabled"[^}]*"value":\s*"false"/);
     } finally {
       r.destroy();
+    }
+  });
+});
+
+function memGit(r: TestRepo, args: string[], context: string): void {
+  const result = r.runGit(args);
+  assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
+}
+
+interface PullFixture {
+  repo: TestRepo;
+  upstream: TestRepo;
+  markerPath: string;
+  scratch: string;
+}
+
+/**
+ * A repo whose origin is one commit ahead, so `sd pull` fast-forwards and
+ * reaches the post-merge hook boundary.
+ *
+ * ORDERING MATTERS: the remote must be attached before the first sd command.
+ * soda snapshots local git config once per process, so a `remote add` issued
+ * after any sd command is invisible and `sd push` reports no origin configured.
+ */
+async function createPullFixture(): Promise<PullFixture> {
+  const scratch = realFs.realpathSync(realFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-policy-")));
+  const remote = path.join(scratch, "remote.git");
+
+  const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
+  memGit(repo, ["init", "--bare", remote], "init bare remote");
+  memGit(repo, ["remote", "add", "origin", remote], "add origin");
+
+  await repo.runSd(["status"]);
+  const markerPath = installOwnHook(repo, "post-merge");
+  const seeded = await repo.runSd(["push"]);
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  // A second clone advances origin independently of the repo under test.
+  const upstream = new TestRepo();
+  memGit(upstream, ["remote", "add", "origin", remote], "clone: add origin");
+  memGit(upstream, ["fetch", "-q", "origin", "main"], "clone: fetch main");
+  memGit(upstream, ["checkout", "-q", "origin/main"], "clone: checkout origin/main");
+  upstream.writeFile("upstream.txt", "advance\n");
+  memGit(upstream, ["add", "upstream.txt"], "clone: stage advance");
+  memGit(upstream, ["commit", "-qm", "upstream advance"], "clone: commit advance");
+  memGit(upstream, ["push", "-q", "origin", "HEAD:refs/heads/main"], "clone: push advance");
+
+  return { repo, upstream, markerPath, scratch };
+}
+
+function destroyPullFixture(f: PullFixture): void {
+  f.repo.destroy();
+  f.upstream.destroy();
+  realFs.rmSync(f.scratch, { recursive: true, force: true });
+}
+
+/** Clear any hook trace left by fixture setup, so an assertion measures only the pull. */
+function resetMarker(f: PullFixture): void {
+  if (fs.existsSync(f.markerPath)) {
+    fs.rmSync(f.markerPath, { force: true });
+  }
+}
+
+function postMerge(res: { stdout: string }): HookEntry | undefined {
+  return hookEntries(res).find((h) => h.hook === "post-merge");
+}
+
+describe("lifecycle hook policy on the pull boundary", () => {
+  it("reports the post-merge hook as skipped by flag for --no-hooks, and does not run it", async () => {
+    const f = await createPullFixture();
+    try {
+      resetMarker(f);
+      const pull = await f.repo.runSd(["pull", "--no-hooks"]);
+      assert.equal(pull.status, 0, pull.stdout + pull.stderr);
+
+      const entry = postMerge(pull);
+      assert.ok(entry, `expected a post-merge entry, got: ${JSON.stringify(hookEntries(pull))}`);
+      assert.equal(entry!.ran, false);
+      assert.equal(entry!.skipped, "flag");
+      assert.equal(markerLines(f.markerPath), 0, "the hook must not have run");
+    } finally {
+      destroyPullFixture(f);
+    }
+  });
+
+  it("reports the post-merge hook as skipped by preview for -n, and does not run it", async () => {
+    const f = await createPullFixture();
+    try {
+      resetMarker(f);
+      const pull = await f.repo.runSd(["pull", "-n"]);
+      assert.equal(pull.status, 0, pull.stdout + pull.stderr);
+
+      const entry = postMerge(pull);
+      assert.ok(entry, `expected a post-merge entry, got: ${JSON.stringify(hookEntries(pull))}`);
+      assert.equal(entry!.ran, false);
+      assert.equal(entry!.skipped, "preview");
+      assert.equal(markerLines(f.markerPath), 0, "the hook must not have run");
+    } finally {
+      destroyPullFixture(f);
+    }
+  });
+
+  it("reports the post-merge hook as skipped by config when lifecycleHooks.enabled is false, and does not run it", async () => {
+    const f = await createPullFixture();
+    try {
+      const disabled = await f.repo.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
+      assert.equal(disabled.status, 0, disabled.stderr);
+
+      resetMarker(f);
+      const pull = await f.repo.runSd(["pull"]);
+      assert.equal(pull.status, 0, pull.stdout + pull.stderr);
+
+      const entry = postMerge(pull);
+      assert.ok(entry, `expected a post-merge entry, got: ${JSON.stringify(hookEntries(pull))}`);
+      assert.equal(entry!.ran, false);
+      assert.equal(entry!.skipped, "config");
+      assert.equal(markerLines(f.markerPath), 0, "the hook must not have run");
+    } finally {
+      destroyPullFixture(f);
     }
   });
 });
