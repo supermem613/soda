@@ -108,3 +108,15 @@ test('text=auto converts text, protects binary via the NUL heuristic, and honour
   const lateNulSmudged = Buffer.concat([Buffer.alloc(8000, 0x61), Buffer.from([0x0d, 0x0a, 0x00])]);
   assert.deepEqual(smudgeForWorktree(lateNul, auto), lateNulSmudged);
 });
+
+test('an auto policy keeps binary protection after a spread and a JSON round trip', () => {
+  const auto = resolveEolPolicy({ autocrlf: 'true', attributes: { text: 'auto' } });
+  const binary = Buffer.from([0x78, 0x0d, 0x0a, 0x00, 0x79, 0x0d, 0x0a]);
+  const spread: EolPolicy = { ...auto };
+  const roundTripped = JSON.parse(JSON.stringify(auto)) as EolPolicy;
+
+  assert.deepEqual(cleanForIndex(binary, spread), binary, 'spread-copied auto policy must still protect binary on clean');
+  assert.deepEqual(smudgeForWorktree(binary, spread), binary, 'spread-copied auto policy must still protect binary on smudge');
+  assert.deepEqual(cleanForIndex(binary, roundTripped), binary, 'JSON round-tripped auto policy must still protect binary on clean');
+  assert.deepEqual(smudgeForWorktree(binary, roundTripped), binary, 'JSON round-tripped auto policy must still protect binary on smudge');
+});
