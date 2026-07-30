@@ -31,6 +31,22 @@ tests stay in-process; platform-specific cases remain explicit.
 
 This coverage split makes no sub-60s performance claim.
 
+Per-file migrations from subprocess contracts to MemoryPal scenarios use a
+downward-only ratchet:
+
+1. Update the `runSd` count and reason in
+   `test/unit/no-scenario-in-contracts.test.ts`.
+2. Delete a `KNOWN_DEFERRED` entry only once the file is at or under 2 `runSd`
+   calls, then lower `EXPECTED_DEFERRED` to match.
+3. Update the per-file entry in `contracts.spawnWaivers` only when one already
+   exists; no `contracts.spawnWaivers` entry is ever added for new work.
+4. Lower `contracts.laneSpawnCeiling` to the newly measured lane total.
+
+`contracts.laneSpawnCeiling` only ever ratchets down. The deterministic metric
+for this work is `gitSpawns` in the runner JSON written by `--report`; suite
+wall time is not a budget source, because identical full runs on this machine
+varied by 53 percent.
+
 ## Explicit subprocess rationale
 
 The active coverage model keeps the default path in contract cards and MemoryPal
