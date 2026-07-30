@@ -16,6 +16,7 @@ import { rebaseOnto } from "../../../src/git/rebase.js";
 import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src/git/remotes.js";
 import { readRef } from "../../../src/git/objectdb.js";
 import type { CommandResult } from "../../../src/platform/proc.js";
+import { cleanForIndex, resolveEolPolicy, smudgeForWorktree, type EolPolicy } from "./filters.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -30,6 +31,12 @@ export interface BackendOpts {
   stdin?: Buffer;
   env?: NodeJS.ProcessEnv;
 }
+
+type FilterAttributeValue = "set" | "unset" | "auto" | "lf" | "crlf" | "unspecified";
+type FilterAttributes = { text?: FilterAttributeValue; eol?: FilterAttributeValue };
+type AttributeRule = { pattern: string; attrs: FilterAttributes };
+type AttributeCacheEntry = { signature: string; rules: AttributeRule[] };
+type FilterResolution = { attributes: FilterAttributes; policy: EolPolicy };
 
 function ok(stdout: Buffer | string = Buffer.alloc(0)): BackendResult {
   return { status: 0, stdout: typeof stdout === "string" ? Buffer.from(stdout, "utf8") : stdout, stderr: "" };
@@ -108,6 +115,7 @@ export class MemGitBackend {
   private readonly scratchIndexes = new Map<string, Map<string, IndexEntry>>();
   /** Per-repo local config (the few keys soda + the harness read/write). */
   private readonly configs = new Map<string, Map<string, string>>();
+  private readonly attributesCache = new Map<string, AttributeCacheEntry>();
   private readonly calls: string[][] = [];
   private readonly forcedPushRejections = new Map<string, number>();
   private commitClock = 1700000000;
@@ -241,6 +249,7 @@ export class MemGitBackend {
     this.repos.clear();
     this.scratchIndexes.clear();
     this.configs.clear();
+    this.attributesCache.clear();
     this.calls.length = 0;
     this.forcedPushRejections.clear();
     this.commitClock = 1700000000;
@@ -495,30 +504,171 @@ export class MemGitBackend {
       case "commit-tree":
         return this.commitTree(repo, args, opts);
       case "check-attr":
-        return this.checkAttr(argv, opts);
+        return this.checkAttr(repo, argv, opts);
       default:
         return fail(`memgit: unsupported git subcommand '${sub}'`, 128);
     }
   }
 
-  /**
-   * This backend owns no .gitattributes and pins eol conversion off, so every
-   * attribute is genuinely unspecified. Answering that, rather than failing as
-   * an unknown verb, is what lets callers that probe for filtered paths take
-   * their unfiltered fast path here exactly as they would on a plain real repo.
-   */
-  private checkAttr(argv: string[], opts: BackendOpts): BackendResult {
+  private parseAttributesFile(text: string): AttributeRule[] {
+    const rules: AttributeRule[] = [];
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) {
+        continue;
+      }
+      const [pattern, ...tokens] = line.split(/\s+/);
+      if (!pattern) {
+        continue;
+      }
+      const attrs: FilterAttributes = {};
+      for (const token of tokens) {
+        const negated = token.startsWith("-");
+        const reset = token.startsWith("!");
+        const body = negated || reset ? token.slice(1) : token;
+        const eq = body.indexOf("=");
+        const name = eq === -1 ? body : body.slice(0, eq);
+        if (name !== "text" && name !== "eol") {
+          continue;
+        }
+        if (reset) {
+          attrs[name] = "unspecified";
+        } else if (negated) {
+          attrs[name] = "unset";
+        } else {
+          attrs[name] = (eq === -1 ? "set" : body.slice(eq + 1)) as FilterAttributeValue;
+        }
+      }
+      rules.push({ pattern, attrs });
+    }
+    return rules;
+  }
+
+  private attributesRulesFor(repoRoot: string): AttributeRule[] {
+    const file = path.join(repoRoot, ".gitattributes");
+    let signature = "missing";
+    try {
+      const stat = fs.statSync(file);
+      if (stat.isFile()) {
+        signature = `${stat.mtimeMs}:${stat.size}`;
+      }
+    } catch {
+      // Missing attributes file is the common no-filter case.
+    }
+    const cached = this.attributesCache.get(repoRoot);
+    if (cached?.signature === signature) {
+      return cached.rules;
+    }
+    let rules: AttributeRule[] = [];
+    if (signature !== "missing") {
+      rules = this.parseAttributesFile(fs.readFileSync(file, "utf8"));
+    }
+    this.attributesCache.set(repoRoot, { signature, rules });
+    return rules;
+  }
+
+  private globMatch(pattern: string, value: string): boolean {
+    let regex = "^";
+    for (let i = 0; i < pattern.length; i += 1) {
+      const ch = pattern[i];
+      if (ch === "*" && pattern[i + 1] === "*") {
+        regex += ".*";
+        i += 1;
+      } else if (ch === "*") {
+        regex += "[^/]*";
+      } else if (ch === "?") {
+        regex += "[^/]";
+      } else {
+        regex += ch.replace(/[\\^$+?.()|{}[\]]/g, "\\$&");
+      }
+    }
+    return new RegExp(`${regex}$`).test(value);
+  }
+
+  private attributePatternMatches(pattern: string, relPath: string): boolean {
+    const normalized = relPath.split(path.sep).join("/").replace(/^\.\//, "");
+    const pat = pattern.split(path.sep).join("/");
+    if (!pat || pat.endsWith("/")) {
+      return false;
+    }
+    if (pat.startsWith("/")) {
+      return this.globMatch(pat.slice(1), normalized);
+    }
+    if (pat.includes("/")) {
+      return this.globMatch(pat, normalized);
+    }
+    return this.globMatch(pat, normalized.split("/").at(-1) ?? normalized);
+  }
+
+  private attributesForPath(repoRoot: string, relPath: string): FilterAttributes {
+    const resolved: FilterAttributes = {};
+    for (const rule of this.attributesRulesFor(repoRoot)) {
+      if (!this.attributePatternMatches(rule.pattern, relPath)) {
+        continue;
+      }
+      if (rule.attrs.text === "unspecified") {
+        delete resolved.text;
+      } else if (rule.attrs.text !== undefined) {
+        resolved.text = rule.attrs.text;
+      }
+      if (rule.attrs.eol === "unspecified") {
+        delete resolved.eol;
+      } else if (rule.attrs.eol !== undefined) {
+        resolved.eol = rule.attrs.eol;
+      }
+    }
+    return resolved;
+  }
+
+  private repoConfigValue(repoRoot: string, key: string): string | undefined {
+    const lowerKey = key.toLowerCase();
+    for (const [k, v] of this.configFor(repoRoot)) {
+      if (k.toLowerCase() === lowerKey) {
+        return v.toLowerCase();
+      }
+    }
+    return this.gitConfigFromDisk(repoRoot, key)?.toLowerCase();
+  }
+
+  private filterResolutionForPath(repoRoot: string, relPath: string): FilterResolution {
+    const attributes = this.attributesForPath(repoRoot, relPath);
+    const autocrlf = this.repoConfigValue(repoRoot, "core.autocrlf");
+    const eol = this.repoConfigValue(repoRoot, "core.eol");
+    if (attributes.text === undefined && attributes.eol === undefined && autocrlf === undefined && eol === undefined) {
+      return { attributes, policy: { convert: "none" } };
+    }
+    return { attributes, policy: resolveEolPolicy({ autocrlf, eol, attributes }) };
+  }
+
+  private cleanForPath(bytes: Buffer, repoRoot: string, relPath: string): Buffer {
+    const policy = this.filterResolutionForPath(repoRoot, relPath).policy;
+    return policy.convert === "none" ? bytes : cleanForIndex(bytes, policy);
+  }
+
+  private smudgeForPath(bytes: Buffer, repoRoot: string, relPath: string): Buffer {
+    const policy = this.filterResolutionForPath(repoRoot, relPath).policy;
+    return policy.convert === "none" ? bytes : smudgeForWorktree(bytes, policy);
+  }
+
+  private checkAttr(repo: MemGitRepo, argv: string[], opts: BackendOpts): BackendResult {
     const nul = argv.includes("-z");
-    const names = argv.filter((a) => !a.startsWith("-") && a !== "--");
     const fromStdin = argv.includes("--stdin");
+    const dashDash = argv.indexOf("--");
+    const attrEnd = dashDash === -1 ? argv.length : dashDash;
+    const names = argv.slice(1, attrEnd).filter((a) => a !== "-z" && a !== "--stdin" && !a.startsWith("--"));
     const raw = fromStdin ? (opts.stdin?.toString("utf8") ?? "") : "";
     const paths = fromStdin
       ? raw.split(nul ? "\0" : "\n").filter((p) => p.length > 0)
-      : argv.slice(argv.indexOf("--") + 1).filter((p) => p.length > 0);
+      : dashDash === -1
+        ? []
+        : argv.slice(dashDash + 1).filter((p) => p.length > 0);
+    const repoRoot = this.rootFor(repo);
     let out = "";
     for (const p of paths) {
+      const attrs = this.filterResolutionForPath(repoRoot, p).attributes;
       for (const name of names) {
-        out += nul ? `${p}\0${name}\0unspecified\0` : `${p}: ${name}: unspecified\n`;
+        const value = name === "text" || name === "eol" ? (attrs[name] ?? "unspecified") : "unspecified";
+        out += nul ? `${p}\0${name}\0${value}\0` : `${p}: ${name}: ${value}\n`;
       }
     }
     return { status: 0, stdout: Buffer.from(out, "utf8"), stderr: "" };
@@ -541,8 +691,43 @@ export class MemGitBackend {
 
   // --- subcommands --------------------------------------------------------
 
+  private hashObjectPathOption(args: string[]): string | undefined {
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === "--path") {
+        return args[i + 1];
+      }
+      if (arg.startsWith("--path=")) {
+        return arg.slice("--path=".length);
+      }
+    }
+    return undefined;
+  }
+
+  private firstHashObjectPathArg(args: string[]): string | undefined {
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === "--") {
+        return args[i + 1];
+      }
+      if (arg === "-w" || arg === "--stdin") {
+        continue;
+      }
+      if (arg === "--path") {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--path=") || arg.startsWith("-")) {
+        continue;
+      }
+      return arg;
+    }
+    return undefined;
+  }
+
   private hashObject(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     const write = args.includes("-w");
+    const repoRoot = this.rootFor(repo);
     if (args.includes("--stdin-paths")) {
       const paths = (opts.stdin ?? Buffer.alloc(0))
         .toString("utf8")
@@ -551,48 +736,69 @@ export class MemGitBackend {
         .filter(Boolean);
       const oids = paths.map((p) => {
         const buf = fs.readFileSync(path.resolve(opts.cwd, p));
-        return write ? repo.writeBlob(buf) : repo.hashBlobNoWrite(buf);
+        const clean = this.cleanForPath(buf, repoRoot, p);
+        return write ? repo.writeBlob(clean) : repo.hashBlobNoWrite(clean);
       });
       return ok(oids.length > 0 ? oids.join("\n") + "\n" : "");
     }
     const hasStdin = args.includes("--stdin");
+    const pathOpt = this.hashObjectPathOption(args);
+    let filterPath = pathOpt;
     let content = opts.stdin ?? Buffer.alloc(0);
     if (!hasStdin) {
-      let pathArg: string | undefined;
-      for (let i = 1; i < args.length; i++) {
-        const arg = args[i];
-        if (arg === "--") {
-          break;
-        }
-        if (arg === "-w" || arg === "--stdin") {
-          continue;
-        }
-        if (!arg.startsWith("-")) {
-          pathArg = arg;
-          break;
-        }
-      }
+      const pathArg = this.firstHashObjectPathArg(args);
       if (pathArg) {
         content = fs.readFileSync(path.resolve(opts.cwd, pathArg));
+        filterPath ??= pathArg;
       }
     }
-    // --path only affects content filters; autocrlf is pinned off, so the oid
-    // is the plain blob hash either way.
-    const oid = write ? repo.writeBlob(content) : repo.hashBlobNoWrite(content);
+    const blob = filterPath ? this.cleanForPath(content, repoRoot, filterPath) : content;
+    const oid = write ? repo.writeBlob(blob) : repo.hashBlobNoWrite(blob);
     return ok(oid + "\n");
+  }
+
+  private catFileFiltersPathOption(args: string[]): string | undefined {
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === "--path") {
+        return args[i + 1];
+      }
+      if (arg.startsWith("--path=")) {
+        return arg.slice("--path=".length);
+      }
+    }
+    return undefined;
+  }
+
+  private catFileFiltersSpec(args: string[]): string {
+    let spec = "";
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === "--filters") {
+        continue;
+      }
+      if (arg === "--path") {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--path=")) {
+        continue;
+      }
+      spec = arg;
+    }
+    return spec;
   }
 
   private catFile(repo: MemGitRepo, args: string[], opts: BackendOpts): BackendResult {
     if (args.includes("--filters")) {
-      // The in-memory backend configures no smudge/clean or eol filters, so the
-      // checkout form of a blob is its stored bytes. Model `cat-file --filters
-      // --path=<p> <object>` as identity and resolve the trailing object spec.
-      const spec = args.filter((a) => a !== "--filters" && !a.startsWith("--path=")).at(-1) ?? "";
+      const spec = this.catFileFiltersSpec(args);
       const oid = repo.tryResolveOid(spec);
       if (!oid) {
         return fail(`fatal: Not a valid object name ${spec}\n`, 128);
       }
-      return ok(repo.readObject(oid).body);
+      const body = repo.readObject(oid).body;
+      const filterPath = this.catFileFiltersPathOption(args);
+      return ok(filterPath ? this.smudgeForPath(body, this.rootFor(repo), filterPath) : body);
     }
     if (args.includes("--batch-check")) {
       const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
@@ -1594,6 +1800,7 @@ export class MemGitBackend {
     const targets = rest.filter((a) => !a.startsWith("-"));
     const all = rest.includes("-A") || targets.includes(".") || targets.length === 0;
     const paths = all ? this.walkWorktree(opts.cwd) : targets.map((t) => t.split(path.sep).join("/"));
+    const repoRoot = this.rootFor(repo);
     for (const rel of paths) {
       const abs = path.join(opts.cwd, rel);
       if (!fs.existsSync(abs)) {
@@ -1604,7 +1811,7 @@ export class MemGitBackend {
         }
         continue;
       }
-      const content = fs.readFileSync(abs);
+      const content = this.cleanForPath(fs.readFileSync(abs), repoRoot, rel);
       const oid = repo.writeBlob(content);
       if (idx.scratch) {
         idx.entries.set(rel, { mode: "100644", oid, path: rel });
@@ -1654,9 +1861,10 @@ export class MemGitBackend {
   // file throws EISDIR or ENOTDIR, so fall back to hashing the link target,
   // matching git's symlink blob content. Regular files and file symlinks read
   // their content unchanged.
-  private hashWorktreeEntry(repo: MemGitRepo, abs: string): string {
+  private hashWorktreeEntry(repo: MemGitRepo, repoRoot: string, rel: string, abs: string): string {
     try {
-      return repo.hashBlobNoWrite(fs.readFileSync(abs));
+      const content = this.cleanForPath(fs.readFileSync(abs), repoRoot, rel);
+      return repo.hashBlobNoWrite(content);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EISDIR" || code === "ENOTDIR") {
@@ -1692,6 +1900,7 @@ export class MemGitBackend {
     const seen = new Set<string>();
     const conflictPaths = new Set(this.conflictStates.get(this.repoKey(opts.cwd))?.conflictPaths ?? []);
     const sparsePaths = this.sparseCheckoutPaths.get(this.repoKey(opts.cwd));
+    const repoRoot = this.rootFor(repo);
     for (const rel of conflictPaths) {
       records.push({ xy: "UU", rel });
       seen.add(rel);
@@ -1714,7 +1923,7 @@ export class MemGitBackend {
       const exists = fs.existsSync(abs);
       const headOid = headMap.get(rel);
       const indexOid = indexMap.get(rel);
-      const worktreeOid = exists ? this.hashWorktreeEntry(repo, abs) : null;
+      const worktreeOid = exists ? this.hashWorktreeEntry(repo, repoRoot, rel, abs) : null;
       const lockedIndex = fs.existsSync(path.join(opts.cwd, ".git", "index.lock"));
       if (!exists) {
         if (headOid !== undefined) {
@@ -1873,13 +2082,14 @@ export class MemGitBackend {
     }
     const all = args.some((a) => a === "-a" || a === "--all" || (a.startsWith("-a") && a.includes("m")));
     if (all) {
+      const repoRoot = this.rootFor(repo);
       for (const entry of repo.indexEntries()) {
         const abs = path.join(opts.cwd, entry.path);
         if (!fs.existsSync(abs)) {
           repo.updateIndexRemove(entry.path);
           continue;
         }
-        const content = fs.readFileSync(abs);
+        const content = this.cleanForPath(fs.readFileSync(abs), repoRoot, entry.path);
         const oid = repo.writeBlob(content);
         repo.updateIndexAdd(entry.path, entry.mode, oid);
       }
@@ -2061,6 +2271,7 @@ export class MemGitBackend {
     const ignored = this.loadIgnore(cwd);
     const seen = new Set<string>();
     const out: Array<{ status: "A" | "M" | "D"; path: string }> = [];
+    const repoRoot = this.rootFor(repo);
     for (const rel of this.walkWorktree(cwd)) {
       if (ignored(rel)) {
         continue;
@@ -2070,7 +2281,7 @@ export class MemGitBackend {
       if (!fs.existsSync(abs)) {
         continue;
       }
-      const worktreeOid = this.hashWorktreeEntry(repo, abs);
+      const worktreeOid = this.hashWorktreeEntry(repo, repoRoot, rel, abs);
       const baseOid = baseMap.get(rel);
       if (baseOid === undefined) {
         out.push({ status: "A", path: rel });

@@ -10,13 +10,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { RealSdRepo } from "../../support/realSdRepo.js";
-
-interface DiffRecord {
-  kind?: string;
-  path?: string;
-  diff?: string;
-}
+import { RealSdRepo, type RealSdResult } from "../../support/realSdRepo.js";
 
 const PYTHON_SOURCE = [
   "class Thing:",
@@ -34,47 +28,62 @@ const PYTHON_SOURCE = [
   "",
 ].join("\n");
 
-async function diffRecords(r: RealSdRepo): Promise<DiffRecord[]> {
-  const out = await r.runSd(["diff"]);
-  assert.equal(out.status, 0, out.stderr || out.stdout);
-  return (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
+function mustDiffer(result: RealSdResult, label: string): string {
+  assert.equal(result.status, 1, `${label} exits with git's differences status: ${result.stderr || result.stdout}`);
+  return result.stdout;
 }
 
-function recordFor(records: DiffRecord[], name: string): DiffRecord {
-  const found = records.find((d) => d.kind === "file" && d.path === name);
-  assert.ok(found, `diff record for ${name} is present`);
-  return found!;
-}
-
-describe("sd diff honours .gitattributes diff settings", () => {
-  // Both attributes are exercised in one fixture repo: each RealSdRepo costs a
-  // real git init and commit, and this file would otherwise be among the
-  // slowest in the suite.
-  it("applies the funcname driver and -diff from .gitattributes", async () => {
+describe("git diff --no-index honours .gitattributes diff settings", () => {
+  it("applies path-matched funcname and binary rendering attributes", () => {
     const r = new RealSdRepo();
     try {
       r.writeFile(".gitattributes", "*.py diff=python\n*.lock -diff\n");
-      r.writeFile("src/thing.py", PYTHON_SOURCE);
-      r.writeFile("deps.lock", "alpha\nbeta\n");
-      r.git(["add", "."]);
-      r.git(["commit", "-qm", "seed"]);
-      assert.equal((await r.runSd(["init"])).status, 0);
+      r.writeFile("left/src/thing.py", PYTHON_SOURCE);
+      r.writeFile("right/src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
+      r.writeFile("left/deps.lock", "alpha\nbeta\n");
+      r.writeFile("right/deps.lock", "alpha\ngamma\n");
+      r.writeFile("left/py-without-attribute", PYTHON_SOURCE);
+      r.writeFile("right/py-without-attribute", PYTHON_SOURCE.replace("return OLD", "return NEW"));
+      r.writeFile("left/lock-without-attribute", "alpha\nbeta\n");
+      r.writeFile("right/lock-without-attribute", "alpha\ngamma\n");
 
-      r.writeFile("src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
-      r.writeFile("deps.lock", "alpha\ngamma\n");
-      assert.equal((await r.runSd(["assign", "-c", "default", "src/thing.py", "deps.lock"])).status, 0);
-
-      const records = await diffRecords(r);
+      const pythonMatched = mustDiffer(
+        r.git(["diff", "--no-index", "--no-color", "--", "left/src/thing.py", "right/src/thing.py"]),
+        "python path matched by attributes",
+      );
       assert.match(
-        recordFor(records, "src/thing.py").diff ?? "",
+        pythonMatched,
         /^@@ [^@]*@@ def inner\(self\):/m,
         "the python driver names the enclosing def in the hunk heading",
       );
+
+      const lockMatched = mustDiffer(
+        r.git(["diff", "--no-index", "--no-color", "--", "left/deps.lock", "right/deps.lock"]),
+        "lock path matched by attributes",
+      );
       assert.match(
-        recordFor(records, "deps.lock").diff ?? "",
+        lockMatched,
         /Binary files .* differ/,
         "a -diff path renders as binary even though its bytes are text",
       );
+
+      const pythonUnmatched = mustDiffer(
+        r.git(["diff", "--no-index", "--no-color", "--", "left/py-without-attribute", "right/py-without-attribute"]),
+        "python content under unmatched names",
+      );
+      assert.doesNotMatch(
+        pythonUnmatched,
+        /^@@ [^@]*@@ def inner\(self\):/m,
+        "the python funcname driver is path-selected, not content-selected",
+      );
+
+      const lockUnmatched = mustDiffer(
+        r.git(["diff", "--no-index", "--no-color", "--", "left/lock-without-attribute", "right/lock-without-attribute"]),
+        "lock content under unmatched names",
+      );
+      assert.doesNotMatch(lockUnmatched, /Binary files .* differ/, "-diff is path-selected, not content-selected");
+      assert.match(lockUnmatched, /^-beta$/m, "unmatched lock content renders as text");
+      assert.match(lockUnmatched, /^\+gamma$/m, "unmatched lock content renders as text");
     } finally {
       r.destroy();
     }

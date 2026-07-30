@@ -490,6 +490,24 @@ test/
 | Contracts | `test/contracts/` | Production git backend | Minimal real-git primitives MemoryPal must match |
 | Golden | `test/golden/` | MemoryPal runner backend | Stable CLI output snapshots |
 
+MemoryPal models git's end-of-line filters instead of treating them as the
+identity. The in-memory backend wires that through three seams in
+`test/support/memorypal/backend.ts`: `check-attr` answers the `text` and `eol`
+attributes, `hash-object` honours `--path` as the clean direction, and
+`cat-file --filters` applies the smudge direction. The pure transforms live in
+`test/support/memorypal/filters.ts`.
+
+The model covers `core.autocrlf`, `core.eol`, and the `.gitattributes` `text`
+and `eol` attributes only; arbitrary custom filter drivers and LFS are
+deliberately not modelled, and a test that needs them belongs on the production
+backend.
+
+Real git is the oracle, and the in-memory backend is validated against it, never
+the reverse. `test/contracts/memorypal/eol-filter-parity.test.ts` is the card
+that states real git's attribute, clean, and smudge triple as literal data. A
+subtly wrong model would make migrated scenarios pass while the product breaks,
+which is why that card cannot be skipped for speed.
+
 Harness responsibility map:
 
 - `test/support/` contains shared primitives. These are support files, not a third test layer.
