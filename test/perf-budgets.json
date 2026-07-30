@@ -4,7 +4,7 @@
   "contracts": {
     "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. Every spawn is a real process, roughly 90ms of creation cost on Windows, so this is also the honest unit for contract cost. laneSpawnCeiling is ABSOLUTE and only ever ratchets DOWN; a gate relative to a base revision lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
     "perFileSpawnBudget": 40,
-    "laneSpawnCeiling": 1025,
+    "laneSpawnCeiling": 1012,
     "laneFileCount": 48,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",

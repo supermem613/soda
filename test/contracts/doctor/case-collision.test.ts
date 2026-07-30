@@ -29,30 +29,28 @@ function caseCollisionRecord(stdout: string): DoctorRecord | undefined {
 }
 
 describe("sd doctor surfaces a case collision read-only", () => {
-  it("flags the collision without --fix and leaves the tree untouched", async () => {
+  // Both halves observe the same unresolved collision and neither mutates, so
+  // they share one fixture: the read-only report, then the --fix run that must
+  // still refuse. Seeding a collision costs a real repo plus four git calls.
+  it("flags the collision and refuses to auto-resolve it, with or without --fix", async () => {
     const r = new RealSdRepo();
     try {
       seedCollision(r);
+      const head = r.git(["rev-parse", "HEAD"]).stdout.trim();
+
       const report = await r.runSd(["doctor"]);
       const rec = caseCollisionRecord(report.stdout);
       assert.ok(rec, `sd doctor must flag the case collision: ${report.stdout}`);
       assert.equal(rec?.ok, false, "an unresolved case collision must report ok:false");
       assert.ok(rec?.hint?.includes("sd revert dir/readme.md -f"), `the record must hint the -f resolution: ${JSON.stringify(rec)}`);
       assert.notEqual(r.porcelain("dir/readme.md"), "", "sd doctor must not mutate the worktree");
-    } finally {
-      r.destroy();
-    }
-  });
 
-  it("does not auto-resolve the collision under --fix", async () => {
-    const r = new RealSdRepo();
-    try {
-      seedCollision(r);
-      const head = r.git(["rev-parse", "HEAD"]).stdout.trim();
+      // --fix may repair other issues, but never this one: resolving it rewrites
+      // HEAD, and only an explicit `sd revert <path> -f` may do that.
       const fix = await r.runSd(["doctor", "--fix"]);
-      const rec = caseCollisionRecord(fix.stdout);
-      assert.ok(rec, `sd doctor --fix must still flag the case collision: ${fix.stdout}`);
-      assert.equal(rec?.ok, false, "doctor --fix must not report the collision resolved");
+      const fixed = caseCollisionRecord(fix.stdout);
+      assert.ok(fixed, `sd doctor --fix must still flag the case collision: ${fix.stdout}`);
+      assert.equal(fixed?.ok, false, "doctor --fix must not report the collision resolved");
       assert.equal(r.git(["rev-parse", "HEAD"]).stdout.trim(), head, "sd doctor --fix must not rewrite HEAD");
     } finally {
       r.destroy();

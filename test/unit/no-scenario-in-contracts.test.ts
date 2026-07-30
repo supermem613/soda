@@ -92,7 +92,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
   "test/contracts/revert/case-collision.test.ts": {
     count: 3,
-    reason: "case-collision revert scenario; the boundary is the filesystem case property, the rest is scenario",
+    reason: "12.4s/3 tests -> 5.4s/1; the three attempts now share one collision fixture, ordered non-mutating first. Still over budget: the boundary is the case-insensitive filesystem, but resolving it drives sd revert",
   },
   // Arrived from main after this ledger was seeded, and caught by this guard on
   // the next refresh. Real hook bodies are executed, so a residue of these must
