@@ -105,12 +105,12 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "70.2s/6 tests -> 39.2s/3; the --no-hooks, config-disabled and non-moving-switch policy moved to test/component/lifecycle-hook-policy.test.ts. What remains is real hook execution, git's argument contract, and nonzero-exit-as-warning, all of which need a real process",
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-    count: 9,
-    reason: "54.7s/6 tests; keep 'runs once after a fast-forward pull' as a card, move the --no-hooks, preview, nonzero-exit-warning and JSON-envelope policy to MemoryPal",
+    count: 7,
+    reason: "54.7s/6 tests -> 43.1s/4; the --no-hooks and preview policy moved to test/component/lifecycle-hook-policy.test.ts. What remains needs a real hook process: runs once after a fast-forward pull, not again when up to date, nonzero exit as warning, and the JSON envelope shape",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
-    count: 6,
-    reason: "27.9s/3 tests -> 18.0s/2; the sd config list case moved to test/component/lifecycle-hook-policy.test.ts. The remaining two drive a real pull to prove the hook process runs and is journalled",
+    count: 4,
+    reason: "27.9s/3 tests -> 8.8s/1; the config-list and config-disabled cases moved to test/component/lifecycle-hook-policy.test.ts. What remains drives a real pull to prove the hook process runs and is journalled with its exit code",
   },
 };
 
