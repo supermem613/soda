@@ -25,7 +25,7 @@ const MAX_RUNSD_CALLS = 2;
 
 // The number of contracts still carrying scenario debt. Checked directionally
 // so that paying debt down and taking debt on give different instructions.
-const EXPECTED_DEFERRED = 16;
+const EXPECTED_DEFERRED = 15;
 
 interface Waiver {
   count: number;
@@ -81,10 +81,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
     count: 4,
     reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
-  },
-  "test/contracts/diff/gitattributes-drivers.test.ts": {
-    count: 3,
-    reason: "gitattributes diff drivers; split the attribute boundary card from the diff scenario",
   },
   "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
     count: 3,
