@@ -59,8 +59,8 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "stream/submit/pull carry lifecycle; split the eol carry boundary from the reconcile scenario",
   },
   "test/contracts/diff/batched-attribution.test.ts": {
-    count: 7,
-    reason: "diff attribution lifecycle with no filter coupling; moves to MemoryPal wholesale",
+    count: 3,
+    reason: "14.3s/3 tests -> 4.9s/1; nested paths, the wide changelist and the oversized file now go through ONE batch, which tests attribution harder rather than less. Stays on real git: the subject is soda splitting real batched diff output, which MemoryPal cannot stand in for",
   },
   "test/contracts/materialize/shelf-restore-eol.test.ts": {
     count: 7,
