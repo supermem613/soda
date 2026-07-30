@@ -109,8 +109,8 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "54.7s/6 tests; keep 'runs once after a fast-forward pull' as a card, move the --no-hooks, preview, nonzero-exit-warning and JSON-envelope policy to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
-    count: 7,
-    reason: "27.9s/3 tests; 'reports lifecycleHooks.enabled through sd config list' spends 2.9s of real git on a config read and is pure MemoryPal work",
+    count: 6,
+    reason: "27.9s/3 tests -> 18.0s/2; the sd config list case moved to test/component/lifecycle-hook-policy.test.ts. The remaining two drive a real pull to prove the hook process runs and is journalled",
   },
 };
 

@@ -160,19 +160,4 @@ describe("lifecycle hook config and journal", () => {
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
     }
   });
-
-  it("reports lifecycleHooks.enabled through sd config list", async () => {
-    const fixture = await createFixture();
-    try {
-      const list = await fixture.repo.runSd(["config", "list"]);
-      assert.equal(list.status, 0, `setup: sd config list must succeed: ${combineOutput(list)}`);
-      const rows = (parseEnvelope(list.stdout).data as Array<{ key?: string; value?: string }>) ?? [];
-      const row = rows.find((r) => r.key === "lifecycleHooks.enabled");
-      assert.ok(row, "AssertionError: expected sd config list to report lifecycleHooks.enabled");
-      assert.equal(row!.value, "true", "AssertionError: expected lifecycleHooks.enabled to default to true");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
 });

@@ -47,12 +47,12 @@ function postCheckout(res: { stdout: string }): HookEntry | undefined {
  * The body appends a line, so "the hook did not run" is observable rather than
  * merely reported.
  */
-function installOwnHook(r: TestRepo): string {
+function installOwnHook(r: TestRepo, hookName = "post-checkout"): string {
   const hooksDir = resolveRepoHooksPath(r.cwd);
   fs.mkdirSync(hooksDir, { recursive: true });
-  const markerPath = path.join(r.cwd, "hook-marker.log");
+  const markerPath = path.join(r.cwd, `${hookName}-marker.log`);
   fs.writeFileSync(
-    path.join(hooksDir, "post-checkout"),
+    path.join(hooksDir, hookName),
     `#!/bin/sh\necho ran >> "${markerPath.replace(/\\/g, "/")}"\n`,
     "utf8",
   );
@@ -148,13 +148,19 @@ describe("lifecycle hook policy", () => {
   it("surfaces lifecycleHooks.enabled through sd config list", async () => {
     const r = await newRepo();
     try {
+      const defaulted = await r.runSd(["config", "list"]);
+      assert.equal(defaulted.status, 0, defaulted.stderr);
+      assert.match(defaulted.stdout, /lifecycleHooks\.enabled/);
+      // Absent config means hooks are on, so the boundary behaviour survives a
+      // repo that never sets the key.
+      assert.match(defaulted.stdout, /"lifecycleHooks\.enabled"[^}]*"value":\s*"true"/);
+
       const disabled = await r.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
       assert.equal(disabled.status, 0, disabled.stderr);
 
       const listed = await r.runSd(["config", "list"]);
       assert.equal(listed.status, 0, listed.stderr);
-      assert.match(listed.stdout, /lifecycleHooks\.enabled/);
-      assert.match(listed.stdout, /false/);
+      assert.match(listed.stdout, /"lifecycleHooks\.enabled"[^}]*"value":\s*"false"/);
     } finally {
       r.destroy();
     }
