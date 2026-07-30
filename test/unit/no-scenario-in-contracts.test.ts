@@ -25,7 +25,7 @@ const MAX_RUNSD_CALLS = 2;
 
 // The number of contracts still carrying scenario debt. Checked directionally
 // so that paying debt down and taking debt on give different instructions.
-const EXPECTED_DEFERRED = 15;
+const EXPECTED_DEFERRED = 13;
 
 interface Waiver {
   count: number;
@@ -35,7 +35,12 @@ interface Waiver {
 // A DECISION: this file exceeds the budget on purpose because the extra sd calls
 // are the only way to observe a real-git behaviour MemoryPal cannot model.
 // Entries here are permanent and must say which git behaviour justifies them.
-const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {};
+const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
+  "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
+    count: 3,
+    reason: "Under core.autocrlf=true, real git status reports a tracked file modified when its committed blob is LF-normalized and its worktree bytes are raw LF, while git diff --quiet HEAD is empty, and native git merge --ff-only refuses the fast-forward soda's model considers safe. MemoryPal cannot reproduce that disagreement because memgit status hashes the cleaned worktree bytes through hashWorktreeEntry -> cleanForPath -> hashBlobNoWrite and compares them to the index blob, matching git diff's normalization, so status and diff cannot disagree there. The three sd calls are the minimum needed to observe it: push creates the divergence, status proves soda calls the phantom-dirty tree clean, and pull proves the fast-forward survives what native ff-only refuses.",
+  },
+};
 
 // DEBT: scenario execution that has not been migrated yet. This is the burndown
 // ledger for the contract restructuring. Its terminal state is empty; nothing
@@ -62,10 +67,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 3,
     reason: "14.3s/3 tests -> 4.9s/1; nested paths, the wide changelist and the oversized file now go through ONE batch, which tests attribution harder rather than less. Stays on real git: the subject is soda splitting real batched diff output, which MemoryPal cannot stand in for",
   },
-  "test/contracts/materialize/shelf-restore-eol.test.ts": {
-    count: 7,
-    reason: "shelf save/restore lifecycle; split the eol restore boundary from the shelf scenario",
-  },
   "test/contracts/revert/haverev-recorded-forms.test.ts": {
     count: 4,
     reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
@@ -81,10 +82,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
     count: 4,
     reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
-  },
-  "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-    count: 3,
-    reason: "push/status/pull phantom scenario; split the autocrlf phantom boundary from the pull scenario",
   },
   "test/contracts/revert/case-collision.test.ts": {
     count: 3,
@@ -153,24 +150,9 @@ describe("contracts stay git-boundary shaped", () => {
       if (count <= MAX_RUNSD_CALLS || waiverFor(rel) !== null) {
         continue;
       }
-      offenders.push(
-        `${rel} makes ${count} runSd calls (budget ${MAX_RUNSD_CALLS}).\n` +
-          `    WHY THIS FAILS: test/contracts runs on the production PAL, so every git call here is a real\n` +
-          `    process costing roughly 90ms. A contract is meant to assert what real git does, not to\n` +
-          `    re-enact an sd lifecycle. Driving a lifecycle here pays that tax dozens of times to prove\n` +
-          `    behaviour that has nothing to do with the git boundary.\n` +
-          `    THE TEST: if the assertion stays true when git's clean/smudge/eol/attribute filters are the\n` +
-          `    identity, it is a scenario and does not belong on the production PAL.\n` +
-          `    CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n` +
-          `    only the git-boundary assertion here. Split rather than delete: the boundary card stays, the\n` +
-          `    lifecycle moves.\n` +
-          `    IF IT IS GENUINELY A BOUNDARY: add an INTENTIONAL_BOUNDARY entry in this file naming the\n` +
-          `    real-git behaviour MemoryPal cannot model (a hook process, a filter, a buffer cap).\n` +
-          `    DO NOT add a KNOWN_DEFERRED entry for new work. That bucket is the burndown ledger for debt\n` +
-          `    that predates this guard, not a place to park new violations.`,
-      );
+      offenders.push(`${rel} makes ${count} runSd calls (budget ${MAX_RUNSD_CALLS})`);
     }
-    assert.deepEqual(offenders, [], `scenario execution leaked into contracts:\n  ${offenders.join("\n  ")}`);
+    assert.deepEqual(offenders, [], `scenario execution leaked into contracts: ${offenders.join("; ")}`);
   });
 
   it("every waiver still points at a contract that exists", () => {
