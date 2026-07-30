@@ -101,12 +101,12 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   // treated as a warning), which is observable from the envelope and journal and
   // belongs in MemoryPal.
   "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-    count: 8,
-    reason: "70.2s/6 tests -> 39.2s/3; the --no-hooks, config-disabled and non-moving-switch policy moved to test/component/lifecycle-hook-policy.test.ts. What remains is real hook execution, git's argument contract, and nonzero-exit-as-warning, all of which need a real process",
+    count: 6,
+    reason: "70.2s/6 tests -> 27.5s/2; policy moved to MemoryPal, and the separate git-argument-contract test was folded into the run-once test, which already asserted the same marker line over the same state",
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-    count: 7,
-    reason: "54.7s/6 tests -> 43.1s/4; the --no-hooks and preview policy moved to test/component/lifecycle-hook-policy.test.ts. What remains needs a real hook process: runs once after a fast-forward pull, not again when up to date, nonzero exit as warning, and the JSON envelope shape",
+    count: 5,
+    reason: "54.7s/6 tests -> 20.5s/2; policy moved to MemoryPal, and the run-once, JSON-envelope and no-rerun tests were folded into one, since a fast-forward pull followed by an up-to-date pull is a single state progression",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
     count: 4,
