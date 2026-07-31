@@ -995,17 +995,35 @@ export class MemGitBackend {
   }
 
   private branch(repo: MemGitRepo, args: string[]): BackendResult {
-    if (args[1] !== "-r" || args[2] !== "--contains" || !args[3]) {
-      return fail("memgit: only 'branch -r --contains <commit>' is supported\n", 128);
+    if (args[1] === "-r" && args[2] === "--contains" && args[3]) {
+      const sha = repo.resolveRevToCommit(args[3]);
+      if (!sha) {
+        return fail(`fatal: malformed object name ${args[3]}\n`, 128);
+      }
+      const refs = repo.refsByPrefix("refs/remotes/")
+        .filter((ref) => repo.isAncestor(sha, ref.oid))
+        .map((ref) => `  ${ref.name.replace(/^refs\/remotes\//, "")}`);
+      return ok(refs.length > 0 ? `${refs.join("\n")}\n` : "");
     }
-    const sha = repo.resolveRevToCommit(args[3]);
-    if (!sha) {
-      return fail(`fatal: malformed object name ${args[3]}\n`, 128);
+    if (args[1] === "-M" && args[2]) {
+      const fromRef = repo.headRaw().startsWith("ref: ") ? repo.headRaw().slice(5).trim() : null;
+      const newRef = `refs/heads/${args[2]}`;
+      if (!fromRef || !fromRef.startsWith("refs/heads/")) {
+        return fail("fatal: HEAD is not a symbolic ref\n", 128);
+      }
+      const fromName = fromRef.slice("refs/heads/".length);
+      if (fromName === args[2]) {
+        return ok();
+      }
+      const oid = repo.getRef(fromRef);
+      if (oid !== null) {
+        repo.setRef(newRef, oid);
+      }
+      repo.deleteRef(fromRef);
+      repo.setHead(`ref: ${newRef}`);
+      return ok();
     }
-    const refs = repo.refsByPrefix("refs/remotes/")
-      .filter((ref) => repo.isAncestor(sha, ref.oid))
-      .map((ref) => `  ${ref.name.replace(/^refs\/remotes\//, "")}`);
-    return ok(refs.length > 0 ? `${refs.join("\n")}\n` : "");
+    return fail("memgit: only 'branch -r --contains <commit>' and 'branch -M <name>' are supported\n", 128);
   }
 
   private lsTree(repo: MemGitRepo, args: string[]): BackendResult {
