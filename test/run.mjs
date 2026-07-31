@@ -700,6 +700,27 @@ function printSection(title, rows, log) {
   }
 }
 
+/**
+ * Effective contract lane ceiling: the ratchet-down baseline plus every
+ * reviewed raise.
+ *
+ * The effective number is derived here rather than stored in
+ * `test/perf-budgets.json` on purpose. If it were stored, a ceiling could be
+ * edited upward on its own; deriving it means the only way the lane grows is by
+ * appending a `ceilingRaises` entry that carries its own justification, so the
+ * cost and the reason for it always land in the same diff.
+ */
+export function effectiveLaneCeiling(contractCfg = {}) {
+  const baseline = Number(contractCfg.laneSpawnBaseline ?? Number.POSITIVE_INFINITY);
+  const raises = Array.isArray(contractCfg.ceilingRaises) ? contractCfg.ceilingRaises : [];
+  const raised = raises.reduce((sum, entry) => sum + Number(entry?.spawns ?? 0), 0);
+  return {
+    baseline,
+    raised,
+    ceiling: Number.isFinite(baseline) ? baseline + raised : baseline,
+  };
+}
+
 function summaryLine(label, elapsedMs, totalTests, results, totalPass, totalFail) {
   const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
   return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
@@ -879,7 +900,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         }
       }
 
-      const laneCeiling = Number(contractCfg.laneSpawnCeiling ?? Number.POSITIVE_INFINITY);
+      const { baseline: laneSpawnBaseline, raised: raisedSpawns, ceiling: laneCeiling } = effectiveLaneCeiling(contractCfg);
       const laneFileCount = Number(contractCfg.laneFileCount ?? Number.POSITIVE_INFINITY);
       const laneSpawns = contractResults.reduce((sum, r) => sum + Number(r.gitSpawns ?? 0), 0);
       // Only a run that covered the whole lane can judge the lane total. Adding
@@ -909,9 +930,13 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
             "#   CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n" +
             "#   only the git-boundary assertion in the contract.\n" +
             "#\n" +
-            "#   DO NOT raise laneSpawnCeiling. It is absolute and only ever ratchets DOWN. A ceiling that\n" +
-            "#   follows the code is not a ceiling, and a relative gate is exactly what let contracts grow to\n" +
-            "#   55% of suite work before this existed.\n" +
+            "#   DO NOT edit laneSpawnBaseline upward. It is absolute and only ever ratchets DOWN to a\n" +
+            "#   freshly measured lane total. A ceiling that follows the code is not a ceiling, and a\n" +
+            "#   relative gate is exactly what let contracts grow to 55% of suite work before this existed.\n" +
+            "#\n" +
+            "#   IF THE NEW SPAWNS ARE GENUINELY JUSTIFIED: append a contracts.ceilingRaises entry giving\n" +
+            "#   spawns, date, reason and approver. That is the only sanctioned way the lane grows, and it\n" +
+            "#   is reviewable because the justification lands in the same diff as the cost.\n" +
             "#\n" +
             "#   DO NOT add or raise a contracts.spawnWaivers entry to silence a NEW violation. That map is a\n" +
             "#   snapshot of debt that predates this budget. Raise an existing entry only if the extra spawns\n" +
@@ -920,7 +945,8 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
           ),
         );
       } else if (laneChecked) {
-        log(`# contract spawns ${laneSpawns}/${laneCeiling} across ${contractResults.length} files`);
+        const ceilingDetail = raisedSpawns > 0 ? ` (baseline ${laneSpawnBaseline} + ${raisedSpawns} raised)` : "";
+        log(`# contract spawns ${laneSpawns}/${laneCeiling}${ceilingDetail} across ${contractResults.length} files`);
       }
       if (failedFiles.length) {
         exitCode = 1;

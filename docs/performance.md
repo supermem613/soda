@@ -76,10 +76,19 @@ identity.
 
 The budget is tracked in `gitSpawns` from the runner JSON report rather than
 wall time, because identical full runs on this machine varied by 53 percent.
-The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`,
-and it is the authoritative absolute ceiling for the lane: it only ever
-ratchets down and must be re-measured over the whole lane rather than copied,
-because migration slices can land in any order.
+The enforced lane ceiling is `contracts.laneSpawnBaseline` in
+`test/perf-budgets.json` plus the sum of every `contracts.ceilingRaises` entry.
+The baseline is currently `683`. It only ever ratchets down, and must be
+re-measured over the whole lane rather than copied, because migration slices can
+land in any order.
+
+The lane grows only by appending a `ceilingRaises` entry carrying `spawns`,
+`date`, `reason`, and `approver`. That exists because a baseline that is pinned
+to the freshly measured total and may never rise leaves exactly zero headroom,
+which blocks not just careless additions but every justified one too. Requiring
+a written, attributable line item keeps a deliberate addition possible while
+still making silent accretion impossible, since the cost and its justification
+land in the same diff.
 
 `EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
 contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
@@ -184,11 +193,12 @@ The two ledger buckets differ in kind and must not be confused.
 `EXPECTED_DEFERRED`. `INTENTIONAL_BOUNDARY` is a permanent decision that must
 name the real-git behaviour it protects.
 
-The contract lane is budgeted in `gitSpawns` rather than wall time.
-`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`, the
-authoritative absolute ceiling for the lane; it only ever ratchets down and
-must be re-measured over the whole lane rather than copied, because migration
-slices can land in any order.
+The contract lane is budgeted in `gitSpawns` rather than wall time. The enforced
+ceiling is `contracts.laneSpawnBaseline` in `test/perf-budgets.json`, currently
+`683`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
+ever ratchets down and must be re-measured over the whole lane rather than
+copied, because migration slices can land in any order. New cost is added only
+through a reviewed `ceilingRaises` entry, never by editing the baseline upward.
 
 ## The report
 

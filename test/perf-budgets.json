@@ -2,9 +2,10 @@
   "defaultTestMs": 180000,
   "slowThresholdMs": 10000,
   "contracts": {
-    "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. Every spawn is a real process, roughly 90ms of creation cost on Windows, so this is also the honest unit for contract cost. laneSpawnCeiling is ABSOLUTE and only ever ratchets DOWN; a gate relative to a base revision lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
+    "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. Every spawn is a real process, roughly 90ms of creation cost on Windows, so this is also the honest unit for contract cost. The enforced ceiling is laneSpawnBaseline plus the sum of every ceilingRaises entry. laneSpawnBaseline is ABSOLUTE and only ever ratchets DOWN to a freshly measured lane total; it is never edited upward. The lane grows ONLY by appending a ceilingRaises entry, which is a reviewed line item carrying its own spawn count, date, reason and approver. That keeps deliberate new coverage possible while silent accretion stays impossible, because an increase cannot happen without a justification that shows up in the diff. A gate relative to a base revision, by contrast, lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
     "perFileSpawnBudget": 40,
-    "laneSpawnCeiling": 683,
+    "laneSpawnBaseline": 683,
+    "ceilingRaises": [],
     "laneFileCount": 49,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
