@@ -5,7 +5,14 @@
     "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. A spawn is EVERY git process the test file starts, whether soda asked for it or the fixture spawned it directly, because each one is a real process costing roughly 90ms of creation on Windows. The enforced ceiling is laneSpawnBaseline plus the sum of every ceilingRaises entry. laneSpawnBaseline is ABSOLUTE and only ever ratchets DOWN to a freshly measured lane total; it is never edited upward. The lane grows ONLY by appending a ceilingRaises entry, which is a reviewed line item carrying its own spawn count, date, reason and approver. That keeps deliberate new coverage possible while silent accretion stays impossible, because an increase cannot happen without a justification that shows up in the diff. A gate relative to a base revision, by contrast, lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
     "perFileSpawnBudget": 40,
     "laneSpawnBaseline": 946,
-    "ceilingRaises": [],
+    "ceilingRaises": [
+      {
+        "spawns": 19,
+        "date": "2026-07-31",
+        "reason": "test/contracts/diff/gitattributes-drivers.test.ts gained an assertion that sd diff's OWN rendered output carries a path-matched gitattributes driver, driving one sd diff over a seeded repo. batchedGitDiffBodies in src/output/clDiff.ts materializes each side under the target's repo-relative path precisely so git resolves diff attributes from the filespec, and its own comment records that materializing under a bare index silently drops every name-driven attribute: a diff=<driver> funcname heading falls back to git's default rule and a -diff path renders as text instead of binary. Nothing asserted that end to end, and the failure is silent because a dropped driver still yields a valid patch. Verified irreplaceable by the cheaper card: forcing materializedName to return the index instead of the relative path fails this assertion while the pre-existing raw-git assertion in the same file still passes, so only a test that drives soda's render can catch it. Cannot be modelled on MemoryPal, which does not implement git's attribute-driven diff drivers.",
+        "approver": "Marcus Markiewicz"
+      }
+    ],
     "laneFileCount": 49,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
