@@ -15,9 +15,10 @@ function makeConvertingPolicy(smudge: 'none' | 'crlf'): EolPolicy {
 }
 
 function markAutoText(policy: EolPolicy): EolPolicy {
+  // Enumerable so a spread or JSON round trip preserves the auto/binary flag; a non-enumerable marker is silently dropped by copies and the binary short-circuit would then be lost.
   Object.defineProperty(policy as InternalEolPolicy, textAutoMarker, {
     value: true,
-    enumerable: false,
+    enumerable: true,
     configurable: true,
     writable: false,
   });

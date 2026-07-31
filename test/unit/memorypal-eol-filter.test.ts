@@ -82,3 +82,41 @@ test('the EOL filter model normalises and restores line endings', () => {
   }
   samePolicy(resolveEolPolicy({ autocrlf: 'true', attributes: {} }), { convert: 'lf', smudge: 'crlf' }, 'policy resolution falls back to config when attributes are unspecified', 'attributes unspecified');
 });
+
+test('text=auto converts text, protects binary via the NUL heuristic, and honours the 8000-byte scan boundary', () => {
+  const auto = resolveEolPolicy({ autocrlf: 'true', attributes: { text: 'auto' } });
+  assert.equal(auto.convert, 'lf');
+  assert.equal((auto as { smudge?: string }).smudge, 'crlf');
+
+  const autoInput = resolveEolPolicy({ autocrlf: 'input', attributes: { text: 'auto' } });
+  assert.equal(autoInput.convert, 'lf');
+  assert.equal((autoInput as { smudge?: string }).smudge, 'none');
+
+  const textCrlf = Buffer.from([0x78, 0x0d, 0x0a, 0x79, 0x0d, 0x0a]);
+  const textLf = Buffer.from([0x78, 0x0a, 0x79, 0x0a]);
+  assert.deepEqual(cleanForIndex(textCrlf, auto), textLf);
+  assert.deepEqual(smudgeForWorktree(textLf, auto), textCrlf);
+
+  const binaryBuf = Buffer.from([0x78, 0x0d, 0x0a, 0x00, 0x79, 0x0d, 0x0a]);
+  assert.deepEqual(cleanForIndex(binaryBuf, auto), binaryBuf);
+  assert.deepEqual(smudgeForWorktree(binaryBuf, auto), binaryBuf);
+
+  const earlyNul = Buffer.concat([Buffer.alloc(7999, 0x61), Buffer.from([0x00, 0x0a])]);
+  assert.deepEqual(smudgeForWorktree(earlyNul, auto), earlyNul);
+
+  const lateNul = Buffer.concat([Buffer.alloc(8000, 0x61), Buffer.from([0x0a, 0x00])]);
+  const lateNulSmudged = Buffer.concat([Buffer.alloc(8000, 0x61), Buffer.from([0x0d, 0x0a, 0x00])]);
+  assert.deepEqual(smudgeForWorktree(lateNul, auto), lateNulSmudged);
+});
+
+test('an auto policy keeps binary protection after a spread and a JSON round trip', () => {
+  const auto = resolveEolPolicy({ autocrlf: 'true', attributes: { text: 'auto' } });
+  const binary = Buffer.from([0x78, 0x0d, 0x0a, 0x00, 0x79, 0x0d, 0x0a]);
+  const spread: EolPolicy = { ...auto };
+  const roundTripped = JSON.parse(JSON.stringify(auto)) as EolPolicy;
+
+  assert.deepEqual(cleanForIndex(binary, spread), binary, 'spread-copied auto policy must still protect binary on clean');
+  assert.deepEqual(smudgeForWorktree(binary, spread), binary, 'spread-copied auto policy must still protect binary on smudge');
+  assert.deepEqual(cleanForIndex(binary, roundTripped), binary, 'JSON round-tripped auto policy must still protect binary on clean');
+  assert.deepEqual(smudgeForWorktree(binary, roundTripped), binary, 'JSON round-tripped auto policy must still protect binary on smudge');
+});
