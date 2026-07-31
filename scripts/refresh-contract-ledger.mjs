@@ -39,6 +39,32 @@ if (measured.size === 0) {
   process.exit(1);
 }
 
+// These numbers arm an exact gate, so a report that under-executed the lane must
+// be refused rather than written. Both cases below still list every file, so the
+// completeness check further down cannot catch them.
+if (report.namePattern) {
+  console.error(
+    `Report was produced with --name ${JSON.stringify(report.namePattern)}, so spawn and test counts are filtered. ` +
+      "Re-run the contract lane without --name before refreshing.",
+  );
+  process.exit(1);
+}
+
+const everyRowUntimed = [...measured.values()].every((row) => row.gitMs === 0);
+if (everyRowUntimed) {
+  console.error(
+    "Every contract row reports gitMs 0, which is the MemoryPal signature: git timing is production-PAL only. " +
+      "Re-run the contract lane on the production PAL before refreshing, or the gate will be armed with counts from a different backend.",
+  );
+  process.exit(1);
+}
+
+const emptyFiles = [...measured.entries()].filter(([, row]) => row.tests === 0).map(([file]) => file);
+if (emptyFiles.length > 0) {
+  console.error(`Refusing to record 0 tests for: ${emptyFiles.join(", ")}. The run did not execute those files.`);
+  process.exit(1);
+}
+
 const missing = Object.keys(ledger.files).filter((file) => !measured.has(file));
 if (missing.length > 0) {
   console.error(

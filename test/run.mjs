@@ -276,9 +276,12 @@ function loadBudgets(path) {
 // The ledger records the EXACT spawn count last measured for every contract
 // file. perFileSpawnBudget is only a ceiling, so a file sitting at 12 spawns can
 // grow to 40 without tripping anything; comparing against the recorded exact
-// value closes that gap and names the file that grew. Missing or unreadable is
-// non-fatal: test/unit/contract-ledger.test.ts owns ledger integrity, and this
-// gate must not turn a malformed ledger into an unrelated-looking suite failure.
+// value closes that gap and names the file that grew.
+//
+// The path MUST be resolved against the caller's cwd. prepare-tests copies
+// ledger.json into test-results/compiled, and a precompiled run has already
+// chdir'd there, so a relative read would compare against a stale mirror and
+// silently disagree with the working tree the refresh script writes.
 function loadContractLedger(path) {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -291,7 +294,9 @@ function loadContractLedger(path) {
     }
     return spawnsByFile;
   } catch {
-    return new Map();
+    // Returning empty disables the gate, so say so rather than going quiet:
+    // an inert gate that reports nothing is worse than no gate at all.
+    return null;
   }
 }
 
@@ -917,7 +922,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       const spawnWaivers = contractCfg.spawnWaivers ?? {};
       const perFileSpawnBudget = Number(contractCfg.perFileSpawnBudget ?? Number.POSITIVE_INFINITY);
       const spawnViolations = [];
-      const ledgerSpawns = loadContractLedger("test/contracts/ledger.json");
+      const ledgerSpawns = loadContractLedger(resolve(originalCwd, "test/contracts/ledger.json"));
       const ledgerGrowth = [];
       const ledgerShrunk = [];
       for (const r of contractResults) {
@@ -927,7 +932,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         if (Number.isFinite(allowed) && spawns > allowed) {
           spawnViolations.push({ file: key, spawns, allowed });
         }
-        const recorded = ledgerSpawns.get(key);
+        const recorded = ledgerSpawns?.get(key);
         if (recorded !== undefined && spawns > recorded) {
           ledgerGrowth.push({ file: key, spawns, recorded });
         } else if (recorded !== undefined && spawns < recorded) {
@@ -989,6 +994,9 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       } else if (laneChecked) {
         const ceilingDetail = raisedSpawns > 0 ? ` (baseline ${laneSpawnBaseline} + ${raisedSpawns} raised)` : "";
         log(`# contract spawns ${laneSpawns}/${laneCeiling}${ceilingDetail} across ${contractResults.length} files`);
+        if (ledgerSpawns === null) {
+          log(style.yellow("#   test/contracts/ledger.json is missing or unreadable, so the exact per-file spawn gate did NOT run."));
+        }
         if (ledgerShrunk.length) {
           // A decrease is the goal, but leaving it unrecorded keeps the gate
           // looser than the code now warrants.

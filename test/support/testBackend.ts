@@ -173,13 +173,27 @@ class RecordingGitBackend implements GitBackend {
   /**
    * Attribute elapsed time to the git verb.
    *
-   * The verb is the first non-flag argument, so `-c core.hooksPath=... checkout`
-   * is charged to `checkout` rather than to a config override that appears on
-   * most of soda's trusted calls.
+   * `-c` takes its setting as a SEPARATE argv element, so a naive "first token
+   * without a dash" scan charges soda's trusted calls to `core.hooksPath=...`
+   * or `user.name=...` rather than to checkout or worktree, and fragments one
+   * verb into machine-dependent buckets. This mirrors gitVerb in
+   * src/platform/proc.ts, which is the same rule applied to the same argv.
    */
   private charge(args: string[], elapsed: number): void {
     this.ms += elapsed;
-    const verb = args.find((arg) => !arg.startsWith("-")) ?? "?";
+    let verb = "unknown";
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "-c") {
+        i += 1;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        continue;
+      }
+      verb = token;
+      break;
+    }
     const slot = this.verbs.get(verb) ?? { ms: 0, count: 0 };
     slot.ms += elapsed;
     slot.count += 1;
