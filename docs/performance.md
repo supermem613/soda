@@ -56,17 +56,20 @@ MemoryPal does not model as a separate implementation:
 
 The same single-file serial command measured the split contracts by
 `gitSpawns`: `test/contracts/reconcile/carry-worktree-form.test.ts` moved from
-68 to 0, and `test/contracts/materialize/head-worktree-form.test.ts` moved from
-81 to 0. `gitSpawns` is the metric, not wall time, because identical full runs
+68 to 7, and `test/contracts/materialize/head-worktree-form.test.ts` moved from
+81 to 7. `gitSpawns` is the metric, not wall time, because identical full runs
 on this machine varied by 53 percent.
 
-Read a residual card's 0 as "issues no git through the backend", not as "starts
-no git process". `runnerGitSpawnCount` in `test/support/testBackend.ts` counts
-only invocations routed through the installed backend, so the direct
-`execFileSync("git", ...)` calls a card makes through `RealSdRepo.git` are
-outside the count. Both cards still start real git; what the split removed is
-the sd lifecycle behind them, which is why the same single-file serial command
-went from 21.4s to 0.8s for the carry card.
+Those two figures were originally recorded as 68 to 0 and 81 to 0. That was a
+measurement artifact, not the result. Until 2026-07-31 `runnerGitSpawnCount`
+counted only git routed through the installed backend, so the direct
+`execFileSync("git", ...)` calls a card makes through `RealSdRepo.git` were
+invisible and a residual card could report 0 while still starting real git. The
+counter now records every git process a test file starts, fixture-owned calls
+included, so a residual card's number is its true process cost. The split is
+still the win it was claimed to be: the same single-file serial command went
+from 21.4s to 0.8s for the carry card, because what the split removed was the sd
+lifecycle behind those spawns.
 
 `test/contracts/materialize/finish-blob-guarantee.test.ts` stays classified as an
 `INTENTIONAL_BOUNDARY` card. The ledger reason records that under
@@ -75,11 +78,30 @@ against real git's own clean/smudge/eol filter implementation and real blob
 identity.
 
 The budget is tracked in `gitSpawns` from the runner JSON report rather than
-wall time, because identical full runs on this machine varied by 53 percent.
-The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`,
-and it is the authoritative absolute ceiling for the lane: it only ever
-ratchets down and must be re-measured over the whole lane rather than copied,
+wall time, because identical full runs on this machine varied by 53 percent. A
+spawn is every git process a test file starts, whether soda asked for it or the
+fixture spawned it directly. The enforced lane ceiling is
+`contracts.laneSpawnBaseline` in `test/perf-budgets.json` plus the sum of every
+`contracts.ceilingRaises` entry. The baseline is currently `946`. It only ever
+ratchets down, and must be re-measured over the whole lane rather than copied,
 because migration slices can land in any order.
+
+That baseline was `683` under the old unit. It moved to `946` on 2026-07-31
+because the counter started seeing fixture-owned git, not because any contract
+grew: 263 real processes per full run had simply been invisible, so the lane was
+under-reported by 38 percent. Every per-file `spawnWaivers` number was
+re-measured in the same change for the same reason. One class of process is
+still uncounted, and deliberately so: a test that launches the sd CLI as a child
+process pays for the git that child spawns, but that happens in another process
+and cannot be observed from the runner.
+
+The lane grows only by appending a `ceilingRaises` entry carrying `spawns`,
+`date`, `reason`, and `approver`. That exists because a baseline that is pinned
+to the freshly measured total and may never rise leaves exactly zero headroom,
+which blocks not just careless additions but every justified one too. Requiring
+a written, attributable line item keeps a deliberate addition possible while
+still making silent accretion impossible, since the cost and its justification
+land in the same diff.
 
 `EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
 contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
@@ -184,11 +206,12 @@ The two ledger buckets differ in kind and must not be confused.
 `EXPECTED_DEFERRED`. `INTENTIONAL_BOUNDARY` is a permanent decision that must
 name the real-git behaviour it protects.
 
-The contract lane is budgeted in `gitSpawns` rather than wall time.
-`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`, the
-authoritative absolute ceiling for the lane; it only ever ratchets down and
-must be re-measured over the whole lane rather than copied, because migration
-slices can land in any order.
+The contract lane is budgeted in `gitSpawns` rather than wall time. The enforced
+ceiling is `contracts.laneSpawnBaseline` in `test/perf-budgets.json`, currently
+`946`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
+ever ratchets down and must be re-measured over the whole lane rather than
+copied, because migration slices can land in any order. New cost is added only
+through a reviewed `ceilingRaises` entry, never by editing the baseline upward.
 
 ## The report
 

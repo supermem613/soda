@@ -6,6 +6,7 @@ import path from "node:path";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import { recordDirectGitSpawn } from "./testBackend.js";
 import { palMode } from "./testRepo.js";
 
 export interface RealSdResult {
@@ -111,6 +112,7 @@ export class RealSdRepo {
    *  for bare remotes and scratch clones that seed an upstream, so no test file
    *  has to spawn git itself and developer git config never leaks in. */
   gitIn(dir: string, args: string[], opts: { input?: Buffer } = {}): RealSdResult {
+    recordDirectGitSpawn();
     try {
       const stdout = execFileSync("git", args, {
         cwd: dir,

@@ -2,21 +2,31 @@
   "defaultTestMs": 180000,
   "slowThresholdMs": 10000,
   "contracts": {
-    "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. Every spawn is a real process, roughly 90ms of creation cost on Windows, so this is also the honest unit for contract cost. laneSpawnCeiling is ABSOLUTE and only ever ratchets DOWN; a gate relative to a base revision lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
+    "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. A spawn is EVERY git process the test file starts, whether soda asked for it or the fixture spawned it directly, because each one is a real process costing roughly 90ms of creation on Windows. The enforced ceiling is laneSpawnBaseline plus the sum of every ceilingRaises entry. laneSpawnBaseline is ABSOLUTE and only ever ratchets DOWN to a freshly measured lane total; it is never edited upward. The lane grows ONLY by appending a ceilingRaises entry, which is a reviewed line item carrying its own spawn count, date, reason and approver. That keeps deliberate new coverage possible while silent accretion stays impossible, because an increase cannot happen without a justification that shows up in the diff. A gate relative to a base revision, by contrast, lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
     "perFileSpawnBudget": 40,
-    "laneSpawnCeiling": 683,
+    "laneSpawnBaseline": 946,
+    "ceilingRaises": [
+      {
+        "spawns": 19,
+        "date": "2026-07-31",
+        "reason": "test/contracts/diff/gitattributes-drivers.test.ts gained an assertion that sd diff's OWN rendered output carries a path-matched gitattributes driver, driving one sd diff over a seeded repo. batchedGitDiffBodies in src/output/clDiff.ts materializes each side under the target's repo-relative path precisely so git resolves diff attributes from the filespec, and its own comment records that materializing under a bare index silently drops every name-driven attribute: a diff=<driver> funcname heading falls back to git's default rule and a -diff path renders as text instead of binary. Nothing asserted that end to end, and the failure is silent because a dropped driver still yields a valid patch. Verified irreplaceable by the cheaper card: forcing materializedName to return the index instead of the relative path fails this assertion while the pre-existing raw-git assertion in the same file still passes, so only a test that drives soda's render can catch it. Cannot be modelled on MemoryPal, which does not implement git's attribute-driven diff drivers.",
+        "approver": "Marcus Markiewicz"
+      }
+    ],
     "laneFileCount": 49,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
-      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": 61,
-      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": 62,
+      "//unit-change-2026-07-31": "Every number below was RE-MEASURED, not raised. Until 2026-07-31 a spawn meant a git call soda routed through the test backend, which left fixture-owned git processes uncounted even though each one is a real process of the same cost. The unit is now every git process the test file starts. Nothing about these contracts changed; only what the budget can see did. Old value -> new value: lifecycle-hook-checkout-boundary 61 -> 76, lifecycle-hook-boundary 62 -> 91, batched-attribution 24 -> 24, lifecycle-hook-config-journal 26 -> 36, pack-facet-form 19 -> 25, apply-revert-haverev 38 -> 40, finish-blob-guarantee 52 -> 60, materialize-eol 12 -> 16, haverev-recorded-forms 33 -> 37, and phantom-dirty-fast-forward is new at 51 because its fixture cost was previously invisible. The lane baseline moved 683 -> 946 for the same reason. Do NOT read this as headroom: the direction of travel is still down, and a genuinely new spawn still needs a ceilingRaises entry.",
+      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": 76,
+      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": 91,
       "test/contracts/diff/batched-attribution.test.ts": 24,
-      "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": 26,
-      "test/contracts/materialize/pack-facet-form.test.ts": 19,
-      "test/contracts/revert/apply-revert-haverev.test.ts": 38,
-      "test/contracts/materialize/finish-blob-guarantee.test.ts": 52,
-      "test/contracts/materialize/materialize-eol.test.ts": 12,
-      "test/contracts/revert/haverev-recorded-forms.test.ts": 33
+      "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": 36,
+      "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": 51,
+      "test/contracts/materialize/pack-facet-form.test.ts": 25,
+      "test/contracts/revert/apply-revert-haverev.test.ts": 40,
+      "test/contracts/materialize/finish-blob-guarantee.test.ts": 60,
+      "test/contracts/materialize/materialize-eol.test.ts": 16,
+      "test/contracts/revert/haverev-recorded-forms.test.ts": 37
     }
   },
   "tests": [

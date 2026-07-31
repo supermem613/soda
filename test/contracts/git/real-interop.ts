@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { recordDirectGitSpawn } from "../../support/testBackend.js";
+
 export interface InteropResult {
   status: number;
   stdout: string;
@@ -37,6 +39,9 @@ function disabledHooksPath(): string {
 }
 
 function runProcess(tool: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): InteropResult {
+  if (tool === "git") {
+    recordDirectGitSpawn();
+  }
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_OPTIONS;
   delete childEnv.NODE_TEST_CONTEXT;
