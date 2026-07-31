@@ -23,22 +23,24 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 // child process). That is why the budget is a small number rather than zero.
 const MAX_RUNSD_CALLS = 2;
 
-// The number of contracts still carrying scenario debt. Checked directionally
-// so that paying debt down and taking debt on give different instructions.
-const EXPECTED_DEFERRED = 13;
-
 interface Waiver {
   count: number;
   reason: string;
 }
 
-// A DECISION: this file exceeds the budget on purpose because the extra sd calls
-// are the only way to observe a real-git behaviour MemoryPal cannot model.
-// Entries here are permanent and must say which git behaviour justifies them.
+// A DECISION: this map is the permanent record that a contract's coupling to
+// real git is deliberate. An entry may sit at or above the sd-call budget; where
+// it exceeds that budget, the entry waives the budget and records which git
+// behaviour justifies keeping the contract pinned to real git. Every entry must
+// name the git behaviour that justifies it rather than any cost.
 const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
   "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
     count: 3,
     reason: "Under core.autocrlf=true, real git status reports a tracked file modified when its committed blob is LF-normalized and its worktree bytes are raw LF, while git diff --quiet HEAD is empty, and native git merge --ff-only refuses the fast-forward soda's model considers safe. MemoryPal cannot reproduce that disagreement because memgit status hashes the cleaned worktree bytes through hashWorktreeEntry -> cleanForPath -> hashBlobNoWrite and compares them to the index blob, matching git diff's normalization, so status and diff cannot disagree there. The three sd calls are the minimum needed to observe it: push creates the divergence, status proves soda calls the phantom-dirty tree clean, and pull proves the fast-forward survives what native ff-only refuses.",
+  },
+  "test/contracts/materialize/finish-blob-guarantee.test.ts": {
+    count: 2,
+    reason: "Under core.autocrlf=true, this card pins soda's finish cleanliness gate (pathEqualsHead) against real git's own clean/smudge/eol filter implementation and real blob identity: the fixture commits a sidequest tip to real git, resolves the resulting blob OID with git rev-parse, and proves finish folds that same committed blob even when the worktree bytes differ only by EOL form. That agreement is observable only against real git because MemoryPal is a model of that same filter behaviour; running this assertion against MemoryPal would compare the model against itself rather than against git's implementation and real object identity. The fixture also uses real git object and ref writes/reads via git add, git commit, update-ref, and rev-parse to produce the committed tip blob OID the assertion compares.",
   },
 };
 
@@ -55,10 +57,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 5,
     reason: "11.5s/2 tests -> 5.4s/1; the edit and the delete now travel in one pack, so apply re-applies both and revert undoes both over one repository. Stays on real git: it guards a have-revision resolving to a commit instead of a blob, which is real-git object-model behaviour",
   },
-  "test/contracts/materialize/pack-facet-form.test.ts": {
-    count: 8,
-    reason: "15.2s/2 tests -> 6.8s/1; the chunk-scoped and whole-file round trips now share one author and one recipient instead of building four autocrlf repos. Filter-coupled, so the remaining lifecycle needs the MemoryPal filter shim before it can move",
-  },
   "test/contracts/reconcile/carry-worktree-form.test.ts": {
     count: 8,
     reason: "stream/submit/pull carry lifecycle; split the eol carry boundary from the reconcile scenario",
@@ -70,10 +68,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   "test/contracts/revert/haverev-recorded-forms.test.ts": {
     count: 4,
     reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
-  },
-  "test/contracts/materialize/materialize-eol.test.ts": {
-    count: 4,
-    reason: "merge --abort worktree-form scenario; split the eol boundary card from the merge scenario",
   },
   "test/contracts/revert/large-blob-restore-contract.test.ts": {
     count: 4,
@@ -106,6 +100,8 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "27.9s/3 tests -> 8.8s/1; the config-list and config-disabled cases moved to test/component/lifecycle-hook-policy.test.ts. What remains drives a real pull to prove the hook process runs and is journalled with its exit code",
   },
 };
+
+const EXPECTED_DEFERRED = 11;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;
