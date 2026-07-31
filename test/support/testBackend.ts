@@ -152,6 +152,7 @@ class RecordingGitBackend implements GitBackend {
 
 let activeRunnerBackend: RecordingGitBackend | null = null;
 let activeRunnerPal: TestPal | null = null;
+let directGitSpawns = 0;
 
 function requireRunnerBackend(): RecordingGitBackend {
   if (!activeRunnerBackend) {
@@ -192,6 +193,7 @@ export function installRunnerGitBackend(pal: TestPal): GitBackend {
   }
   activeRunnerBackend = new RecordingGitBackend(backend);
   activeRunnerPal = pal;
+  directGitSpawns = 0;
   setGitBackend(activeRunnerBackend);
   return activeRunnerBackend;
 }
@@ -204,10 +206,28 @@ export function currentTestPal(): TestPal {
 }
 
 /**
- * Git invocations issued since the backend was installed for this file. The
- * runner reports it per file so contract cost can be budgeted in spawns, which
- * are exact, rather than in wall time, which is not.
+ * Record a git process a fixture started itself, outside soda's backend.
+ *
+ * Fixture setup spawns real git without going through the installed backend, so
+ * it was invisible to the budget even though every one of those calls is a real
+ * process costing the same ~90ms. Counting it here keeps the budget honest about
+ * total contract process cost: a card that drives no sd lifecycle can still be
+ * expensive, and hiding that cost made "0 spawns" claims misleading.
+ */
+export function recordDirectGitSpawn(): void {
+  directGitSpawns += 1;
+}
+
+/**
+ * Git processes started for the current file, whether soda asked for them or a
+ * fixture spawned them directly. The runner reports it per file so contract cost
+ * can be budgeted in spawns, which are exact, rather than in wall time, which is
+ * not.
+ *
+ * One class of process is still invisible: a test that launches the sd CLI as a
+ * child process pays for the git that child spawns, but that happens in another
+ * process and cannot be observed from here.
  */
 export function runnerGitSpawnCount(): number {
-  return activeRunnerBackend ? activeRunnerBackend.spawnCount() : 0;
+  return (activeRunnerBackend ? activeRunnerBackend.spawnCount() : 0) + directGitSpawns;
 }
