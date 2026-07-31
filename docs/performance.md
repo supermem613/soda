@@ -24,13 +24,23 @@ The current split cases are:
   recipient CRLF checkout-form boundary through a real pack and apply; the
   chunk-scoped pack round trip now lives in
   `test/component/pack-facet-worktree-form.test.ts`.
+- `test/contracts/reconcile/carry-worktree-form.test.ts` keeps the real-git
+  clean/smudge inversion card for carry bytes; the sd carry lifecycle now lives
+  in `test/component/carry-worktree-form-eol.test.ts`.
+- `test/contracts/materialize/head-worktree-form.test.ts` keeps the real-git
+  clean/smudge inversion card for head materialization bytes; the sd head
+  lifecycle now lives in `test/component/head-worktree-form-eol.test.ts`.
 
 ## Coverage status
 
-The current coverage model has two relocated component scenarios and two
-residual boundary cards. The sd merge --abort worktree-form scenario is held by
-`test/component/materialize-eol-worktree-form.test.ts`, and the chunk-scoped
-pack round trip is held by `test/component/pack-facet-worktree-form.test.ts`.
+The current coverage model relocates sd lifecycle scenarios to component tests
+and leaves only the real-git filter card in the contract. The sd merge --abort
+worktree-form scenario is held by
+`test/component/materialize-eol-worktree-form.test.ts`; the chunk-scoped pack
+round trip is held by `test/component/pack-facet-worktree-form.test.ts`; the
+carry worktree-form lifecycle is held by
+`test/component/carry-worktree-form-eol.test.ts`; and the head worktree-form
+lifecycle is held by `test/component/head-worktree-form-eol.test.ts`.
 
 The residual cards remain on real git because they still prove git behaviours that
 MemoryPal does not model as a separate implementation:
@@ -39,6 +49,24 @@ MemoryPal does not model as a separate implementation:
   checkout boundary through sd revert.
 - `test/contracts/materialize/pack-facet-form.test.ts` keeps the packed-facet
   recipient CRLF checkout-form boundary through a real pack and apply.
+- `test/contracts/reconcile/carry-worktree-form.test.ts` keeps git's
+  clean/smudge inversion for a CRLF carry worktree form.
+- `test/contracts/materialize/head-worktree-form.test.ts` keeps git's
+  clean/smudge inversion for a CRLF head worktree form.
+
+The same single-file serial command measured the split contracts by
+`gitSpawns`: `test/contracts/reconcile/carry-worktree-form.test.ts` moved from
+68 to 0, and `test/contracts/materialize/head-worktree-form.test.ts` moved from
+81 to 0. `gitSpawns` is the metric, not wall time, because identical full runs
+on this machine varied by 53 percent.
+
+Read a residual card's 0 as "issues no git through the backend", not as "starts
+no git process". `runnerGitSpawnCount` in `test/support/testBackend.ts` counts
+only invocations routed through the installed backend, so the direct
+`execFileSync("git", ...)` calls a card makes through `RealSdRepo.git` are
+outside the count. Both cards still start real git; what the split removed is
+the sd lifecycle behind them, which is why the same single-file serial command
+went from 21.4s to 0.8s for the carry card.
 
 `test/contracts/materialize/finish-blob-guarantee.test.ts` stays classified as an
 `INTENTIONAL_BOUNDARY` card. The ledger reason records that under
@@ -48,9 +76,21 @@ identity.
 
 The budget is tracked in `gitSpawns` from the runner JSON report rather than
 wall time, because identical full runs on this machine varied by 53 percent.
-The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `832`,
+The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`,
 and it is the authoritative absolute ceiling for the lane: it only ever
-ratchets down and must be re-measured rather than copied.
+ratchets down and must be re-measured over the whole lane rather than copied,
+because migration slices can land in any order.
+
+`EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
+contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
+`test/contracts/diff/batched-attribution.test.ts`,
+`test/contracts/revert/haverev-recorded-forms.test.ts`,
+`test/contracts/revert/large-blob-restore-contract.test.ts`,
+`test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts`,
+`test/contracts/revert/case-collision.test.ts`,
+`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`,
+`test/contracts/reconcile/lifecycle-hook-boundary.test.ts`, and
+`test/contracts/reconcile/lifecycle-hook-config-journal.test.ts`.
 
 ## Explicit subprocess rationale
 
@@ -120,12 +160,13 @@ Filter-coupled contracts take one of two outcomes:
   `KNOWN_DEFERRED`; that bucket is a burndown ledger whose terminal state is
   zero, so a permanent boundary would sit in it forever.
 
-The current split record has one relocation:
+The current split record includes the shelf restore relocation:
 `test/component/shelf-restore-eol-scenario.test.ts` holds the shelf
 save/list/revert/restore lifecycle, alongside the residual card
-`test/contracts/materialize/shelf-restore-eol.test.ts`. The residual card keeps
+`test/contracts/materialize/shelf-restore-eol.test.ts`. That residual card keeps
 the autocrlf checkout-form boundary at a single `runSd` call and dropped from 30
-to 14 `gitSpawns`.
+to 14 `gitSpawns`. The record also includes the carry and head worktree-form
+relocations named above.
 
 The current boundary record has one reclassification:
 `test/contracts/reconcile/phantom-dirty-fast-forward.test.ts` stays on real git
@@ -144,9 +185,10 @@ The two ledger buckets differ in kind and must not be confused.
 name the real-git behaviour it protects.
 
 The contract lane is budgeted in `gitSpawns` rather than wall time.
-`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is the authoritative
-absolute ceiling for the lane; it only ever ratchets down and must be
-re-measured rather than copied.
+`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`, the
+authoritative absolute ceiling for the lane; it only ever ratchets down and
+must be re-measured over the whole lane rather than copied, because migration
+slices can land in any order.
 
 ## The report
 

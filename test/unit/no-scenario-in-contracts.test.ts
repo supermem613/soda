@@ -49,17 +49,9 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
 // should ever be added here without a migration plan. Kept separate from
 // INTENTIONAL_BOUNDARY so debt can never be mistaken for a decision.
 const KNOWN_DEFERRED: Record<string, Waiver> = {
-  "test/contracts/materialize/head-worktree-form.test.ts": {
-    count: 10,
-    reason: "chunk-anchoring lifecycle (change/assign/diff/chunks/chunk/submit/revert); split the autocrlf boundary into a card and move the lifecycle to MemoryPal",
-  },
   "test/contracts/revert/apply-revert-haverev.test.ts": {
     count: 5,
     reason: "11.5s/2 tests -> 5.4s/1; the edit and the delete now travel in one pack, so apply re-applies both and revert undoes both over one repository. Stays on real git: it guards a have-revision resolving to a commit instead of a blob, which is real-git object-model behaviour",
-  },
-  "test/contracts/reconcile/carry-worktree-form.test.ts": {
-    count: 8,
-    reason: "stream/submit/pull carry lifecycle; split the eol carry boundary from the reconcile scenario",
   },
   "test/contracts/diff/batched-attribution.test.ts": {
     count: 3,
@@ -101,7 +93,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
 };
 
-const EXPECTED_DEFERRED = 11;
+const EXPECTED_DEFERRED = 9;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;
