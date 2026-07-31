@@ -125,8 +125,16 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
 }
 
 describe("lifecycle hook checkout boundary", () => {
-  it("runs the repo's own post-checkout hook exactly once after a moving stream switch", async () => {
-    const fixture = await createHookBoundaryFixture();
+  // Both halves of this boundary ride ONE fixture and ONE stream, because a
+  // moving switch out and a moving switch back are a single state progression.
+  // Rebuilding the repo to change one hook body cost a second sd init, a second
+  // stream creation and a second stream commit, none of which the assertions
+  // observe. The nonzero-exit half runs first so it still ends on the default
+  // branch, which is what its HEAD assertion is about.
+  it("runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning", async () => {
+    const fixture = await createHookBoundaryFixture({
+      hookBody: (markerPath) => buildHookErrorBody(markerPath),
+    });
     try {
       const initialHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
       assert.ok(initialHead, "setup: the fixture repo must have a current HEAD before creating the stream");
@@ -138,12 +146,27 @@ describe("lifecycle hook checkout boundary", () => {
       assert.equal(streamHeadAfterCreate, initialHead, "setup: creating a new stream should fork from the current commit");
 
       await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
-      const streamHeadAfterCommit = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      assert.ok(streamHeadAfterCommit, "setup: the stream commit must be created before switching back to default");
 
       nodeFs.rmSync(fixture.markerPath, { force: true });
+      const stream = await fixture.repo.runSd(["stream", "default"]);
+
+      assert.equal(stream.status, 0, `setup: sd stream default must succeed even when the post-checkout hook exits nonzero: ${combineOutput(stream)}`);
+      const errorEnvelope = parseEnvelope(stream.stdout);
+      assert.equal(errorEnvelope.status, "ok", "AssertionError: expected the sd stream envelope status to remain ok when the post-checkout hook exits nonzero");
+      const failingHook = getHookEntry(errorEnvelope, "post-checkout");
+      assert.ok(failingHook, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with exitCode 3, but no hooks entry was present");
+      assert.equal(failingHook!.ran, true, "AssertionError: expected the post-checkout lifecycle hook entry to carry ran true when the hook exits nonzero");
+      assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
+      const branchHead = fixture.repo.git(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
+      assert.equal(branchHead, "main", "AssertionError: expected HEAD to remain attached to the default branch after a nonzero-exit post-checkout hook");
+
+      // Swap in the succeeding hook and switch back. The return leg is the same
+      // kind of moving checkout, so it exercises the run-once and argument
+      // contract without a second repository.
+      writeHook(fixture.ownHooksDir, "post-checkout", buildHookBody(fixture.markerPath));
+      nodeFs.rmSync(fixture.markerPath, { force: true });
       const previousHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const movingSwitch = await fixture.repo.runSd(["stream", "default"]);
+      const movingSwitch = await fixture.repo.runSd(["stream", "alpha"]);
 
       const envelope = parseEnvelope(movingSwitch.stdout);
       const postCheckout = getHookEntry(envelope, "post-checkout");
@@ -165,32 +188,6 @@ describe("lifecycle hook checkout boundary", () => {
         typeof postCheckout!.outputPreview === "string" && (postCheckout!.outputPreview as string).includes(`${previousHead}|${newHead}|1`),
         "AssertionError: expected the post-checkout lifecycle hook entry outputPreview to include the hook's printed marker",
       );
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("treats a post-checkout hook that exits nonzero as a warning instead of an error", async () => {
-    const fixture = await createHookBoundaryFixture({
-      hookBody: (markerPath) => buildHookErrorBody(markerPath),
-    });
-    try {
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
-      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
-      await createStreamCommit(fixture.repo, "stream.txt", "stream\n", "stream commit");
-      nodeFs.rmSync(fixture.markerPath, { force: true });
-      const stream = await fixture.repo.runSd(["stream", "default"]);
-
-      assert.equal(stream.status, 0, `setup: sd stream default must succeed even when the post-checkout hook exits nonzero: ${combineOutput(stream)}`);
-      const envelope = parseEnvelope(stream.stdout);
-      assert.equal(envelope.status, "ok", "AssertionError: expected the sd stream envelope status to remain ok when the post-checkout hook exits nonzero");
-      const postCheckout = getHookEntry(envelope, "post-checkout");
-      assert.ok(postCheckout, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with exitCode 3, but no hooks entry was present");
-      assert.equal(postCheckout!.ran, true, "AssertionError: expected the post-checkout lifecycle hook entry to carry ran true when the hook exits nonzero");
-      assert.equal(postCheckout!.exitCode, 3, "AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
-      const branchHead = fixture.repo.git(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
-      assert.equal(branchHead, "main", "AssertionError: expected HEAD to remain attached to the default branch after a nonzero-exit post-checkout hook");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });

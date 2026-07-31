@@ -80,8 +80,8 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   // treated as a warning), which is observable from the envelope and journal and
   // belongs in MemoryPal.
   "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-    count: 6,
-    reason: "70.2s/6 tests -> 27.5s/2; policy moved to MemoryPal, and the separate git-argument-contract test was folded into the run-once test, which already asserted the same marker line over the same state",
+    count: 5,
+    reason: "36.1s/2 tests -> 24.6s/1 and 76 spawns -> 44, measured by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. Both halves now ride one fixture and one stream, because a moving switch out and a moving switch back are a single state progression; the nonzero-exit half runs first so it still ends on the default branch. What remains is real sh.exe post-checkout hook processes, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
     count: 5,
