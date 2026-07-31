@@ -85,7 +85,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
     count: 5,
-    reason: "54.7s/6 tests -> 20.5s/2; policy moved to MemoryPal, and the run-once, JSON-envelope and no-rerun tests were folded into one, since a fast-forward pull followed by an up-to-date pull is a single state progression",
+    reason: "91 spawns -> 68 and 26.3s -> 21.9s solo. All four arms now ride one fixture and one pull progression: a fast-forward pull, an up-to-date pull, then a second fast-forward pull with the hook body swapped for one that exits nonzero. Rebuilding a whole repository, bare remote and clone to change one hook body was the cost; a second upstream advance is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
     count: 4,

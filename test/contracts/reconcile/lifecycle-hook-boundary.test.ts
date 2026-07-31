@@ -80,7 +80,17 @@ function buildHookErrorBody(markerPath: string): string {
   return `#!/usr/bin/env sh\nprintf '%s\\n' 'hook line' >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stderr marker' >&2\nexit 3\n`;
 }
 
-async function createHookBoundaryFixture(options: { hookBody?: string | ((markerPath: string) => string) } = {}): Promise<HookBoundaryFixture> {
+function advanceUpstream(repo: RealSdRepo, upstreamDir: string, contents: string, message: string): void {
+  nodeFs.writeFileSync(path.join(upstreamDir, "README.md"), contents, "utf8");
+  const add = repo.gitIn(upstreamDir, ["add", "README.md"]);
+  assert.equal(add.status, 0, `setup: stage the upstream advance: ${add.stderr || add.stdout}`);
+  const commit = repo.gitIn(upstreamDir, ["commit", "-qm", message]);
+  assert.equal(commit.status, 0, `setup: commit the upstream advance: ${commit.stderr || commit.stdout}`);
+  const push = repo.gitIn(upstreamDir, ["push", "-q", "origin", "main"]);
+  assert.equal(push.status, 0, `setup: push the upstream advance to origin/main: ${push.stderr || push.stdout}`);
+}
+
+async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-boundary-")));
   const remoteDir = path.join(scratchRoot, "remote.git");
   const upstreamDir = path.join(scratchRoot, "upstream");
@@ -103,17 +113,7 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
     assert.equal(upstreamConfigName.status, 0, `setup: configure upstream git user.name: ${upstreamConfigName.stderr || upstreamConfigName.stdout}`);
     const upstreamConfigEmail = repo.gitIn(upstreamDir, ["config", "user.email", "upstream@soda.test"]);
     assert.equal(upstreamConfigEmail.status, 0, `setup: configure upstream git user.email: ${upstreamConfigEmail.stderr || upstreamConfigEmail.stdout}`);
-    nodeFs.writeFileSync(path.join(upstreamDir, "README.md"), "base\nupstream\n", "utf8");
-    const upstreamAdd = repo.gitIn(upstreamDir, ["add", "README.md"]);
-    assert.equal(upstreamAdd.status, 0, `setup: stage the upstream advance: ${upstreamAdd.stderr || upstreamAdd.stdout}`);
-    const upstreamCommit = repo.gitIn(upstreamDir, ["commit", "-qm", "advance origin"]);
-    assert.equal(upstreamCommit.status, 0, `setup: commit the upstream advance: ${upstreamCommit.stderr || upstreamCommit.stdout}`);
-    const upstreamPush = repo.gitIn(upstreamDir, ["push", "-q", "origin", "main"]);
-    assert.equal(upstreamPush.status, 0, `setup: push the upstream advance to origin/main: ${upstreamPush.stderr || upstreamPush.stdout}`);
-
-    const localHead = repo.git(["rev-parse", "HEAD"]).stdout.trim();
-    const remoteHead = repo.gitIn(remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
-    assert.notEqual(localHead, remoteHead, "setup: the pull must start from a repo that is behind the remote before the fast-forward");
+    advanceUpstream(repo, upstreamDir, "base\nupstream\n", "advance origin");
 
     const init = await repo.runSd(["init"]);
     assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);
@@ -133,10 +133,7 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
     assert.ok(interlockMeta, "setup: interlock metadata must be available before hook capture");
     const ownHooksDir = interlockMeta.resolvedHooksPath;
     const markerPath = path.join(scratchRoot, "hook-marker.log");
-    const hookBody = typeof options.hookBody === "function"
-      ? options.hookBody(markerPath)
-      : (options.hookBody ?? buildHookBody(markerPath));
-    writeHook(ownHooksDir, "post-merge", hookBody);
+    writeHook(ownHooksDir, "post-merge", buildHookBody(markerPath));
 
     return { repo, scratchRoot, remoteDir, upstreamDir, markerPath, ownHooksDir };
   } catch (error) {
@@ -147,12 +144,14 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
 }
 
 describe("lifecycle hook boundary", () => {
-  // One fast-forward pull followed by an up-to-date pull is a single state
-  // progression, so the hook's run, its envelope shape, and its non-repeat are
-  // asserted over one fixture rather than three. Each fixture costs about 2.6s
-  // of real repository, remote and clone setup, and every assertion below is
-  // the one its own test used to make.
-  it("runs the repo's own post-merge hook exactly once, reports it in JSON, and does not re-run it when up to date", async () => {
+  // All four post-merge arms ride ONE fixture and ONE pull progression: a
+  // fast-forward pull, an up-to-date pull, and a second fast-forward pull after
+  // the hook body is swapped for one that exits nonzero. Each fixture is a real
+  // repository, bare remote and clone, so rebuilding one to change a hook body
+  // paid for a whole scenario none of the assertions observe. The nonzero-exit
+  // arm runs last because it needs a fresh upstream advance of its own, and
+  // every assertion below is the one its own test used to make.
+  it("runs the repo's own post-merge hook exactly once, reports it in JSON, does not re-run it when up to date, and treats a nonzero exit as a warning", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
       const localHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
@@ -178,30 +177,26 @@ describe("lifecycle hook boundary", () => {
       const secondHooks = Array.isArray(secondEnvelope.data?.hooks) ? secondEnvelope.data!.hooks! : [];
       assert.deepStrictEqual(secondHooks, [], "AssertionError: expected the sd pull envelope to contain no lifecycle hooks for an up-to-date pull");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge marker line count to stay unchanged after an up-to-date pull");
-    } finally {
-      fixture.repo.destroy();
-      nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
-    }
-  });
 
-  it("treats a post-merge hook that exits nonzero as a warning instead of an error", async () => {
-    const fixture = await createHookBoundaryFixture({
-      hookBody: (markerPath) => buildHookErrorBody(markerPath),
-    });
-    try {
-      const pull = await fixture.repo.runSd(["pull"]);
-      assert.equal(pull.status, 0, `setup: sd pull must succeed even when the post-merge hook exits nonzero: ${combineOutput(pull)}`);
+      // Swap in the failing hook and advance the remote again. The return leg is
+      // the same kind of fast-forward pull, so it exercises the nonzero-exit
+      // policy without a second repository.
+      writeHook(fixture.ownHooksDir, "post-merge", buildHookErrorBody(fixture.markerPath));
+      advanceUpstream(fixture.repo, fixture.upstreamDir, "base\nupstream\nsecond\n", "advance origin again");
 
-      const envelope = parseEnvelope(pull.stdout);
-      assert.equal(envelope.status, "ok", "AssertionError: expected the sd pull envelope status to remain ok when the post-merge hook exits nonzero");
-      const postMerge = getHookEntry(envelope, "post-merge");
-      assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with exitCode 3, but no hooks entry was present");
-      assert.equal(postMerge!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true when the hook exits nonzero");
-      assert.equal(postMerge!.exitCode, 3, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
-      assert.ok(hasWarning(envelope), "AssertionError: expected the sd pull envelope to include a warning when the post-merge hook exits nonzero");
+      const failingPull = await fixture.repo.runSd(["pull"]);
+      assert.equal(failingPull.status, 0, `setup: sd pull must succeed even when the post-merge hook exits nonzero: ${combineOutput(failingPull)}`);
+
+      const failingEnvelope = parseEnvelope(failingPull.stdout);
+      assert.equal(failingEnvelope.status, "ok", "AssertionError: expected the sd pull envelope status to remain ok when the post-merge hook exits nonzero");
+      const failingHook = getHookEntry(failingEnvelope, "post-merge");
+      assert.ok(failingHook, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with exitCode 3, but no hooks entry was present");
+      assert.equal(failingHook!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true when the hook exits nonzero");
+      assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
+      assert.ok(hasWarning(failingEnvelope), "AssertionError: expected the sd pull envelope to include a warning when the post-merge hook exits nonzero");
       const head = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const remoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
-      assert.equal(head, remoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
+      const advancedRemoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(head, advancedRemoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });
