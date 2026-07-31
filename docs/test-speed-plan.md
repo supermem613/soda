@@ -59,12 +59,23 @@ Do not re-propose these without new evidence.
 
 ## The work, in priority order
 
-Ranked by `soloMs` from `test/contracts/ledger.json`, which is the live source.
-Refresh costs with:
+Ranked by `gitMs` from `test/contracts/ledger.json`, which is the live source.
+Refresh it with:
 
 ```
 node test-results/compiled/test/run.mjs --precompiled "test/contracts/**/*.test.ts"
+node scripts/refresh-contract-ledger.mjs
 ```
+
+The refresh preserves `class`, `why` and `plan` verbatim and moves only the
+measured fields, then re-sorts the file by cost so the top row is the next
+target. It reports any spawn count that moved and refuses a partial write.
+
+**Rank by cost, not by spawn count.** The two are decoupled: `git/sparse-contract`
+costs ~30s on 15 spawns (~2000ms each) while `revert/case-collision` costs ~28s on
+40 spawns (~700ms each). A file can sit inside the per-file spawn budget, and so
+be classed `lean`, while still being among the most expensive in the lane. Git is
+82-99% of every contract file's wall time, so `gitMs` is the honest ranking.
 
 Each item is independent. Take one, prove it, land it, stop.
 
@@ -81,6 +92,12 @@ Each item is independent. Take one, prove it, land it, stop.
 5. **`revert/case-collision.test.ts`**, **`diff/batched-attribution.test.ts`**,
    **`vdiff/vdiff-nonblocking-subprocess.test.ts`** — smaller; the vdiff one
    likely reclassifies to `boundary` once trimmed.
+6. **The expensive `lean` files** — `materialize/pack-facet-form`,
+   `git/sparse-contract`, `doctor/case-collision`,
+   `git/basic-conflict-contract`, `materialize/materialize-eol`. None carries a
+   waiver, so none was previously visible as work, yet each costs about as much
+   as a mid-sized debt item. Check whether each is doing more setup than its
+   assertion needs before reclassifying it.
 
 Three files are permanently pinned and are **not** work items:
 `phantom-dirty-fast-forward`, `finish-blob-guarantee`, and
@@ -120,13 +137,25 @@ Three files, each with a different job. All three must agree.
 
 | File | Enforces |
 | --- | --- |
-| `test/contracts/ledger.json` | which files may live in the lane, plus their costs |
+| `test/contracts/ledger.json` | which files may live in the lane, plus their exact measured costs |
 | `test/unit/contract-ledger.test.ts` | the ledger matches disk exactly, in both directions |
+| `test/run.mjs` | measured spawns match the ledger exactly, per file |
 | `test/perf-budgets.json` | per-file and lane spawn ceilings |
 
 **Adding a contract test fails the build** until it is entered in the ledger with
 a class and either a `why` (boundary) or a `plan` (debt). **Deleting one fails**
 until its entry is removed. The lane cannot grow, or silently rot, by accident.
+
+**Adding a single git call to any existing contract fails the build**, even one
+that stays far inside its ceiling. `perFileSpawnBudget` is only an upper bound,
+so a file sitting at 18 spawns could previously grow to 40 unnoticed; the ledger
+holds the exact last-measured count and the runner compares against it. Verified
+by injecting one extra git call into a file with 22 spawns of ceiling slack: all
+84 contract tests still passed and the run failed anyway, naming the file and
+both numbers.
+
+A decrease never fails. It prints a notice to run the refresh script, because
+leaving a win unrecorded keeps the gate looser than the code now warrants.
 
 The lane ceiling only ever ratchets **down**. It grows only through a
 `ceilingRaises` entry carrying spawns, date, reason and approver, so an increase
@@ -134,3 +163,8 @@ cannot happen without a justification in the same diff.
 
 Costs in the ledger are advisory and used for ranking only. They are never gates,
 because wall time on a loaded machine moves 2-3x and would make the guard flaky.
+`gitMs` is recorded per file by the runner and is production-PAL only: real git
+calls cost 100-460ms so the timing is free against them, while MemoryPal calls
+are far cheaper and far more numerous and are deliberately left uninstrumented.
+Note that `gitMs` can exceed a file's wall time, because git calls overlap inside
+a file through `runAsync`.

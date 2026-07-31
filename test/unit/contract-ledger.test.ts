@@ -1,10 +1,34 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+/**
+ * Resolve the real repo root, not the compiled mirror.
+ *
+ * prepare-tests copies the whole test tree, ledger.json included, under
+ * test-results/compiled, so resolving relative to import.meta.url points a
+ * precompiled run at a stale snapshot of the very file this guard exists to
+ * police. Climbing to the nearest package.json outside that mirror makes the
+ * guard read the working tree in both source and precompiled runs.
+ */
+function findRepoRoot(start: string): string {
+  let dir = start;
+  for (;;) {
+    const inCompiledMirror = dir.split(path.sep).includes("test-results");
+    if (!inCompiledMirror && existsSync(path.join(dir, "package.json"))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      throw new Error(`could not locate the repo root above ${start}`);
+    }
+    dir = parent;
+  }
+}
+
+const repoRoot = findRepoRoot(fileURLToPath(new URL(".", import.meta.url)));
 const contractsDir = path.join(repoRoot, "test", "contracts");
 const ledgerPath = path.join(contractsDir, "ledger.json");
 
@@ -23,6 +47,7 @@ const ledgerPath = path.join(contractsDir, "ledger.json");
 interface LedgerEntry {
   class: "boundary" | "debt" | "lean";
   spawns: number;
+  gitMs: number;
   soloMs: number;
   tests: number;
   why?: string;
@@ -85,8 +110,12 @@ describe("contract ledger", () => {
         `${file}: class must be boundary, debt or lean, got ${String(entry.class)}`,
       );
       assert.ok(Number.isInteger(entry.spawns) && entry.spawns >= 0, `${file}: spawns must be a non-negative integer`);
+      assert.ok(Number.isInteger(entry.gitMs) && entry.gitMs >= 0, `${file}: gitMs must be a non-negative integer`);
       assert.ok(Number.isInteger(entry.soloMs) && entry.soloMs > 0, `${file}: soloMs must be a positive integer`);
       assert.ok(Number.isInteger(entry.tests) && entry.tests > 0, `${file}: tests must be a positive integer`);
+      // Deliberately NOT asserted: gitMs <= soloMs. Git calls overlap inside a
+      // file through runAsync, so summed git time legitimately exceeds that
+      // file's wall clock and the comparison is not an invariant.
 
       if (entry.class === "boundary") {
         assert.ok(

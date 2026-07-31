@@ -112,7 +112,7 @@ export class RealSdRepo {
    *  for bare remotes and scratch clones that seed an upstream, so no test file
    *  has to spawn git itself and developer git config never leaks in. */
   gitIn(dir: string, args: string[], opts: { input?: Buffer } = {}): RealSdResult {
-    recordDirectGitSpawn();
+    const started = performance.now();
     try {
       const stdout = execFileSync("git", args, {
         cwd: dir,
@@ -120,8 +120,10 @@ export class RealSdRepo {
         input: opts.input,
         encoding: "utf8",
       });
+      recordDirectGitSpawn(performance.now() - started);
       return { status: 0, stdout, stderr: "" };
     } catch (err) {
+      recordDirectGitSpawn(performance.now() - started);
       const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
       return {
         status: typeof e.status === "number" ? e.status : 1,

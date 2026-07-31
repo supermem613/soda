@@ -17,20 +17,44 @@ class RecordingGitBackend implements GitBackend {
   private readonly calls: RecordedCall[] = [];
   private readonly innerRecordsCalls: boolean;
   private spawns = 0;
+  private ms = 0;
+  private readonly verbs = new Map<string, { ms: number; count: number }>();
 
-  constructor(private readonly inner: GitBackend) {
+  /**
+   * Timing is production-PAL only. A real git call costs 100-460ms, so a pair of
+   * performance.now() reads is free against it. MemGitBackend calls are orders
+   * of magnitude cheaper and far more numerous, and instrumenting the lane we
+   * are trying to keep fast is not worth microsecond attribution on a fake git.
+   */
+  constructor(private readonly inner: GitBackend, private readonly timed: boolean) {
     const candidate = inner as GitBackend & Partial<RunnerBackendExtras>;
     this.innerRecordsCalls = typeof candidate.drainCalls === "function";
   }
 
   run(args: string[], opts: ProcRunOpts): ProcResult {
     this.record(args);
-    return this.inner.run(args, opts);
+    if (!this.timed) {
+      return this.inner.run(args, opts);
+    }
+    const started = performance.now();
+    try {
+      return this.inner.run(args, opts);
+    } finally {
+      this.charge(args, performance.now() - started);
+    }
   }
 
   async runAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
     this.record(args);
-    return this.inner.runAsync ? this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+    if (!this.timed) {
+      return this.inner.runAsync ? this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+    }
+    const started = performance.now();
+    try {
+      return this.inner.runAsync ? await this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+    } finally {
+      this.charge(args, performance.now() - started);
+    }
   }
 
   runUserGit(args: string[], opts: ProcRunOpts): ProcResult {
@@ -38,7 +62,15 @@ class RecordingGitBackend implements GitBackend {
       throw new Error("runner backend does not support user git");
     }
     this.record(["user-git", ...args]);
-    return this.inner.runUserGit(args, opts);
+    if (!this.timed) {
+      return this.inner.runUserGit(args, opts);
+    }
+    const started = performance.now();
+    try {
+      return this.inner.runUserGit(args, opts);
+    } finally {
+      this.charge(["user-git", ...args], performance.now() - started);
+    }
   }
 
   readHead(repoRoot: string): { sha: string | null; ref: string | null } {
@@ -139,6 +171,22 @@ class RecordingGitBackend implements GitBackend {
   }
 
   /**
+   * Attribute elapsed time to the git verb.
+   *
+   * The verb is the first non-flag argument, so `-c core.hooksPath=... checkout`
+   * is charged to `checkout` rather than to a config override that appears on
+   * most of soda's trusted calls.
+   */
+  private charge(args: string[], elapsed: number): void {
+    this.ms += elapsed;
+    const verb = args.find((arg) => !arg.startsWith("-")) ?? "?";
+    const slot = this.verbs.get(verb) ?? { ms: 0, count: 0 };
+    slot.ms += elapsed;
+    slot.count += 1;
+    this.verbs.set(verb, slot);
+  }
+
+  /**
    * How many times this backend was asked to invoke git for the current file.
    *
    * On the production PAL each of these is a real process, and process creation
@@ -148,11 +196,32 @@ class RecordingGitBackend implements GitBackend {
   spawnCount(): number {
     return this.spawns;
   }
+
+  /**
+   * Wall time spent inside git for this file, which the spawn count cannot show.
+   *
+   * A budget denominated in process COUNT permits an unbounded cost blowup
+   * inside any single process: this lane once had checkout calls averaging ten
+   * seconds while the budget, which prices a spawn at roughly 90ms, reported no
+   * change at all. Counts stay the gate because they are exact; this is the
+   * companion number that makes a cost question answerable without bespoke
+   * instrumentation.
+   */
+  spawnMs(): number {
+    return this.ms;
+  }
+
+  verbBreakdown(): Array<{ verb: string; ms: number; count: number }> {
+    return [...this.verbs.entries()]
+      .map(([verb, slot]) => ({ verb, ms: Math.round(slot.ms), count: slot.count }))
+      .sort((a, b) => b.ms - a.ms);
+  }
 }
 
 let activeRunnerBackend: RecordingGitBackend | null = null;
 let activeRunnerPal: TestPal | null = null;
 let directGitSpawns = 0;
+let directGitMs = 0;
 
 function requireRunnerBackend(): RecordingGitBackend {
   if (!activeRunnerBackend) {
@@ -191,9 +260,10 @@ export function installRunnerGitBackend(pal: TestPal): GitBackend {
   } else {
     throw new Error(`invalid test PAL: ${String(pal)}`);
   }
-  activeRunnerBackend = new RecordingGitBackend(backend);
+  activeRunnerBackend = new RecordingGitBackend(backend, pal === "production");
   activeRunnerPal = pal;
   directGitSpawns = 0;
+  directGitMs = 0;
   setGitBackend(activeRunnerBackend);
   return activeRunnerBackend;
 }
@@ -214,8 +284,9 @@ export function currentTestPal(): TestPal {
  * total contract process cost: a card that drives no sd lifecycle can still be
  * expensive, and hiding that cost made "0 spawns" claims misleading.
  */
-export function recordDirectGitSpawn(): void {
+export function recordDirectGitSpawn(elapsedMs = 0): void {
   directGitSpawns += 1;
+  directGitMs += elapsedMs;
 }
 
 /**
@@ -230,4 +301,21 @@ export function recordDirectGitSpawn(): void {
  */
 export function runnerGitSpawnCount(): number {
   return (activeRunnerBackend ? activeRunnerBackend.spawnCount() : 0) + directGitSpawns;
+}
+
+/**
+ * Wall time inside git for this file, production PAL only; 0 on MemoryPal.
+ *
+ * Reported alongside the spawn count so the ledger can rank removal work by what
+ * a contract actually costs. It is advisory and must never become a gate: the
+ * same file measures 36s alone and 100s under suite contention, so a threshold
+ * on it would be pure flake.
+ */
+export function runnerGitMs(): number {
+  return Math.round((activeRunnerBackend ? activeRunnerBackend.spawnMs() : 0) + directGitMs);
+}
+
+/** Per-verb git cost for this file, slowest first. Production PAL only. */
+export function runnerGitVerbs(): Array<{ verb: string; ms: number; count: number }> {
+  return activeRunnerBackend ? activeRunnerBackend.verbBreakdown() : [];
 }

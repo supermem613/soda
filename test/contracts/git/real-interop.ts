@@ -39,9 +39,7 @@ function disabledHooksPath(): string {
 }
 
 function runProcess(tool: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): InteropResult {
-  if (tool === "git") {
-    recordDirectGitSpawn();
-  }
+  const started = performance.now();
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_OPTIONS;
   delete childEnv.NODE_TEST_CONTEXT;
@@ -54,6 +52,9 @@ function runProcess(tool: string, args: readonly string[], cwd: string, env: Nod
     shell: false,
     windowsHide: true,
   });
+  if (tool === "git") {
+    recordDirectGitSpawn(performance.now() - started);
+  }
   if (result.error) {
     throw result.error;
   }
