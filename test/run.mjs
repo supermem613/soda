@@ -647,6 +647,7 @@ reporter.on("end", () => {
      gitSpawns: backendModule.runnerGitSpawnCount ? backendModule.runnerGitSpawnCount() : 0,
      gitMs: backendModule.runnerGitMs ? backendModule.runnerGitMs() : 0,
      gitVerbs: backendModule.runnerGitVerbs ? backendModule.runnerGitVerbs().slice(0, 8) : [],
+     gitCalls: backendModule.contractCoverageRecords ? backendModule.contractCoverageRecords() : [],
    },
  });
 });
@@ -691,6 +692,7 @@ reporter.on("end", () => {
             gitSpawns: Number(message.result.gitSpawns ?? 0),
             gitMs: Number(message.result.gitMs ?? 0),
             gitVerbs: message.result.gitVerbs ?? [],
+            gitCalls: message.result.gitCalls ?? [],
           });
         });
       } else if (message.type === "error") {

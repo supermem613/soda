@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import type { ProcResult } from "../../../src/platform/proc.js";
 import { requireGitBackend } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
+import { recordWorktreeMutation } from "../../support/testBackend.js";
 
 // This harness is for production-only git card-runner contracts. It exercises
 // the production git backend directly and intentionally avoids the MemoryPal
@@ -95,6 +96,7 @@ function createRunContext(repoRoot: string, metadata: GitCardMetadata): GitCardR
       const absPath = path.join(repoRoot, relativePath);
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
       fs.writeFileSync(absPath, content, "utf8");
+      recordWorktreeMutation(repoRoot, `write:${relativePath}:${content.length}`);
     },
     readFile(relativePath: string): string {
       return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");

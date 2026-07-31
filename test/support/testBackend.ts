@@ -2,6 +2,7 @@ import type { CommandResult, GitBackend, ProcResult, ProcRunOpts, SetupTool, Win
 import { realRunCheck, setGitBackend } from "../../src/platform/proc.js";
 import { RealGitBackend } from "../../src/platform/realGitBackend.js";
 import { MemGitBackend } from "./memorypal/backend.js";
+import { recordGitCall, resetContractCoverage } from "./contractCoverage.js";
 
 export type TestPal = "memory" | "production";
 
@@ -37,10 +38,14 @@ class RecordingGitBackend implements GitBackend {
       return this.inner.run(args, opts);
     }
     const started = performance.now();
+    let result: ProcResult | undefined;
     try {
-      return this.inner.run(args, opts);
+      result = this.inner.run(args, opts);
+      return result;
     } finally {
-      this.charge(args, performance.now() - started);
+      const elapsed = performance.now() - started;
+      this.charge(args, elapsed);
+      this.cover(args, opts, result, elapsed);
     }
   }
 
@@ -50,10 +55,14 @@ class RecordingGitBackend implements GitBackend {
       return this.inner.runAsync ? this.inner.runAsync(args, opts) : this.inner.run(args, opts);
     }
     const started = performance.now();
+    let result: ProcResult | undefined;
     try {
-      return this.inner.runAsync ? await this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+      result = this.inner.runAsync ? await this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+      return result;
     } finally {
-      this.charge(args, performance.now() - started);
+      const elapsed = performance.now() - started;
+      this.charge(args, elapsed);
+      this.cover(args, opts, result, elapsed);
     }
   }
 
@@ -66,10 +75,14 @@ class RecordingGitBackend implements GitBackend {
       return this.inner.runUserGit(args, opts);
     }
     const started = performance.now();
+    let result: ProcResult | undefined;
     try {
-      return this.inner.runUserGit(args, opts);
+      result = this.inner.runUserGit(args, opts);
+      return result;
     } finally {
-      this.charge(["user-git", ...args], performance.now() - started);
+      const elapsed = performance.now() - started;
+      this.charge(["user-git", ...args], elapsed);
+      this.cover(["user-git", ...args], opts, result, elapsed);
     }
   }
 
@@ -83,19 +96,31 @@ class RecordingGitBackend implements GitBackend {
 
   init(repoRoot: string, opts: ProcRunOpts): CommandResult {
     this.record(["init", repoRoot]);
-    return this.inner.init ? this.inner.init(repoRoot, opts) : this.commandResult(this.inner.run(["init"], { ...opts, cwd: repoRoot }));
+    const result = this.inner.init ? this.inner.init(repoRoot, opts) : this.commandResult(this.inner.run(["init"], { ...opts, cwd: repoRoot }));
+    if (this.timed) {
+      this.coverCommand(["init"], repoRoot, result);
+    }
+    return result;
   }
 
   clone(repoUrl: string, targetPath: string, opts: ProcRunOpts): CommandResult {
     this.record(["clone", repoUrl, targetPath]);
-    return this.inner.clone ? this.inner.clone(repoUrl, targetPath, opts) : this.commandResult(this.inner.run(["clone", repoUrl, targetPath], opts));
+    const result = this.inner.clone ? this.inner.clone(repoUrl, targetPath, opts) : this.commandResult(this.inner.run(["clone", repoUrl, targetPath], opts));
+    if (this.timed) {
+      this.coverCommand(["clone", repoUrl, targetPath], targetPath, result);
+    }
+    return result;
   }
 
   connect(repoUrl: string, repoRoot: string, opts: ProcRunOpts): CommandResult {
     this.record(["remote", "connect", repoUrl, repoRoot]);
-    return this.inner.connect
+    const result = this.inner.connect
       ? this.inner.connect(repoUrl, repoRoot, opts)
       : this.commandResult(this.inner.run(["remote", "add", "origin", repoUrl], { ...opts, cwd: repoRoot }));
+    if (this.timed) {
+      this.coverCommand(["remote", "add", "origin", repoUrl], repoRoot, result);
+    }
+    return result;
   }
 
   selfUpdate(repoRoot: string): CommandResult {
@@ -201,6 +226,37 @@ class RecordingGitBackend implements GitBackend {
   }
 
   /**
+   * Record the (input, output, command) triple for this call.
+   *
+   * Production PAL only, for the same reason timing is: the contract lane is
+   * what the uniqueness rule governs, and hashing every MemoryPal call would tax
+   * the lane the architecture is trying to keep cheap.
+   */
+  private cover(args: string[], opts: ProcRunOpts | undefined, result: ProcResult | undefined, elapsed: number): void {
+    recordGitCall({
+      argv: args,
+      cwd: opts?.cwd,
+      status: result ? result.status : -1,
+      stdout: result?.stdout,
+      stderr: result?.stderr,
+      ms: elapsed,
+      origin: "backend",
+    });
+  }
+
+  /** Same triple, for the paths that return a CommandResult instead of a ProcResult. */
+  private coverCommand(args: string[], cwd: string, result: CommandResult): void {
+    recordGitCall({
+      argv: args,
+      cwd,
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      origin: "backend",
+    });
+  }
+
+  /**
    * How many times this backend was asked to invoke git for the current file.
    *
    * On the production PAL each of these is a real process, and process creation
@@ -278,6 +334,7 @@ export function installRunnerGitBackend(pal: TestPal): GitBackend {
   activeRunnerPal = pal;
   directGitSpawns = 0;
   directGitMs = 0;
+  resetContractCoverage();
   setGitBackend(activeRunnerBackend);
   return activeRunnerBackend;
 }
@@ -297,10 +354,28 @@ export function currentTestPal(): TestPal {
  * process costing the same ~90ms. Counting it here keeps the budget honest about
  * total contract process cost: a card that drives no sd lifecycle can still be
  * expensive, and hiding that cost made "0 spawns" claims misleading.
+ *
+ * `detail` is optional only so existing callers keep compiling. Omitting it
+ * costs the call its coverage key, which means the uniqueness guard cannot see
+ * it: every fixture that spawns git MUST pass it.
  */
-export function recordDirectGitSpawn(elapsedMs = 0): void {
+export function recordDirectGitSpawn(
+  elapsedMs = 0,
+  detail?: { argv: readonly string[]; cwd?: string; status?: number; stdout?: string | Buffer; stderr?: string | Buffer },
+): void {
   directGitSpawns += 1;
   directGitMs += elapsedMs;
+  if (detail) {
+    recordGitCall({
+      argv: detail.argv,
+      cwd: detail.cwd,
+      status: detail.status ?? 0,
+      stdout: detail.stdout,
+      stderr: detail.stderr,
+      ms: elapsedMs,
+      origin: "direct",
+    });
+  }
 }
 
 /**
@@ -333,3 +408,5 @@ export function runnerGitMs(): number {
 export function runnerGitVerbs(): Array<{ verb: string; ms: number; count: number }> {
   return activeRunnerBackend ? activeRunnerBackend.verbBreakdown() : [];
 }
+
+export { contractCoverageRecords, withFixtureBuilder, withFixtureBuilderAsync, recordWorktreeMutation } from "./contractCoverage.js";

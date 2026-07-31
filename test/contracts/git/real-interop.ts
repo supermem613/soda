@@ -53,7 +53,13 @@ function runProcess(tool: string, args: readonly string[], cwd: string, env: Nod
     windowsHide: true,
   });
   if (tool === "git") {
-    recordDirectGitSpawn(performance.now() - started);
+    recordDirectGitSpawn(performance.now() - started, {
+      argv: args,
+      cwd,
+      status: result.status ?? -1,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+    });
   }
   if (result.error) {
     throw result.error;

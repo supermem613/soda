@@ -6,7 +6,7 @@ import path from "node:path";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
-import { recordDirectGitSpawn } from "./testBackend.js";
+import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
 import { palMode } from "./testRepo.js";
 
 export interface RealSdResult {
@@ -120,11 +120,17 @@ export class RealSdRepo {
         input: opts.input,
         encoding: "utf8",
       });
-      recordDirectGitSpawn(performance.now() - started);
+      recordDirectGitSpawn(performance.now() - started, { argv: args, cwd: dir, status: 0, stdout });
       return { status: 0, stdout, stderr: "" };
     } catch (err) {
-      recordDirectGitSpawn(performance.now() - started);
       const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
+      recordDirectGitSpawn(performance.now() - started, {
+        argv: args,
+        cwd: dir,
+        status: typeof e.status === "number" ? e.status : 1,
+        stdout: e.stdout ? e.stdout.toString() : "",
+        stderr: e.stderr ? e.stderr.toString() : String(err),
+      });
       return {
         status: typeof e.status === "number" ? e.status : 1,
         stdout: e.stdout ? e.stdout.toString() : "",
@@ -137,6 +143,7 @@ export class RealSdRepo {
     const full = path.join(this.cwd, rel);
     nodeFs.mkdirSync(path.dirname(full), { recursive: true });
     nodeFs.writeFileSync(full, content);
+    recordWorktreeMutation(this.cwd, `write:${rel}:${content.length}`);
   }
 
   readBytes(rel: string): Buffer {
