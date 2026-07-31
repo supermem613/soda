@@ -26,7 +26,7 @@ what matters, not the length of any single file.
 
 Non-contract work alone is 342s, so a 45s target leaves **18s of aggregate work
 for all 49 contract files**, about 0.36s each. At the measured ~460ms per git
-spawn under suite load that is under one spawn per file, against 933 today.
+spawn under suite load that is under one spawn per file, against 910 today.
 
 | Contract lane | sumDur | Makespan |
 | ---: | ---: | ---: |
@@ -79,9 +79,10 @@ be classed `lean`, while still being among the most expensive in the lane. Git i
 
 Each item is independent. Take one, prove it, land it, stop.
 
-1. **`reconcile/lifecycle-hook-boundary.test.ts`** — the largest remaining item.
-   Fold the post-merge arms onto one fixture and one pull progression, mirroring
-   the checkout-boundary fold below.
+1. **`reconcile/lifecycle-hook-boundary.test.ts`** — still the largest debt item
+   after its fold. All four arms already ride one fixture and one pull
+   progression, so the next lever is the number of fast-forward pulls, not the
+   assertions.
 2. **`reconcile/lifecycle-hook-config-journal.test.ts`** — only the journalled
    hook exit code needs real git; move remaining flag/config policy to
    `test/component/lifecycle-hook-policy.test.ts`.
@@ -115,6 +116,17 @@ stream, swapping the hook body mid-scenario, because a moving switch out and a
 moving switch back are a single state progression. The nonzero-exit half runs
 first so it still ends on the default branch, preserving its HEAD assertion
 exactly.
+
+Landed 2026-07-31 on `reconcile/lifecycle-hook-boundary.test.ts`:
+**91 spawns → 68, 26.3s → 21.9s solo**, every assertion preserved.
+
+Same shape, smaller cut. The two tests became one fast-forward pull, one
+up-to-date pull, then a second fast-forward pull with the hook body swapped for
+one that exits nonzero. What was removed is a second repository, bare remote and
+clone built only to change one hook body; what had to be added back is a second
+upstream advance, because a second fast-forward needs somewhere to fast-forward
+to. That is why this fold returns 25% and the checkout one returned 42%: a
+switch back needed no new state, a second pull does.
 
 Look for the same shape elsewhere: **repeated fixture construction across tests
 in one file that observe the same state progression.**
