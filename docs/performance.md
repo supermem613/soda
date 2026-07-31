@@ -9,43 +9,48 @@ Large-repo sidequests can be started sparsely to avoid materializing the full wo
 
 ## Coverage classification
 
-Run the ordinary contract and component suites before changing any coverage entry. That
-classification rule keeps the current coverage location visible before moving a
-case to a contract card, a MemoryPal scenario, or an explicit subprocess
-contract.
+Filter-coupled contracts are split rather than deleted. A minimal contract card
+keeps the real-git boundary assertion, and the sd lifecycle moves to a
+MemoryPal component test constructed with
+`new TestRepo({ gitConfig: { "core.autocrlf": "true" } })`. The moved scenario
+asserts the same observable bytes, so coverage is relocated and never traded.
 
-- `contract-card`: coverage that should live as a contract card.
-- `memory scenario`: coverage that should stay as a MemoryPal scenario.
-- `subprocess contract`: coverage that should remain in an explicit subprocess
-  contract.
+The current split cases are:
 
-No case is moved before it has been classified into one of these destinations.
+- `test/contracts/materialize/materialize-eol.test.ts` keeps the real-git
+  autocrlf checkout boundary through sd revert; the sd merge --abort worktree-form
+  scenario now lives in `test/component/materialize-eol-worktree-form.test.ts`.
+- `test/contracts/materialize/pack-facet-form.test.ts` keeps the packed-facet
+  recipient CRLF checkout-form boundary through a real pack and apply; the
+  chunk-scoped pack round trip now lives in
+  `test/component/pack-facet-worktree-form.test.ts`.
 
 ## Coverage status
 
-The current coverage model lives in contract cards and MemoryPal scenarios, with
-explicit subprocess contracts for the cases that still need a real subprocess.
-Contract cards should prove the git input and output of specific commands in
-specific circumstances, not reenact full user workflows. Ordinary MemoryPal
-tests stay in-process; platform-specific cases remain explicit.
+The current coverage model has two relocated component scenarios and two
+residual boundary cards. The sd merge --abort worktree-form scenario is held by
+`test/component/materialize-eol-worktree-form.test.ts`, and the chunk-scoped
+pack round trip is held by `test/component/pack-facet-worktree-form.test.ts`.
 
-This coverage split makes no sub-60s performance claim.
+The residual cards remain on real git because they still prove git behaviours that
+MemoryPal does not model as a separate implementation:
 
-Per-file migrations from subprocess contracts to MemoryPal scenarios use a
-downward-only ratchet:
+- `test/contracts/materialize/materialize-eol.test.ts` keeps the autocrlf
+  checkout boundary through sd revert.
+- `test/contracts/materialize/pack-facet-form.test.ts` keeps the packed-facet
+  recipient CRLF checkout-form boundary through a real pack and apply.
 
-1. Update the `runSd` count and reason in
-   `test/unit/no-scenario-in-contracts.test.ts`.
-2. Delete a `KNOWN_DEFERRED` entry only once the file is at or under 2 `runSd`
-   calls, then lower `EXPECTED_DEFERRED` to match.
-3. Update the per-file entry in `contracts.spawnWaivers` only when one already
-   exists; no `contracts.spawnWaivers` entry is ever added for new work.
-4. Lower `contracts.laneSpawnCeiling` to the newly measured lane total.
+`test/contracts/materialize/finish-blob-guarantee.test.ts` stays classified as an
+`INTENTIONAL_BOUNDARY` card. The ledger reason records that under
+`core.autocrlf=true` it pins soda's finish cleanliness gate (`pathEqualsHead`)
+against real git's own clean/smudge/eol filter implementation and real blob
+identity.
 
-`contracts.laneSpawnCeiling` only ever ratchets down. The deterministic metric
-for this work is `gitSpawns` in the runner JSON written by `--report`; suite
-wall time is not a budget source, because identical full runs on this machine
-varied by 53 percent.
+The budget is tracked in `gitSpawns` from the runner JSON report rather than
+wall time, because identical full runs on this machine varied by 53 percent.
+The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `832`,
+and it is the authoritative absolute ceiling for the lane: it only ever
+ratchets down and must be re-measured rather than copied.
 
 ## Explicit subprocess rationale
 
@@ -139,8 +144,9 @@ The two ledger buckets differ in kind and must not be confused.
 name the real-git behaviour it protects.
 
 The contract lane is budgeted in `gitSpawns` rather than wall time.
-`contracts.laneSpawnCeiling` is currently 896. It only ever ratchets down and
-must be re-measured rather than copied.
+`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is the authoritative
+absolute ceiling for the lane; it only ever ratchets down and must be
+re-measured rather than copied.
 
 ## The report
 
