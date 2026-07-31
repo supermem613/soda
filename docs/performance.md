@@ -9,43 +9,88 @@ Large-repo sidequests can be started sparsely to avoid materializing the full wo
 
 ## Coverage classification
 
-Run the ordinary contract and component suites before changing any coverage entry. That
-classification rule keeps the current coverage location visible before moving a
-case to a contract card, a MemoryPal scenario, or an explicit subprocess
-contract.
+Filter-coupled contracts are split rather than deleted. A minimal contract card
+keeps the real-git boundary assertion, and the sd lifecycle moves to a
+MemoryPal component test constructed with
+`new TestRepo({ gitConfig: { "core.autocrlf": "true" } })`. The moved scenario
+asserts the same observable bytes, so coverage is relocated and never traded.
 
-- `contract-card`: coverage that should live as a contract card.
-- `memory scenario`: coverage that should stay as a MemoryPal scenario.
-- `subprocess contract`: coverage that should remain in an explicit subprocess
-  contract.
+The current split cases are:
 
-No case is moved before it has been classified into one of these destinations.
+- `test/contracts/materialize/materialize-eol.test.ts` keeps the real-git
+  autocrlf checkout boundary through sd revert; the sd merge --abort worktree-form
+  scenario now lives in `test/component/materialize-eol-worktree-form.test.ts`.
+- `test/contracts/materialize/pack-facet-form.test.ts` keeps the packed-facet
+  recipient CRLF checkout-form boundary through a real pack and apply; the
+  chunk-scoped pack round trip now lives in
+  `test/component/pack-facet-worktree-form.test.ts`.
+- `test/contracts/reconcile/carry-worktree-form.test.ts` keeps the real-git
+  clean/smudge inversion card for carry bytes; the sd carry lifecycle now lives
+  in `test/component/carry-worktree-form-eol.test.ts`.
+- `test/contracts/materialize/head-worktree-form.test.ts` keeps the real-git
+  clean/smudge inversion card for head materialization bytes; the sd head
+  lifecycle now lives in `test/component/head-worktree-form-eol.test.ts`.
 
 ## Coverage status
 
-The current coverage model lives in contract cards and MemoryPal scenarios, with
-explicit subprocess contracts for the cases that still need a real subprocess.
-Contract cards should prove the git input and output of specific commands in
-specific circumstances, not reenact full user workflows. Ordinary MemoryPal
-tests stay in-process; platform-specific cases remain explicit.
+The current coverage model relocates sd lifecycle scenarios to component tests
+and leaves only the real-git filter card in the contract. The sd merge --abort
+worktree-form scenario is held by
+`test/component/materialize-eol-worktree-form.test.ts`; the chunk-scoped pack
+round trip is held by `test/component/pack-facet-worktree-form.test.ts`; the
+carry worktree-form lifecycle is held by
+`test/component/carry-worktree-form-eol.test.ts`; and the head worktree-form
+lifecycle is held by `test/component/head-worktree-form-eol.test.ts`.
 
-This coverage split makes no sub-60s performance claim.
+The residual cards remain on real git because they still prove git behaviours that
+MemoryPal does not model as a separate implementation:
 
-Per-file migrations from subprocess contracts to MemoryPal scenarios use a
-downward-only ratchet:
+- `test/contracts/materialize/materialize-eol.test.ts` keeps the autocrlf
+  checkout boundary through sd revert.
+- `test/contracts/materialize/pack-facet-form.test.ts` keeps the packed-facet
+  recipient CRLF checkout-form boundary through a real pack and apply.
+- `test/contracts/reconcile/carry-worktree-form.test.ts` keeps git's
+  clean/smudge inversion for a CRLF carry worktree form.
+- `test/contracts/materialize/head-worktree-form.test.ts` keeps git's
+  clean/smudge inversion for a CRLF head worktree form.
 
-1. Update the `runSd` count and reason in
-   `test/unit/no-scenario-in-contracts.test.ts`.
-2. Delete a `KNOWN_DEFERRED` entry only once the file is at or under 2 `runSd`
-   calls, then lower `EXPECTED_DEFERRED` to match.
-3. Update the per-file entry in `contracts.spawnWaivers` only when one already
-   exists; no `contracts.spawnWaivers` entry is ever added for new work.
-4. Lower `contracts.laneSpawnCeiling` to the newly measured lane total.
+The same single-file serial command measured the split contracts by
+`gitSpawns`: `test/contracts/reconcile/carry-worktree-form.test.ts` moved from
+68 to 0, and `test/contracts/materialize/head-worktree-form.test.ts` moved from
+81 to 0. `gitSpawns` is the metric, not wall time, because identical full runs
+on this machine varied by 53 percent.
 
-`contracts.laneSpawnCeiling` only ever ratchets down. The deterministic metric
-for this work is `gitSpawns` in the runner JSON written by `--report`; suite
-wall time is not a budget source, because identical full runs on this machine
-varied by 53 percent.
+Read a residual card's 0 as "issues no git through the backend", not as "starts
+no git process". `runnerGitSpawnCount` in `test/support/testBackend.ts` counts
+only invocations routed through the installed backend, so the direct
+`execFileSync("git", ...)` calls a card makes through `RealSdRepo.git` are
+outside the count. Both cards still start real git; what the split removed is
+the sd lifecycle behind them, which is why the same single-file serial command
+went from 21.4s to 0.8s for the carry card.
+
+`test/contracts/materialize/finish-blob-guarantee.test.ts` stays classified as an
+`INTENTIONAL_BOUNDARY` card. The ledger reason records that under
+`core.autocrlf=true` it pins soda's finish cleanliness gate (`pathEqualsHead`)
+against real git's own clean/smudge/eol filter implementation and real blob
+identity.
+
+The budget is tracked in `gitSpawns` from the runner JSON report rather than
+wall time, because identical full runs on this machine varied by 53 percent.
+The current `contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`,
+and it is the authoritative absolute ceiling for the lane: it only ever
+ratchets down and must be re-measured over the whole lane rather than copied,
+because migration slices can land in any order.
+
+`EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
+contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
+`test/contracts/diff/batched-attribution.test.ts`,
+`test/contracts/revert/haverev-recorded-forms.test.ts`,
+`test/contracts/revert/large-blob-restore-contract.test.ts`,
+`test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts`,
+`test/contracts/revert/case-collision.test.ts`,
+`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`,
+`test/contracts/reconcile/lifecycle-hook-boundary.test.ts`, and
+`test/contracts/reconcile/lifecycle-hook-config-journal.test.ts`.
 
 ## Explicit subprocess rationale
 
@@ -100,6 +145,50 @@ Any git usage that is part of soda's git call graph and can affect stdout or
 status while also leaving durable side effects needs a contract card. Consider
 refs, index, objects, worktree, remote state, conflict state, and config as the
 side effects that must be accounted for.
+
+Filter-coupled contracts take one of two outcomes:
+
+- **SPLIT**: when the boundary is behaviour MemoryPal can model, split the
+  contract instead of deleting it. A minimal real-git card keeps the boundary
+  assertion, and the sd lifecycle moves to a MemoryPal component test built with
+  `new TestRepo({ gitConfig: { "core.autocrlf": "true" } })` that asserts the
+  same observable bytes.
+- **BOUNDARY**: when the behaviour cannot be modeled by MemoryPal, keep the
+  contract whole on real git and record it in `INTENTIONAL_BOUNDARY` in
+  `test/unit/no-scenario-in-contracts.test.ts`, with a reason naming the git
+  behaviour that justifies the extra sd calls. Do not leave it in
+  `KNOWN_DEFERRED`; that bucket is a burndown ledger whose terminal state is
+  zero, so a permanent boundary would sit in it forever.
+
+The current split record includes the shelf restore relocation:
+`test/component/shelf-restore-eol-scenario.test.ts` holds the shelf
+save/list/revert/restore lifecycle, alongside the residual card
+`test/contracts/materialize/shelf-restore-eol.test.ts`. That residual card keeps
+the autocrlf checkout-form boundary at a single `runSd` call and dropped from 30
+to 14 `gitSpawns`. The record also includes the carry and head worktree-form
+relocations named above.
+
+The current boundary record has one reclassification:
+`test/contracts/reconcile/phantom-dirty-fast-forward.test.ts` stays on real git
+as an `INTENTIONAL_BOUNDARY` entry. The contract observes an autocrlf
+status-phantom: real `git status` reports a path modified while
+`git diff --quiet HEAD` is empty, and native `git merge --ff-only` then refuses a
+fast-forward soda considers safe. That requires status and diff to disagree.
+MemoryPal's memgit status hashes the CLEANED worktree bytes before comparing
+them to the index blob, the same normalization git diff applies, so under
+MemoryPal they cannot disagree. No component test was created for this case; it
+is a decision rather than deferred debt.
+
+The two ledger buckets differ in kind and must not be confused.
+`KNOWN_DEFERRED` is debt with a terminal state of zero and is counted by
+`EXPECTED_DEFERRED`. `INTENTIONAL_BOUNDARY` is a permanent decision that must
+name the real-git behaviour it protects.
+
+The contract lane is budgeted in `gitSpawns` rather than wall time.
+`contracts.laneSpawnCeiling` in `test/perf-budgets.json` is `683`, the
+authoritative absolute ceiling for the lane; it only ever ratchets down and
+must be re-measured over the whole lane rather than copied, because migration
+slices can land in any order.
 
 ## The report
 
