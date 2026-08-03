@@ -1,4 +1,31 @@
 {
   "//": "Each key under groups is the group name. Each group entry declares builderScope (the list of files in the group), spawnCap (the maximum allowed spawn count), and requireAttribution (whether builder attribution is required). A group is enforced only once it appears here.",
-  "groups": {}
+  "groups": {
+    "bare-init": {
+      "//": "Measured pre-migration group total: 369; spawnCap is ratcheted to 300.",
+      "builderScope": [
+        "test/contracts/materialize/finish-blob-guarantee.test.ts",
+        "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
+        "test/contracts/doctor/phantom-dirty-repair.test.ts",
+        "test/contracts/doctor/case-collision.test.ts",
+        "test/contracts/status/case-collision.test.ts",
+        "test/contracts/materialize/pack-facet-form.test.ts",
+        "test/contracts/materialize/shelf-restore-eol.test.ts",
+        "test/contracts/materialize/shelf-save-verify-sentinel.test.ts",
+        "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+        "test/contracts/materialize/materialize-eol.test.ts",
+        "test/contracts/materialize/materialize-filter.test.ts",
+        "test/contracts/materialize/head-worktree-form.test.ts",
+        "test/contracts/reconcile/carry-worktree-form.test.ts",
+        "test/contracts/diff/gitattributes-drivers.test.ts",
+        "test/contracts/git/lifecycle-hook-capture.test.ts",
+        "test/contracts/git/hooks-path-resolution.test.ts",
+        "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+        "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
+        "test/contracts/memorypal/eol-filter-parity.test.ts"
+      ],
+      "spawnCap": 300,
+      "requireAttribution": true
+    }
+  }
 }
