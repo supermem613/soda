@@ -82,14 +82,15 @@ wall time, because identical full runs on this machine varied by 53 percent. A
 spawn is every git process a test file starts, whether soda asked for it or the
 fixture spawned it directly. The enforced lane ceiling is
 `contracts.laneSpawnBaseline` in `test/perf-budgets.json` plus the sum of every
-`contracts.ceilingRaises` entry. The baseline is currently `946`. It only ever
+`contracts.ceilingRaises` entry. The baseline is currently `884`. It only ever
 ratchets down, and must be re-measured over the whole lane rather than copied,
 because migration slices can land in any order.
 
-That baseline was `683` under the old unit. It moved to `946` on 2026-07-31
+That baseline was `683` under the old unit. It moved to 946 on 2026-07-31
 because the counter started seeing fixture-owned git, not because any contract
 grew: 263 real processes per full run had simply been invisible, so the lane was
-under-reported by 38 percent. Every per-file `spawnWaivers` number was
+under-reported by 38 percent. It then ratcheted down to `914`, and now to `884`,
+as real spawns were removed. Every per-file `spawnWaivers` number was
 re-measured in the same change for the same reason. One class of process is
 still uncounted, and deliberately so: a test that launches the sd CLI as a child
 process pays for the git that child spawns, but that happens in another process
@@ -102,6 +103,23 @@ which blocks not just careless additions but every justified one too. Requiring
 a written, attributable line item keeps a deliberate addition possible while
 still making silent accretion impossible, since the cost and its justification
 land in the same diff.
+
+Per-group caps are declared in `test/contracts/builder-groups.json` as
+`spawnCap` and `unattributedCap`, and are enforced by
+`node scripts/contract-lane-gate.mjs --max <n> --group <name> --report <path>`.
+Both caps only ever ratchet down to a freshly measured total.
+
+A fixture builder owns the canonical ROOT: init, isolated environment, identity,
+and the autocrlf variant. Per-test CONTENT files stay caller-owned. For example,
+`test/contracts/materialize/materialize-eol.test.ts` commits `f.txt` with
+literal CRLF bytes because git's EOL filter behaviour is the contract under
+test; forcing builder-owned naming or content there would change what is
+asserted.
+
+Canonical roots are built once per test-file worker and copied thereafter.
+`run.mjs` runs each test file in its own Worker, so a module-scoped cache is
+scoped to one test file, and per-file spawn attribution stays deterministic. A
+wider cache would make per-file counts depend on scheduling order.
 
 `EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
 contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
@@ -208,7 +226,7 @@ name the real-git behaviour it protects.
 
 The contract lane is budgeted in `gitSpawns` rather than wall time. The enforced
 ceiling is `contracts.laneSpawnBaseline` in `test/perf-budgets.json`, currently
-`946`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
+`884`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
 ever ratchets down and must be re-measured over the whole lane rather than
 copied, because migration slices can land in any order. New cost is added only
 through a reviewed `ceilingRaises` entry, never by editing the baseline upward.
