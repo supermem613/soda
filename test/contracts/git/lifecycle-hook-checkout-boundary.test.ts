@@ -58,11 +58,11 @@ function getHookEntry(envelope: HookEnvelope, hookName: string): Record<string, 
 }
 
 function buildHookBody(markerPath: string): string {
-  return `#!/usr/bin/env sh\nprintf '%s\\n' "$1|$2|$3" >> '${markerPath.replace(/'/g, "'\\''")}'\nprintf '%s\\n' "$1|$2|$3"\n`;
+  return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1|$2|$3" >> '${markerPath.replace(/'/g, "'\\''")}'\nprintf '%s\\n' "$#|$1|$2|$3"\n`;
 }
 
 function buildHookErrorBody(markerPath: string): string {
-  return `#!/usr/bin/env sh\nprintf '%s\\n' "$1|$2|$3" >> '${markerPath.replace(/'/g, "'\\''")}'\nprintf '%s\\n' "$1|$2|$3" >&2\nexit 3\n`;
+  return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1|$2|$3" >> '${markerPath.replace(/'/g, "'\\''")}'\nprintf '%s\\n' "$#|$1|$2|$3" >&2\nexit 3\n`;
 }
 
 /**
@@ -181,11 +181,11 @@ describe("lifecycle hook checkout boundary", () => {
       // git's post-checkout contract is exactly three arguments: the previous
       // HEAD, the new HEAD, and a flag that is "1" for a branch checkout. A hook
       // that inspects the third argument misbehaves without it.
-      const recordedArgs = markerLine.split("|");
-      assert.equal(recordedArgs.length, 3, "AssertionError: expected the post-checkout hook marker line to record exactly three arguments");
+      const [recordedArgCount, ...recordedArgs] = markerLine.split("|");
+      assert.equal(recordedArgCount, "3", "AssertionError: expected the post-checkout hook marker line to record an argument count of 3");
       assert.deepStrictEqual(recordedArgs, [previousHead, newHead, "1"], "AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \"1\"]");
       assert.ok(
-        typeof postCheckout!.outputPreview === "string" && (postCheckout!.outputPreview as string).includes(`${previousHead}|${newHead}|1`),
+        typeof postCheckout!.outputPreview === "string" && (postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),
         "AssertionError: expected the post-checkout lifecycle hook entry outputPreview to include the hook's printed marker",
       );
     } finally {
