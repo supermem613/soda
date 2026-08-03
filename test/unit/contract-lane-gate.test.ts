@@ -47,24 +47,114 @@ describe("contract lane gate", () => {
     expectRejected(report, options);
   });
 
-  it("contract lane gate rejects a group with setup calls outside the sanctioned builder scope", () => {
+  it("contract lane gate rejects a group whose declared file has unattributed setup calls", () => {
     const report = {
-      summary: { totalCalls: 1 },
-      groups: [
+      files: [
         {
-          name: "alpha",
-          declaredFiles: ["src/example.ts"],
-          setupCalls: [{ file: "src/other.ts", count: 2 }],
+          file: "test/contracts/group-alpha.test.ts",
+          fail: 0,
+          code: 0,
+          gitSpawns: 2,
+          gitCalls: [
+            { argv: ["init"], builder: null },
+            { argv: ["add", "."], builder: null },
+          ],
         },
       ],
-      tests: [],
     };
-    const options = { max: 8, group: { builderScope: ["src/example.ts"] } };
-    const verdict = evaluateLaneGate(report, options);
+    const options = {
+      max: 8,
+      group: {
+        builderScope: ["test/contracts/group-alpha.test.ts"],
+        spawnCap: 2,
+        requireAttribution: true,
+      },
+    };
+    const verdict = evaluateLaneGate(report as unknown as LaneGateReport, options);
 
     assert.equal(verdict.kind, "reject");
-    assert.ok(verdict.diagnostic.includes("src/other.ts"));
+    assert.ok(verdict.diagnostic.includes("test/contracts/group-alpha.test.ts"));
     assert.ok(verdict.diagnostic.includes("2"));
+  });
+
+  it("contract lane gate accepts a group whose declared files have attributed setup calls", () => {
+    const report = {
+      files: [
+        {
+          file: "test/contracts/group-alpha.test.ts",
+          fail: 0,
+          code: 0,
+          gitSpawns: 1,
+          gitCalls: [{ argv: ["init"], builder: "builder-alpha" }],
+        },
+      ],
+    };
+    const options = {
+      max: 8,
+      group: {
+        builderScope: ["test/contracts/group-alpha.test.ts"],
+        spawnCap: 1,
+        requireAttribution: true,
+      },
+    };
+    const verdict = evaluateLaneGate(report as unknown as LaneGateReport, options);
+
+    assert.equal(verdict.kind, "accept");
+  });
+
+  it("contract lane gate accepts observation calls outside a builder", () => {
+    const report = {
+      files: [
+        {
+          file: "test/contracts/group-alpha.test.ts",
+          fail: 0,
+          code: 0,
+          gitSpawns: 1,
+          gitCalls: [{ argv: ["status"], builder: null }],
+        },
+      ],
+    };
+    const options = {
+      max: 8,
+      group: {
+        builderScope: ["test/contracts/group-alpha.test.ts"],
+        spawnCap: 1,
+        requireAttribution: true,
+      },
+    };
+    const verdict = evaluateLaneGate(report as unknown as LaneGateReport, options);
+
+    assert.equal(verdict.kind, "accept");
+  });
+
+  it("contract lane gate rejects a group whose total spawn count exceeds its cap", () => {
+    const report = {
+      files: [
+        {
+          file: "test/contracts/group-alpha.test.ts",
+          fail: 0,
+          code: 0,
+          gitSpawns: 2,
+          gitCalls: [
+            { argv: ["init"], builder: "builder-alpha" },
+            { argv: ["config", "user.name", "alpha"], builder: "builder-alpha" },
+          ],
+        },
+      ],
+    };
+    const options = {
+      max: 8,
+      group: {
+        builderScope: ["test/contracts/group-alpha.test.ts"],
+        spawnCap: 1,
+        requireAttribution: true,
+      },
+    };
+    const verdict = evaluateLaneGate(report as unknown as LaneGateReport, options);
+
+    assert.equal(verdict.kind, "reject");
+    assert.ok(verdict.diagnostic.includes("2"));
+    assert.ok(verdict.diagnostic.includes("1"));
   });
 
   it("contract lane gate rejects a report with any failing test", () => {

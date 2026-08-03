@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CONSTRUCTIVE_VERBS, verbOf } from "./contractVerbs.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -45,6 +46,11 @@ function normalizeGateReport(report, options = {}) {
           file: normalizeFilePath(setupCall?.file),
           count: Number(setupCall?.count ?? 0),
         })) : [],
+        unattributedSetupCalls: Array.isArray(group?.unattributedSetupCalls) ? group.unattributedSetupCalls.map((setupCall) => ({
+          file: normalizeFilePath(setupCall?.file),
+          count: Number(setupCall?.count ?? 0),
+        })) : [],
+        spawnCount: Number(group?.spawnCount ?? 0),
       })) : [],
     };
   }
@@ -74,19 +80,32 @@ function normalizeGateReport(report, options = {}) {
 
     if (options.group) {
       const setupCounts = new Map();
+      const unattributedSetupCounts = new Map();
       for (const call of calls) {
-        if (call?.builder == null) {
+        if (!CONSTRUCTIVE_VERBS.has(verbOf(call?.argv ?? []))) {
           continue;
         }
         const attributedFile = normalizeFilePath(call?.file ?? filePath);
         const count = Number(call?.count ?? 1);
-        setupCounts.set(attributedFile, (setupCounts.get(attributedFile) ?? 0) + count);
+        if (call?.builder == null) {
+          if (options.group.builderScope?.map((file) => normalizeFilePath(file)).includes(attributedFile)) {
+            unattributedSetupCounts.set(attributedFile, (unattributedSetupCounts.get(attributedFile) ?? 0) + count);
+          }
+        } else {
+          setupCounts.set(attributedFile, (setupCounts.get(attributedFile) ?? 0) + count);
+        }
       }
-      if (setupCounts.size > 0) {
+      const declaredFiles = options.group.builderScope
+        ?.map((file) => normalizeFilePath(file))
+        .filter((file) => filePath === file) ?? [];
+      if (declaredFiles.length > 0) {
         groups.push({
           name: filePath,
-          declaredFiles: [filePath],
+          declaredFiles,
           setupCalls: [...setupCounts.entries()].map(([entryFile, count]) => ({ file: entryFile, count })),
+          unattributedSetupCalls: [...unattributedSetupCounts.entries()]
+            .map(([entryFile, count]) => ({ file: entryFile, count })),
+          spawnCount: Number(file?.gitSpawns ?? 0),
         });
       }
     }
@@ -170,6 +189,10 @@ function readBuilderGroupOptions(groupName, builderGroupsPath) {
 
   return {
     builderScope: builderScope.map((file) => normalizeFilePath(file)),
+    ...(Array.isArray(entry) || entry.spawnCap === undefined
+      ? {}
+      : { spawnCap: Number(entry.spawnCap) }),
+    requireAttribution: !Array.isArray(entry) && entry.requireAttribution === true,
   };
 }
 
@@ -192,17 +215,34 @@ export function evaluateLaneGate(report, options = {}) {
     const builderScope = Array.isArray(options.group?.builderScope)
       ? options.group.builderScope.map((file) => normalizeFilePath(file))
       : [];
-    const invalidSetupCalls = [];
+    const unattributedSetupCalls = new Map();
+    let groupSpawnCount = 0;
     for (const group of normalizedReport.groups ?? []) {
-      for (const setupCall of group.setupCalls ?? []) {
-        const attributedFile = normalizeFilePath(setupCall?.file);
-        if (!builderScope.includes(attributedFile)) {
-          invalidSetupCalls.push({ file: attributedFile, count: Number(setupCall?.count ?? 0) });
+      const groupFiles = Array.isArray(group?.declaredFiles)
+        ? group.declaredFiles.map((file) => normalizeFilePath(file))
+        : [];
+      if (groupFiles.some((file) => builderScope.includes(file))) {
+        groupSpawnCount += Number(group?.spawnCount ?? 0);
+        for (const setupCall of group.unattributedSetupCalls ?? []) {
+          const attributedFile = normalizeFilePath(setupCall?.file);
+          if (builderScope.includes(attributedFile)) {
+            const count = Number(setupCall?.count ?? 0);
+            unattributedSetupCalls.set(
+              attributedFile,
+              (unattributedSetupCalls.get(attributedFile) ?? 0) + count,
+            );
+          }
         }
       }
     }
-    for (const setupCall of invalidSetupCalls) {
-      failures.push(`group setupCalls ${setupCall.count} for ${setupCall.file} exceeds max 0`);
+    if (options.group.requireAttribution === true) {
+      for (const [file, count] of unattributedSetupCalls) {
+        failures.push(`group unattributed setup calls ${count} for ${file} exceeds max 0`);
+      }
+    }
+    const spawnCap = Number(options.group.spawnCap);
+    if (Number.isFinite(spawnCap) && groupSpawnCount > spawnCap) {
+      failures.push(`group spawn count ${groupSpawnCount} exceeds spawnCap ${spawnCap}`);
     }
   }
 

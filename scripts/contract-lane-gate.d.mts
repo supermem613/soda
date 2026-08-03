@@ -13,20 +13,40 @@ export interface LaneGateSetupCall {
   count: number;
 }
 
+export interface LaneGateGitCall {
+  argv: string[];
+  builder?: string | null;
+  file?: string;
+  count?: number;
+}
+
+export interface LaneGateFileResult {
+  file: string;
+  code?: number;
+  fail?: number;
+  gitSpawns?: number;
+  gitCalls?: LaneGateGitCall[];
+}
+
 export interface LaneGateGroup {
   name: string;
   declaredFiles: string[];
   setupCalls: LaneGateSetupCall[];
+  unattributedSetupCalls?: LaneGateSetupCall[];
+  spawnCount?: number;
 }
 
 export interface LaneGateReport {
   summary: LaneGateSummary;
   tests: LaneGateTestResult[];
+  files?: LaneGateFileResult[];
   groups?: LaneGateGroup[];
 }
 
 export interface LaneGateGroupOptions {
   builderScope: string[];
+  spawnCap?: number;
+  requireAttribution?: boolean;
 }
 
 export interface LaneGateOptions {
