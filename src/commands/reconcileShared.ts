@@ -124,7 +124,8 @@ function recordHookEntry(
   if (!opts.hookEntries || opts.preview || opts.noHooks || !shouldIncludeLifecycleHookEnvelope(ctx.repoRoot)) {
     return;
   }
-  opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", [], {
+  // Git's contract for post-merge is parity with the hook boundary: it receives exactly one squash-flag argument, and this boundary runs only after a non-squash fast-forward, so the value is "0".
+  opts.hookEntries.push(runLifecycleHook(ctx.repoRoot, "post-merge", ["0"], {
     configEnabled: lifecycleHooksEnabled({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir }),
   }));
 }
