@@ -17,7 +17,14 @@ import {
 } from "../support/testBackend.js";
 
 const BUILDER_NAMES = Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
-const isSeeded = (builder) => builder.seeded !== false;
+type CanonicalBuilder = (typeof BUILDERS)[keyof typeof BUILDERS];
+type SeededBuilder = Extract<CanonicalBuilder, { seedFileName: string }>;
+
+// A builder that omits `seeded` is seeded, so an absent flag and an explicit true
+// must narrow identically; this is a type predicate so the seeded-only assertions
+// below can reach seedFileName and commitMessage.
+const isSeeded = (builder: CanonicalBuilder): builder is SeededBuilder =>
+  !("seeded" in builder) || builder.seeded !== false;
 const FIXED_IDENTITY = {
   name: "Contract Card",
   email: "contract@example.com",
@@ -45,7 +52,9 @@ describe("canonical fixture builders", () => {
   it("every canonical builder declares a fixed seed name, a fixed commit message and a spawn budget it exactly meets", () => {
     for (const name of BUILDER_NAMES) {
       const builder = BUILDERS[name];
-      if (!isSeeded(builder)) continue;
+      if (!isSeeded(builder)) {
+        continue;
+      }
 
       assert.equal(Object.hasOwn(builder, "seedFileName"), true);
       assert.equal(builder.seedFileName, "hello.txt");
@@ -73,7 +82,9 @@ describe("canonical fixture builders", () => {
   it("root builders declare no seed file name or commit message", () => {
     for (const name of BUILDER_NAMES) {
       const builder = BUILDERS[name];
-      if (isSeeded(builder)) continue;
+      if (isSeeded(builder)) {
+        continue;
+      }
 
       assert.equal(Object.hasOwn(builder, "seedFileName"), false);
       assert.equal(Object.hasOwn(builder, "commitMessage"), false);
@@ -101,7 +112,9 @@ describe("canonical fixture builders", () => {
   it("reuses cloneRepoState without additional git spawns on a second build", () => {
     for (const name of BUILDER_NAMES) {
       const builder = BUILDERS[name];
-      if (!isSeeded(builder)) continue;
+      if (!isSeeded(builder)) {
+        continue;
+      }
       const ctx = makeContext();
       try {
         buildFixture(name, ctx);
@@ -121,7 +134,9 @@ describe("canonical fixture builders", () => {
   it("attributes every builder git call to its sanctioned setup scope", () => {
     for (const name of BUILDER_NAMES) {
       const builder = BUILDERS[name];
-      if (!isSeeded(builder)) continue;
+      if (!isSeeded(builder)) {
+        continue;
+      }
       const ctx = makeProductionContext();
       try {
         const before = contractCoverageRecords().length;

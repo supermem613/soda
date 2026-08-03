@@ -36,9 +36,14 @@ export interface LaneGateGroup {
   spawnCount?: number;
 }
 
+/**
+ * `summary` and `tests` are optional because the gate accepts a spawn-only report
+ * that carries just `files`, and normalizes the rest. Declaring them required forced
+ * every caller building a partial report to cast through `unknown`.
+ */
 export interface LaneGateReport {
-  summary: LaneGateSummary;
-  tests: LaneGateTestResult[];
+  summary?: LaneGateSummary;
+  tests?: LaneGateTestResult[];
   files?: LaneGateFileResult[];
   groups?: LaneGateGroup[];
 }
@@ -46,6 +51,8 @@ export interface LaneGateReport {
 export interface LaneGateGroupOptions {
   builderScope: string[];
   spawnCap?: number;
+  /** Omitted means the cap is 0 whenever requireAttribution is set. */
+  unattributedCap?: number;
   requireAttribution?: boolean;
 }
 
