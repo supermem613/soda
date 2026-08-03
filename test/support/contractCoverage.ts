@@ -61,6 +61,7 @@ const HEX_OUTPUT_EMBEDDED = /\b[0-9a-f]{7,64}\b/gi;
 let records: GitCallRecord[] = [];
 const repoStates = new Map<string, string>();
 const builderStack: string[] = [];
+const resetListeners = new Set<() => void>();
 
 function sha1(value: string): string {
   return createHash("sha1").update(value, "utf8").digest("hex").slice(0, 12);
@@ -232,8 +233,15 @@ export function contractCoverageRecords(): GitCallRecord[] {
   return records;
 }
 
+export function registerContractCoverageResetListener(listener: () => void): void {
+  resetListeners.add(listener);
+}
+
 export function resetContractCoverage(): void {
   records = [];
   repoStates.clear();
   builderStack.length = 0;
+  for (const listener of resetListeners) {
+    listener();
+  }
 }

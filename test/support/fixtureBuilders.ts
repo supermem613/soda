@@ -1,7 +1,19 @@
 import type { GitBackend } from "../../src/platform/proc.js";
-import { appendFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { recordWorktreeMutation, withFixtureBuilder } from "./contractCoverage.js";
+import {
+  recordWorktreeMutation,
+  registerContractCoverageResetListener,
+  withFixtureBuilder,
+} from "./contractCoverage.js";
 
 export interface FixtureBuilderContext {
   readonly repoRoot: string;
@@ -92,7 +104,49 @@ type RepoStateCloner = GitBackend & {
   cloneRepoState(fromRoot: string, toRoot: string): void;
 };
 
-const builtRoots = new WeakMap<GitBackend, Map<BuilderName, string>>();
+const builtRoots = new Map<BuilderName, string>();
+const seededRoots = new WeakMap<GitBackend, Map<BuilderName, string>>();
+const cacheDirectories = new Set<string>();
+let cacheCleanupRegistered = false;
+
+// The unseeded root belongs to the session that built and attributed it, so only
+// a coverage reset may clear it; ordinary constructions must reuse it throughout
+// the test file so the cache does not disappear before that session ends.
+registerContractCoverageResetListener(() => {
+  builtRoots.clear();
+  cacheDirectories.clear();
+});
+
+function registerCacheCleanup(): void {
+  if (cacheCleanupRegistered) {
+    return;
+  }
+  cacheCleanupRegistered = true;
+  process.once("exit", () => {
+    const removeOptions = {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    } as const;
+    for (const directory of cacheDirectories) {
+      try {
+        rmSync(directory, removeOptions);
+      } catch {
+        // Cache cleanup is best-effort so a locked Windows directory cannot fail a test file.
+      }
+    }
+  });
+}
+
+function createCacheDirectory(builderName: BuilderName): string {
+  const directory = mkdtempSync(
+    join(tmpdir(), `soda-fixture-root-cache-${builderName}-`),
+  );
+  cacheDirectories.add(directory);
+  registerCacheCleanup();
+  return directory;
+}
 
 function builderDefinition(name: string): [BuilderName, FixtureBuilderDefinition] {
   if (!Object.hasOwn(BUILDERS, name)) {
@@ -128,14 +182,14 @@ export function rootNameForGitConfig(
 
 export function buildFixture(name: string, ctx: FixtureBuilderContext): void {
   const [builderName, builder] = builderDefinition(name);
-  let roots = builtRoots.get(ctx.backend);
-  if (!roots) {
-    roots = new Map();
-    builtRoots.set(ctx.backend, roots);
+  let roots = builtRoots;
+  if (builder.seeded !== false) {
+    roots = seededRoots.get(ctx.backend) ?? new Map();
+    seededRoots.set(ctx.backend, roots);
   }
 
   withFixtureBuilder(builderName, () => {
-    const builtRoot = roots?.get(builderName);
+    const builtRoot = roots.get(builderName);
     if (builtRoot) {
       if (builder.seeded === false) {
         cpSync(builtRoot, ctx.repoRoot, { recursive: true });
@@ -147,10 +201,16 @@ export function buildFixture(name: string, ctx: FixtureBuilderContext): void {
       return;
     }
 
+    const buildRoot =
+      builder.seeded === false
+        ? createCacheDirectory(builderName)
+        : ctx.repoRoot;
+    const buildContext =
+      buildRoot === ctx.repoRoot ? ctx : { ...ctx, repoRoot: buildRoot };
     let spawnCount = 0;
     const run = (args: readonly string[]): void => {
       spawnCount += 1;
-      runGit(ctx, args);
+      runGit(buildContext, args);
     };
 
     for (const prefix of builder.gitPrefix) {
@@ -170,7 +230,7 @@ export function buildFixture(name: string, ctx: FixtureBuilderContext): void {
         builder.commitMessage!,
       ]);
     } else {
-      const configPath = join(ctx.repoRoot, ".git", "config");
+      const configPath = join(buildContext.repoRoot, ".git", "config");
       mkdirSync(dirname(configPath), { recursive: true });
       const entries = [
         ["user.name", builder.identity.name],
@@ -206,6 +266,12 @@ export function buildFixture(name: string, ctx: FixtureBuilderContext): void {
         `${builderName} used ${spawnCount} git spawns; expected ${builder.spawnBudget}`,
       );
     }
-    roots?.set(builderName, ctx.repoRoot);
+    if (builder.seeded === false) {
+      roots.set(builderName, buildContext.repoRoot);
+      cpSync(buildContext.repoRoot, ctx.repoRoot, { recursive: true });
+      recordWorktreeMutation(ctx.repoRoot, `root:${builderName}`);
+    } else {
+      roots.set(builderName, ctx.repoRoot);
+    }
   });
 }
