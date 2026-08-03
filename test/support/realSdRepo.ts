@@ -5,7 +5,9 @@ import path from "node:path";
 
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
+import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
 import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
 import { palMode } from "./testRepo.js";
 
@@ -17,31 +19,6 @@ export interface RealSdResult {
 
 export interface RealSdRepoOptions {
   gitConfig?: Record<string, string>;
-}
-
-/**
- * Render one `git config` key/value pair as git config-file text.
- *
- * A dotted key splits into a section, an optional case-sensitive subsection, and
- * the final variable name, so `soda.gitInterlock.allow` must become
- * `[soda "gitInterlock"]` and not a flat `[soda]` entry. Values are always
- * quoted and escaped so a Windows path or a value with trailing whitespace
- * survives the round trip. Newlines and tabs take git's own escapes: a raw
- * newline inside a quoted value makes git reject the whole file, which would
- * fail every later git call in the fixture rather than just this one read.
- */
-function configFileEntry(key: string, value: string): string {
-  const parts = key.split(".");
-  const section = parts[0];
-  const name = parts[parts.length - 1];
-  const subsection = parts.slice(1, -1).join(".");
-  const header = subsection ? `[${section} "${subsection}"]` : `[${section}]`;
-  const quoted = value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\t/g, "\\t");
-  return `${header}\n\t${name} = "${quoted}"\n`;
 }
 
 /**
@@ -85,22 +62,12 @@ export class RealSdRepo {
       GIT_CONFIG_KEY_0: "safe.bareRepository",
       GIT_CONFIG_VALUE_0: "all",
     };
-    this.git(["init", "-q"]);
-    // Detached Git housekeeping can keep fixture directories open on Windows
-    // after the parent command returns. Persist the test-only settings without
-    // adding subprocesses or per-command argument overhead. Fixture identity and
-    // caller-supplied config land in the same write: a `git config` spawn costs
-    // ~80ms idle and ~250ms under suite concurrency, against ~1ms for this
-    // append, and every fixture pays it before a test does any work.
-    nodeFs.appendFileSync(
-      path.join(this.cwd, ".git", "config"),
-      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
-        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n' +
-        Object.entries(opts.gitConfig ?? {})
-          .map(([key, value]) => configFileEntry(key, value))
-          .join(""),
-      "utf8",
-    );
+    const rootName = rootNameForGitConfig(opts.gitConfig);
+    const backend = {
+      run: (args: string[], { cwd }: { cwd?: string }) =>
+        this.gitIn(cwd ?? this.cwd, [...args]),
+    } as unknown as GitBackend;
+    buildFixture(rootName, { repoRoot: this.cwd, backend });
   }
 
   /** Run real git in the fixture repo with the isolated fixture env. */

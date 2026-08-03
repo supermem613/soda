@@ -1,6 +1,7 @@
 import type { CommandResult, GitBackend, ProcResult, ProcRunOpts, SetupTool, WindowLaunch } from "../../src/platform/proc.js";
 import { realRunCheck, setGitBackend } from "../../src/platform/proc.js";
 import { RealGitBackend } from "../../src/platform/realGitBackend.js";
+import { cpSync } from "node:fs";
 import { MemGitBackend } from "./memorypal/backend.js";
 import { recordGitCall, resetContractCoverage } from "./contractCoverage.js";
 
@@ -178,10 +179,12 @@ class RecordingGitBackend implements GitBackend {
 
   cloneRepoState(fromRoot: string, toRoot: string): void {
     const cloneRepoState = (this.inner as GitBackend & Partial<RunnerBackendExtras>).cloneRepoState;
-    if (!cloneRepoState) {
-      throw new Error("runner backend does not support repo-state cloning");
+    if (cloneRepoState) {
+      cloneRepoState.call(this.inner, fromRoot, toRoot);
+      return;
     }
-    cloneRepoState.call(this.inner, fromRoot, toRoot);
+    // The in-memory backend can clone its own simulated repo state, but a real repository on disk has no such shortcut, so copying the directory makes a canonical fixture reusable without rebuilding it with real git.
+    cpSync(fromRoot, toRoot, { recursive: true });
   }
 
   private commandResult(result: ProcResult): CommandResult {
