@@ -44,6 +44,11 @@ function countMarkerLines(markerPath: string): number {
   return contents.match(/[^\r\n]+/g)?.length ?? 0;
 }
 
+function readMarkerLine(markerPath: string): string {
+  const contents = nodeFs.readFileSync(markerPath, "utf8");
+  return contents.split(/\r?\n/).filter((line) => line.trim() !== "").at(-1) ?? "";
+}
+
 function parseEnvelope(stdout: string): HookEnvelope {
   return JSON.parse(stdout) as HookEnvelope;
 }
@@ -73,11 +78,11 @@ function hasWarning(envelope: HookEnvelope): boolean {
 }
 
 function buildHookBody(markerPath: string): string {
-  return `#!/usr/bin/env sh\nprintf '%s\\n' 'hook line' >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stdout marker'\n`;
+  return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1" >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stdout marker'\n`;
 }
 
 function buildHookErrorBody(markerPath: string): string {
-  return `#!/usr/bin/env sh\nprintf '%s\\n' 'hook line' >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stderr marker' >&2\nexit 3\n`;
+  return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1" >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stderr marker' >&2\nexit 3\n`;
 }
 
 function advanceUpstream(repo: RealSdRepo, upstreamDir: string, contents: string, message: string): void {
@@ -169,6 +174,9 @@ describe("lifecycle hook boundary", () => {
       assert.equal(typeof postMerge!.durationMs, "number", "AssertionError: expected the post-merge lifecycle hook entry to carry a numeric durationMs");
       assert.ok(typeof postMerge!.outputPreview === "string" && (postMerge!.outputPreview as string).includes("hook stdout marker"), "AssertionError: expected the post-merge lifecycle hook entry outputPreview to include the hook's printed marker");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge hook marker file to contain exactly one line");
+      const markerLine = readMarkerLine(fixture.markerPath);
+      const expectedMarkerLine = "1|0";
+      assert.equal(markerLine, expectedMarkerLine, `AssertionError: expected the post-merge hook to be invoked with git's argument vector, exactly one argument equal to "0", but the hook marker recorded "${markerLine}"${markerLine === "0|" ? " (zero arguments)" : ""}`);
 
       // Already up to date: there is no merge, so there is no hook to report.
       const secondPull = await fixture.repo.runSd(["pull"]);

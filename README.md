@@ -137,7 +137,9 @@ Your repo's own **lifecycle hooks still run**. soda captures the repo's
 `post-merge` and `post-checkout` bodies and invokes them itself, exactly once, at
 the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync`
 fast-forwards, and `post-checkout` after `sd stream <name>` moves the worktree.
-They run only when HEAD actually moved, their output is captured into the JSON
+The argument vector is parity with Git: `sd` passes the same argument vector to
+those hooks that Git would, so a hook body that forwards `"$@"` behaves the same
+either way. They run only when HEAD actually moved, their output is captured into the JSON
 envelope as `data.hooks[]` instead of being printed, and a failing hook is a
 warning rather than a rollback. Skip them for a single command with `--no-hooks`.
 
