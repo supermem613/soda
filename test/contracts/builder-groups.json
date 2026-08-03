@@ -1,0 +1,4 @@
+{
+  "//": "Each key under groups is the group name. Each group entry declares builderScope (the list of files in the group), spawnCap (the maximum allowed spawn count), and requireAttribution (whether builder attribution is required). A group is enforced only once it appears here.",
+  "groups": {}
+}

@@ -1,0 +1,121 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  BUILDERS,
+  buildFixture,
+  type FixtureBuilderContext,
+} from "../support/fixtureBuilders.js";
+import {
+  contractCoverageRecords,
+  installRunnerGitBackend,
+  runnerGitSpawnCount,
+  testGitBackend,
+} from "../support/testBackend.js";
+
+const BUILDER_NAMES = Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
+const FIXED_IDENTITY = {
+  name: "Contract Card",
+  email: "contract@example.com",
+};
+
+function makeContext(): FixtureBuilderContext {
+  return {
+    repoRoot: mkdtempSync(join(tmpdir(), "soda-fixture-builder-")),
+    backend: installRunnerGitBackend("memory"),
+  };
+}
+
+function makeProductionContext(): FixtureBuilderContext {
+  return {
+    repoRoot: mkdtempSync(join(tmpdir(), "soda-fixture-builder-")),
+    backend: installRunnerGitBackend("production"),
+  };
+}
+
+function disposeContext(ctx: FixtureBuilderContext): void {
+  rmSync(ctx.repoRoot, { recursive: true, force: true });
+}
+
+describe("canonical fixture builders", () => {
+  it("every canonical builder declares a fixed seed name, a fixed commit message and a spawn budget it exactly meets", () => {
+    for (const name of BUILDER_NAMES) {
+      const builder = BUILDERS[name];
+
+      assert.equal(Object.hasOwn(builder, "seedFileName"), true);
+      assert.equal(builder.seedFileName, "hello.txt");
+      assert.equal(Object.hasOwn(builder, "commitMessage"), true);
+      assert.equal(builder.commitMessage, "initial");
+      assert.deepEqual(builder.identity, FIXED_IDENTITY);
+      assert.equal(typeof builder.spawnBudget, "number");
+      assert.equal(Number.isInteger(builder.spawnBudget), true);
+
+      const ctx = makeContext();
+      try {
+        const before = runnerGitSpawnCount();
+        buildFixture(name, ctx);
+        assert.equal(
+          runnerGitSpawnCount() - before,
+          builder.spawnBudget,
+          `${name} must use its declared git spawn budget`,
+        );
+      } finally {
+        disposeContext(ctx);
+      }
+    }
+  });
+
+  it("contains the bare-init and identity-config dominant git prefixes", () => {
+    assert.ok(Object.hasOwn(BUILDERS, "bare-init"));
+    assert.ok(Object.hasOwn(BUILDERS, "identity-config"));
+    assert.deepEqual(BUILDERS["bare-init"].gitPrefix, [["init", "-q"]]);
+    assert.deepEqual(BUILDERS["identity-config"].gitPrefix, [
+      ["init"],
+      ["config", "--local", "user.name", "Contract Card"],
+      ["config", "--local", "user.email", "contract@example.com"],
+    ]);
+
+    const ctx = makeContext();
+    try {
+      buildFixture("bare-init", ctx);
+    } finally {
+      disposeContext(ctx);
+    }
+  });
+
+  it("reuses cloneRepoState without additional git spawns on a second build", () => {
+    for (const name of BUILDER_NAMES) {
+      const ctx = makeContext();
+      try {
+        buildFixture(name, ctx);
+        const afterFirstBuild = runnerGitSpawnCount();
+        testGitBackend.drainCalls();
+
+        buildFixture(name, ctx);
+
+        assert.equal(runnerGitSpawnCount(), afterFirstBuild);
+        assert.deepEqual(testGitBackend.drainCalls(), []);
+      } finally {
+        disposeContext(ctx);
+      }
+    }
+  });
+
+  it("attributes every builder git call to its sanctioned setup scope", () => {
+    for (const name of BUILDER_NAMES) {
+      const ctx = makeProductionContext();
+      try {
+        const before = contractCoverageRecords().length;
+        buildFixture(name, ctx);
+        const records = contractCoverageRecords().slice(before);
+
+        assert.ok(records.length > 0, `${name} must issue recorded git calls`);
+        assert.equal(records.every((record) => record.builder === name), true);
+      } finally {
+        disposeContext(ctx);
+      }
+    }
+  });
+});

@@ -40,11 +40,13 @@ if (calls.length === 0) {
 const byKey = new Map();
 const byArgv = new Map();
 const byVerb = new Map();
+const byFile = new Map();
 for (const call of calls) {
   const argv = call.argv.join(" ");
   push(byKey, call.key, call);
   push(byArgv, argv, call);
   push(byVerb, verbOf(call.argv), call);
+  push(byFile, call.file, call);
 }
 
 function push(map, key, value) {
@@ -68,6 +70,13 @@ function verbOf(argv) {
   }
   return "unknown";
 }
+
+const CONSTRUCTIVE_VERBS = new Set([
+  "init", "clone", "config", "add", "commit", "branch", "checkout", "remote",
+  "update-ref", "update-index", "read-tree", "write-tree", "commit-tree",
+  "symbolic-ref", "reset", "merge", "revert", "mktree", "tag", "worktree",
+  "sparse-checkout", "fetch", "push", "hash-object",
+]);
 
 const duplicateKeys = [...byKey.entries()]
   .filter(([, group]) => group.length > 1)
@@ -106,6 +115,23 @@ const verbs = [...byVerb.entries()]
 const inBuilder = calls.filter((c) => c.builder !== null).length;
 const wasted = duplicateKeys.reduce((sum, d) => sum + d.wastedCalls, 0);
 const wastedMs = duplicateKeys.reduce((sum, d) => sum + Math.round((d.ms / d.count) * d.wastedCalls), 0);
+const fileBreakdown = [...byFile.entries()]
+  .sort(([a], [b]) => a.localeCompare(b))
+  .map(([file, group]) => {
+    const inSanctionedBuilder = group.filter((call) => call.builder !== null).length;
+    const setupCalls = group.filter((call) => CONSTRUCTIVE_VERBS.has(verbOf(call.argv)));
+    const observationCalls = group.length - setupCalls.length;
+
+    return {
+      file,
+      totalCalls: group.length,
+      inSanctionedBuilder,
+      outsideBuilder: group.length - inSanctionedBuilder,
+      setupCalls: setupCalls.length,
+      observationCalls,
+      unattributedSetupCalls: setupCalls.filter((call) => call.builder === null).length,
+    };
+  });
 
 const summary = {
   measuredOn: new Date().toISOString().slice(0, 10),
@@ -126,7 +152,7 @@ const summary = {
 mkdirSync(path.dirname(outPath), { recursive: true });
 writeFileSync(
   outPath,
-  `${JSON.stringify({ summary, verbs, duplicateKeys, repeatedArgv: repeatedArgv.slice(0, 60) }, null, 2)}\n`,
+  `${JSON.stringify({ summary, files: fileBreakdown, verbs, duplicateKeys, repeatedArgv: repeatedArgv.slice(0, 60) }, null, 2)}\n`,
   "utf8",
 );
 

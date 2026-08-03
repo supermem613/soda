@@ -50,6 +50,13 @@ const HEX_SHORT = /^[0-9a-f]{7,64}$/i;
  * against the recorded ledger.
  */
 const HEX_EMBEDDED = /\b[0-9a-f]{40}\b/gi;
+/**
+ * Git abbreviates object ids in human-readable output, and the recorded state
+ * chains over observed output: one unredacted abbreviation makes every
+ * subsequent key for that repository irreproducible. Keep output's
+ * 7-character rule aligned with argv without changing the argv pattern.
+ */
+const HEX_OUTPUT_EMBEDDED = /\b[0-9a-f]{7,64}\b/gi;
 
 let records: GitCallRecord[] = [];
 const repoStates = new Map<string, string>();
@@ -154,7 +161,7 @@ export async function withFixtureBuilderAsync<T>(name: string, body: () => Promi
  */
 export function normalizeOutput(text: string): string {
   return text
-    .replace(HEX_EMBEDDED, "<oid>")
+    .replace(HEX_OUTPUT_EMBEDDED, "<oid>")
     .replace(/[a-zA-Z]:[\\/][^\s"']*/g, "<path>")
     .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s"']*/g, "<time>")
     .replace(/\b\d{9,}\b/g, "<epoch>");
