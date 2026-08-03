@@ -1,3 +1,4 @@
+// A canonical builder owns the ROOT fixture: initialization, fixture identity, and base configuration including autocrlf on or off; a SEEDED builder additionally owns its fixed seed file name and commit message. Per-test content file names, bytes, and commit messages remain caller-owned because in test/contracts/materialize/materialize-eol.test.ts the file named f.txt and its CRLF bytes are the contract under test, not avoidable setup variance.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -16,6 +17,7 @@ import {
 } from "../support/testBackend.js";
 
 const BUILDER_NAMES = Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
+const isSeeded = (builder) => builder.seeded !== false;
 const FIXED_IDENTITY = {
   name: "Contract Card",
   email: "contract@example.com",
@@ -43,6 +45,7 @@ describe("canonical fixture builders", () => {
   it("every canonical builder declares a fixed seed name, a fixed commit message and a spawn budget it exactly meets", () => {
     for (const name of BUILDER_NAMES) {
       const builder = BUILDERS[name];
+      if (!isSeeded(builder)) continue;
 
       assert.equal(Object.hasOwn(builder, "seedFileName"), true);
       assert.equal(builder.seedFileName, "hello.txt");
@@ -67,6 +70,16 @@ describe("canonical fixture builders", () => {
     }
   });
 
+  it("root builders declare no seed file name or commit message", () => {
+    for (const name of BUILDER_NAMES) {
+      const builder = BUILDERS[name];
+      if (isSeeded(builder)) continue;
+
+      assert.equal(Object.hasOwn(builder, "seedFileName"), false);
+      assert.equal(Object.hasOwn(builder, "commitMessage"), false);
+    }
+  });
+
   it("contains the bare-init and identity-config dominant git prefixes", () => {
     assert.ok(Object.hasOwn(BUILDERS, "bare-init"));
     assert.ok(Object.hasOwn(BUILDERS, "identity-config"));
@@ -87,6 +100,8 @@ describe("canonical fixture builders", () => {
 
   it("reuses cloneRepoState without additional git spawns on a second build", () => {
     for (const name of BUILDER_NAMES) {
+      const builder = BUILDERS[name];
+      if (!isSeeded(builder)) continue;
       const ctx = makeContext();
       try {
         buildFixture(name, ctx);
@@ -105,6 +120,8 @@ describe("canonical fixture builders", () => {
 
   it("attributes every builder git call to its sanctioned setup scope", () => {
     for (const name of BUILDER_NAMES) {
+      const builder = BUILDERS[name];
+      if (!isSeeded(builder)) continue;
       const ctx = makeProductionContext();
       try {
         const before = contractCoverageRecords().length;

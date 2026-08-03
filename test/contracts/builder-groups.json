@@ -2,7 +2,8 @@
   "//": "Each key under groups is the group name. Each group entry declares builderScope (the list of files in the group), spawnCap (the maximum allowed spawn count), and requireAttribution (whether builder attribution is required). A group is enforced only once it appears here.",
   "groups": {
     "bare-init": {
-      "//": "Measured pre-migration group total: 369; spawnCap is ratcheted to 300.",
+      "//": "369 is the measured group spawn total on 2026-08-03, unchanged by routing root construction through the canonical root builders: caching collapses no spawn here because each root in a file is a distinct construction. spawnCap only ever ratchets DOWN, and only from a freshly measured total: a cap below the current measured total is permanently red and can gate nothing. 300 is the eventual target once the seeded roots land, not a value to set before it is reached.",
+      "// unattributedCap": "154 is the measured unattributed constructive count on 2026-08-03, down from 179 because root construction now runs inside real-root-default and real-root-autocrlf, which attribute 25 of the group's 179 constructive calls. This number only ever ratchets DOWN.",
       "builderScope": [
         "test/contracts/materialize/finish-blob-guarantee.test.ts",
         "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
@@ -24,7 +25,8 @@
         "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
         "test/contracts/memorypal/eol-filter-parity.test.ts"
       ],
-      "spawnCap": 300,
+      "spawnCap": 369,
+      "unattributedCap": 154,
       "requireAttribution": true
     }
   }

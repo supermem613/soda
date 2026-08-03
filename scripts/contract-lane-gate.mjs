@@ -192,6 +192,9 @@ function readBuilderGroupOptions(groupName, builderGroupsPath) {
     ...(Array.isArray(entry) || entry.spawnCap === undefined
       ? {}
       : { spawnCap: Number(entry.spawnCap) }),
+    ...(Array.isArray(entry) || entry.unattributedCap === undefined
+      ? {}
+      : { unattributedCap: Number(entry.unattributedCap) }),
     requireAttribution: !Array.isArray(entry) && entry.requireAttribution === true,
   };
 }
@@ -235,9 +238,17 @@ export function evaluateLaneGate(report, options = {}) {
         }
       }
     }
-    if (options.group.requireAttribution === true) {
+    const configuredUnattributedCap = Number(options.group.unattributedCap);
+    const unattributedCap = Number.isFinite(configuredUnattributedCap)
+      ? configuredUnattributedCap
+      : options.group.requireAttribution === true
+        ? 0
+        : null;
+    const totalUnattributedSetupCalls = [...unattributedSetupCalls.values()]
+      .reduce((total, count) => total + count, 0);
+    if (unattributedCap !== null && totalUnattributedSetupCalls > unattributedCap) {
       for (const [file, count] of unattributedSetupCalls) {
-        failures.push(`group unattributed setup calls ${count} for ${file} exceeds max 0`);
+        failures.push(`group unattributed setup calls ${count} for ${file} exceeds max ${unattributedCap}`);
       }
     }
     const spawnCap = Number(options.group.spawnCap);

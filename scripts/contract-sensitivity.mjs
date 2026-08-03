@@ -112,6 +112,8 @@ function selectedFiles(root, options) {
       files = selected.slice();
     } else if (selected && Array.isArray(selected.files)) {
       files = selected.files.slice();
+    } else if (selected && Array.isArray(selected.builderScope)) {
+      files = selected.builderScope.slice();
     } else {
       throw new Error(`unknown contract group: ${options.group}`);
     }
