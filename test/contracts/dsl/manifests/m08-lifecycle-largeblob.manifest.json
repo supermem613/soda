@@ -2062,7 +2062,7 @@
         },
         {
           "id": "largeblob-merged-tree",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
             "line": 62,
@@ -2088,7 +2088,9 @@
           "dependsOn": [
             "largeblob-no-conflicts"
           ],
-          "obligations": []
+          "obligations": [
+            "merged tree is inspected for the large blob path"
+          ]
         },
         {
           "id": "largeblob-survives-merge",

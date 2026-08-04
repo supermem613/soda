@@ -267,7 +267,7 @@
       "steps": [
         {
           "id": "catfile-large-harness-init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
             "line": 123,
@@ -293,7 +293,7 @@
         },
         {
           "id": "catfile-large-config-user-name",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
             "line": 36,
@@ -324,7 +324,7 @@
         },
         {
           "id": "catfile-large-config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
             "line": 37,
@@ -355,7 +355,7 @@
         },
         {
           "id": "catfile-large-stage-blob",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
             "line": 40,
@@ -384,7 +384,7 @@
         },
         {
           "id": "catfile-large-commit-blob",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
             "line": 41,
@@ -491,7 +491,7 @@
         },
         {
           "id": "catfile-large-output-assertions",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
             "line": 51,
@@ -2509,7 +2509,7 @@
       "steps": [
         {
           "id": "hash-object-harness-init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
             "line": 123,
@@ -2646,7 +2646,7 @@
         },
         {
           "id": "hash-object-output-assertions",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
             "line": 63,
