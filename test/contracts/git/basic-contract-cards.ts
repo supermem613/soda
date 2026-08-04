@@ -48,6 +48,15 @@ if (!basicBlameContractCandidate) {
 const basicBlameContract: ContractManifestContract = basicBlameContractCandidate;
 export { basicBlameContract };
 
+const basicConflictContractCandidate = basicBlameManifest.contracts.find(
+  (contract) => contract.id === "basic-conflict",
+);
+if (!basicConflictContractCandidate) {
+  throw new Error("manifest contract basic-conflict is required");
+}
+const basicConflictContract: ContractManifestContract = basicConflictContractCandidate;
+export { basicConflictContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -157,59 +166,101 @@ export const basicSideEffectCard: GitCardDefinition = {
   ],
 };
 
-export const samePathConflictContinueCard: GitCardDefinition = {
-  name: "same-path-conflict-continue",
-  setup: async (ctx) => {
-    ctx.writeFile("notes.txt", "base\n");
-    configureUser(ctx);
+export const samePathConflictContinueHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+  let mergeResultStdout = "";
+  let fileAfterMerge = "";
 
-    const baseAdd = ctx.runCommand(["add", "notes.txt"]);
-    assert.equal(baseAdd.status, 0, "the initial notes file should be staged");
-    const baseCommit = ctx.runCommand(["commit", "-m", "base"]);
-    assert.equal(baseCommit.status, 0, "the initial notes file should be committed");
-
-    ctx.writeFile("notes.txt.ours", "feature\n");
-    ctx.writeFile("notes.txt.theirs", "main\n");
-
-    const repoFile = path.join(ctx.repoRoot, "notes.txt");
-    const oursFile = path.join(ctx.repoRoot, "notes.txt.ours");
-    const theirsFile = path.join(ctx.repoRoot, "notes.txt.theirs");
-    const mergeResult = ctx.runCommand(["merge-file", "-p", oursFile, repoFile, theirsFile]);
-    assert.equal(mergeResult.status, 1, "a same-path merge should produce a conflict");
-    const fileAfterMerge = fs.readFileSync(repoFile, "utf8");
-    if (mergeResult.stdout.trim().length > 0 && !fileAfterMerge.includes("<<<<<<<")) {
-      fs.writeFileSync(repoFile, mergeResult.stdout, "utf8");
-    }
-    const conflictContents = fs.readFileSync(repoFile, "utf8");
-    assert.match(conflictContents, /<<<<<<<|=======|>>>>>>>/, "the conflicting file should contain merge markers");
-
-    fs.rmSync(path.join(ctx.repoRoot, "notes.txt.ours"), { force: true });
-    fs.rmSync(path.join(ctx.repoRoot, "notes.txt.theirs"), { force: true });
-
-    ctx.writeFile("notes.txt", "resolved\n");
-    const resolveAdd = ctx.runCommand(["add", "notes.txt"]);
-    assert.equal(resolveAdd.status, 0, "the conflict resolution should be staged");
-    const resolveCommit = ctx.runCommand(["commit", "-m", "resolve conflict"]);
-    assert.equal(resolveCommit.status, 0, "the conflict resolution should be committed");
-  },
-  commands: [
-    { args: ["status", "--short"], expectStatus: 0 },
-    { args: ["show", "HEAD:notes.txt"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "the conflicted file is resolved and the tree is clean",
-      assert: (ctx) => {
-        const status = ctx.runCommand(["status", "--short"]);
-        assert.equal(status.status, 0, "the repo should be clean after the conflict resolution");
-        assert.equal(status.stdout, "", "the worktree should be clean after the resolution commit");
-
-        const show = ctx.runCommand(["show", "HEAD:notes.txt"]);
-        assert.equal(show.status, 0, "the resolved file should be visible at HEAD");
-        assert.equal(show.stdout, "resolved\n", "the merged commit should preserve the resolved content");
-      },
+  return {
+    "conflict-init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
     },
-  ],
+    "conflict-write-base": () => {
+      ctx.writeFile("notes.txt", "base\n");
+    },
+    "conflict-config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "conflict-config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "conflict-stage-base": () => {
+      const baseAdd = ctx.runCommand(["add", "notes.txt"]);
+      assert.equal(baseAdd.status, 0, "the initial notes file should be staged");
+    },
+    "conflict-commit-base": () => {
+      const baseCommit = ctx.runCommand(["commit", "-m", "base"]);
+      assert.equal(baseCommit.status, 0, "the initial notes file should be committed");
+    },
+    "conflict-write-ours": () => {
+      ctx.writeFile("notes.txt.ours", "feature\n");
+    },
+    "conflict-write-theirs": () => {
+      ctx.writeFile("notes.txt.theirs", "main\n");
+    },
+    "conflict-produce-markers": () => {
+      const repoFile = path.join(ctx.repoRoot, "notes.txt");
+      const oursFile = path.join(ctx.repoRoot, "notes.txt.ours");
+      const theirsFile = path.join(ctx.repoRoot, "notes.txt.theirs");
+      const mergeResult = ctx.runCommand(["merge-file", "-p", oursFile, repoFile, theirsFile]);
+      assert.equal(mergeResult.status, 1, "a same-path merge should produce a conflict");
+      mergeResultStdout = mergeResult.stdout;
+    },
+    "conflict-read-merged-file": () => {
+      const repoFile = path.join(ctx.repoRoot, "notes.txt");
+      fileAfterMerge = fs.readFileSync(repoFile, "utf8");
+    },
+    "conflict-normalize-merged-file": () => {
+      const repoFile = path.join(ctx.repoRoot, "notes.txt");
+      if (mergeResultStdout.trim().length > 0 && !fileAfterMerge.includes("<<<<<<<")) {
+        fs.writeFileSync(repoFile, mergeResultStdout, "utf8");
+      }
+    },
+    "conflict-assert-markers": () => {
+      const repoFile = path.join(ctx.repoRoot, "notes.txt");
+      const conflictContents = fs.readFileSync(repoFile, "utf8");
+      assert.match(conflictContents, /<<<<<<<|=======|>>>>>>>/, "the conflicting file should contain merge markers");
+    },
+    "conflict-remove-ours": () => {
+      fs.rmSync(path.join(ctx.repoRoot, "notes.txt.ours"), { force: true });
+    },
+    "conflict-remove-theirs": () => {
+      fs.rmSync(path.join(ctx.repoRoot, "notes.txt.theirs"), { force: true });
+    },
+    "conflict-write-resolution": () => {
+      ctx.writeFile("notes.txt", "resolved\n");
+    },
+    "conflict-stage-resolution": () => {
+      const resolveAdd = ctx.runCommand(["add", "notes.txt"]);
+      assert.equal(resolveAdd.status, 0, "the conflict resolution should be staged");
+    },
+    "conflict-commit-resolution": () => {
+      const resolveCommit = ctx.runCommand(["commit", "-m", "resolve conflict"]);
+      assert.equal(resolveCommit.status, 0, "the conflict resolution should be committed");
+    },
+    "conflict-command-status": () => {
+      const status = ctx.runCommand(["status", "--short"]);
+      commands.push(status);
+      assert.equal(status.status, 0, "the conflict card should report a clean worktree");
+    },
+    "conflict-command-show": () => {
+      const show = ctx.runCommand(["show", "HEAD:notes.txt"]);
+      commands.push(show);
+      assert.equal(show.status, 0, "the conflict card should show the resolved merge result");
+    },
+    "conflict-observe-clean-status": () => {
+      const status = ctx.runCommand(["status", "--short"]);
+      assert.equal(status.status, 0, "the repo should be clean after the conflict resolution");
+      assert.equal(status.stdout, "", "the worktree should be clean after the resolution commit");
+    },
+    "conflict-observe-resolved-content": () => {
+      const show = ctx.runCommand(["show", "HEAD:notes.txt"]);
+      assert.equal(show.status, 0, "the resolved file should be visible at HEAD");
+      assert.equal(show.stdout, "resolved\n", "the merged commit should preserve the resolved content");
+    },
+  };
 };
 
 export const mergeCommitRevertCard: GitCardDefinition = {

@@ -1,11 +1,17 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCard } from "./harness.js";
-import { samePathConflictContinueCard } from "./basic-contract-cards.js";
+import { runGitManifestContract } from "./harness.js";
+import {
+  basicConflictContract,
+  samePathConflictContinueHandlers,
+} from "./basic-contract-cards.js";
 
 describe("git contract cards", () => {
   it("runs a same-path conflict card", { concurrency: true }, async () => {
-    const result = await runGitCard(samePathConflictContinueCard);
+    const result = await runGitManifestContract(
+      basicConflictContract,
+      samePathConflictContinueHandlers,
+    );
     assert.equal(result.commands.length, 2, "the conflict card should run the verification commands");
     const [statusCommand, showCommand] = result.commands;
     assert.equal(statusCommand.status, 0, "the conflict card should report a clean worktree");
