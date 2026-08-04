@@ -89,7 +89,7 @@ export function registerSync(globals: SdGlobalOpts) {
         const streams = readStreams(ctx.workspaceDir);
         const stream = currentStream(streams, ctx.wtName);
         const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
-        if (sidequest && stream !== DEFAULT_STREAM) {
+        if (stream !== DEFAULT_STREAM) {
           const binding = streams.streams[stream];
           const boundBranch = binding?.remoteBranch;
           if (!boundBranch) {
@@ -102,7 +102,9 @@ export function registerSync(globals: SdGlobalOpts) {
           const remote = binding.remote ?? "origin";
           if (cmdOpts.r !== undefined && cmdOpts.r !== remote) {
             throw new SodaError({
-              sdMessage: `soda: sd sync via remote ${cmdOpts.r} is not authorized inside sidequest ${sidequest.name ?? "<name>"}; the stream is bound to remote ${remote}.`,
+              sdMessage: sidequest
+                ? `soda: sd sync via remote ${cmdOpts.r} is not authorized inside sidequest ${sidequest.name ?? "<name>"}; the stream is bound to remote ${remote}.`
+                : `soda: sd sync via remote ${cmdOpts.r} is not authorized for stream ${stream}; the stream is bound to remote ${remote}.`,
               hint: "Omit -r to use the stream's bound remote.",
             });
           }
@@ -171,16 +173,6 @@ export function registerSync(globals: SdGlobalOpts) {
 
         const head = readHeadDirect(ctx.repoRoot);
         if (!head.ref) {
-          // On a named stream HEAD is detached at the stream tip. `sd sync` cannot
-          // publish it, so report that reason instead of a generic detached-HEAD
-          // message.
-          const stream = currentStream(readStreams(ctx.workspaceDir), ctx.wtName);
-          if (stream !== DEFAULT_STREAM) {
-            throw new SodaError({
-              sdMessage: `soda: sd sync cannot publish stream ${stream} on detached HEAD.`,
-              hint: "Use 'sd pull' to rebase the stream onto the latest base, or check out a branch before running 'sd sync'.",
-            });
-          }
           throw new SodaError({
             sdMessage: "soda: sync requires a branch checkout (detached HEAD).",
             hint: "Check out a branch with raw git, or switch back to the default stream with 'sd stream default'.",
