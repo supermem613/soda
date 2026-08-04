@@ -31,6 +31,15 @@ if (!basicMinimalContractCandidate) {
 const basicMinimalContract: ContractManifestContract = basicMinimalContractCandidate;
 export { basicMinimalContract };
 
+const basicPhantomContractCandidate = basicManifest.contracts.find(
+  (contract) => contract.id === "basic-phantom",
+);
+if (!basicPhantomContractCandidate) {
+  throw new Error("manifest contract basic-phantom is required");
+}
+const basicPhantomContract: ContractManifestContract = basicPhantomContractCandidate;
+export { basicPhantomContract };
+
 const basicBlameManifest = validateContractManifest(
   JSON.parse(
     fs.readFileSync(
@@ -463,39 +472,65 @@ export const execBitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
   },
 });
 
-export const phantomStatusCard: GitCardDefinition = {
-  name: "phantom-status-and-empty-diff",
-  setup: async (ctx) => {
-    ctx.writeFile(".gitattributes", "* text=auto\n");
-    const lf = "alpha\nbeta\ngamma\ndelta\n";
-    ctx.writeFile("phantom.txt", lf);
-    ctx.writeFile("real.txt", lf);
-    configureUser(ctx);
+export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+  const lf = "alpha\nbeta\ngamma\ndelta\n";
 
-    const add = ctx.runCommand(["add", "."]);
-    assert.equal(add.status, 0, "the initial files should be staged");
-    const commit = ctx.runCommand(["commit", "-m", "base"]);
-    assert.equal(commit.status, 0, "the baseline commit should succeed");
-
-    const crlf = lf.replace(/\n/g, "\r\n");
-    fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), crlf);
-    const stage = ctx.runCommand(["add", "phantom.txt"]);
-    assert.equal(stage.status, 0, "the CRLF copy should be staged");
-    fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), lf);
-    fs.writeFileSync(path.join(ctx.repoRoot, "real.txt"), "alpha\nBETA\ngamma\ndelta\n");
-  },
-  commands: [{ args: ["status", "--porcelain=v1"], expectStatus: 0 }],
-  sideEffects: [
-    {
-      name: "status still flags the phantom as modified while diff is empty",
-      assert: (ctx) => {
-        const status = ctx.runCommand(["status", "--porcelain=v1"]);
-        assert.equal(status.status, 0, "status should run");
-        assert.ok(status.stdout.includes("phantom.txt"), "status should mention the phantom path");
-        assert.ok(status.stdout.includes("real.txt"), "status should mention the genuine edit path");
-      },
+  return {
+    "phantom.init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
     },
-  ],
+    "phantom.write-attributes": () => {
+      ctx.writeFile(".gitattributes", "* text=auto\n");
+    },
+    "phantom.write-phantom-baseline": () => {
+      ctx.writeFile("phantom.txt", lf);
+    },
+    "phantom.write-real-baseline": () => {
+      ctx.writeFile("real.txt", lf);
+    },
+    "phantom.config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "phantom.config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "phantom.add-baseline": () => {
+      const add = ctx.runCommand(["add", "."]);
+      assert.equal(add.status, 0, "the initial files should be staged");
+    },
+    "phantom.commit-base": () => {
+      const commit = ctx.runCommand(["commit", "-m", "base"]);
+      assert.equal(commit.status, 0, "the baseline commit should succeed");
+    },
+    "phantom.write-phantom-crlf": () => {
+      const crlf = lf.replace(/\n/g, "\r\n");
+      fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), crlf);
+    },
+    "phantom.stage-crlf": () => {
+      const stage = ctx.runCommand(["add", "phantom.txt"]);
+      assert.equal(stage.status, 0, "the CRLF copy should be staged");
+    },
+    "phantom.write-phantom-lf": () => {
+      fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), lf);
+    },
+    "phantom.write-real-edit": () => {
+      fs.writeFileSync(path.join(ctx.repoRoot, "real.txt"), "alpha\nBETA\ngamma\ndelta\n");
+    },
+    "phantom.product-status": () => {
+      const status = ctx.runCommand(["status", "--porcelain=v1"]);
+      commands.push(status);
+      assert.equal(status.status, 0, "status should run");
+    },
+    "phantom.observe-status": () => {
+      const status = ctx.runCommand(["status", "--porcelain=v1"]);
+      assert.equal(status.status, 0, "status should run");
+      assert.ok(status.stdout.includes("phantom.txt"), "status should mention the phantom path");
+      assert.ok(status.stdout.includes("real.txt"), "status should mention the genuine edit path");
+    },
+  };
 };
 
 // The submit staged-index guard names the opened files that carry a separate

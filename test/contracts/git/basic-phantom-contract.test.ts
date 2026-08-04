@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCard } from "./harness.js";
-import { phantomStatusCard } from "./basic-contract-cards.js";
+import { runGitManifestContract } from "./harness.js";
+import { basicPhantomContract, phantomStatusHandlers } from "./basic-contract-cards.js";
 
 describe("git contract cards", () => {
   it("runs a phantom-status card", { concurrency: true }, async () => {
-    const result = await runGitCard(phantomStatusCard);
+    const result = await runGitManifestContract(basicPhantomContract, phantomStatusHandlers);
     assert.equal(result.commands.length, 1, "the phantom-status card should run the status verification command");
     const [statusCommand] = result.commands;
     assert.equal(statusCommand.status, 0, "the phantom-status card should inspect git status");
