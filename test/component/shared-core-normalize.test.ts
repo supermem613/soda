@@ -1,0 +1,106 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createBundleStore, resolveContentReferences } from "../../src/diff/bundleStore.js";
+import { expandVdiffRecords } from "../../src/vdiff/expandDiff.js";
+import { renderVdiffHtml } from "../../src/vdiff/html.js";
+import { normalizeVdiffRecords } from "../../src/vdiff/normalize.js";
+import type { VdiffRecord } from "../../src/vdiff/records.js";
+
+const captureUrl = new URL("../fixtures/shared-core/diff-one.capture.json", import.meta.url);
+const goldenUrl = new URL("../fixtures/shared-core/vdiff-html-render.golden.html", import.meta.url);
+
+interface CapturedContent {
+  kind: "inline" | "opaque";
+  content: string;
+  path: string;
+  encoding: "utf8" | "base64";
+  sha256: string;
+  size: number;
+}
+
+function capturedContent(value: unknown): CapturedContent {
+  if (!value || typeof value !== "object") {
+    throw new Error("captured content must be an object");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    (record.kind !== "inline" && record.kind !== "opaque")
+    || typeof record.content !== "string"
+    || typeof record.path !== "string"
+    || (record.encoding !== "utf8" && record.encoding !== "base64")
+    || typeof record.sha256 !== "string"
+    || typeof record.size !== "number"
+  ) {
+    throw new Error("captured content has an invalid shape");
+  }
+  return {
+    kind: record.kind,
+    content: record.content,
+    path: record.path,
+    encoding: record.encoding,
+    sha256: record.sha256,
+    size: record.size,
+  };
+}
+
+function readCapture(): {
+  records: VdiffRecord[];
+  renderRecords: VdiffRecord[];
+  store: ReturnType<typeof createBundleStore>;
+  } {
+  const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as { data: VdiffRecord[] };
+  const records = structuredClone(capture.data);
+  const store = createBundleStore();
+  const file = records.find((record) => record.kind === "file");
+  assert.ok(file);
+  for (const field of ["orig", "changed"] as const) {
+    const entry = capturedContent(file[field]);
+    const ref = `oracle:${field}`;
+    store.entries[ref] = entry;
+    file[field] = {
+      kind: "bundleRef",
+      ref,
+      path: entry.path,
+      encoding: entry.encoding,
+      sha256: entry.sha256,
+      size: entry.size,
+    };
+  }
+  return { records, renderRecords: capture.data, store };
+}
+
+function contentValue(value: unknown): unknown {
+  if (!value || typeof value !== "object" || !("content" in value)) {
+    return undefined;
+  }
+  return value.content;
+}
+
+test(
+  "shared core normalization > normalizeVdiffRecords matches resolveContentReferences then expandVdiffRecords on the frozen capture",
+  () => {
+    const { records, renderRecords, store } = readCapture();
+    const reference = expandVdiffRecords(resolveContentReferences(records, store));
+    const normalized = normalizeVdiffRecords(records, store);
+    const rendered = renderVdiffHtml(renderRecords);
+    const golden = readFileSync(goldenUrl);
+
+    assert.equal(Buffer.from(rendered, "utf8").equals(golden), true);
+    assert.deepStrictEqual(normalized, reference);
+
+    for (const [index, record] of reference.entries()) {
+      if (record.kind !== "file") {
+        continue;
+      }
+      for (const field of ["orig", "changed"] as const) {
+        const expectedContent = contentValue(record[field]);
+        if (typeof expectedContent !== "string") {
+          continue;
+        }
+        const actualContent = contentValue(normalized[index][field]);
+        assert.equal(typeof actualContent, "string");
+      }
+    }
+  },
+);

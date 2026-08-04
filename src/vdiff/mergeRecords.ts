@@ -8,7 +8,7 @@ import path from "node:path";
 import type { Chunk, ChunkSide } from "../chunks/materialize3.js";
 import type { CarryConflict } from "../domain/types.js";
 import type { SdContext } from "../context.js";
-import type { VdiffRecord } from "./html.js";
+import type { VdiffRecord } from "./records.js";
 
 /**
  * Build the vdiff DATA for the 3-way merge surface: the flat `kind`-tagged record
