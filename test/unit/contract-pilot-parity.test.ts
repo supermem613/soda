@@ -1,9 +1,17 @@
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const pilotTool = resolve(process.cwd(), "scripts/verify-contract-pilot-parity.ts");
+
+function repositoryRoot(): string {
+  const cwd = process.cwd();
+  return basename(cwd) === "compiled" && basename(dirname(cwd)) === "test-results"
+    ? resolve(cwd, "..", "..")
+    : cwd;
+}
 
 const baselineReport = {
   repoId: "opaque-repo-baseline",
@@ -97,7 +105,12 @@ test("pilot parity compares stable contract behavior", async () => {
   assert.ok(existsSync(pilotTool), "contract pilot parity tool should exist");
 
   const { comparePilotReport, normalizePilotReport } = await import(
-    resolve(process.cwd(), "test-results/compiled/scripts/verify-contract-pilot-parity.js")
+    pathToFileURL(
+      resolve(
+        repositoryRoot(),
+        "test-results/compiled/scripts/verify-contract-pilot-parity.js",
+      ),
+    ).href
   );
 
   const currentReport = structuredClone(baselineReport);

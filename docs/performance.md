@@ -291,6 +291,27 @@ Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
 dominant work item.
 
+## Contract pilot parity
+
+The pilot parity tool captures and checks the stable behavior of one contract
+file at a time:
+
+```text
+capture --file <test.ts> --out <baseline.json>
+check --file <test.ts> --baseline <baseline.json>
+```
+
+Both commands run the selected file through `npm test` and normalize its report.
+The stable fields are `testCounts` (`total`, `passed`, `failed`, `skipped`),
+`spawnCounts` (`parent`, `descendant`), and the ordered parent `gitCalls`.
+Each call keeps `argv`, `stateId`, `outputId`, `key`, `status`, `stdoutBytes`,
+`stderrBytes`, `origin`, and `builder`. Durations, per-call `ms`, repository
+identity, and provenance are intentionally ignored.
+
+Pilot migration may not change test counts or spawn schedules. A changed count,
+parent/descendant spawn count, call order, or preserved Git call field fails the
+check.
+
 ## `sd vdiff` no-harm measurements
 
 Use the universal perf capture path when validating `sd vdiff` stream work:
