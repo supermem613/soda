@@ -28,6 +28,11 @@ test('Obsidian package build and local-install toolchain stays pinned', () => {
     path.join(packageRoot, 'scripts', 'install-local.mjs'),
     'utf8',
   );
+  const powerShellInstaller = fs.readFileSync(
+    path.join(packageRoot, 'install-plugin.ps1'),
+    'utf8',
+  );
+  const readme = fs.readFileSync(path.join(packageRoot, 'README.md'), 'utf8');
   const gitignore = fs.readFileSync(path.join(packageRoot, '.gitignore'), 'utf8');
 
   assert.match(buildScript, /entryPoints:\s*\[path\.join\(packageRoot, 'src', 'main\.ts'\)\]/);
@@ -38,6 +43,13 @@ test('Obsidian package build and local-install toolchain stays pinned', () => {
   assert.match(installScript, /process\.argv\.slice\(2\)/);
   assert.match(installScript, /['"]--vault['"]/);
   assert.doesNotMatch(installScript, /process\.env/);
+  assert.match(powerShellInstaller, /\[Parameter\(Mandatory\)\]/);
+  assert.match(powerShellInstaller, /\[string\]\$VaultPath/);
+  assert.match(powerShellInstaller, /npm install --no-package-lock/);
+  assert.match(powerShellInstaller, /npm run build/);
+  assert.match(powerShellInstaller, /scripts[\\/]install-local\.mjs/);
+  assert.match(powerShellInstaller, /--vault \$VaultPath/);
+  assert.match(readme, /install-plugin\.ps1/);
 });
 
 test('Obsidian package TypeScript configuration stays strict', () => {

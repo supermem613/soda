@@ -6,9 +6,18 @@ daemon, so all activity stops when Obsidian closes.
 
 ## Build and install
 
-Build the plugin with `node esbuild.mjs`. From the repository root, install it
-into a vault with `npm run obsidian:install`, or run
-`node extensions/obsidian/scripts/install-local.mjs --vault <path>`.
+On Windows, build and install the plugin in one step:
+
+```powershell
+.\install-plugin.ps1 -VaultPath C:\path\to\vault
+```
+
+The script installs package dependencies without creating a package lock,
+builds `main.js`, and delegates vault validation and file copying to the Node
+installer. You can also build with `node esbuild.mjs`, install from the
+repository root with `npm run obsidian:install -- --vault <path>`, or run
+`node extensions/obsidian/scripts/install-local.mjs --vault <path>` after a
+build.
 
 Set `sdPath` to `sd` or to the full executable path. A full path is required
 when the Obsidian host does not inherit the terminal `PATH`. Set
