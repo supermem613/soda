@@ -10,6 +10,7 @@ import type { VdiffRecord } from "../../src/vdiff/html.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
+const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/vdiff/providers.ts", import.meta.url));
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
@@ -274,7 +275,7 @@ describe("vdiff server lifecycle", () => {
   });
 
   it("keeps lazy blame available for stream preview workers", () => {
-    const source = readFileSync(vdiffCommandSourcePath, "utf8");
+    const source = readFileSync(vdiffProviderSourcePath, "utf8");
 
     assert.match(
       source,
