@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { join, posix, relative } from "node:path";
 import {
   validateContractManifest,
   type ContractManifest,

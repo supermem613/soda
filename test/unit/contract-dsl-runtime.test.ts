@@ -167,10 +167,18 @@ test("manifest contracts execute with reviewed provenance", async (t) => {
 
     await assert.rejects(async () => {
       await runManifestContract(unsatisfied, {
-        "step.setup": () => events.push("step.setup"),
-        "step.product": () => events.push("step.product"),
-        "step.asserted": () => events.push("step.asserted"),
-        "step.observation": () => events.push("step.observation"),
+        "step.setup": () => {
+          events.push("step.setup");
+        },
+        "step.product": () => {
+          events.push("step.product");
+        },
+        "step.asserted": () => {
+          events.push("step.asserted");
+        },
+        "step.observation": () => {
+          events.push("step.observation");
+        },
       }, { reviewer });
     });
     assert.deepEqual(events, ["step.setup"]);
@@ -182,7 +190,9 @@ test("manifest contracts execute with reviewed provenance", async (t) => {
 
     await assert.rejects(async () => {
       await runManifestContract(manifest, {
-        "step.setup": () => events.push("step.setup"),
+        "step.setup": () => {
+          events.push("step.setup");
+        },
         "step.product": () => {
           events.push("step.product");
           assert.deepEqual(currentContractCallProvenance(), {
@@ -193,8 +203,12 @@ test("manifest contracts execute with reviewed provenance", async (t) => {
           });
           throw new Error("step.product failed");
         },
-        "step.asserted": () => events.push("step.asserted"),
-        "step.observation": () => events.push("step.observation"),
+        "step.asserted": () => {
+          events.push("step.asserted");
+        },
+        "step.observation": () => {
+          events.push("step.observation");
+        },
       }, { reviewer });
     }, /step\.product failed/);
 

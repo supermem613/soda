@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
 const sourceFile = "test/unit/contract-obligation-verifier.test.ts";
