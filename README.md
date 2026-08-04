@@ -361,6 +361,11 @@ shelves, and sync divergence. The reusable oh-my-posh integration that projects
 it into prompt environment variables lives in
 [`extensions/oh-my-posh`](./extensions/oh-my-posh/).
 
+The Windows desktop Obsidian plugin lives in
+[`extensions/obsidian`](./extensions/obsidian/). See
+[`docs/OBSIDIAN.md`](./docs/OBSIDIAN.md) for its manual commands, settings,
+architecture, and local dogfood workflow.
+
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
 the repo root, a sibling of `.git`. `.sd/` is created by exactly one mechanism,
 the `initializeOrAdopt` primitive, reached only through `sd init`, `sd clone`,
