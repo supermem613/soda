@@ -1,0 +1,466 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "interlock-push",
+      "source": {
+        "file": "test/contracts/git/interlock-push-contract.test.ts",
+        "test": "runs a raw user git push card against the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "push-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 95,
+            "evidence": "setup: async (ctx) => {"
+          },
+          "fixtureId": "raw-user-git-push-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "card",
+              "role": "semantic",
+              "value": "rawUserGitPushBlockedCard"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "push-install-interlock",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 104,
+            "evidence": "await initializeOrAdopt(ctx.repoRoot);"
+          },
+          "fixtureId": "raw-user-git-push-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "initializeOrAdopt"
+            },
+            {
+              "name": "interlock",
+              "role": "semantic",
+              "value": "git"
+            }
+          ],
+          "facets": [
+            "interlock-installed"
+          ],
+          "dependsOn": [
+            "push-fixture"
+          ],
+          "obligations": [
+            "push-interlock-installed"
+          ]
+        },
+        {
+          "id": "push-user-git-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-push-contract.test.ts",
+            "line": 11,
+            "evidence": "assert.equal(pushCommand.status, 1, \"the blocked push should fail\");"
+          },
+          "fixtureId": "raw-user-git-push-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": [
+                "push",
+                "origin",
+                "main"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "user-git",
+            "exit-status:1"
+          ],
+          "dependsOn": [
+            "push-install-interlock"
+          ],
+          "obligations": [
+            "raw-user-git-push-exits-1"
+          ]
+        },
+        {
+          "id": "push-output-interlock",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-push-contract.test.ts",
+            "line": 13,
+            "evidence": "assert.match(output, /raw git push blocked/i, \"the blocked push should mention the raw push interlock\");"
+          },
+          "fixtureId": "raw-user-git-push-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "pattern",
+              "role": "facet",
+              "value": "raw git push blocked"
+            }
+          ],
+          "facets": [
+            "output:raw git push blocked"
+          ],
+          "dependsOn": [
+            "push-user-git-status"
+          ],
+          "obligations": [
+            "raw-user-git-push-reports-interlock"
+          ]
+        },
+        {
+          "id": "push-output-guidance",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-push-contract.test.ts",
+            "line": 14,
+            "evidence": "assert.match(output, /sd push/i, \"the blocked push should point users to sd push\");"
+          },
+          "fixtureId": "raw-user-git-push-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "pattern",
+              "role": "facet",
+              "value": "sd push"
+            }
+          ],
+          "facets": [
+            "output:sd push"
+          ],
+          "dependsOn": [
+            "push-user-git-status"
+          ],
+          "obligations": [
+            "raw-user-git-push-reports-sd-guidance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "interlock-raw-commit",
+      "source": {
+        "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
+        "test": "runs a raw user git commit card against the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "raw-commit-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 62,
+            "evidence": "setup: async (ctx) => {"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "card",
+              "role": "semantic",
+              "value": "rawUserGitCommitBlockedCard"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "raw-commit-install-interlock",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 67,
+            "evidence": "await initializeOrAdopt(ctx.repoRoot);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "initializeOrAdopt"
+            },
+            {
+              "name": "interlock",
+              "role": "semantic",
+              "value": "git"
+            }
+          ],
+          "facets": [
+            "interlock-installed"
+          ],
+          "dependsOn": [
+            "raw-commit-fixture"
+          ],
+          "obligations": [
+            "raw-commit-interlock-installed"
+          ]
+        },
+        {
+          "id": "raw-commit-user-git-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
+            "line": 11,
+            "evidence": "assert.equal(commitCommand.status, 1, \"the blocked commit should fail\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "raw commit"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "user-git",
+            "exit-status:1"
+          ],
+          "dependsOn": [
+            "raw-commit-install-interlock"
+          ],
+          "obligations": [
+            "raw-user-git-commit-exits-1"
+          ]
+        },
+        {
+          "id": "raw-commit-output-interlock",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
+            "line": 13,
+            "evidence": "assert.match(output, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "pattern",
+              "role": "facet",
+              "value": "raw git commit blocked"
+            }
+          ],
+          "facets": [
+            "output:raw git commit blocked"
+          ],
+          "dependsOn": [
+            "raw-commit-user-git-status"
+          ],
+          "obligations": [
+            "raw-user-git-commit-reports-interlock"
+          ]
+        },
+        {
+          "id": "raw-commit-output-guidance",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
+            "line": 14,
+            "evidence": "assert.match(output, /sd submit/i, \"the blocked commit should point users to sd submit\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "pattern",
+              "role": "facet",
+              "value": "sd submit"
+            }
+          ],
+          "facets": [
+            "output:sd submit"
+          ],
+          "dependsOn": [
+            "raw-commit-user-git-status"
+          ],
+          "obligations": [
+            "raw-user-git-commit-reports-sd-guidance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "interlock-uninit",
+      "source": {
+        "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+        "test": "runs a raw user git commit after uninit card against the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "uninit-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 77,
+            "evidence": "setup: async (ctx) => {"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "card",
+              "role": "semantic",
+              "value": "rawUserGitCommitUnblockedAfterUninitCard"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "uninit-install-interlock",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 82,
+            "evidence": "await initializeOrAdopt(ctx.repoRoot);"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "initializeOrAdopt"
+            },
+            {
+              "name": "interlock",
+              "role": "semantic",
+              "value": "git"
+            }
+          ],
+          "facets": [
+            "interlock-installed"
+          ],
+          "dependsOn": [
+            "uninit-fixture"
+          ],
+          "obligations": [
+            "uninit-interlock-installed"
+          ]
+        },
+        {
+          "id": "uninit-blocked-raw-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 86,
+            "evidence": "assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "raw commit"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "user-git",
+            "exit-status:1",
+            "before-uninit"
+          ],
+          "dependsOn": [
+            "uninit-install-interlock"
+          ],
+          "obligations": [
+            "raw-user-git-commit-blocks-before-uninit"
+          ]
+        },
+        {
+          "id": "uninit-remove-interlock",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 87,
+            "evidence": "uninstallGitInterlock(ctx.repoRoot);"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "uninstallGitInterlock"
+            },
+            {
+              "name": "interlock",
+              "role": "semantic",
+              "value": "git"
+            }
+          ],
+          "facets": [
+            "interlock-uninstalled"
+          ],
+          "dependsOn": [
+            "uninit-blocked-raw-commit"
+          ],
+          "obligations": [
+            "uninit-interlock-removed"
+          ]
+        },
+        {
+          "id": "uninit-user-git-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+            "line": 10,
+            "evidence": "assert.equal(result.commands[0].status, 0, \"the raw commit after uninit should succeed\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "raw commit after uninit"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "user-git",
+            "exit-status:0",
+            "after-uninit"
+          ],
+          "dependsOn": [
+            "uninit-remove-interlock"
+          ],
+          "obligations": [
+            "raw-user-git-commit-exits-0-after-uninit"
+          ]
+        }
+      ]
+    }
+  ]
+}

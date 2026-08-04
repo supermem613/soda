@@ -1,0 +1,1097 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "basic-blame",
+      "source": {
+        "file": "test/contracts/git/basic-blame-contract.test.ts",
+        "test": "runs a blame-contents card"
+      },
+      "steps": [
+        {
+          "id": "blame-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "blame.setup.user-name"
+          ]
+        },
+        {
+          "id": "blame-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 12,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "blame-config-user-name"
+          ],
+          "obligations": [
+            "blame.setup.user-email"
+          ]
+        },
+        {
+          "id": "blame-stage-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 242,
+            "evidence": "ctx.runCommand([\"add\", \"file.txt\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "file.txt"
+            }
+          ],
+          "facets": [
+            "baseline-file"
+          ],
+          "dependsOn": [
+            "blame-config-user-email"
+          ],
+          "obligations": [
+            "blame.setup.baseline-staged"
+          ]
+        },
+        {
+          "id": "blame-commit-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 244,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"base\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "base"
+            }
+          ],
+          "facets": [
+            "baseline-commit"
+          ],
+          "dependsOn": [
+            "blame-stage-baseline"
+          ],
+          "obligations": [
+            "blame.setup.baseline-committed"
+          ]
+        },
+        {
+          "id": "blame-observe-baseline-head",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 246,
+            "evidence": "ctx.runCommand([\"rev-parse\", \"HEAD\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "baseline-commit-id"
+          ],
+          "dependsOn": [
+            "blame-commit-baseline"
+          ],
+          "obligations": [
+            "blame.setup.baseline-head-resolves"
+          ]
+        },
+        {
+          "id": "blame-rendered-contents",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 251,
+            "evidence": "ctx.runCommand([\"blame\", \"--line-porcelain\", \"--contents\", \"rendered.txt\", \"--\", \"file.txt\"])"
+          },
+          "fixtureId": "blame-contents-uses-all-zero-metadata-for-rendered-lines",
+          "parameters": [
+            {
+              "name": "sourcePath",
+              "role": "semantic",
+              "value": "file.txt"
+            },
+            {
+              "name": "contentsPath",
+              "role": "semantic",
+              "value": "rendered.txt"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "line-porcelain"
+            }
+          ],
+          "facets": [
+            "rendered-content",
+            "changed-line-synthetic-metadata",
+            "unchanged-line-real-metadata"
+          ],
+          "dependsOn": [
+            "blame-observe-baseline-head"
+          ],
+          "obligations": [
+            "blame.product-command-succeeds",
+            "blame.changed-line-uses-all-zero-commit",
+            "blame.unchanged-line-uses-baseline-commit",
+            "blame.wrapper-no-extra-commands"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-conflict",
+      "source": {
+        "file": "test/contracts/git/basic-conflict-contract.test.ts",
+        "test": "runs a same-path conflict card"
+      },
+      "steps": [
+        {
+          "id": "conflict-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "conflict.setup.user-name"
+          ]
+        },
+        {
+          "id": "conflict-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 12,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "conflict-config-user-name"
+          ],
+          "obligations": [
+            "conflict.setup.user-email"
+          ]
+        },
+        {
+          "id": "conflict-stage-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 105,
+            "evidence": "ctx.runCommand([\"add\", \"notes.txt\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "notes.txt"
+            }
+          ],
+          "facets": [
+            "conflict-base"
+          ],
+          "dependsOn": [
+            "conflict-config-user-email"
+          ],
+          "obligations": [
+            "conflict.setup.base-staged"
+          ]
+        },
+        {
+          "id": "conflict-commit-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 107,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"base\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "base"
+            }
+          ],
+          "facets": [
+            "conflict-base"
+          ],
+          "dependsOn": [
+            "conflict-stage-base"
+          ],
+          "obligations": [
+            "conflict.setup.base-committed"
+          ]
+        },
+        {
+          "id": "conflict-produce-markers",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 116,
+            "evidence": "ctx.runCommand([\"merge-file\", \"-p\", oursFile, repoFile, theirsFile])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "basePath",
+              "role": "semantic",
+              "value": "notes.txt"
+            },
+            {
+              "name": "oursPath",
+              "role": "semantic",
+              "value": "notes.txt.ours"
+            },
+            {
+              "name": "theirsPath",
+              "role": "semantic",
+              "value": "notes.txt.theirs"
+            },
+            {
+              "name": "outputMode",
+              "role": "facet",
+              "value": "stdout"
+            }
+          ],
+          "facets": [
+            "same-path-conflict",
+            "nonzero-conflict-status",
+            "merge-markers"
+          ],
+          "dependsOn": [
+            "conflict-commit-base"
+          ],
+          "obligations": [
+            "conflict.product-reports-conflict",
+            "conflict.product-preserves-conflict-markers"
+          ]
+        },
+        {
+          "id": "conflict-stage-resolution",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 129,
+            "evidence": "ctx.runCommand([\"add\", \"notes.txt\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "notes.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "resolved\n"
+            }
+          ],
+          "facets": [
+            "resolved-conflict"
+          ],
+          "dependsOn": [
+            "conflict-produce-markers"
+          ],
+          "obligations": [
+            "conflict.setup.resolution-staged"
+          ]
+        },
+        {
+          "id": "conflict-commit-resolution",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 131,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"resolve conflict\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "resolve conflict"
+            }
+          ],
+          "facets": [
+            "conflict-continue",
+            "resolved-content"
+          ],
+          "dependsOn": [
+            "conflict-stage-resolution"
+          ],
+          "obligations": [
+            "conflict.product-resolution-commits"
+          ]
+        },
+        {
+          "id": "conflict-command-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 135,
+            "evidence": "commands: [{ args: [\"status\", \"--short\"], expectStatus: 0 }]"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status",
+                "--short"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "wrapper-command-count",
+            "clean-worktree"
+          ],
+          "dependsOn": [
+            "conflict-commit-resolution"
+          ],
+          "obligations": [
+            "conflict.wrapper-two-commands",
+            "conflict.wrapper-status-succeeds",
+            "conflict.wrapper-status-empty"
+          ]
+        },
+        {
+          "id": "conflict-command-show",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 136,
+            "evidence": "commands: [{ args: [\"show\", \"HEAD:notes.txt\"], expectStatus: 0 }]"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "revisionPath",
+              "role": "semantic",
+              "value": "HEAD:notes.txt"
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "resolved-tree-content"
+          ],
+          "dependsOn": [
+            "conflict-command-status"
+          ],
+          "obligations": [
+            "conflict.wrapper-show-succeeds",
+            "conflict.wrapper-show-resolved"
+          ]
+        },
+        {
+          "id": "conflict-observe-clean-status",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 142,
+            "evidence": "ctx.runCommand([\"status\", \"--short\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status",
+                "--short"
+              ]
+            }
+          ],
+          "facets": [
+            "post-resolution-cleanliness"
+          ],
+          "dependsOn": [
+            "conflict-command-show"
+          ],
+          "obligations": [
+            "conflict.observed-clean-status"
+          ]
+        },
+        {
+          "id": "conflict-observe-resolved-content",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 146,
+            "evidence": "ctx.runCommand([\"show\", \"HEAD:notes.txt\"])"
+          },
+          "fixtureId": "same-path-conflict-continue",
+          "parameters": [
+            {
+              "name": "revisionPath",
+              "role": "semantic",
+              "value": "HEAD:notes.txt"
+            }
+          ],
+          "facets": [
+            "resolved-file-bytes"
+          ],
+          "dependsOn": [
+            "conflict-observe-clean-status"
+          ],
+          "obligations": [
+            "conflict.observed-resolved-content"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-exec-bit",
+      "source": {
+        "file": "test/contracts/git/basic-exec-bit-contract.test.ts",
+        "test": "runs an exec-bit card"
+      },
+      "steps": [
+        {
+          "id": "exec-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "exec.setup.user-name"
+          ]
+        },
+        {
+          "id": "exec-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 12,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "exec-config-user-name"
+          ],
+          "obligations": [
+            "exec.setup.user-email"
+          ]
+        },
+        {
+          "id": "exec-enable-filemode",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 276,
+            "evidence": "ctx.runCommand([\"config\", \"core.filemode\", \"true\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "setting",
+              "role": "facet",
+              "value": "core.filemode=true"
+            }
+          ],
+          "facets": [
+            "file-mode-sensitivity"
+          ],
+          "dependsOn": [
+            "exec-config-user-email"
+          ],
+          "obligations": [
+            "exec.setup-filemode-enabled"
+          ]
+        },
+        {
+          "id": "exec-stage-script",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 278,
+            "evidence": "ctx.runCommand([\"add\", \"run.sh\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "run.sh"
+            }
+          ],
+          "facets": [
+            "executable-script"
+          ],
+          "dependsOn": [
+            "exec-enable-filemode"
+          ],
+          "obligations": [
+            "exec.setup-script-staged"
+          ]
+        },
+        {
+          "id": "exec-set-index-mode",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 280,
+            "evidence": "ctx.runCommand([\"update-index\", \"--chmod=+x\", \"run.sh\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "run.sh"
+            },
+            {
+              "name": "modeChange",
+              "role": "facet",
+              "value": "+x"
+            }
+          ],
+          "facets": [
+            "index-executable-mode"
+          ],
+          "dependsOn": [
+            "exec-stage-script"
+          ],
+          "obligations": [
+            "exec.setup-index-mode-applied"
+          ]
+        },
+        {
+          "id": "exec-commit-script",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 282,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"exec-bit\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "exec-bit"
+            },
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "run.sh"
+            }
+          ],
+          "facets": [
+            "commit-tree"
+          ],
+          "dependsOn": [
+            "exec-set-index-mode"
+          ],
+          "obligations": [
+            "exec.product-commit-succeeds"
+          ]
+        },
+        {
+          "id": "exec-command-tree",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 286,
+            "evidence": "commands: [{ args: [\"ls-tree\", \"HEAD\", \"run.sh\"], expectStatus: 0 }]"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "ls-tree",
+                "HEAD",
+                "run.sh"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "wrapper-command-count"
+          ],
+          "dependsOn": [
+            "exec-commit-script"
+          ],
+          "obligations": [
+            "exec.wrapper-one-command",
+            "exec.wrapper-tree-command-succeeds",
+            "exec.wrapper-tree-includes-script"
+          ]
+        },
+        {
+          "id": "exec-observe-tree-entry",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 289,
+            "evidence": "ctx.runCommand([\"ls-tree\", \"HEAD\", \"run.sh\"])"
+          },
+          "fixtureId": "exec-bit-preserved-on-commit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "ls-tree",
+                "HEAD",
+                "run.sh"
+              ]
+            }
+          ],
+          "facets": [
+            "committed-tree-entry"
+          ],
+          "dependsOn": [
+            "exec-command-tree"
+          ],
+          "obligations": [
+            "exec.observed-tree-entry-present"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-merge-revert",
+      "source": {
+        "file": "test/contracts/git/basic-merge-revert-contract.test.ts",
+        "test": "runs git contract cards for merge-commit revert semantics"
+      },
+      "steps": [
+        {
+          "id": "revert-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "revert.setup.user-name"
+          ]
+        },
+        {
+          "id": "revert-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 12,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "revert-config-user-name"
+          ],
+          "obligations": [
+            "revert.setup.user-email"
+          ]
+        },
+        {
+          "id": "revert-stage-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 160,
+            "evidence": "ctx.runCommand([\"add\", \"base.txt\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "base.txt"
+            }
+          ],
+          "facets": [
+            "merge-base"
+          ],
+          "dependsOn": [
+            "revert-config-user-email"
+          ],
+          "obligations": [
+            "revert.setup.base-staged"
+          ]
+        },
+        {
+          "id": "revert-commit-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 162,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"base\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "base"
+            }
+          ],
+          "facets": [
+            "merge-base"
+          ],
+          "dependsOn": [
+            "revert-stage-base"
+          ],
+          "obligations": [
+            "revert.setup.base-committed"
+          ]
+        },
+        {
+          "id": "revert-stage-feature",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 166,
+            "evidence": "ctx.runCommand([\"add\", \"base.txt\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "base.txt"
+            }
+          ],
+          "facets": [
+            "feature-commit"
+          ],
+          "dependsOn": [
+            "revert-commit-base"
+          ],
+          "obligations": [
+            "revert.setup.feature-staged"
+          ]
+        },
+        {
+          "id": "revert-commit-feature",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 168,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"feature\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "feature"
+            }
+          ],
+          "facets": [
+            "feature-commit"
+          ],
+          "dependsOn": [
+            "revert-stage-feature"
+          ],
+          "obligations": [
+            "revert.setup.feature-committed"
+          ]
+        },
+        {
+          "id": "revert-create-merge",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 171,
+            "evidence": "ctx.runCommand([\"commit-tree\", \"HEAD^{tree}\", \"-p\", \"HEAD~1\", \"-p\", \"HEAD\", \"-m\", \"merge\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "tree",
+              "role": "semantic",
+              "value": "HEAD^{tree}"
+            },
+            {
+              "name": "parents",
+              "role": "semantic",
+              "value": [
+                "HEAD~1",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "merge"
+            },
+            {
+              "name": "mergeSha",
+              "role": "generated",
+              "value": "<stdout>"
+            }
+          ],
+          "facets": [
+            "merge-commit-fixture",
+            "two-parents"
+          ],
+          "dependsOn": [
+            "revert-commit-feature"
+          ],
+          "obligations": [
+            "revert.setup-merge-created"
+          ]
+        },
+        {
+          "id": "revert-reject-merge",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 175,
+            "evidence": "ctx.runCommand([\"revert\", \"--no-edit\", mergeSha])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "generated",
+              "value": "<mergeSha>"
+            },
+            {
+              "name": "editMode",
+              "role": "facet",
+              "value": "no-edit"
+            }
+          ],
+          "facets": [
+            "merge-revert",
+            "missing-mainline-parent"
+          ],
+          "dependsOn": [
+            "revert-create-merge"
+          ],
+          "obligations": [
+            "revert.product-rejects-merge-without-mainline",
+            "revert.product-emits-diagnostic"
+          ]
+        },
+        {
+          "id": "revert-observe-head",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 185,
+            "evidence": "ctx.runCommand([\"rev-parse\", \"HEAD\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "head-resolves"
+          ],
+          "dependsOn": [
+            "revert-reject-merge"
+          ],
+          "obligations": [
+            "revert.observed-head-resolves"
+          ]
+        },
+        {
+          "id": "revert-observe-clean-status",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 189,
+            "evidence": "ctx.runCommand([\"status\", \"--short\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status",
+                "--short"
+              ]
+            }
+          ],
+          "facets": [
+            "rejected-operation-cleanliness"
+          ],
+          "dependsOn": [
+            "revert-observe-head"
+          ],
+          "obligations": [
+            "revert.observed-worktree-clean",
+            "revert.wrapper-no-extra-commands"
+          ]
+        }
+      ]
+    }
+  ]
+}

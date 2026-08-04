@@ -1,0 +1,2129 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "lifecycle-hook-capture",
+      "source": {
+        "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+        "test": "lifecycle hook capture"
+      },
+      "steps": [
+        {
+          "id": "capture-commit-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 33,
+            "evidence": "r.commit(\"README.md\", \"base\\n\", \"initial\");"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "README.md"
+            },
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "initial"
+            }
+          ],
+          "facets": [
+            "fixture:initial-commit"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "capture-sd-init",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 35,
+            "evidence": "const init = await r.runSd([\"init\"]);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "init"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:init"
+          ],
+          "dependsOn": [
+            "capture-commit-base"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-sd-init-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 36,
+            "evidence": "assert.equal(init.status, 0, combineOutput(init));"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "capture-sd-init"
+          ],
+          "obligations": [
+            "sd init succeeds"
+          ]
+        },
+        {
+          "id": "capture-hook-pre-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 63,
+            "evidence": "writeHook(ownHooksDir, \"pre-commit\", preCommitBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "pre-commit"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo pre-commit hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:guard",
+            "hook:multiplicity:5"
+          ],
+          "dependsOn": [
+            "capture-sd-init-exit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-hook-reference-transaction",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 64,
+            "evidence": "writeHook(ownHooksDir, \"reference-transaction\", referenceTransactionBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "reference-transaction"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo reference-transaction hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:guard"
+          ],
+          "dependsOn": [
+            "capture-hook-pre-commit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-hook-pre-push",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 65,
+            "evidence": "writeHook(ownHooksDir, \"pre-push\", prePushBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "pre-push"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo pre-push hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:guard"
+          ],
+          "dependsOn": [
+            "capture-hook-reference-transaction"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-hook-post-merge",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 66,
+            "evidence": "writeHook(ownHooksDir, \"post-merge\", postMergeBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-merge"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo post-merge hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:lifecycle"
+          ],
+          "dependsOn": [
+            "capture-hook-pre-push"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-hook-post-checkout",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 67,
+            "evidence": "writeHook(ownHooksDir, \"post-checkout\", postCheckoutBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo post-checkout hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:lifecycle"
+          ],
+          "dependsOn": [
+            "capture-hook-post-merge"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-sd-status",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 69,
+            "evidence": "const status = await r.runSd([\"status\"]);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:status"
+          ],
+          "dependsOn": [
+            "capture-hook-post-checkout"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "capture-sd-status-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 70,
+            "evidence": "assert.equal(status.status, 0, combineOutput(status));"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "capture-sd-status"
+          ],
+          "obligations": [
+            "sd status succeeds after hook installation"
+          ]
+        },
+        {
+          "id": "capture-post-merge-presence",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 94,
+            "evidence": "fs.existsSync(postMergeCapturedPath),"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-merge"
+            },
+            {
+              "name": "capturedPath",
+              "role": "semantic",
+              "value": "post-merge.old"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "hook:multiplicity:one",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "capture-sd-status-exit"
+          ],
+          "obligations": [
+            "post-merge capture file exists"
+          ]
+        },
+        {
+          "id": "capture-post-merge-body",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 98,
+            "evidence": "fs.readFileSync(postMergeCapturedPath, \"utf8\"),"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hookBody",
+              "role": "semantic",
+              "value": "repo post-merge hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "capture-post-merge-presence"
+          ],
+          "obligations": [
+            "post-merge body is preserved exactly"
+          ]
+        },
+        {
+          "id": "capture-post-checkout-presence",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 104,
+            "evidence": "fs.existsSync(postCheckoutCapturedPath),"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "capturedPath",
+              "role": "semantic",
+              "value": "post-checkout.old"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "hook:multiplicity:one",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "capture-sd-status-exit"
+          ],
+          "obligations": [
+            "post-checkout capture file exists"
+          ]
+        },
+        {
+          "id": "capture-post-checkout-body",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 108,
+            "evidence": "fs.readFileSync(postCheckoutCapturedPath, \"utf8\"),"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hookBody",
+              "role": "semantic",
+              "value": "repo post-checkout hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "capture-post-checkout-presence"
+          ],
+          "obligations": [
+            "post-checkout body is preserved exactly"
+          ]
+        },
+        {
+          "id": "capture-guard-bodies",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "line": 124,
+            "evidence": "assert.equal(fs.readFileSync(preCommitCapturedPath, \"utf8\"), preCommitBody);"
+          },
+          "fixtureId": "capture-repo",
+          "parameters": [
+            {
+              "name": "hooks",
+              "role": "semantic",
+              "value": [
+                "pre-commit",
+                "reference-transaction",
+                "pre-push"
+              ]
+            },
+            {
+              "name": "multiplicity",
+              "role": "facet",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "hook:multiplicity:three",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "capture-sd-status-exit"
+          ],
+          "obligations": [
+            "pre-commit body is preserved exactly",
+            "reference-transaction body is preserved exactly",
+            "pre-push body is preserved exactly"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-hook-checkout-boundary",
+      "source": {
+        "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+        "test": "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning"
+      },
+      "steps": [
+        {
+          "id": "checkout-commit-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 93,
+            "evidence": "repo.commit(\"README.md\", \"base\\n\", \"seed\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "README.md"
+            }
+          ],
+          "facets": [
+            "fixture:initial-commit"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "checkout-set-default-branch",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 94,
+            "evidence": "repo.git([\"branch\", \"-M\", \"main\"]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "branch",
+                "-M",
+                "main"
+              ]
+            }
+          ],
+          "facets": [
+            "git:branch:main"
+          ],
+          "dependsOn": [
+            "checkout-commit-base"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-sd-init",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 96,
+            "evidence": "const init = await repo.runSd([\"init\"]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "init"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:init"
+          ],
+          "dependsOn": [
+            "checkout-set-default-branch"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-sd-init-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 97,
+            "evidence": "assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "checkout-sd-init"
+          ],
+          "obligations": [
+            "sd init succeeds"
+          ]
+        },
+        {
+          "id": "checkout-install-post-checkout",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 117,
+            "evidence": "writeHook(ownHooksDir, \"post-checkout\", hookBody);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "arguments",
+              "role": "facet",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:argument-count:3"
+          ],
+          "dependsOn": [
+            "checkout-sd-init-exit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-initial-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 139,
+            "evidence": "const initialHead = fixture.repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head"
+          ],
+          "dependsOn": [
+            "checkout-install-post-checkout"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-stream-alpha",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 142,
+            "evidence": "const createStream = await fixture.repo.runSd([\"stream\", \"alpha\"]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "stream",
+                "alpha"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:stream",
+            "checkout:moving"
+          ],
+          "dependsOn": [
+            "checkout-initial-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-stream-alpha-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 143,
+            "evidence": "assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "checkout-stream-alpha"
+          ],
+          "obligations": [
+            "stream creation succeeds"
+          ]
+        },
+        {
+          "id": "checkout-stream-alpha-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 145,
+            "evidence": "const streamHeadAfterCreate = fixture.repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedRelation",
+              "role": "facet",
+              "value": "equals initialHead"
+            }
+          ],
+          "facets": [
+            "git:head",
+            "stream:forks-current-head"
+          ],
+          "dependsOn": [
+            "checkout-stream-alpha-exit"
+          ],
+          "obligations": [
+            "new stream starts at the current commit"
+          ]
+        },
+        {
+          "id": "checkout-stream-commit-before",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 78,
+            "evidence": "const before = repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head"
+          ],
+          "dependsOn": [
+            "checkout-stream-alpha-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-stream-submit",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 80,
+            "evidence": "const submit = await repo.runSd([\"submit\", \"-d\", message]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "submit",
+                "-d",
+                "stream commit"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:submit"
+          ],
+          "dependsOn": [
+            "checkout-stream-commit-before"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-stream-submit-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 81,
+            "evidence": "assert.equal(submit.status, 0, `setup: sd submit must succeed on the stream: ${combineOutput(submit)}`);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "checkout-stream-submit"
+          ],
+          "obligations": [
+            "stream commit succeeds"
+          ]
+        },
+        {
+          "id": "checkout-stream-commit-after",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 82,
+            "evidence": "const after = repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedRelation",
+              "role": "facet",
+              "value": "notEqual before"
+            }
+          ],
+          "facets": [
+            "git:head",
+            "commit:moves-head"
+          ],
+          "dependsOn": [
+            "checkout-stream-submit-exit"
+          ],
+          "obligations": [
+            "stream submit advances HEAD"
+          ]
+        },
+        {
+          "id": "checkout-stream-default",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 151,
+            "evidence": "const stream = await fixture.repo.runSd([\"stream\", \"default\"]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "stream",
+                "default"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:stream",
+            "checkout:moving",
+            "hook:post-checkout"
+          ],
+          "dependsOn": [
+            "checkout-stream-commit-after"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-nonzero-warning",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 155,
+            "evidence": "assert.equal(errorEnvelope.status, \"ok\", \"AssertionError: expected the sd stream envelope status to remain ok when the post-checkout hook exits nonzero\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "envelopeStatus",
+              "role": "semantic",
+              "value": "ok"
+            },
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "exitCode",
+              "role": "facet",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:multiplicity:one",
+            "exit:3",
+            "nonzero:warning",
+            "sd-status:ok"
+          ],
+          "dependsOn": [
+            "checkout-stream-default"
+          ],
+          "obligations": [
+            "nonzero post-checkout exit is reported without failing sd stream"
+          ]
+        },
+        {
+          "id": "checkout-nonzero-hook-entry",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 157,
+            "evidence": "assert.ok(failingHook, \"AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with exitCode 3, but no hooks entry was present\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "ran",
+              "role": "semantic",
+              "value": true
+            },
+            {
+              "name": "exitCode",
+              "role": "semantic",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:multiplicity:one",
+            "exit:3"
+          ],
+          "dependsOn": [
+            "checkout-nonzero-warning"
+          ],
+          "obligations": [
+            "failing post-checkout hook entry is present"
+          ]
+        },
+        {
+          "id": "checkout-nonzero-hook-exit",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 159,
+            "evidence": "assert.equal(failingHook!.exitCode, 3, \"AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 3 when the hook exits nonzero\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "exitCode",
+              "role": "semantic",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "exit:3"
+          ],
+          "dependsOn": [
+            "checkout-nonzero-hook-entry"
+          ],
+          "obligations": [
+            "post-checkout exit code 3 is preserved"
+          ]
+        },
+        {
+          "id": "checkout-nonzero-branch-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 159,
+            "evidence": "const branchHead = fixture.repo.git([\"symbolic-ref\", \"--short\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "symbolic-ref",
+                "--short",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedHead",
+              "role": "semantic",
+              "value": "main"
+            }
+          ],
+          "facets": [
+            "git:head",
+            "head:attached"
+          ],
+          "dependsOn": [
+            "checkout-nonzero-hook-exit"
+          ],
+          "obligations": [
+            "HEAD remains attached to main after warning"
+          ]
+        },
+        {
+          "id": "checkout-successful-switch-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 167,
+            "evidence": "const previousHead = fixture.repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head",
+            "checkout:second-moving-switch"
+          ],
+          "dependsOn": [
+            "checkout-nonzero-branch-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-successful-switch",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 169,
+            "evidence": "const movingSwitch = await fixture.repo.runSd([\"stream\", \"alpha\"]);"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "stream",
+                "alpha"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:stream",
+            "checkout:moving",
+            "hook:post-checkout"
+          ],
+          "dependsOn": [
+            "checkout-successful-switch-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-successful-hook-entry",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 173,
+            "evidence": "assert.ok(postCheckout, \"AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "ran",
+              "role": "semantic",
+              "value": true
+            },
+            {
+              "name": "exitCode",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:multiplicity:one",
+            "exit:0"
+          ],
+          "dependsOn": [
+            "checkout-successful-switch"
+          ],
+          "obligations": [
+            "successful post-checkout hook entry is present"
+          ]
+        },
+        {
+          "id": "checkout-successful-hook-duration",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 176,
+            "evidence": "assert.equal(typeof postCheckout!.durationMs, \"number\", \"AssertionError: expected the post-checkout lifecycle hook entry to carry a numeric durationMs\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "durationType",
+              "role": "semantic",
+              "value": "number"
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "duration:numeric"
+          ],
+          "dependsOn": [
+            "checkout-successful-hook-entry"
+          ],
+          "obligations": [
+            "post-checkout duration is numeric"
+          ]
+        },
+        {
+          "id": "checkout-successful-hook-multiplicity",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 177,
+            "evidence": "assert.equal(countMarkerLines(fixture.markerPath), 1, \"AssertionError: expected the post-checkout hook marker file to contain exactly one line\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "markerLines",
+              "role": "facet",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:multiplicity:exactly-once"
+          ],
+          "dependsOn": [
+            "checkout-successful-hook-entry"
+          ],
+          "obligations": [
+            "successful moving switch invokes post-checkout exactly once"
+          ]
+        },
+        {
+          "id": "checkout-successful-switch-new-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 179,
+            "evidence": "const newHead = fixture.repo.git([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head"
+          ],
+          "dependsOn": [
+            "checkout-successful-hook-multiplicity"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "checkout-successful-hook-arguments",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 185,
+            "evidence": "assert.deepStrictEqual(recordedArgs, [previousHead, newHead, \"1\"], \"AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \\\"1\\\"]\");"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "argumentCount",
+              "role": "facet",
+              "value": 3
+            },
+            {
+              "name": "flag",
+              "role": "semantic",
+              "value": "1"
+            },
+            {
+              "name": "argumentShape",
+              "role": "semantic",
+              "value": [
+                "previousHead",
+                "newHead",
+                "1"
+              ]
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "hook:argument-count:3",
+            "hook:arguments:previousHead,newHead,1"
+          ],
+          "dependsOn": [
+            "checkout-successful-switch-new-head"
+          ],
+          "obligations": [
+            "post-checkout receives previous HEAD, new HEAD, and branch flag 1"
+          ]
+        },
+        {
+          "id": "checkout-successful-hook-output",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "line": 187,
+            "evidence": "typeof postCheckout!.outputPreview === \"string\" && (postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),"
+          },
+          "fixtureId": "checkout-repo",
+          "parameters": [
+            {
+              "name": "outputShape",
+              "role": "semantic",
+              "value": "3|previousHead|newHead|1"
+            }
+          ],
+          "facets": [
+            "hook:post-checkout",
+            "output:preview",
+            "hook:argument-count:3"
+          ],
+          "dependsOn": [
+            "checkout-successful-hook-arguments"
+          ],
+          "obligations": [
+            "lifecycle output preview includes printed hook arguments"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-hook-managed-set",
+      "source": {
+        "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+        "test": "keeps the managed hook set pinned to the three guard hooks while capturing post-merge and post-checkout bodies"
+      },
+      "steps": [
+        {
+          "id": "managed-commit-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 33,
+            "evidence": "r.commit(\"README.md\", \"base\\n\", \"initial\");"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "README.md"
+            }
+          ],
+          "facets": [
+            "fixture:initial-commit"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "managed-sd-init",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 35,
+            "evidence": "const init = await r.runSd([\"init\"]);"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "init"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:init"
+          ],
+          "dependsOn": [
+            "managed-commit-base"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "managed-sd-init-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 36,
+            "evidence": "assert.equal(init.status, 0, combineOutput(init));"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "managed-sd-init"
+          ],
+          "obligations": [
+            "sd init succeeds"
+          ]
+        },
+        {
+          "id": "managed-hook-set-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 63,
+            "evidence": "writeHook(ownHooksDir, \"pre-commit\", preCommitBody);"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "hooks",
+              "role": "semantic",
+              "value": [
+                "pre-commit",
+                "reference-transaction",
+                "pre-push",
+                "post-merge",
+                "post-checkout"
+              ]
+            },
+            {
+              "name": "multiplicity",
+              "role": "facet",
+              "value": 5
+            }
+          ],
+          "facets": [
+            "hook:fixture-set",
+            "hook:multiplicity:5"
+          ],
+          "dependsOn": [
+            "managed-sd-init-exit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "managed-sd-status",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 69,
+            "evidence": "const status = await r.runSd([\"status\"]);"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:status"
+          ],
+          "dependsOn": [
+            "managed-hook-set-fixture"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "managed-sd-status-exit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 70,
+            "evidence": "assert.equal(status.status, 0, combineOutput(status));"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "exit:0"
+          ],
+          "dependsOn": [
+            "managed-sd-status"
+          ],
+          "obligations": [
+            "sd status succeeds with captured hooks"
+          ]
+        },
+        {
+          "id": "managed-inspection",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 91,
+            "evidence": "const inspection = inspectGitInterlock(r.cwd);"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [],
+          "facets": [
+            "interlock:inspect"
+          ],
+          "dependsOn": [
+            "managed-sd-status-exit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "managed-hook-names",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 99,
+            "evidence": "the managed hook set should stay pinned to the three guard hooks"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "managedHooks",
+              "role": "semantic",
+              "value": [
+                "pre-commit",
+                "reference-transaction",
+                "pre-push"
+              ]
+            },
+            {
+              "name": "multiplicity",
+              "role": "facet",
+              "value": 3
+            }
+          ],
+          "facets": [
+            "hook:managed-set",
+            "hook:multiplicity:three",
+            "hook:set-exact"
+          ],
+          "dependsOn": [
+            "managed-inspection"
+          ],
+          "obligations": [
+            "managed hook names equal the three guard hooks"
+          ]
+        },
+        {
+          "id": "managed-dispatcher-names",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 104,
+            "evidence": "the managed hooks directory should hold dispatcher files for exactly the three guard hooks"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "dispatchers",
+              "role": "semantic",
+              "value": [
+                "pre-commit",
+                "reference-transaction",
+                "pre-push"
+              ]
+            }
+          ],
+          "facets": [
+            "hook:dispatcher-set",
+            "hook:multiplicity:three",
+            "hook:set-exact"
+          ],
+          "dependsOn": [
+            "managed-hook-names"
+          ],
+          "obligations": [
+            "managed dispatcher set contains exactly the three guard hooks"
+          ]
+        },
+        {
+          "id": "managed-post-merge-body",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 115,
+            "evidence": "fs.readFileSync(postMergeCapturedPath, \"utf8\"),"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-merge"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo post-merge hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "managed-dispatcher-names"
+          ],
+          "obligations": [
+            "post-merge body is captured exactly"
+          ]
+        },
+        {
+          "id": "managed-post-checkout-body",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 125,
+            "evidence": "fs.readFileSync(postCheckoutCapturedPath, \"utf8\"),"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "hook",
+              "role": "semantic",
+              "value": "post-checkout"
+            },
+            {
+              "name": "body",
+              "role": "semantic",
+              "value": "repo post-checkout hook body\\n"
+            }
+          ],
+          "facets": [
+            "hook:capture",
+            "body:exact"
+          ],
+          "dependsOn": [
+            "managed-post-merge-body"
+          ],
+          "obligations": [
+            "post-checkout body is captured exactly"
+          ]
+        },
+        {
+          "id": "managed-dispatchers-on-disk",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "line": 135,
+            "evidence": "[\"pre-commit\", \"pre-push\", \"reference-transaction\"],"
+          },
+          "fixtureId": "managed-repo",
+          "parameters": [
+            {
+              "name": "dispatchersOnDisk",
+              "role": "semantic",
+              "value": [
+                "pre-commit",
+                "pre-push",
+                "reference-transaction"
+              ]
+            },
+            {
+              "name": "excludedCapturedFiles",
+              "role": "facet",
+              "value": ".old"
+            }
+          ],
+          "facets": [
+            "hook:dispatcher-set",
+            "hook:multiplicity:three",
+            "hook:set-exact",
+            "capture:old-files-excluded"
+          ],
+          "dependsOn": [
+            "managed-post-checkout-body"
+          ],
+          "obligations": [
+            "managed hooks directory contains exactly the three dispatcher files"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "merge-commits-large-blob",
+      "source": {
+        "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+        "test": "merges a divergence whose blob reads exceed the sync git buffer"
+      },
+      "steps": [
+        {
+          "id": "largeblob-config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 30,
+            "evidence": "assert.equal(ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]).status, 0);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:config",
+            "exit:0"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 31,
+            "evidence": "assert.equal(ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]).status, 0);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:config",
+            "exit:0"
+          ],
+          "dependsOn": [
+            "largeblob-config-user-name"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-seed-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 32,
+            "evidence": "ctx.writeFile(\"seed.txt\", \"seed\\n\");"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "seed.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "seed\\n"
+            }
+          ],
+          "facets": [
+            "fixture:seed"
+          ],
+          "dependsOn": [
+            "largeblob-config-user-email"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-git-add-seed",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 35,
+            "evidence": "{ args: [\"add\", \"seed.txt\"], expectStatus: 0 },"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "seed.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:add",
+            "exit:0"
+          ],
+          "dependsOn": [
+            "largeblob-seed-file"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-git-commit-seed",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 36,
+            "evidence": "{ args: [\"commit\", \"-m\", \"seed\"], expectStatus: 0 },"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "seed"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:commit",
+            "exit:0"
+          ],
+          "dependsOn": [
+            "largeblob-git-add-seed"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-base-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 42,
+            "evidence": "const base = ctx.runCommand([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head"
+          ],
+          "dependsOn": [
+            "largeblob-git-commit-seed"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-size-facet",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 44,
+            "evidence": "const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "blobSizeBytes",
+              "role": "facet",
+              "value": 2097152
+            },
+            {
+              "name": "syncBufferLimitBytes",
+              "role": "facet",
+              "value": 1048576
+            },
+            {
+              "name": "sizeRelation",
+              "role": "facet",
+              "value": "blob exceeds configured sync buffer"
+            },
+            {
+              "name": "leadSentinel",
+              "role": "facet",
+              "value": 65
+            },
+            {
+              "name": "tailSentinel",
+              "role": "facet",
+              "value": 90
+            }
+          ],
+          "facets": [
+            "blob:size:2MiB",
+            "buffer:cap:1MiB",
+            "blob:over-cap",
+            "blob:sentinels"
+          ],
+          "dependsOn": [
+            "largeblob-base-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-write-blob",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 47,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"big.bin\"), buf);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "big.bin"
+            },
+            {
+              "name": "bytes",
+              "role": "facet",
+              "value": 2097152
+            }
+          ],
+          "facets": [
+            "blob:size:2MiB",
+            "blob:path:big.bin"
+          ],
+          "dependsOn": [
+            "largeblob-size-facet"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-git-add-blob",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 48,
+            "evidence": "assert.equal(ctx.runCommand([\"add\", \"big.bin\"]).status, 0);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "big.bin"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:add",
+            "exit:0"
+          ],
+          "dependsOn": [
+            "largeblob-write-blob"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-git-commit-blob",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 49,
+            "evidence": "assert.equal(ctx.runCommand([\"commit\", \"-m\", \"large blob\"]).status, 0);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "large blob"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:commit",
+            "exit:0",
+            "blob:size:2MiB"
+          ],
+          "dependsOn": [
+            "largeblob-git-add-blob"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-ours-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 50,
+            "evidence": "const ours = ctx.runCommand([\"rev-parse\", \"HEAD\"]).stdout.trim();"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            }
+          ],
+          "facets": [
+            "git:head",
+            "merge:ours"
+          ],
+          "dependsOn": [
+            "largeblob-git-commit-blob"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-configure-sync-buffer",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 53,
+            "evidence": "setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "maxBytes",
+              "role": "facet",
+              "value": 1048576
+            }
+          ],
+          "facets": [
+            "buffer:cap:1MiB",
+            "blob:over-cap"
+          ],
+          "dependsOn": [
+            "largeblob-ours-head"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-merge-product",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 56,
+            "evidence": "result = await mergeCommits(ctx.repoRoot, { base, ours, theirs: base }, scratchIndex);"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "base",
+              "role": "semantic",
+              "value": "base"
+            },
+            {
+              "name": "ours",
+              "role": "semantic",
+              "value": "ours"
+            },
+            {
+              "name": "theirs",
+              "role": "semantic",
+              "value": "base"
+            },
+            {
+              "name": "scratchIndex",
+              "role": "incidental",
+              "value": ".merge-index"
+            }
+          ],
+          "facets": [
+            "merge:ours-only-add",
+            "blob:size:2MiB",
+            "buffer:cap:1MiB",
+            "path:streaming-git"
+          ],
+          "dependsOn": [
+            "largeblob-configure-sync-buffer"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-no-conflicts",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 61,
+            "evidence": "assert.equal(result.conflicts.length, 0, \"an ours-only add is not a conflict\");"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "conflictCount",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "merge:conflicts:0",
+            "merge:ours-only-add"
+          ],
+          "dependsOn": [
+            "largeblob-merge-product"
+          ],
+          "obligations": [
+            "large blob merge completes without conflicts"
+          ]
+        },
+        {
+          "id": "largeblob-merged-tree",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 62,
+            "evidence": "const merged = ctx.runCommand([\"ls-tree\", \"-r\", \"--name-only\", result.tree]).stdout.split(\"\\n\");"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "result.tree"
+              ]
+            }
+          ],
+          "facets": [
+            "git:ls-tree",
+            "blob:path:big.bin"
+          ],
+          "dependsOn": [
+            "largeblob-no-conflicts"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "largeblob-survives-merge",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+            "line": 63,
+            "evidence": "assert.ok(merged.includes(\"big.bin\"), \"the large ours-only blob should survive into the merged tree\");"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "big.bin"
+            },
+            {
+              "name": "blobSizeBytes",
+              "role": "facet",
+              "value": 2097152
+            }
+          ],
+          "facets": [
+            "merge:tree-contains-blob",
+            "blob:size:2MiB",
+            "blob:path:big.bin"
+          ],
+          "dependsOn": [
+            "largeblob-merged-tree"
+          ],
+          "obligations": [
+            "large ours-only blob survives into merged tree"
+          ]
+        }
+      ]
+    }
+  ]
+}
