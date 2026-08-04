@@ -13,6 +13,7 @@ import test from "node:test";
 
 const sourceFile = "test/unit/contract-obligation-verifier.test.ts";
 const sourceTest = "obligation verifier accepts valid manifests and rejects incomplete ones";
+const tsxImport = import.meta.resolve("tsx");
 
 function manifestFor(contractSourceFile: string, contractSourceTest: string) {
   return {
@@ -127,7 +128,7 @@ function runManifestVerifier(manifestPath: string) {
 function runAllVerifier(verifierPath: string, cwd: string) {
   return spawnSync(
     process.execPath,
-    ["--import", "tsx", verifierPath, "--all", "--require-contract-files"],
+    ["--import", tsxImport, verifierPath, "--all", "--require-contract-files"],
     {
       cwd,
       encoding: "utf8",
@@ -390,7 +391,7 @@ test("obligation verifier accepts valid manifests and rejects incomplete ones", 
   }
 
   const allRoot = mkdtempSync(
-    join(process.cwd(), "test-results", "contract-obligations-all-"),
+    join(tmpdir(), "contract-obligations-all-"),
   );
   try {
     const contractsDirectory = join(allRoot, "test", "contracts");

@@ -138,6 +138,35 @@ The active coverage model keeps the default path in contract cards and MemoryPal
 scenarios, while only the platform-specific subprocess cases get dedicated
 subprocess contracts.
 
+## Obligation manifests
+
+The reviewed obligation model has four call categories: `setup`, `product`,
+`asserted`, and `observation`. Parameters have four roles: `incidental`,
+`generated`, `semantic`, and `facet`. A manifest step records its source file,
+line, and evidence; the body-proof rule is that every obligation must be
+grounded in that source evidence rather than inferred from a name or a
+placeholder.
+
+Manifest shards live under `test/contracts/dsl/manifests`. Every shard name ends
+in `.manifest.json`, and every `test/contracts/**/*.test.ts` source file must
+appear exactly once across all shards. Validate one manifest with:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --manifest <path>
+```
+
+Validate the complete shard set and require exactly one manifest coverage entry
+for every contract test file with:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --all --require-contract-files
+```
+
+Migration is non-reducing: moving a scenario into the DSL does not authorize
+call removal or spawn reduction. The obligation manifest preserves the reviewed
+contract, while descendant Git activity is accounted for as a separate Git
+metric and must not be folded into, or used to reduce, the contract metric.
+
 ## Turning it on
 
 There are two ways to enable capture. Both are opt-in and neither reads
