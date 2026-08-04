@@ -81,7 +81,7 @@ sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts --chunks
 sd resolve <path> --current                 # or --incoming / --base
-sd continue                                 # finalizes the branch-divergence transaction
+sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
 
@@ -91,8 +91,10 @@ Resolving and continuing finalizes the recorded branch-divergence transaction
 without replacing the review binding. Ordinary bound `sd sync` is allowed inside
 an active PR-backed sidequest: it pulls only the bound source branch and then
 pushes the bound review branch. It does not select the recorded PR target.
-The `sd continue` command finalizes the recorded branch-divergence pull
-transaction before that following push. For a conflicted ordinary bound
+When the target pull is clean, `sd pull` finalizes the local two-parent merge
+itself and leaves no pending transaction or opened merge files. For a conflicted
+target pull, `sd continue` finalizes the recorded branch-divergence transaction
+before that following push. For a conflicted ordinary bound
 `sd sync`, resolve every conflict and run `sd continue`; it finalizes and
 publishes the bound review branch, so do not run `sd sync` again.
 

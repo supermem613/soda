@@ -76,6 +76,25 @@ function advanceRemoteBranch(remote: string, branch: string, content: string): s
   }
 }
 
+function advanceRemoteBranchWithFile(remote: string, branch: string, file: string, content: string): string {
+  const other = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+  try {
+    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
+    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
+    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
+    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
+    fs.writeFileSync(path.join(other.cwd, file), content);
+    assert.equal(other.runGit(["add", file]).status, 0);
+    assert.equal(other.runGit(["commit", "-q", "-m", "remote add"]).status, 0);
+    assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
+    return other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+  } finally {
+    other.destroy();
+  }
+}
+
 describe("sd sidequest — native worktree lifecycle", () => {
   it("uses configured sidequest.sparse when --sparse is omitted", async () => {
     const r = new TestRepo({
@@ -1576,10 +1595,8 @@ describe("sd sidequest — native worktree lifecycle", () => {
       advanceRemoteBranch(remote, "main", "target change\n");
       const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
       assert.equal(pulled.status, 0, "sd pull main should succeed for the recorded PR target");
-
-      const continued = await r.runSdIn(sqPath, ["continue"]);
-      assert.equal(continued.status, 0, `sd continue failed: ${continued.stderr || continued.stdout}`);
       assert.equal(fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"), "target change\n", "target change is present after pull");
+      assert.equal(fs.existsSync(path.join(sqPath, "review.txt")), true, "review change is preserved in the finalized merge");
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
@@ -1659,6 +1676,67 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(remoteTip(r, "review"), targetTip, "argumentless push publishes the fast-forwarded tip to review");
     } finally {
       await r.runSd([ "sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-target clean divergence finalizes without opening transaction files", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "local.txt"), "local\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local add"])).status, 0, "submit local add");
+      const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const targetTip = advanceRemoteBranchWithFile(remote, "main", "remote.txt", "remote\n");
+
+      const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
+      const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const parents = r.runGitIn(sqPath, ["rev-list", "--parents", "-n", "1", head]).stdout.trim().split(/\s+/).slice(1);
+      const opened = JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
+        data: { changelists: Array<{ files?: unknown[] }> };
+      };
+      assert.deepEqual(
+        {
+          pullExit: pulled.status,
+          headAdvanced: head !== localTip,
+          parents: new Set(parents),
+          targetContained: r.runGitIn(sqPath, ["merge-base", "--is-ancestor", targetTip, head]).status === 0,
+          transactionExists: fs.existsSync(path.join(r.cwd, ".sd", "worktrees", path.basename(sqPath), "merge-transaction.json")),
+          opened: opened.data.changelists.reduce((count, changelist) => count + (changelist.files?.length ?? 0), 0),
+        },
+        {
+          pullExit: 0,
+          headAdvanced: true,
+          parents: new Set([localTip, targetTip]),
+          targetContained: true,
+          transactionExists: false,
+          opened: 0,
+        },
+        `clean target pull must finalize instead of opening transaction files: ${pulled.stderr || pulled.stdout}`,
+      );
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(path.dirname(remote), { recursive: true, force: true });

@@ -40,7 +40,7 @@ sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts --chunks                       # if branch divergence is reported
 sd resolve <path> --current                 # or --incoming / --base
-sd continue                                 # finalize the pending branch-divergence transaction
+sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
 
@@ -347,8 +347,9 @@ merge commit, advances the workspace HEAD to it, and publishes the result to the
 remote in a single step. Nothing is left opened for a later `sd continue`, and the
 journal records the sync as `reconciled` with `published` true. Divergence that
 carries conflicts still records a pending merge for `sd conflicts`, `sd resolve`,
-and `sd continue`, and `sd pull` never publishes, so it also keeps deferring the
-finalize.
+and `sd continue`. `sd pull` never publishes, but a clean divergence still
+finalizes locally as a two-parent merge and leaves no transaction-owned files
+opened.
 
 ### `sd push` on a bound stream
 

@@ -44,7 +44,9 @@ sd pull main
 
 This keeps the current sidequest stream and its review binding. It is not an
 unrestricted sidequest pull: stop if the recorded target or binding is not
-clear.
+clear. A clean divergence is finalized immediately as a local two-parent merge;
+the command must leave no pending merge transaction or transaction-owned files
+opened. Continue only when the pull reports conflicts.
 
 When the recorded target is already target-contained, target-contained updates
 are allowed only when they are fast-forward. The resulting review can be empty
