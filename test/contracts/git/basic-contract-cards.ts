@@ -57,6 +57,15 @@ if (!basicConflictContractCandidate) {
 const basicConflictContract: ContractManifestContract = basicConflictContractCandidate;
 export { basicConflictContract };
 
+const basicExecBitContractCandidate = basicBlameManifest.contracts.find(
+  (contract) => contract.id === "basic-exec-bit",
+);
+if (!basicExecBitContractCandidate) {
+  throw new Error("manifest contract basic-exec-bit is required");
+}
+const basicExecBitContract: ContractManifestContract = basicExecBitContractCandidate;
+export { basicExecBitContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -382,33 +391,49 @@ export const blameContentsHandlers: GitManifestHandlersFactory = (ctx) => {
   };
 };
 
-export const execBitCard: GitCardDefinition = {
-  name: "exec-bit-preserved-on-commit",
-  setup: async (ctx) => {
+export const execBitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "exec-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "exec-write-script": () => {
     ctx.writeFile("run.sh", "#!/bin/sh\necho hi\n");
-    configureUser(ctx);
-
+  },
+  "exec-config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "exec-config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "exec-enable-filemode": () => {
     const fileMode = ctx.runCommand(["config", "core.filemode", "true"]);
     assert.equal(fileMode.status, 0, "core.filemode should be enabled for the contract card repo");
+  },
+  "exec-stage-script": () => {
     const add = ctx.runCommand(["add", "run.sh"]);
     assert.equal(add.status, 0, "the executable file should be staged");
+  },
+  "exec-set-index-mode": () => {
     const chmod = ctx.runCommand(["update-index", "--chmod=+x", "run.sh"]);
     assert.equal(chmod.status, 0, "the executable mode should be applied to the index entry");
+  },
+  "exec-commit-script": () => {
     const commit = ctx.runCommand(["commit", "-m", "exec-bit"]);
     assert.equal(commit.status, 0, "the executable file should be committed");
   },
-  commands: [{ args: ["ls-tree", "HEAD", "run.sh"], expectStatus: 0 }],
-  sideEffects: [
-    {
-      name: "the committed entry is present in the tree",
-      assert: (ctx) => {
-        const lsTree = ctx.runCommand(["ls-tree", "HEAD", "run.sh"]);
-        assert.equal(lsTree.status, 0, "ls-tree should resolve the committed entry");
-        assert.ok(lsTree.stdout.includes("run.sh"), "the committed entry should be visible in the tree");
-      },
-    },
-  ],
-};
+  "exec-command-tree": () => {
+    const lsTree = ctx.runCommand(["ls-tree", "HEAD", "run.sh"]);
+    commands.push(lsTree);
+    assert.equal(lsTree.status, 0, "the exec-bit card should inspect the committed tree");
+  },
+  "exec-observe-tree-entry": () => {
+    const lsTree = ctx.runCommand(["ls-tree", "HEAD", "run.sh"]);
+    assert.equal(lsTree.status, 0, "ls-tree should resolve the committed entry");
+    assert.ok(lsTree.stdout.includes("run.sh"), "the committed entry should be visible in the tree");
+  },
+});
 
 export const phantomStatusCard: GitCardDefinition = {
   name: "phantom-status-and-empty-diff",
