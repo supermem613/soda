@@ -10,7 +10,7 @@
       "steps": [
         {
           "id": "minimal.init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
             "line": 125,
@@ -33,8 +33,45 @@
           ]
         },
         {
-          "id": "minimal.config-user-name",
+          "id": "minimal.write-hello",
           "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 18,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "minimal.init"
+          ],
+          "obligations": [
+            "the minimal fixture writes hello.txt with hello\\n"
+          ]
+        },
+        {
+          "id": "minimal.config-user-name",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 18,
@@ -67,7 +104,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "minimal.init"
+            "minimal.write-hello"
           ],
           "obligations": [
             "the local user.name configuration succeeds"
@@ -75,7 +112,7 @@
         },
         {
           "id": "minimal.config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 20,
@@ -108,7 +145,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "minimal.init"
+            "minimal.config-user-name"
           ],
           "obligations": [
             "the local user.email configuration succeeds"
@@ -139,7 +176,6 @@
             "exit-status"
           ],
           "dependsOn": [
-            "minimal.config-user-name",
             "minimal.config-user-email"
           ],
           "obligations": [
@@ -235,7 +271,7 @@
             "clean-worktree"
           ],
           "dependsOn": [
-            "minimal.commit-initial"
+            "minimal.observe-head"
           ],
           "obligations": [
             "the working tree status is empty after the commit"
@@ -261,7 +297,9 @@
             "exit-status",
             "version"
           ],
-          "dependsOn": [],
+          "dependsOn": [
+            "minimal.observe-clean-worktree"
+          ],
           "obligations": [
             "the production Git version is captured for the minimal contract"
           ]
