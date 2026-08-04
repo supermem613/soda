@@ -148,7 +148,7 @@
         },
         {
           "id": "blame-rendered-contents",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 251,
@@ -310,7 +310,7 @@
         },
         {
           "id": "conflict-produce-markers",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 116,
@@ -385,7 +385,7 @@
         },
         {
           "id": "conflict-commit-resolution",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 131,
@@ -688,7 +688,7 @@
         },
         {
           "id": "exec-commit-script",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 282,
@@ -1004,7 +1004,7 @@
         },
         {
           "id": "revert-reject-merge",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 175,

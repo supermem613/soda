@@ -116,7 +116,7 @@
         },
         {
           "id": "minimal.add-hello",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 24,
@@ -148,7 +148,7 @@
         },
         {
           "id": "minimal.commit-initial",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 25,
@@ -478,7 +478,7 @@
         },
         {
           "id": "phantom.product-status",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 318,
@@ -666,7 +666,7 @@
         },
         {
           "id": "side-effect.product-init",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 57,
@@ -698,7 +698,7 @@
         },
         {
           "id": "side-effect.product-add",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 58,
@@ -729,7 +729,7 @@
         },
         {
           "id": "side-effect.product-commit",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 59,
@@ -760,7 +760,7 @@
         },
         {
           "id": "side-effect.product-rev-parse",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 60,
@@ -792,7 +792,7 @@
         },
         {
           "id": "side-effect.product-ls-tree",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 61,
@@ -829,7 +829,7 @@
         },
         {
           "id": "side-effect.product-show",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 62,
@@ -1280,7 +1280,7 @@
         },
         {
           "id": "staged.product-diff-names",
-          "category": "product",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
             "line": 361,
