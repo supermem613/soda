@@ -6,6 +6,8 @@ import type { ProcResult } from "../../../src/platform/proc.js";
 import { requireGitBackend } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
 import { recordWorktreeMutation } from "../../support/testBackend.js";
+import type { ContractManifestContract } from "../dsl/manifest.js";
+import { runManifestContract, type ManifestStepHandlers } from "../dsl/runtime.js";
 
 // This harness is for production-only git card-runner contracts. It exercises
 // the production git backend directly and intentionally avoids the MemoryPal
@@ -53,6 +55,18 @@ export interface GitCardRunContext {
 export interface GitCardRunResult {
   cardName: string;
   metadata: GitCardMetadata;
+  commands: GitCommandResult[];
+}
+
+export type GitManifestHandlersFactory = (
+  ctx: GitCardRunContext,
+  commands: GitCommandResult[],
+) => ManifestStepHandlers;
+
+export interface GitManifestRunResult {
+  contractId: string;
+  metadata: GitCardMetadata;
+  completedStepIds: string[];
   commands: GitCommandResult[];
 }
 
@@ -153,6 +167,38 @@ export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunRes
     return {
       cardName: card.name,
       metadata,
+      commands,
+    };
+  } finally {
+    removeTempDir(repoRoot);
+  }
+}
+
+export async function runGitManifestContract(
+  contract: ContractManifestContract,
+  handlersFactory: GitManifestHandlersFactory,
+): Promise<GitManifestRunResult> {
+  const repoRoot = createTempDir("git-card-");
+  try {
+    const metadata: GitCardMetadata = {
+      platform: process.platform,
+      get gitVersion() {
+        return captureGitVersion();
+      },
+    };
+
+    const ctx = createRunContext(repoRoot, metadata);
+    const commands: GitCommandResult[] = [];
+    const completedStepIds = await runManifestContract(
+      contract,
+      handlersFactory(ctx, commands),
+      { reviewer: "semantic-review" },
+    );
+
+    return {
+      contractId: contract.id,
+      metadata,
+      completedStepIds,
       commands,
     };
   } finally {

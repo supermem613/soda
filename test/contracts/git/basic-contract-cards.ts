@@ -1,9 +1,35 @@
 import fs from "node:fs";
 import path from "node:path";
 import { strict as assert } from "node:assert";
-import { type GitCardDefinition, type GitCardRunContext } from "./harness.js";
+import {
+  type GitCardDefinition,
+  type GitCardRunContext,
+  type GitManifestHandlersFactory,
+} from "./harness.js";
+import {
+  validateContractManifest,
+  type ContractManifest,
+  type ContractManifestContract,
+} from "../dsl/manifest.js";
 
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
+
+const basicManifest = validateContractManifest(
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m03-basic-b.manifest.json"),
+      "utf8",
+    ),
+  ) as ContractManifest,
+);
+const basicMinimalContractCandidate = basicManifest.contracts.find(
+  (contract) => contract.id === "basic-minimal",
+);
+if (!basicMinimalContractCandidate) {
+  throw new Error("manifest contract basic-minimal is required");
+}
+const basicMinimalContract: ContractManifestContract = basicMinimalContractCandidate;
+export { basicMinimalContract };
 
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
@@ -12,38 +38,46 @@ function configureUser(ctx: GitCardRunContext): void {
   assert.equal(userEmail.status, 0, "user.email should be configured");
 }
 
-export const minimalCommitCard: GitCardDefinition = {
-  name: "minimal-commit",
-  setup: async (ctx) => {
+export const minimalCommitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "minimal.init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "minimal.write-hello": () => {
     ctx.writeFile("hello.txt", "hello\n");
+  },
+  "minimal.config-user-name": () => {
     const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
     assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "minimal.config-user-email": () => {
     const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
     assert.equal(userEmail.status, 0, "user.email should be configured");
   },
-  commands: [
-    { args: ["add", "hello.txt"], expectStatus: 0 },
-    { args: ["commit", "-m", "initial"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "committed content is visible at HEAD",
-      assert: (ctx) => {
-        const head = ctx.runCommand(["rev-parse", "HEAD"]);
-        assert.equal(head.status, 0, "HEAD should resolve");
-        assert.ok(head.stdout.trim().length > 0, "HEAD should point at a commit");
-      },
-    },
-    {
-      name: "working tree is clean after the commit",
-      assert: (ctx) => {
-        const status = ctx.runCommand(["status", "--short"]);
-        assert.equal(status.status, 0, "status should run");
-        assert.equal(status.stdout, "", "working tree should be clean");
-      },
-    },
-  ],
-};
+  "minimal.add-hello": () => {
+    const add = ctx.runCommand(["add", "hello.txt"]);
+    commands.push(add);
+    assert.equal(add.status, 0, "minimal-commit command add hello.txt should exit 0");
+  },
+  "minimal.commit-initial": () => {
+    const commit = ctx.runCommand(["commit", "-m", "initial"]);
+    commands.push(commit);
+    assert.equal(commit.status, 0, "minimal-commit command commit -m initial should exit 0");
+  },
+  "minimal.observe-head": () => {
+    const head = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(head.status, 0, "HEAD should resolve");
+    assert.ok(head.stdout.trim().length > 0, "HEAD should point at a commit");
+  },
+  "minimal.observe-clean-worktree": () => {
+    const status = ctx.runCommand(["status", "--short"]);
+    assert.equal(status.status, 0, "status should run");
+    assert.equal(status.stdout, "", "working tree should be clean");
+  },
+  "minimal.capture-git-version": () => {
+    void ctx.metadata.gitVersion;
+  },
+});
 
 export const basicSideEffectCard: GitCardDefinition = {
   name: "basic-side-effects",
