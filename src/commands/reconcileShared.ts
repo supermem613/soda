@@ -206,18 +206,18 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const streams = readStreams(ctx.workspaceDir);
   const stream = currentStream(streams, ctx.wtName);
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
-  const sidequestBinding = stream !== DEFAULT_STREAM ? streams.streams[stream] : undefined;
-  const sidequestPullAuthorization = (() => {
-    if (!sidequest || stream === DEFAULT_STREAM) {
+  const namedStreamBinding = stream !== DEFAULT_STREAM ? streams.streams[stream] : undefined;
+  const namedStreamPullAuthorization = (() => {
+    if (stream === DEFAULT_STREAM) {
       return null;
     }
-    if (!sidequestBinding?.remoteBranch) {
+    if (!namedStreamBinding?.remoteBranch) {
       return null;
     }
-    const name = sidequest.name ?? "<name>";
-    const boundRemote = sidequestBinding?.remote ?? "origin";
-    const boundBranch = sidequestBinding?.remoteBranch;
-    const targetBranch = sidequestBinding?.pr?.targetRef?.replace(/^refs\/heads\//, "");
+    const context = sidequest ? `sidequest ${sidequest.name ?? "<name>"}` : `stream ${stream}`;
+    const boundRemote = namedStreamBinding.remote ?? "origin";
+    const boundBranch = namedStreamBinding.remoteBranch;
+    const targetBranch = namedStreamBinding.pr?.targetRef?.replace(/^refs\/heads\//, "");
     const selectedRemote = opts.remoteExplicit ? (opts.remote ?? "origin") : boundRemote;
     const targetRemoteSuffix = opts.remoteExplicit && selectedRemote !== boundRemote ? ` -r ${boundRemote}` : "";
     const guidance = targetBranch && targetBranch !== boundBranch
@@ -227,7 +227,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     if (opts.remoteExplicit && selectedRemote !== boundRemote) {
       const branch = opts.streamBranch ? ` ${opts.streamBranch}` : "";
       return new SodaError({
-        sdMessage: `soda: sd ${label}${branch} via remote ${selectedRemote} is not authorized inside sidequest ${name}; the stream is bound to remote ${boundRemote}.`,
+        sdMessage: `soda: sd ${label}${branch} via remote ${selectedRemote} is not authorized for ${context}; it is bound to remote ${boundRemote}.`,
         hint: guidance,
       });
     }
@@ -235,7 +235,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     const target = opts.streamBranch ?? boundBranch;
     if (!target || (target !== boundBranch && target !== targetBranch)) {
       return new SodaError({
-        sdMessage: `soda: sd ${label} ${opts.streamBranch ?? "<bound branch>"} is not authorized inside sidequest ${name}.`,
+        sdMessage: `soda: sd ${label} ${opts.streamBranch ?? "<bound branch>"} is not authorized for ${context}.`,
         hint: guidance,
       });
     }
@@ -247,10 +247,10 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
       recordedTarget: targetBranch !== undefined && target === targetBranch && target !== boundBranch,
     };
   })();
-  if (sidequestPullAuthorization instanceof SodaError) {
-    throw sidequestPullAuthorization;
+  if (namedStreamPullAuthorization instanceof SodaError) {
+    throw namedStreamPullAuthorization;
   }
-  if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream && !sidequestPullAuthorization) {
+  if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream && !namedStreamPullAuthorization) {
     throw new SodaError(remoteCommandBlockedInSidequest(sidequest, label));
   }
 
@@ -301,32 +301,32 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     // A stream BOUND to a remote branch (or `sd pull <branch>` naming one)
     // integrates that branch into the stream rather than rebasing onto the
     // default base. An unbound stream with no branch arg keeps rebasing.
-    if (opts.publish && sidequestPullAuthorization && opts.preview) {
+    if (opts.publish && namedStreamPullAuthorization && opts.preview) {
       return previewReconcile(
         ctx,
         opts,
-        sidequestPullAuthorization.target,
-        sidequestPullAuthorization.remote,
+        namedStreamPullAuthorization.target,
+        namedStreamPullAuthorization.remote,
         `refs/sd/streams/${stream}`,
         stream,
       );
     }
-    if (opts.publish && sidequestPullAuthorization) {
+    if (opts.publish && namedStreamPullAuthorization) {
       return reconcileBoundSidequestStream(
         ctx,
         opts,
         stream,
-        sidequestPullAuthorization.remote,
-        sidequestPullAuthorization.target,
+        namedStreamPullAuthorization.remote,
+        namedStreamPullAuthorization.target,
       );
     }
     if (!opts.publish) {
       const binding = readStreams(ctx.workspaceDir).streams[stream];
       const target = opts.streamBranch ?? binding?.remoteBranch;
       if (target) {
-        const remote = sidequestPullAuthorization?.remote ?? opts.remote ?? "origin";
-        const preserveBinding = sidequestPullAuthorization?.preserveBinding ?? false;
-        const recordedTarget = sidequestPullAuthorization?.recordedTarget ?? false;
+        const remote = namedStreamPullAuthorization?.remote ?? opts.remote ?? "origin";
+        const preserveBinding = namedStreamPullAuthorization?.preserveBinding ?? false;
+        const recordedTarget = namedStreamPullAuthorization?.recordedTarget ?? false;
         return integrateStreamBranch(ctx, opts, stream, remote, target, preserveBinding, recordedTarget);
       }
     }

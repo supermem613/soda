@@ -3,6 +3,8 @@
 Use this workflow only when an existing sidequest is bound or published to a
 review/PR and must reconcile the PR's target stream. It is not the local
 refresh/finish workflow, and it is explicit and separate from ordinary `sd sync`.
+The same source/target allowlist is enforced when that named stream is current in
+the main worktree; the binding belongs to the stream, not the sidequest checkout.
 
 ## Safeguards
 
