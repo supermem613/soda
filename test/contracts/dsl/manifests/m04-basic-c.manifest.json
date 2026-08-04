@@ -10,11 +10,11 @@
       "steps": [
         {
           "id": "basic-status-harness-init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
-            "line": 123,
-            "evidence": "runGitCard initializes the temporary repository before running the card"
+            "line": 139,
+            "evidence": "runGitCard invokes the Git backend init call for the temporary repository"
           },
           "fixtureId": "tracked-status-repository",
           "parameters": [
@@ -35,11 +35,42 @@
           ]
         },
         {
-          "id": "basic-status-config-user-name",
+          "id": "basic-status-write-baseline",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 8,
+            "line": 243,
+            "evidence": "statusAndDiffCard writes hello.txt with alpha/beta baseline contents before configuring the commit user"
+          },
+          "fixtureId": "tracked-status-repository",
+          "parameters": [
+            {
+              "name": "relativePath",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "alpha\nbeta\n"
+            }
+          ],
+          "facets": [
+            "hello.txt contains the baseline alpha/beta lines"
+          ],
+          "dependsOn": [
+            "basic-status-harness-init"
+          ],
+          "obligations": [
+            "The baseline tracked file is present before the initial add and commit."
+          ]
+        },
+        {
+          "id": "basic-status-config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
             "evidence": "configureUser runs git config --local user.name before committing the baseline"
           },
           "fixtureId": "tracked-status-repository",
@@ -59,7 +90,7 @@
             "commit identity is configured"
           ],
           "dependsOn": [
-            "basic-status-harness-init"
+            "basic-status-write-baseline"
           ],
           "obligations": [
             "The baseline commit has a deterministic local user name."
@@ -67,10 +98,10 @@
         },
         {
           "id": "basic-status-config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 10,
+            "line": 37,
             "evidence": "configureUser runs git config --local user.email before committing the baseline"
           },
           "fixtureId": "tracked-status-repository",
@@ -98,10 +129,10 @@
         },
         {
           "id": "basic-status-stage-baseline",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 217,
+            "line": 246,
             "evidence": "statusAndDiffCard stages hello.txt before creating the baseline commit"
           },
           "fixtureId": "tracked-status-repository",
@@ -127,10 +158,10 @@
         },
         {
           "id": "basic-status-commit-baseline",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 219,
+            "line": 248,
             "evidence": "statusAndDiffCard commits the staged hello.txt baseline"
           },
           "fixtureId": "tracked-status-repository",
@@ -156,12 +187,43 @@
           ]
         },
         {
-          "id": "basic-status-command-observation",
-          "category": "observation",
+          "id": "basic-status-write-modified",
+          "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 224,
-            "evidence": "statusAndDiffCard declares git status --short as its card command"
+            "line": 251,
+            "evidence": "statusAndDiffCard rewrites hello.txt with the changed BETA line after the baseline commit"
+          },
+          "fixtureId": "tracked-status-modified-worktree",
+          "parameters": [
+            {
+              "name": "relativePath",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "alpha\nBETA\n"
+            }
+          ],
+          "facets": [
+            "hello.txt differs from the committed baseline in the worktree"
+          ],
+          "dependsOn": [
+            "basic-status-commit-baseline"
+          ],
+          "obligations": [
+            "The tracked worktree edit makes hello.txt report as modified."
+          ]
+        },
+        {
+          "id": "basic-status-command-observation",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 253,
+            "evidence": "statusAndDiffCard declares git status --short in its commands list"
           },
           "fixtureId": "tracked-status-modified-worktree",
           "parameters": [
@@ -185,7 +247,7 @@
             "short status marks the tracked path modified"
           ],
           "dependsOn": [
-            "basic-status-commit-baseline"
+            "basic-status-write-modified"
           ],
           "obligations": [
             "git status --short succeeds after the tracked worktree edit.",
@@ -194,11 +256,11 @@
         },
         {
           "id": "basic-status-side-effect-observation",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 230,
-            "evidence": "the status card side effect reruns git status --short and inspects its stdout"
+            "line": 258,
+            "evidence": "the status card side effect runs git status --short and inspects its stdout"
           },
           "fixtureId": "tracked-status-modified-worktree",
           "parameters": [
@@ -230,11 +292,11 @@
         },
         {
           "id": "basic-status-test-assertions",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/basic-status-contract.test.ts",
             "line": 9,
-            "evidence": "the named test asserts one command, status zero, and hello.txt in stdout"
+            "evidence": "the wrapper test asserts one command, status zero, and hello.txt in stdout"
           },
           "fixtureId": "tracked-status-modified-worktree",
           "parameters": [

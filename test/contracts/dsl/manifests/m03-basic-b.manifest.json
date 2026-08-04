@@ -315,10 +315,10 @@
       "steps": [
         {
           "id": "phantom.init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
-            "line": 125,
+            "line": 139,
             "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -338,12 +338,123 @@
           ]
         },
         {
-          "id": "phantom.config-user-name",
+          "id": "phantom.write-attributes",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 9,
-            "evidence": "assert.equal(userName.status, 0, \"user.name should be configured\")"
+            "line": 334,
+            "evidence": "ctx.writeFile(\".gitattributes\", \"* text=auto\\n\");"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": ".gitattributes"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "* text=auto\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.init"
+          ],
+          "obligations": [
+            "the phantom fixture writes .gitattributes with automatic text normalization"
+          ]
+        },
+        {
+          "id": "phantom.write-phantom-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 336,
+            "evidence": "ctx.writeFile(\"phantom.txt\", lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nbeta\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.write-attributes"
+          ],
+          "obligations": [
+            "the phantom fixture writes phantom.txt with the LF baseline"
+          ]
+        },
+        {
+          "id": "phantom.write-real-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 337,
+            "evidence": "ctx.writeFile(\"real.txt\", lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "real.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nbeta\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.write-phantom-baseline"
+          ],
+          "obligations": [
+            "the phantom fixture writes real.txt with the LF baseline"
+          ]
+        },
+        {
+          "id": "phantom.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
           },
           "fixtureId": "phantom-status-and-empty-diff",
           "parameters": [
@@ -372,7 +483,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "phantom.init"
+            "phantom.write-real-baseline"
           ],
           "obligations": [
             "the phantom fixture configures a local user.name"
@@ -380,11 +491,11 @@
         },
         {
           "id": "phantom.config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 11,
-            "evidence": "assert.equal(userEmail.status, 0, \"user.email should be configured\")"
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
           },
           "fixtureId": "phantom-status-and-empty-diff",
           "parameters": [
@@ -413,7 +524,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "phantom.init"
+            "phantom.config-user-name"
           ],
           "obligations": [
             "the phantom fixture configures a local user.email"
@@ -421,10 +532,10 @@
         },
         {
           "id": "phantom.add-baseline",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 307,
+            "line": 341,
             "evidence": "assert.equal(add.status, 0, \"the initial files should be staged\")"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -444,7 +555,6 @@
             "exit-status"
           ],
           "dependsOn": [
-            "phantom.config-user-name",
             "phantom.config-user-email"
           ],
           "obligations": [
@@ -453,10 +563,10 @@
         },
         {
           "id": "phantom.commit-base",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 309,
+            "line": 343,
             "evidence": "assert.equal(commit.status, 0, \"the baseline commit should succeed\")"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -483,11 +593,49 @@
           ]
         },
         {
-          "id": "phantom.stage-crlf",
+          "id": "phantom.write-phantom-crlf",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 314,
+            "line": 346,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"phantom.txt\"), crlf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "crlf"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "phantom-path"
+          ],
+          "dependsOn": [
+            "phantom.commit-base"
+          ],
+          "obligations": [
+            "the phantom worktree copy is rewritten with CRLF bytes before staging"
+          ]
+        },
+        {
+          "id": "phantom.stage-crlf",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 348,
             "evidence": "assert.equal(stage.status, 0, \"the CRLF copy should be staged\")"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -508,10 +656,86 @@
             "phantom-path"
           ],
           "dependsOn": [
-            "phantom.commit-base"
+            "phantom.write-phantom-crlf"
           ],
           "obligations": [
             "the phantom path is staged with its CRLF representation"
+          ]
+        },
+        {
+          "id": "phantom.write-phantom-lf",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 349,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"phantom.txt\"), lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "lf"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "phantom-path"
+          ],
+          "dependsOn": [
+            "phantom.stage-crlf"
+          ],
+          "obligations": [
+            "the phantom worktree copy is restored to LF bytes after staging"
+          ]
+        },
+        {
+          "id": "phantom.write-real-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 350,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"real.txt\"), \"alpha\\nBETA\\ngamma\\ndelta\\n\");"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "real.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nBETA\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "real-edit-path"
+          ],
+          "dependsOn": [
+            "phantom.write-phantom-lf"
+          ],
+          "obligations": [
+            "the phantom fixture writes the genuine real.txt edit"
           ]
         },
         {
@@ -519,7 +743,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 318,
+            "line": 352,
             "evidence": "commands: [{ args: [\"status\", \"--porcelain=v1\"], expectStatus: 0 }]"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -540,7 +764,7 @@
             "porcelain-v1"
           ],
           "dependsOn": [
-            "phantom.stage-crlf"
+            "phantom.write-real-edit"
           ],
           "obligations": [
             "the phantom status command exits successfully"
@@ -548,10 +772,10 @@
         },
         {
           "id": "phantom.observe-status",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 325,
+            "line": 359,
             "evidence": "assert.ok(status.stdout.includes(\"phantom.txt\"), \"status should mention the phantom path\")"
           },
           "fixtureId": "phantom-status-and-empty-diff",
@@ -598,10 +822,10 @@
       "steps": [
         {
           "id": "side-effect.init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
-            "line": 125,
+            "line": 139,
             "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
           },
           "fixtureId": "basic-side-effects",
@@ -621,12 +845,49 @@
           ]
         },
         {
-          "id": "side-effect.config-user-name",
+          "id": "side-effect.write-hello",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 51,
-            "evidence": "assert.equal(userName.status, 0, \"user.name should be configured\")"
+            "line": 85,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "side-effect.init"
+          ],
+          "obligations": [
+            "the side-effect fixture writes hello.txt with hello\\n"
+          ]
+        },
+        {
+          "id": "side-effect.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -655,7 +916,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "side-effect.init"
+            "side-effect.write-hello"
           ],
           "obligations": [
             "the side-effect fixture configures a local user.name"
@@ -663,11 +924,11 @@
         },
         {
           "id": "side-effect.config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 53,
-            "evidence": "assert.equal(userEmail.status, 0, \"user.email should be configured\")"
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -696,7 +957,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "side-effect.init"
+            "side-effect.config-user-name"
           ],
           "obligations": [
             "the side-effect fixture configures a local user.email"
@@ -707,7 +968,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 57,
+            "line": 92,
             "evidence": "{ args: [\"init\", \"--quiet\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -727,7 +988,6 @@
             "exit-status"
           ],
           "dependsOn": [
-            "side-effect.config-user-name",
             "side-effect.config-user-email"
           ],
           "obligations": [
@@ -739,7 +999,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 58,
+            "line": 93,
             "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -770,7 +1030,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 59,
+            "line": 94,
             "evidence": "{ args: [\"commit\", \"-m\", \"initial\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -801,7 +1061,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 60,
+            "line": 95,
             "evidence": "{ args: [\"rev-parse\", \"HEAD\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -833,7 +1093,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 61,
+            "line": 96,
             "evidence": "{ args: [\"ls-tree\", \"-r\", \"HEAD\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -859,7 +1119,7 @@
             "tree"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.product-rev-parse"
           ],
           "obligations": [
             "the product ls-tree command succeeds"
@@ -870,7 +1130,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 62,
+            "line": 97,
             "evidence": "{ args: [\"show\", \"HEAD:hello.txt\"], expectStatus: 0 }"
           },
           "fixtureId": "basic-side-effects",
@@ -891,7 +1151,7 @@
             "blob-content"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.product-ls-tree"
           ],
           "obligations": [
             "the product show command succeeds"
@@ -899,11 +1159,11 @@
         },
         {
           "id": "side-effect.observe-symbolic-head",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 69,
-            "evidence": "assert.ok(headRef.stdout.trim().startsWith(\"refs/heads/\"), \"HEAD should point at a local branch ref\")"
+            "line": 105,
+            "evidence": "assert.ok(headRef.stdout.trim().startsWith(\"refs/heads/\"), \"HEAD should point at a local branch ref\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -923,7 +1183,7 @@
             "branch-ref"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.product-show"
           ],
           "obligations": [
             "HEAD resolves to a local branch reference"
@@ -931,11 +1191,11 @@
         },
         {
           "id": "side-effect.observe-head-commit",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 71,
-            "evidence": "assert.equal(headCommit.status, 0, \"HEAD should resolve to a commit\")"
+            "line": 108,
+            "evidence": "assert.equal(headCommit.status, 0, \"HEAD should resolve to a commit\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -955,7 +1215,7 @@
             "commit-ref"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.observe-symbolic-head"
           ],
           "obligations": [
             "HEAD resolves successfully after the side-effect commit"
@@ -963,11 +1223,11 @@
         },
         {
           "id": "side-effect.observe-symbolic-commit",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 73,
-            "evidence": "assert.equal(refCommit.stdout.trim(), headCommit.stdout.trim(), \"HEAD ref and HEAD commit should match\")"
+            "line": 112,
+            "evidence": "assert.equal(refCommit.stdout.trim(), headCommit.stdout.trim(), \"HEAD ref and HEAD commit should match\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -988,7 +1248,6 @@
             "same-commit"
           ],
           "dependsOn": [
-            "side-effect.observe-symbolic-head",
             "side-effect.observe-head-commit"
           ],
           "obligations": [
@@ -997,11 +1256,11 @@
         },
         {
           "id": "side-effect.observe-tree",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 82,
-            "evidence": "assert.ok(lsTree.stdout.includes(\"hello.txt\"), \"the committed tree should include hello.txt\")"
+            "line": 120,
+            "evidence": "assert.ok(lsTree.stdout.includes(\"hello.txt\"), \"the committed tree should include hello.txt\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -1026,7 +1285,7 @@
             "tree-entry"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.observe-symbolic-commit"
           ],
           "obligations": [
             "the committed tree contains hello.txt"
@@ -1034,11 +1293,11 @@
         },
         {
           "id": "side-effect.observe-blob",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 89,
-            "evidence": "assert.equal(show.stdout, \"hello\\n\", \"the committed blob should preserve the file content\")"
+            "line": 128,
+            "evidence": "assert.equal(show.stdout, \"hello\\n\", \"the committed blob should preserve the file content\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -1063,7 +1322,7 @@
             "blob-content"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.observe-tree"
           ],
           "obligations": [
             "the committed HEAD blob equals hello\\n"
@@ -1074,8 +1333,8 @@
           "category": "observation",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 98,
-            "evidence": "assert.ok(actual.equals(expected), \"the worktree should still contain the committed bytes\")"
+            "line": 137,
+            "evidence": "assert.ok(actual.equals(expected), \"the worktree should still contain the committed bytes\");"
           },
           "fixtureId": "basic-side-effects",
           "parameters": [
@@ -1095,7 +1354,7 @@
             "committed-bytes"
           ],
           "dependsOn": [
-            "side-effect.product-commit"
+            "side-effect.observe-blob"
           ],
           "obligations": [
             "the worktree still contains the committed bytes"
@@ -1112,10 +1371,10 @@
       "steps": [
         {
           "id": "staged.init",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/harness.ts",
-            "line": 125,
+            "line": 139,
             "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
@@ -1135,12 +1394,86 @@
           ]
         },
         {
-          "id": "staged.config-user-name",
+          "id": "staged.write-worktree-only-baseline",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 9,
-            "evidence": "assert.equal(userName.status, 0, \"user.name should be configured\")"
+            "line": 376,
+            "evidence": "ctx.writeFile(\"worktree-only.txt\", \"base\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "worktree-only.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "staged.init"
+          ],
+          "obligations": [
+            "the staged-diff fixture writes worktree-only.txt with the baseline content"
+          ]
+        },
+        {
+          "id": "staged.write-staged-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 377,
+            "evidence": "ctx.writeFile(\"staged.txt\", \"base\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "staged.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "staged.write-worktree-only-baseline"
+          ],
+          "obligations": [
+            "the staged-diff fixture writes staged.txt with the baseline content"
+          ]
+        },
+        {
+          "id": "staged.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
           "parameters": [
@@ -1169,7 +1502,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "staged.init"
+            "staged.write-staged-baseline"
           ],
           "obligations": [
             "the staged-diff fixture configures a local user.name"
@@ -1177,11 +1510,11 @@
         },
         {
           "id": "staged.config-user-email",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 11,
-            "evidence": "assert.equal(userEmail.status, 0, \"user.email should be configured\")"
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
           "parameters": [
@@ -1210,7 +1543,7 @@
             "exit-status"
           ],
           "dependsOn": [
-            "staged.init"
+            "staged.config-user-name"
           ],
           "obligations": [
             "the staged-diff fixture configures a local user.email"
@@ -1218,10 +1551,10 @@
         },
         {
           "id": "staged.add-baseline",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 346,
+            "line": 381,
             "evidence": "assert.equal(add.status, 0, \"the baseline files should be staged\")"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
@@ -1245,7 +1578,6 @@
             "index-baseline"
           ],
           "dependsOn": [
-            "staged.config-user-name",
             "staged.config-user-email"
           ],
           "obligations": [
@@ -1254,10 +1586,10 @@
         },
         {
           "id": "staged.commit-baseline",
-          "category": "setup",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 348,
+            "line": 383,
             "evidence": "assert.equal(commit.status, 0, \"the baseline commit should succeed\")"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
@@ -1285,11 +1617,87 @@
           ]
         },
         {
-          "id": "staged.add-index-change",
+          "id": "staged.write-worktree-only-edit",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 355,
+            "line": 386,
+            "evidence": "ctx.writeFile(\"worktree-only.txt\", \"worktree edit\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "worktree-only.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "worktree edit\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "worktree-only"
+          ],
+          "dependsOn": [
+            "staged.commit-baseline"
+          ],
+          "obligations": [
+            "the worktree-only path is edited without changing the index"
+          ]
+        },
+        {
+          "id": "staged.write-staged-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 388,
+            "evidence": "ctx.writeFile(\"staged.txt\", \"staged edit\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "staged.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "staged edit\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "index-change"
+          ],
+          "dependsOn": [
+            "staged.write-worktree-only-edit"
+          ],
+          "obligations": [
+            "the staged path is edited before it enters the index"
+          ]
+        },
+        {
+          "id": "staged.add-index-change",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 390,
             "evidence": "assert.equal(stage.status, 0, \"the staged change should enter the index\")"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
@@ -1310,10 +1718,48 @@
             "index-change"
           ],
           "dependsOn": [
-            "staged.commit-baseline"
+            "staged.write-staged-edit"
           ],
           "obligations": [
             "the staged.txt change enters the index"
+          ]
+        },
+        {
+          "id": "staged.write-untracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 392,
+            "evidence": "ctx.writeFile(\"untracked.txt\", \"new\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "untracked.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "new\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "untracked-path"
+          ],
+          "dependsOn": [
+            "staged.add-index-change"
+          ],
+          "obligations": [
+            "the untracked path exists outside both the index and HEAD"
           ]
         },
         {
@@ -1321,7 +1767,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 361,
+            "line": 395,
             "evidence": "{ args: [\"diff\", \"--cached\", \"--name-only\", \"-z\", \"--no-renames\", \"--ignore-submodules=all\"], expectStatus: 0 }"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
@@ -1363,7 +1809,7 @@
             "nul-delimited-names"
           ],
           "dependsOn": [
-            "staged.add-index-change"
+            "staged.write-untracked"
           ],
           "obligations": [
             "the staged-index diff command exits successfully"
@@ -1371,11 +1817,11 @@
         },
         {
           "id": "staged.observe-diff-names",
-          "category": "observation",
+          "category": "asserted",
           "source": {
             "file": "test/contracts/git/basic-contract-cards.ts",
-            "line": 375,
-            "evidence": "names, [\"staged.txt\"], `diff --cached --name-only should name only the staged path, saw: ${names.join(\",\")}`"
+            "line": 413,
+            "evidence": "[\"staged.txt\"],"
           },
           "fixtureId": "staged-diff-names-lists-only-index-vs-head",
           "parameters": [
