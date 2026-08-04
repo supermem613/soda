@@ -189,4 +189,5 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
 });
