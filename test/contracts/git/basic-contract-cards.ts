@@ -66,6 +66,15 @@ if (!basicExecBitContractCandidate) {
 const basicExecBitContract: ContractManifestContract = basicExecBitContractCandidate;
 export { basicExecBitContract };
 
+const basicMergeRevertContractCandidate = basicBlameManifest.contracts.find(
+  (contract) => contract.id === "basic-merge-revert",
+);
+if (!basicMergeRevertContractCandidate) {
+  throw new Error("manifest contract basic-merge-revert is required");
+}
+const basicMergeRevertContract: ContractManifestContract = basicMergeRevertContractCandidate;
+export { basicMergeRevertContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -272,46 +281,65 @@ export const samePathConflictContinueHandlers: GitManifestHandlersFactory = (ctx
   };
 };
 
-export const mergeCommitRevertCard: GitCardDefinition = {
-  name: "merge-commit-revert-is-rejected",
-  setup: async (ctx) => {
-    ctx.writeFile("base.txt", "base\n");
-    configureUser(ctx);
+export const mergeCommitRevertHandlers: GitManifestHandlersFactory = (ctx) => {
+  let mergeSha = "";
 
-    const initialAdd = ctx.runCommand(["add", "base.txt"]);
-    assert.equal(initialAdd.status, 0, "the initial file should be staged");
-    const initialCommit = ctx.runCommand(["commit", "-m", "base"]);
-    assert.equal(initialCommit.status, 0, "the initial commit should succeed");
-
-    ctx.writeFile("base.txt", "feature\n");
-    const featureAdd = ctx.runCommand(["add", "base.txt"]);
-    assert.equal(featureAdd.status, 0, "the feature change should be staged");
-    const featureCommit = ctx.runCommand(["commit", "-m", "feature"]);
-    assert.equal(featureCommit.status, 0, "the feature commit should be created");
-
-    const mergeCommit = ctx.runCommand(["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-p", "HEAD", "-m", "merge"]);
-    assert.equal(mergeCommit.status, 0, "the merge commit should be created");
-    const mergeSha = mergeCommit.stdout.trim();
-
-    const revert = ctx.runCommand(["revert", "--no-edit", mergeSha]);
-    assert.notEqual(revert.status, 0, "git revert should reject a merge commit without -m");
-    assert.ok(revert.stdout.length > 0 || revert.stderr.length > 0, "git revert should produce an error message for a merge commit");
-  },
-  commands: [],
-  sideEffects: [
-    {
-      name: "the repo stays at the merge commit after the rejected revert",
-      assert: (ctx) => {
-        const head = ctx.runCommand(["rev-parse", "HEAD"]);
-        assert.equal(head.status, 0, "HEAD should still resolve");
-        assert.ok(head.stdout.trim().length > 0, "HEAD should identify the merge commit");
-
-        const status = ctx.runCommand(["status", "--short"]);
-        assert.equal(status.status, 0, "status should run after the rejected revert");
-        assert.equal(status.stdout, "", "the repository should stay clean after a rejected revert");
-      },
+  return {
+    "revert-init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
     },
-  ],
+    "revert-write-base": () => {
+      ctx.writeFile("base.txt", "base\n");
+    },
+    "revert-config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "revert-config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "revert-stage-base": () => {
+      const initialAdd = ctx.runCommand(["add", "base.txt"]);
+      assert.equal(initialAdd.status, 0, "the initial file should be staged");
+    },
+    "revert-commit-base": () => {
+      const initialCommit = ctx.runCommand(["commit", "-m", "base"]);
+      assert.equal(initialCommit.status, 0, "the initial commit should succeed");
+    },
+    "revert-write-feature": () => {
+      ctx.writeFile("base.txt", "feature\n");
+    },
+    "revert-stage-feature": () => {
+      const featureAdd = ctx.runCommand(["add", "base.txt"]);
+      assert.equal(featureAdd.status, 0, "the feature change should be staged");
+    },
+    "revert-commit-feature": () => {
+      const featureCommit = ctx.runCommand(["commit", "-m", "feature"]);
+      assert.equal(featureCommit.status, 0, "the feature commit should be created");
+    },
+    "revert-create-merge": () => {
+      const mergeCommit = ctx.runCommand(["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-p", "HEAD", "-m", "merge"]);
+      assert.equal(mergeCommit.status, 0, "the merge commit should be created");
+      mergeSha = mergeCommit.stdout.trim();
+    },
+    "revert-reject-merge": () => {
+      const revert = ctx.runCommand(["revert", "--no-edit", mergeSha]);
+      assert.notEqual(revert.status, 0, "git revert should reject a merge commit without -m");
+      assert.ok(revert.stdout.length > 0 || revert.stderr.length > 0, "git revert should produce an error message for a merge commit");
+    },
+    "revert-observe-head": () => {
+      const head = ctx.runCommand(["rev-parse", "HEAD"]);
+      assert.equal(head.status, 0, "HEAD should still resolve");
+      assert.ok(head.stdout.trim().length > 0, "HEAD should identify the merge commit");
+    },
+    "revert-observe-clean-status": () => {
+      const status = ctx.runCommand(["status", "--short"]);
+      assert.equal(status.status, 0, "status should run after the rejected revert");
+      assert.equal(status.stdout, "", "the repository should stay clean after a rejected revert");
+    },
+  };
 };
 
 export const statusAndDiffCard: GitCardDefinition = {
