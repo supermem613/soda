@@ -99,6 +99,44 @@ function remoteTip(r: TestRepo, branch: string): string {
   return ls.split(/\s+/)[0] ?? "";
 }
 
+it("recorded-target pull preserves a named stream review binding outside a sidequest", async () => {
+  const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+  const remote = withOrigin(r);
+  try {
+    assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+    const published = await r.runSdRaw(["push", "review", "--target", "main"]);
+    assert.equal(published.status, 0, `publish review failed: ${published.stderr || published.stdout}`);
+    const publishedTip = remoteTip(r, "review");
+
+    fs.writeFileSync(path.join(r.cwd, "local.txt"), "local\n");
+    assert.equal((await r.runSd(["submit", "-d", "local work"])).status, 0, "submit local work");
+    advanceRemoteBranch(remote, "main");
+
+    const pulled = await r.runSdRaw(["pull", "main"]);
+    const binding = readStreams(r).streams.review;
+    assert.deepEqual(
+      {
+        pullExit: pulled.status,
+        remoteBranch: binding?.remoteBranch,
+        sourceRef: binding?.pr?.sourceRef,
+        targetRef: binding?.pr?.targetRef,
+        reviewRemoteTip: remoteTip(r, "review"),
+      },
+      {
+        pullExit: 0,
+        remoteBranch: "review",
+        sourceRef: "refs/heads/review",
+        targetRef: "refs/heads/main",
+        reviewRemoteTip: publishedTip,
+      },
+      `recorded-target pull must preserve the named stream binding: ${pulled.stderr || pulled.stdout}`,
+    );
+  } finally {
+    r.destroy();
+    fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+  }
+});
+
 it("reads a schemaVersion streams registry without failing", async () => {
   const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
   try {

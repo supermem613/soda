@@ -50,6 +50,8 @@ pull does not replace the review branch binding, so the argumentless pull and
 argumentless push continue to use the bound review branch. An explicit
 `sd push <branch>` remains a normal explicit target operation; it is not rejected
 by this safeguard, but it is outside the binding-preserving loop.
+The allowlist is stream metadata, so it applies in the main worktree and in
+sidequest worktrees alike.
 
 Ordinary `sd sync` pulls the stored bound source branch from the stored bound
 remote, then pushes that same binding. It is permitted in a PR-backed

@@ -95,6 +95,9 @@ a different branch or remote is rejected before fetch. The target pull preserves
 the branch binding. A clean divergence is finalized immediately as a local
 two-parent merge and leaves no transaction-owned files opened. Only a conflicted
 pull requires `sd resolve` and `sd continue`.
+These safeguards belong to the named stream, not the worktree: the same bound
+source/recorded-target allowlist applies when the stream is current in the main
+worktree or inside a sidequest.
 
 Publishing can be explicit with the executable command
 `sd push <branch> --target <target>`. Supplying `--target` records explicit
