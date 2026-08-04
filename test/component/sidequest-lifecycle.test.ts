@@ -1743,6 +1743,62 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
+  it("forced PR-target clean divergence preserves unrelated opened work", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "local.txt"), "local\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local add"])).status, 0, "submit local add");
+      const targetTip = advanceRemoteBranchWithFile(remote, "main", "remote.txt", "remote\n");
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "keep me\n");
+
+      const pulled = await r.runSdIn(sqPath, ["pull", "main", "-f"]);
+      const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const opened = JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
+        data: { changelists: Array<{ files?: unknown[] }> };
+      };
+      assert.deepEqual(
+        {
+          pullExit: pulled.status,
+          targetContained: r.runGitIn(sqPath, ["merge-base", "--is-ancestor", targetTip, head]).status === 0,
+          unrelatedContent: fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"),
+          opened: opened.data.changelists.reduce((count, changelist) => count + (changelist.files?.length ?? 0), 0),
+        },
+        {
+          pullExit: 0,
+          targetContained: true,
+          unrelatedContent: "keep me\n",
+          opened: 1,
+        },
+        `forced target pull must preserve unrelated opened work: ${pulled.stderr || pulled.stdout}`,
+      );
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
   it("PR-target conflict preserves the review binding through continue", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();

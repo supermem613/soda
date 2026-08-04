@@ -1823,6 +1823,111 @@ async function finalizeCleanDefaultBranchDivergence(
   );
 }
 
+async function finalizeCleanStreamDivergence(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  stream: string,
+  remote: string,
+  target: string,
+  ours: string,
+  theirs: string,
+  preserveBinding: boolean,
+  recordedTarget: boolean,
+): Promise<ResultSet | null> {
+  const base = mergeBaseOf(ctx.repoRoot, ours, theirs);
+  if (!base) {
+    throw new SodaError({
+      sdMessage: `soda: stream ${stream} and ${remote}/${target} have no common ancestor.`,
+      hint: "These histories are unrelated; soda cannot merge them.",
+    });
+  }
+
+  ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+  const upstream = `${remote}/${target}`;
+  const merged = await withLock(ctx.workspaceDir, async (): Promise<string | null> => {
+    const opened = countOpened(ctx);
+    if (opened > 0) {
+      if (opts.force) {
+        return null;
+      }
+      throw new SodaError({
+        sdMessage: `soda: cannot ${opts.label} stream ${stream} with opened files.`,
+        hint: "Run 'sd revert' first, or pass -f to force.",
+      });
+    }
+
+    const scratchIndex = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+    const merge = await mergeCommits(ctx.repoRoot, { base, ours, theirs }, scratchIndex);
+    if (merge.conflicts.length > 0) {
+      return null;
+    }
+
+    const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
+    const ct = pal.commit.commitTree(
+      resolver.gitConfigArgs(),
+      merge.tree,
+      `sd ${opts.label}: reconcile stream ${stream} with ${upstream}`,
+      [ours, theirs],
+      { cwd: ctx.repoRoot },
+    );
+    if (ct.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: could not create reconcile commit: ${ct.stderr.trim()}` });
+    }
+    const commit = ct.stdout.trim();
+    if (!commit) {
+      throw new SodaError({ sdMessage: "soda: could not create reconcile commit." });
+    }
+
+    updateRefCas(`refs/sd/streams/${stream}`, commit, ours, ctx.repoRoot);
+    const advance = opts.force
+      ? pal.worktree.resetHard(commit, ctx.repoRoot)
+      : fastForwardHealingPhantoms(commit, ctx.repoRoot);
+    if (advance.status !== 0) {
+      throw new SodaError({ sdMessage: `soda: could not update worktree to reconciled tip: ${advance.stderr.trim()}` });
+    }
+    return commit;
+  });
+  if (!merged) {
+    return null;
+  }
+
+  await mutateStreams(ctx.workspaceDir, (streams) => {
+    const state = streams.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+    state.tip = merged;
+    if (!preserveBinding) {
+      state.remote = remote;
+      state.remoteBranch = target;
+      updateStreamPrBinding(state, target, streams.defaultBranch, theirs);
+    } else if (!recordedTarget && state.pr) {
+      state.pr.lastSeenRemoteTip = theirs;
+      state.pr.updatedAt = new Date().toISOString();
+    }
+    streams.streams[stream] = state;
+  });
+  await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
+    state.lastKnownHEAD = merged;
+    state.lastReconcileAt = new Date().toISOString();
+  });
+
+  const rs = new ResultSet(opts.label);
+  rs.addRecord(
+    [
+      { tag: "status", value: "merged" },
+      { tag: "stream", value: stream },
+      { tag: "branch", value: target },
+      { tag: "remote", value: remote },
+      { tag: "upstream", value: upstream },
+      { tag: "commit", value: merged },
+      { tag: "current", value: ours },
+      { tag: "incoming", value: theirs },
+      { tag: "worktreeUpdated", value: true },
+      { tag: "conflicts", value: 0 },
+    ],
+    `Merged ${upstream} into stream ${stream} at ${merged}.`,
+  );
+  return rs;
+}
+
 async function recordBranchDivergence(
   ctx: SdContext,
   opts: ReconcileRunOpts,
@@ -1835,6 +1940,23 @@ async function recordBranchDivergence(
   recordedTarget = false,
 ): Promise<ResultSet> {
   const upstream = `${remote}/${target}`;
+  const inspected = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  if (inspected.conflictPaths.length === 0) {
+    const finalized = await finalizeCleanStreamDivergence(
+      ctx,
+      opts,
+      stream,
+      remote,
+      target,
+      ours,
+      theirs,
+      preserveBinding,
+      recordedTarget,
+    );
+    if (finalized) {
+      return finalized;
+    }
+  }
 
   // Name each side by its IDENTITY: the current side is the stream the worktree
   // is on; the other side is the remote branch being merged in.
