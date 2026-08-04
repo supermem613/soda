@@ -53,6 +53,7 @@ export interface StatusSummary {
   opened: number;
   defaultOpened: number;
   changelists: number;
+  blockedSubmit?: string[];
   conflicts: number;
   ahead: number;
   behind: number;

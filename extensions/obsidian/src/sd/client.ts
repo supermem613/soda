@@ -18,6 +18,13 @@ function diagnostics(executable: string, args: string[], raw = ""): SdDiagnostic
   return { executable, args, rawFirstLine: raw.split(/\r?\n/, 1)[0] ?? "" };
 }
 
+export function hasDefaultChangelistWorkToSubmit(
+  summary: StatusSummary,
+): boolean {
+  return summary.defaultOpened > 0 &&
+    !summary.blockedSubmit?.includes("default");
+}
+
 export function createSdClient(options: SdClientOptions): SdClient {
   const runner: ProcessRunner = options.runner ?? createProcessRunner();
 
@@ -79,7 +86,10 @@ export function createSdClient(options: SdClientOptions): SdClient {
       }
       return {
         ok: true,
-        data: { ...summary, hasWorkToSubmit: !summary.clean || summary.defaultOpened > 0 },
+        data: {
+          ...summary,
+          hasWorkToSubmit: hasDefaultChangelistWorkToSubmit(summary),
+        },
         diagnostics: result.diagnostics,
       };
     },

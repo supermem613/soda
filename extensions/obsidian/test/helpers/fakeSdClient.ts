@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { hasDefaultChangelistWorkToSubmit } from "../../src/sd/client.ts";
 import type {
   SdClient,
   SdFailure,
@@ -64,7 +65,7 @@ export function createFakeSdClient(options: {
       const summary = { ...base, ...options.status };
       return success({
         ...summary,
-        hasWorkToSubmit: !summary.clean || summary.defaultOpened > 0,
+        hasWorkToSubmit: hasDefaultChangelistWorkToSubmit(summary),
       });
     },
     async submit(description: string) {

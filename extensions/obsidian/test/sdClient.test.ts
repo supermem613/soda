@@ -86,6 +86,67 @@ test("sd client parses clean and dirty status summaries", async () => {
   assert.equal(changed.ok && changed.data.hasWorkToSubmit, true);
 });
 
+test("sd client > a dirty repository with no default-changelist content reports no work to submit", async () => {
+  const base = JSON.parse(statusText);
+  const status = async (summary: Record<string, unknown>) =>
+    createSdClient({
+      cwd: process.cwd(),
+      platform: "linux",
+      runner: queued(output(JSON.stringify({
+        ...base,
+        data: { summary: { ...base.data.summary, ...summary } },
+      }))).runner,
+    }).status();
+
+  const dirtyNonDefault = await status({
+    clean: false,
+    opened: 1,
+    defaultOpened: 0,
+    changelists: 1,
+    conflicts: 0,
+  });
+  assert.equal(dirtyNonDefault.ok && dirtyNonDefault.data.hasWorkToSubmit, false);
+
+  const conflicted = await status({
+    clean: false,
+    opened: 1,
+    defaultOpened: 0,
+    changelists: 1,
+    conflicts: 1,
+  });
+  assert.equal(conflicted.ok && conflicted.data.hasWorkToSubmit, false);
+
+  const defaultContent = await status({
+    clean: false,
+    opened: 3,
+    defaultOpened: 2,
+    changelists: 2,
+    conflicts: 0,
+  });
+  assert.equal(defaultContent.ok && defaultContent.data.hasWorkToSubmit, true);
+
+  const clean = await status({});
+  assert.equal(clean.ok && clean.data.hasWorkToSubmit, false);
+
+  const blockedDefault = await status({
+    clean: false,
+    opened: 2,
+    defaultOpened: 2,
+    changelists: 1,
+    blockedSubmit: ["default"],
+  });
+  assert.equal(blockedDefault.ok && blockedDefault.data.hasWorkToSubmit, false);
+
+  const blockedNamed = await status({
+    clean: false,
+    opened: 2,
+    defaultOpened: 2,
+    changelists: 2,
+    blockedSubmit: ["feature-x"],
+  });
+  assert.equal(blockedNamed.ok && blockedNamed.data.hasWorkToSubmit, true);
+});
+
 test("sd client shapes submit and sync and classifies actionable failures", async () => {
   const fake = queued(output(JSON.stringify({ ok: true, schemaVersion: 2, data: {} })), output(JSON.stringify({ ok: true, schemaVersion: 2, data: {} })));
   const client = createSdClient({ cwd: process.cwd(), platform: "linux", runner: fake.runner });

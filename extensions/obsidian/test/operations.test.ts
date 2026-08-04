@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { createCoordinator } from "../src/operations/coordinator.ts";
+import { createSdClient } from "../src/sd/client.ts";
 import { createFakeSdClient } from "./helpers/fakeSdClient.ts";
 
 const request = {
@@ -55,6 +58,62 @@ test("operations coordinator observe-only mode reports actions without mutation"
   const result = await createCoordinator({ client: fake.client }).runOnce({ ...request, observeOnly: true });
   assert.deepEqual(result.wouldRun, ["submit", "sync"]);
   assert.deepEqual(fake.calls, ["status"]);
+});
+
+test("operations coordinator > a dirty repository with no default-changelist content is never submitted", async () => {
+  const fixturePath = path.join(
+    process.cwd(),
+    "extensions",
+    "obsidian",
+    "test",
+    "fixtures",
+    "sd-status-summary.recorded.json",
+  );
+  const base = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+
+  const run = async (defaultOpened: number) => {
+    const calls: string[][] = [];
+    const status = JSON.stringify({
+      ...base,
+      data: {
+        summary: {
+          ...base.data.summary,
+          clean: false,
+          opened: defaultOpened || 1,
+          defaultOpened,
+          changelists: 1,
+          conflicts: 0,
+        },
+      },
+    });
+    const success = JSON.stringify({ ok: true, schemaVersion: 2, data: {} });
+    const client = createSdClient({
+      cwd: process.cwd(),
+      executable: process.execPath,
+      platform: "linux",
+      runner: async (command) => {
+        calls.push(command.args);
+        return {
+          status: 0,
+          stdout: command.args[0] === "status" ? status : success,
+          stderr: "",
+        };
+      },
+    });
+    const result = await createCoordinator({ client }).runOnce(request);
+    return { calls, result };
+  };
+
+  const dirtyNonDefault = await run(0);
+  assert.deepEqual(dirtyNonDefault.calls, [["status", "--summary"], ["sync"]]);
+  assert.equal(dirtyNonDefault.result.wouldRun.includes("submit"), false);
+
+  const defaultContent = await run(2);
+  assert.deepEqual(defaultContent.calls, [
+    ["status", "--summary"],
+    ["submit", "-d", "dogfood checkpoint"],
+    ["sync"],
+  ]);
 });
 
 test("operations coordinator stops follow-on mutations after disposal", async () => {
