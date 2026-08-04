@@ -1,0 +1,147 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 8,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "config",
+        "--local",
+        "user.name",
+        "Contract Card"
+      ],
+      "stateId": "6e66d99e727d",
+      "outputId": "bbe0b447f3ad",
+      "key": "7841a21cffe8",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "config",
+        "--local",
+        "user.email",
+        "contract@example.com"
+      ],
+      "stateId": "7841a21cffe8",
+      "outputId": "bbe0b447f3ad",
+      "key": "f4713f40f5ac",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "add",
+        "worktree-only.txt",
+        "staged.txt"
+      ],
+      "stateId": "f4713f40f5ac",
+      "outputId": "00b625d7412d",
+      "key": "04b7a7e9e435",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 213,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "commit",
+        "-m",
+        "baseline"
+      ],
+      "stateId": "04b7a7e9e435",
+      "outputId": "33db12eba589",
+      "key": "7ba371fcbbba",
+      "status": 0,
+      "stdoutBytes": 143,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "add",
+        "staged.txt"
+      ],
+      "stateId": "fcbfc3bc0921",
+      "outputId": "788faa35cc87",
+      "key": "e3894db64ab8",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 103,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all"
+      ],
+      "stateId": "d155775f2585",
+      "outputId": "ee2f609a537f",
+      "key": "d4153d19e40b",
+      "status": 0,
+      "stdoutBytes": 11,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 7,
+      "argv": [
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all"
+      ],
+      "stateId": "d4153d19e40b",
+      "outputId": "ee2f609a537f",
+      "key": "db7d86d759f3",
+      "status": 0,
+      "stdoutBytes": 11,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}
