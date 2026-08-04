@@ -73,6 +73,7 @@ describe("descendant Git accounting", () => {
           "--report",
           reportPath,
           "test/contracts/git/init-non-empty-dir-contract.test.ts",
+          "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
         ],
         root,
       );
@@ -88,14 +89,27 @@ describe("descendant Git accounting", () => {
       const contract = report.files?.find((entry) =>
         String(entry.file).replace(/\\/g, "/").endsWith("test/contracts/git/init-non-empty-dir-contract.test.ts"),
       );
-      assert.ok(contract, "nested contract report should include the named contract");
+      const vdiffContract = report.files?.find((entry) =>
+        String(entry.file).replace(/\\/g, "/").endsWith("test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts"),
+      );
+      assert.ok(contract, "nested contract report should include the init-non-empty-dir contract");
       assert.ok(
         Number(contract.descendantGitSpawns) > 0,
-        "child sd contract should report descendant git spawns",
+        "init-non-empty-dir should report descendant git spawns",
+      );
+      assert.equal(
+        Number(contract.gitSpawns),
+        0,
+        "descendants must stay out of the parent count",
+      );
+      assert.ok(vdiffContract, "nested contract report should include the vdiff contract");
+      assert.ok(
+        Number(vdiffContract.descendantGitSpawns) > 0,
+        "vdiff should report descendant git spawns",
       );
       assert.ok(
-        Number(contract.gitSpawns) > 0,
-        "child sd contract should retain positive parent git spawns",
+        Number(vdiffContract.gitSpawns) > 0,
+        "fixture-owned parent accounting remains intact",
       );
     } finally {
       await rm(reportDir, { recursive: true, force: true });

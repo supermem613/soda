@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { realRunCheck, requireGitBackend, type CommandResult } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
 
@@ -12,6 +13,7 @@ function repoRoot(): string {
 }
 
 const DIST_CLI = path.join(repoRoot(), "dist", "cli.js");
+const CHILD_GIT_TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";
 
 export class VdiffContractRepo {
   readonly cwd: string;
@@ -143,6 +145,9 @@ export class VdiffContractRepo {
     env.LOCALAPPDATA = path.join(this.home, "AppData", "Local");
     env.GIT_CONFIG_GLOBAL = path.join(this.home, ".gitconfig-empty");
     env.GIT_CONFIG_SYSTEM = process.platform === "win32" ? "NUL" : "/dev/null";
+    if (env[CHILD_GIT_TRACE_ENV]) {
+      env.NODE_OPTIONS = `--import ${pathToFileURL(path.join(repoRoot(), "test", "support", "childGitTraceLoader.mjs")).href}`;
+    }
     return env;
   }
 }
