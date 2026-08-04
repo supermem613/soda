@@ -292,6 +292,39 @@
           ]
         },
         {
+          "id": "catfile-large-write-blob",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
+            "line": 33,
+            "evidence": "the card allocates the 2 MiB buffer, sets sentinel bytes, and writes big.bin before configuring commit identity"
+          },
+          "fixtureId": "large-blob-repository",
+          "parameters": [
+            {
+              "name": "bufferSize",
+              "role": "facet",
+              "value": 2097152
+            },
+            {
+              "name": "filePath",
+              "role": "semantic",
+              "value": "big.bin"
+            }
+          ],
+          "facets": [
+            "2 MiB blob buffer is allocated",
+            "sentinel bytes are set",
+            "big.bin is written before commit setup"
+          ],
+          "dependsOn": [
+            "catfile-large-harness-init"
+          ],
+          "obligations": [
+            "The large-blob fixture is materialized with its complete oversized buffer before commit identity configuration."
+          ]
+        },
+        {
           "id": "catfile-large-config-user-name",
           "category": "asserted",
           "source": {
@@ -316,7 +349,7 @@
             "commit identity is configured"
           ],
           "dependsOn": [
-            "catfile-large-harness-init"
+            "catfile-large-write-blob"
           ],
           "obligations": [
             "The large blob can be committed with deterministic identity."
