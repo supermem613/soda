@@ -1603,6 +1603,32 @@
       },
       "steps": [
         {
+          "id": "largeblob-harness-init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 123,
+            "evidence": "runGitCard initializes the temporary repository before the large-blob merge card"
+          },
+          "fixtureId": "largeblob-git-card",
+          "parameters": [
+            {
+              "name": "gitArgs",
+              "role": "generated",
+              "value": [
+                "init"
+              ]
+            }
+          ],
+          "facets": [
+            "temporary repository exists before large-blob merge setup"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "The large-blob merge card runs in an isolated initialized repository."
+          ]
+        },
+        {
           "id": "largeblob-config-user-name",
           "category": "asserted",
           "source": {
@@ -1632,7 +1658,9 @@
             "git:config",
             "exit:0"
           ],
-          "dependsOn": [],
+          "dependsOn": [
+            "largeblob-harness-init"
+          ],
           "obligations": []
         },
         {
