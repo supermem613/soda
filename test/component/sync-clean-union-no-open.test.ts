@@ -153,4 +153,40 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("pull finalizes a zero-conflict union locally without publishing or opening files", async () => {
+    const repo = new TestRepo({ seed: [["conf.txt", "orig\n", "seed"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-pull-clean-union-")));
+    try {
+      const { localTip, remoteTip, up } = await makeCleanUnionDivergence(repo, tmp);
+
+      const pull = await repo.runSdRaw(["pull"]);
+      const head = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const parents = repo.runGit(["rev-list", "--parents", "-n", "1", head]).stdout.trim().split(/\s+/).slice(1);
+      const opened = await repo.runSdRaw(["opened"]);
+      assert.equal(gitIn(repo, up, ["fetch", "-q", "origin", "main"]).status, 0);
+      const remoteAfterPull = gitIn(repo, up, ["rev-parse", "FETCH_HEAD"]).stdout.trim();
+
+      assert.deepEqual(
+        {
+          pullExit: pull.status,
+          headAdvanced: head !== localTip,
+          parents: new Set(parents),
+          opened: openedFileCount(opened.stdout),
+          remoteAfterPull,
+        },
+        {
+          pullExit: 0,
+          headAdvanced: true,
+          parents: new Set([localTip, remoteTip]),
+          opened: 0,
+          remoteAfterPull: remoteTip,
+        },
+        `clean pull must finalize locally without publishing: ${pull.stderr || pull.stdout}`,
+      );
+    } finally {
+      repo.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

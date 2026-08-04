@@ -211,7 +211,7 @@ sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts --chunks                       # if branch divergence is reported
 sd resolve <path> --current                 # or --incoming / --base
-sd continue                                 # finish the pending branch-divergence transaction
+sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
 
@@ -220,7 +220,9 @@ sd push                                     # argumentless push to the bound rev
 pushes that same binding. It does not select the PR target. `sd pull main` is
 separate and is allowed only when `main` is the exact recorded PR target for the
 bound remote; a different branch or remote is rejected before fetch. Pulling that
-target preserves the review branch binding.
+target preserves the review branch binding. Clean divergence finalizes locally
+in the pull command and leaves no opened transaction files. Only conflicts
+require `sd resolve` and `sd continue`.
 
 Use the executable command `sd push <branch> --target <target>` for explicit
 target metadata. Supplying `--target` records explicit target provenance;

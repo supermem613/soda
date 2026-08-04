@@ -154,14 +154,16 @@ sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts --chunks                       # if branch divergence is reported
 sd resolve <path> --current                 # or --incoming / --base
-sd continue                                 # finish the pending branch-divergence transaction
+sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
 
 Ordinary `sd sync` uses only the bound source branch and then pushes the bound
 review branch. The explicit target must be a separate pull of the exact recorded
 PR target; a different branch or remote is rejected before fetch. The pull
-preserves the review binding. Argumentless push publishes through it. A worker may
+preserves the review binding. Clean divergence finalizes locally without leaving
+transaction files opened; only conflicts require `sd continue`. Argumentless push
+publishes through it. A worker may
 also use `sd push <branch> --target <target>` for explicit target metadata;
 supplying `--target` records explicit provenance, while an omitted target records
 repository-default provenance.

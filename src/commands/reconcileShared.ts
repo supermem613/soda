@@ -54,6 +54,7 @@ import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
 import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
+import { finalizeMerge } from "./submit.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -1789,12 +1790,14 @@ async function finalizeCleanDefaultBranchDivergence(
     throw new SodaError({ sdMessage: `soda: could not update worktree to reconciled tip: ${rr.stderr.trim()}` });
   }
 
-  const published = await publishDefaultStreamBinding(ctx, remote, target, merged);
+  const published = opts.publish
+    ? await publishDefaultStreamBinding(ctx, remote, target, merged)
+    : false;
   await mutateStreams(ctx.workspaceDir, (s) => {
     const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
     st.remote = remote;
     st.remoteBranch = target;
-    updateStreamPrBinding(st, target, s.defaultBranch, merged);
+    updateStreamPrBinding(st, target, s.defaultBranch, published ? merged : theirs);
     s.streams[DEFAULT_STREAM] = st;
   });
   await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
@@ -1812,7 +1815,9 @@ async function finalizeCleanDefaultBranchDivergence(
     "reconciled",
     true,
     published,
-    `Reconciled ${branch} with ${upstream} at ${merged} and published the result.`,
+    published
+      ? `Reconciled ${branch} with ${upstream} at ${merged} and published the result.`
+      : `Reconciled ${branch} with ${upstream} locally at ${merged}.`,
     detail,
     [{ tag: "conflicts", value: 0 }],
   );
@@ -1884,12 +1889,32 @@ async function recordBranchDivergence(
     });
   }
 
+  if (records.length === 0) {
+    const finalized = await finalizeMerge(ctx, {});
+    const commit = finalized.records[0]?.fields.find((field) => field.tag === "commit")?.value;
+    const rs = new ResultSet(opts.label);
+    rs.addRecord(
+      [
+        { tag: "status", value: "merged" },
+        { tag: "stream", value: stream },
+        { tag: "branch", value: target },
+        { tag: "remote", value: remote },
+        { tag: "upstream", value: upstream },
+        { tag: "commit", value: commit ?? "" },
+        { tag: "current", value: ours },
+        { tag: "incoming", value: theirs },
+        { tag: "worktreeUpdated", value: true },
+        { tag: "conflicts", value: 0 },
+      ],
+      `Merged ${upstream} into stream ${stream} at ${commit}.`,
+    );
+    return rs;
+  }
+
   const rs = new ResultSet(opts.label);
   const summary =
-    records.length > 0
-      ? `stream ${stream} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
-        `Resolve each file, then 'sd submit' to finalize the merge.`
-      : `stream ${stream} and ${upstream} diverged with no conflicts. Run 'sd submit' to finalize the merge.`;
+    `stream ${stream} and ${upstream} diverged: ${records.length} conflict(s) recorded. ` +
+    `Resolve each file, then 'sd submit' to finalize the merge.`;
   rs.addRecord(
     [
       { tag: "status", value: records.length > 0 ? "conflicted" : "merged" },
@@ -1945,7 +1970,7 @@ async function recordDefaultBranchDivergence(
   };
   const inspected = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
 
-  if (opts.publish && inspected.conflictPaths.length === 0) {
+  if (inspected.conflictPaths.length === 0) {
     const finalized = await finalizeCleanDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
       reason: detailOverride?.reason,
       current: inspected.current,

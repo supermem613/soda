@@ -83,7 +83,7 @@ sd sync
 sd pull main                                # only when main is the recorded PR target
 sd conflicts --chunks                       # if branch divergence is reported
 sd resolve <path> --current                 # or --incoming / --base
-sd continue                                 # finish the pending branch-divergence transaction
+sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the preserved review binding
 ```
 
@@ -92,7 +92,9 @@ push using only the bound source branch and bound remote. It never chooses the
 recorded PR target. An explicit pull such as `sd pull main` is separate and is
 accepted only when `main` is the exact recorded PR target from that bound remote;
 a different branch or remote is rejected before fetch. The target pull preserves
-the branch binding.
+the branch binding. A clean divergence is finalized immediately as a local
+two-parent merge and leaves no transaction-owned files opened. Only a conflicted
+pull requires `sd resolve` and `sd continue`.
 
 Publishing can be explicit with the executable command
 `sd push <branch> --target <target>`. Supplying `--target` records explicit

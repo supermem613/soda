@@ -75,9 +75,10 @@ Commands:
   - pull [options] [branch]
     Pull the current stream inbound without publishing. An argumentless pull on a sidequest stream
     uses only its existing bound branch. Pulling the recorded PR target is explicit: `sd pull
-    <target>` is a target-contained fast-forward that pulls exactly that target from the bound
-    remote and preserves the stream binding. Another branch or remote is rejected before any
-    fetch.
+    <target>` pulls exactly that target from the bound remote and preserves the stream binding. A
+    fast-forward may report target-contained; a clean divergence finalizes immediately as a local
+    two-parent merge and leaves no transaction-owned files opened. Only conflicts require resolve
+    and continue. Another branch or remote is rejected before any fetch.
 
   - push [options] [branch]
     Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
