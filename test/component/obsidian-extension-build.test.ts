@@ -156,3 +156,34 @@ test("Obsidian source does not read process.env outside spawn options", () => {
     }
   }
 });
+
+test("Obsidian commands use one coordinator and expose no schedules", () => {
+  const main = fs.readFileSync(path.join(EXT_SRC_DIR, "main.ts"), "utf8");
+  for (const [id, name] of [
+    ["soda-obsidian:submit-now", "Submit now"],
+    ["soda-obsidian:sync-now", "Sync now"],
+    ["soda-obsidian:run-diagnostics", "Run diagnostics"],
+  ]) {
+    assert.match(main, new RegExp(`id:\\s*["']${id}["'][\\s\\S]*name:\\s*["']${name}["']`));
+  }
+  assert.equal((main.match(/createCoordinator[(]/g) ?? []).length, 1);
+  assert.doesNotMatch(main, /[.]submit[ \t]*[(]|[.]sync[ \t]*[(]/);
+  assert.match(main, /coordinator[?]?[.]dispose[(][)]/);
+
+  const settings = fs.readFileSync(path.join(EXT_SRC_DIR, "ui", "settingsTab.ts"), "utf8");
+  assert.match(settings, /sdPath/);
+  assert.match(settings, /submitDescription/);
+  assert.match(settings, /observeOnly/);
+  assert.doesNotMatch(settings, /interval|cadence|timer/i);
+
+  for (const filePath of [
+    path.join(EXT_SRC_DIR, "main.ts"),
+    ...sourceFiles(path.join(EXT_SRC_DIR, "ui")),
+  ]) {
+    const source = fs.readFileSync(filePath, "utf8");
+    assert.equal(
+      source.includes(`${["node"].join("")}:${["child", "process"].join("_")}`),
+      false,
+    );
+  }
+});
