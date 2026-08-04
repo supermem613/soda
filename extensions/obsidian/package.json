@@ -1,0 +1,15 @@
+{
+  "name": "soda-for-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "esbuild": "0.25.0",
+    "obsidian": "1.7.2"
+  }
+}
