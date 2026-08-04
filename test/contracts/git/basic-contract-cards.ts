@@ -31,6 +31,23 @@ if (!basicMinimalContractCandidate) {
 const basicMinimalContract: ContractManifestContract = basicMinimalContractCandidate;
 export { basicMinimalContract };
 
+const basicBlameManifest = validateContractManifest(
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m02-basic-a.manifest.json"),
+      "utf8",
+    ),
+  ) as ContractManifest,
+);
+const basicBlameContractCandidate = basicBlameManifest.contracts.find(
+  (contract) => contract.id === "basic-blame",
+);
+if (!basicBlameContractCandidate) {
+  throw new Error("manifest contract basic-blame is required");
+}
+const basicBlameContract: ContractManifestContract = basicBlameContractCandidate;
+export { basicBlameContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -264,40 +281,54 @@ export const statusAndDiffCard: GitCardDefinition = {
   ],
 };
 
-let blameContentsOutput = "";
-let blameContentsBaseCommit = "";
+export const blameContentsHandlers: GitManifestHandlersFactory = (ctx) => {
+  let blameContentsOutput = "";
+  let blameContentsBaseCommit = "";
 
-export const blameContentsCard: GitCardDefinition = {
-  name: "blame-contents-uses-all-zero-metadata-for-rendered-lines",
-  setup: async (ctx) => {
-    ctx.writeFile("file.txt", "alpha\nbeta\n");
-    configureUser(ctx);
-
-    const add = ctx.runCommand(["add", "file.txt"]);
-    assert.equal(add.status, 0, "the baseline file should be staged");
-    const commit = ctx.runCommand(["commit", "-m", "base"]);
-    assert.equal(commit.status, 0, "the baseline commit should succeed");
-    const head = ctx.runCommand(["rev-parse", "HEAD"]);
-    assert.equal(head.status, 0, "HEAD should resolve after the baseline commit");
-    blameContentsBaseCommit = head.stdout.trim();
-
-    ctx.writeFile("rendered.txt", "alpha-changed\nbeta\n");
-    const blame = ctx.runCommand(["blame", "--line-porcelain", "--contents", "rendered.txt", "--", "file.txt"]);
-    assert.equal(blame.status, 0, "blame --contents should run");
-    blameContentsOutput = blame.stdout;
-  },
-  commands: [],
-  sideEffects: [
-    {
-      name: "blame --contents emits synthetic metadata for changed rendered lines and real metadata for unchanged lines",
-      assert: () => {
-        const headers = blameContentsOutput.split(/\r?\n/).filter((line) => /^[0-9a-f]{40,64}\s+\d+\s+\d+(?:\s+\d+)?$/.test(line));
-        assert.equal(headers.length, 2, "blame should emit one porcelain header per line");
-        assert.ok(headers[0].startsWith(ALL_ZERO_COMMIT), "the changed first line should use the synthetic all-zero commit");
-        assert.ok(headers[1].startsWith(blameContentsBaseCommit), "the unchanged second line should keep the committed base sha");
-      },
+  return {
+    "blame-init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
     },
-  ],
+    "blame-write-baseline": () => {
+      ctx.writeFile("file.txt", "alpha\nbeta\n");
+    },
+    "blame-config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "blame-config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "blame-stage-baseline": () => {
+      const add = ctx.runCommand(["add", "file.txt"]);
+      assert.equal(add.status, 0, "the baseline file should be staged");
+    },
+    "blame-commit-baseline": () => {
+      const commit = ctx.runCommand(["commit", "-m", "base"]);
+      assert.equal(commit.status, 0, "the baseline commit should succeed");
+    },
+    "blame-observe-baseline-head": () => {
+      const head = ctx.runCommand(["rev-parse", "HEAD"]);
+      assert.equal(head.status, 0, "HEAD should resolve after the baseline commit");
+      blameContentsBaseCommit = head.stdout.trim();
+    },
+    "blame-write-rendered": () => {
+      ctx.writeFile("rendered.txt", "alpha-changed\nbeta\n");
+    },
+    "blame-rendered-contents": () => {
+      const blame = ctx.runCommand(["blame", "--line-porcelain", "--contents", "rendered.txt", "--", "file.txt"]);
+      assert.equal(blame.status, 0, "blame --contents should run");
+      blameContentsOutput = blame.stdout;
+    },
+    "blame-assert-porcelain-metadata": () => {
+      const headers = blameContentsOutput.split(/\r?\n/).filter((line) => /^[0-9a-f]{40,64}\s+\d+\s+\d+(?:\s+\d+)?$/.test(line));
+      assert.equal(headers.length, 2, "blame should emit one porcelain header per line");
+      assert.ok(headers[0].startsWith(ALL_ZERO_COMMIT), "the changed first line should use the synthetic all-zero commit");
+      assert.ok(headers[1].startsWith(blameContentsBaseCommit), "the unchanged second line should keep the committed base sha");
+    },
+  };
 };
 
 export const execBitCard: GitCardDefinition = {
