@@ -10,7 +10,7 @@ import { pal } from "../git/pal.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { writeWorktreeFiltered } from "../git/materialize.js";
 import { mutateState, readPending } from "../workspace/pending.js";
-import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
+import { readStreams, currentStream, mutateStreams, reviewRef, updateStreamPrBinding } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -104,6 +104,8 @@ export interface ReconcileRunOpts {
   streamBranch?: string;
   onProgress?: (event: ProgressEvent) => void;
   allowSidequestNamedStream?: boolean;
+  /** Mark bound-sidequest sync merges for remote publication by `sd continue`. */
+  publishOnContinue?: boolean;
   noHooks?: boolean;
   hookEntries?: LifecycleHookEntry[];
 }
@@ -203,7 +205,51 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   const streams = readStreams(ctx.workspaceDir);
   const stream = currentStream(streams, ctx.wtName);
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
-  if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream) {
+  const sidequestBinding = stream !== DEFAULT_STREAM ? streams.streams[stream] : undefined;
+  const sidequestPullAuthorization = (() => {
+    if (!sidequest || stream === DEFAULT_STREAM) {
+      return null;
+    }
+    if (!sidequestBinding?.remoteBranch) {
+      return null;
+    }
+    const name = sidequest.name ?? "<name>";
+    const boundRemote = sidequestBinding?.remote ?? "origin";
+    const boundBranch = sidequestBinding?.remoteBranch;
+    const targetBranch = sidequestBinding?.pr?.targetRef?.replace(/^refs\/heads\//, "");
+    const selectedRemote = opts.remoteExplicit ? (opts.remote ?? "origin") : boundRemote;
+    const targetRemoteSuffix = opts.remoteExplicit && selectedRemote !== boundRemote ? ` -r ${boundRemote}` : "";
+    const guidance = targetBranch && targetBranch !== boundBranch
+      ? `Use 'sd ${label}' for the bound branch, or 'sd ${label} ${targetBranch}${targetRemoteSuffix}' for the integration target.`
+      : `Use 'sd ${label}' for the bound branch.`;
+
+    if (opts.remoteExplicit && selectedRemote !== boundRemote) {
+      const branch = opts.streamBranch ? ` ${opts.streamBranch}` : "";
+      return new SodaError({
+        sdMessage: `soda: sd ${label}${branch} via remote ${selectedRemote} is not authorized inside sidequest ${name}; the stream is bound to remote ${boundRemote}.`,
+        hint: guidance,
+      });
+    }
+
+    const target = opts.streamBranch ?? boundBranch;
+    if (!target || (target !== boundBranch && target !== targetBranch)) {
+      return new SodaError({
+        sdMessage: `soda: sd ${label} ${opts.streamBranch ?? "<bound branch>"} is not authorized inside sidequest ${name}.`,
+        hint: guidance,
+      });
+    }
+
+    return {
+      remote: selectedRemote,
+      target,
+      preserveBinding: true,
+      recordedTarget: targetBranch !== undefined && target === targetBranch && target !== boundBranch,
+    };
+  })();
+  if (sidequestPullAuthorization instanceof SodaError) {
+    throw sidequestPullAuthorization;
+  }
+  if (sidequest && stream !== DEFAULT_STREAM && !opts.allowSidequestNamedStream && !sidequestPullAuthorization) {
     throw new SodaError(remoteCommandBlockedInSidequest(sidequest, label));
   }
 
@@ -254,11 +300,33 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     // A stream BOUND to a remote branch (or `sd pull <branch>` naming one)
     // integrates that branch into the stream rather than rebasing onto the
     // default base. An unbound stream with no branch arg keeps rebasing.
+    if (opts.publish && sidequestPullAuthorization && opts.preview) {
+      return previewReconcile(
+        ctx,
+        opts,
+        sidequestPullAuthorization.target,
+        sidequestPullAuthorization.remote,
+        `refs/sd/streams/${stream}`,
+        stream,
+      );
+    }
+    if (opts.publish && sidequestPullAuthorization) {
+      return reconcileBoundSidequestStream(
+        ctx,
+        opts,
+        stream,
+        sidequestPullAuthorization.remote,
+        sidequestPullAuthorization.target,
+      );
+    }
     if (!opts.publish) {
       const binding = readStreams(ctx.workspaceDir).streams[stream];
       const target = opts.streamBranch ?? binding?.remoteBranch;
       if (target) {
-        return integrateStreamBranch(ctx, opts, stream, target);
+        const remote = sidequestPullAuthorization?.remote ?? opts.remote ?? "origin";
+        const preserveBinding = sidequestPullAuthorization?.preserveBinding ?? false;
+        const recordedTarget = sidequestPullAuthorization?.recordedTarget ?? false;
+        return integrateStreamBranch(ctx, opts, stream, remote, target, preserveBinding, recordedTarget);
       }
     }
     return streamReconcile(ctx, opts, stream);
@@ -1167,6 +1235,109 @@ function countOpenedInAffectedPaths(ctx: SdContext, affectedPaths: Set<string>):
   return count;
 }
 
+async function reconcileBoundSidequestStream(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  stream: string,
+  remote: string,
+  target: string,
+): Promise<ResultSet> {
+  if (!hasConfiguredOrigin(ctx, remote)) {
+    throw new SodaError({
+      sdMessage: "soda: no remote 'origin' configured.",
+      hint: "Add a remote, or pass -r <remote> to name one.",
+    });
+  }
+
+  const streamRef = `refs/sd/streams/${stream}`;
+  const streamTip = revParse(streamRef, ctx.repoRoot);
+  const headTip = revParse("HEAD", ctx.repoRoot);
+  if (!streamTip || !headTip) {
+    throw new SodaError({ sdMessage: `soda: stream ${stream} has no commits.` });
+  }
+  if (streamTip !== headTip) {
+    throw new SodaError({
+      sdMessage: `soda: sidequest worktree HEAD does not match stream ${stream}.`,
+      hint: "Run 'sd status' to inspect the sidequest before syncing.",
+    });
+  }
+
+  const worktreeGuard = () => {
+    if (countOpened(ctx) > 0 && !opts.force) {
+      throw new SodaError({
+        sdMessage: `soda: cannot ${opts.label} stream ${stream} with opened files.`,
+        hint: "Run 'sd revert' first, or pass -f to force.",
+      });
+    }
+  };
+
+  let result: ReconcileOutcome;
+  try {
+    result = await withLock(ctx.workspaceDir, async () => {
+      ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
+      const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+      if (fs.existsSync(idxPath)) {
+        fs.rmSync(idxPath, { force: true });
+      }
+      return reconcileBranch({
+        repoRoot: ctx.repoRoot,
+        branch: target,
+        remote,
+        localRef: streamRef,
+        advanceLocal: (nextSha, previousSha) => {
+          const ff = opts.force
+            ? pal.worktree.resetHard(nextSha, ctx.repoRoot)
+            : fastForwardHealingPhantoms(nextSha, ctx.repoRoot);
+          if (ff.status !== 0) {
+            throw new ReconcileError(
+              "worktree-blocked",
+              `sd ${opts.label}: cannot update stream ${stream}: ${ff.stderr.trim()}`,
+            );
+          }
+          updateRefCas(streamRef, nextSha, previousSha, ctx.repoRoot);
+        },
+        fetch: true,
+        scratchIndex: idxPath,
+        publish: true,
+        force: opts.force,
+        commandLabel: opts.label,
+        worktreeGuard,
+        onProgress: opts.onProgress,
+      });
+    });
+  } catch (err) {
+    if (err instanceof ReconcileError && err.code === "conflict" && err.ours && err.theirs) {
+      return recordBranchDivergence(ctx, opts, stream, target, remote, err.ours, err.theirs, true);
+    }
+    throw mapReconcileError(err, opts.label);
+  }
+
+  if (result.worktreeUpdated) {
+    recordHookEntry(ctx, opts);
+  }
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const st = s.streams[stream];
+    if (!st) {
+      throw new Error(`internal: missing stream ${stream} after bound sync`);
+    }
+    st.tip = result.newSha;
+    st.remote = remote;
+    st.remoteBranch = target;
+    st.lastPushedTip = result.newSha;
+    if (st.pr) {
+      st.pr.sourceRef = reviewRef(target);
+      st.pr.lastSeenRemoteTip = result.newSha;
+      st.pr.updatedAt = new Date().toISOString();
+    }
+  });
+  await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
+    st.lastKnownHEAD = result.newSha;
+    st.lastReconcileAt = new Date().toISOString();
+  });
+
+  return buildResult(result, opts.label, true, stream);
+}
+
 /**
  * `sd pull [<branch>]` on a stream bound to a remote branch: integrate that
  * branch into the stream. Reuses the inbound half of the reconcile contract but
@@ -1181,9 +1352,11 @@ async function integrateStreamBranch(
   ctx: SdContext,
   opts: ReconcileRunOpts,
   stream: string,
+  remote: string,
   target: string,
+  preserveBinding = false,
+  recordedTarget = false,
 ): Promise<ResultSet> {
-  const remote = opts.remote ?? "origin";
   const upstream = `${remote}/${target}`;
   if (!hasConfiguredOrigin(ctx, remote)) {
     throw new SodaError({
@@ -1231,14 +1404,23 @@ async function integrateStreamBranch(
   }
 
   if (opts.preview) {
-    return streamIntegrateRecord(opts.label, stream, target, remote, theirs, action, false);
+    return streamIntegrateRecord(
+      opts.label,
+      stream,
+      target,
+      remote,
+      theirs,
+      action,
+      false,
+      recordedTarget && action === "fast-forward",
+    );
   }
 
   if (action === "refuse") {
     // True divergence: record the merge of the two tips instead of refusing.
     // Conflicts become structured records, the merge becomes a durable
     // transaction, and submit later finalizes the correct 2-parent commit.
-    return recordBranchDivergence(ctx, opts, stream, target, remote, ours, theirs);
+    return recordBranchDivergence(ctx, opts, stream, target, remote, ours, theirs, preserveBinding, recordedTarget);
   }
 
   // Only the fast-forward path moves the worktree. Refuse to strand opened files
@@ -1264,20 +1446,35 @@ async function integrateStreamBranch(
     worktreeUpdated = true;
   }
 
-  // Bind/retarget. Do NOT touch lastPushedTip here: that anchor authorizes a
-  // later --force-with-lease and must mean "the tip WE published", never a tip we
-  // merely pulled. After a fast-forward the stream tip already descends the remote
-  // tip, so a later push is a clean fast-forward without the lease.
-  await mutateStreams(ctx.workspaceDir, (s) => {
-    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
-    st.remote = remote;
-    st.remoteBranch = target;
-    updateStreamPrBinding(st, target, s.defaultBranch, theirs);
-    if (action === "fast-forward") {
-      st.tip = theirs;
-    }
-    s.streams[stream] = st;
-  });
+  if (preserveBinding) {
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      const st = s.streams[stream];
+      if (st) {
+        if (action === "fast-forward") {
+          st.tip = theirs;
+        }
+        if (!recordedTarget && st.pr) {
+          st.pr.lastSeenRemoteTip = theirs;
+          st.pr.updatedAt = new Date().toISOString();
+        }
+      }
+    });
+  } else {
+    // Bind/retarget. Do NOT touch lastPushedTip here: that anchor authorizes a
+    // later --force-with-lease and must mean "the tip WE published", never a tip we
+    // merely pulled. After a fast-forward the stream tip already descends the remote
+    // tip, so a later push is a clean fast-forward without the lease.
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+      st.remote = remote;
+      st.remoteBranch = target;
+      updateStreamPrBinding(st, target, s.defaultBranch, theirs);
+      if (action === "fast-forward") {
+        st.tip = theirs;
+      }
+      s.streams[stream] = st;
+    });
+  }
   if (worktreeUpdated) {
     await mutateState(ctx.workspaceDir, ctx.wtName, (st) => {
       st.lastKnownHEAD = theirs;
@@ -1285,7 +1482,16 @@ async function integrateStreamBranch(
     });
   }
 
-  return streamIntegrateRecord(opts.label, stream, target, remote, theirs, action, worktreeUpdated);
+  return streamIntegrateRecord(
+    opts.label,
+    stream,
+    target,
+    remote,
+    theirs,
+    action,
+    worktreeUpdated,
+    recordedTarget && action === "fast-forward",
+  );
 }
 
 /**
@@ -1620,6 +1826,8 @@ async function recordBranchDivergence(
   remote: string,
   ours: string,
   theirs: string,
+  preserveBinding = false,
+  recordedTarget = false,
 ): Promise<ResultSet> {
   const upstream = `${remote}/${target}`;
 
@@ -1645,7 +1853,7 @@ async function recordBranchDivergence(
   const { conflicts: records } = await recordMerge(ctx, {
     ours,
     theirs,
-    origin: "branch-divergence",
+    origin: opts.publishOnContinue ? "sync-step" : "branch-divergence",
     currentRef,
     otherRef,
     targetRef: `refs/sd/streams/${stream}`,
@@ -1654,17 +1862,27 @@ async function recordBranchDivergence(
     force: opts.force,
   });
 
-  // Bind the stream to the remote branch it diverged from (idempotent when the
-  // stream was already bound). Do NOT touch lastPushedTip: that anchor authorizes
-  // a later --force-with-lease and must mean "the tip WE published", never a tip
-  // we merely merged against.
-  await mutateStreams(ctx.workspaceDir, (s) => {
-    const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
-    st.remote = remote;
-    st.remoteBranch = target;
-    updateStreamPrBinding(st, target, s.defaultBranch, theirs);
-    s.streams[stream] = st;
-  });
+  if (!preserveBinding) {
+    // Bind the stream to the remote branch it diverged from (idempotent when the
+    // stream was already bound). Do NOT touch lastPushedTip: that anchor authorizes
+    // a later --force-with-lease and must mean "the tip WE published", never a tip
+    // we merely merged against.
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      const st = s.streams[stream] ?? { name: stream, createdAt: new Date().toISOString() };
+      st.remote = remote;
+      st.remoteBranch = target;
+      updateStreamPrBinding(st, target, s.defaultBranch, theirs);
+      s.streams[stream] = st;
+    });
+  } else if (!recordedTarget) {
+    await mutateStreams(ctx.workspaceDir, (s) => {
+      const st = s.streams[stream];
+      if (st?.pr) {
+        st.pr.lastSeenRemoteTip = theirs;
+        st.pr.updatedAt = new Date().toISOString();
+      }
+    });
+  }
 
   const rs = new ResultSet(opts.label);
   const summary =
@@ -1816,10 +2034,12 @@ function streamIntegrateRecord(
   tip: string,
   action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
   worktreeUpdated: boolean,
+  targetContained = false,
 ): ResultSet {
   const upstream = `${remote}/${target}`;
-  const text =
-    action === "up-to-date"
+  const text = targetContained
+    ? `Target ${upstream} already contains the review commits.`
+    : action === "up-to-date"
       ? `stream ${stream} is up to date with ${upstream}.`
       : action === "ahead"
         ? `stream ${stream} is ahead of ${upstream}; nothing to integrate.`
@@ -1829,7 +2049,7 @@ function streamIntegrateRecord(
   const rs = new ResultSet(label);
   rs.addRecord(
     [
-      { tag: "status", value: action },
+      { tag: "status", value: targetContained ? "target-contained" : action },
       { tag: "stream", value: stream },
       { tag: "branch", value: target },
       { tag: "remote", value: remote },
@@ -2418,7 +2638,14 @@ function mergeBaseOf(repoRoot: string, a: string, b: string): string | null {
   return r.stdout.trim() || null;
 }
 
-function previewReconcile(ctx: SdContext, opts: ReconcileRunOpts, branch: string, remote: string): ResultSet {
+function previewReconcile(
+  ctx: SdContext,
+  opts: ReconcileRunOpts,
+  branch: string,
+  remote: string,
+  localRef = "HEAD",
+  stream?: string,
+): ResultSet {
   const upstreamLabel = `${remote}/${branch}`;
   const fr = fetchUpstream(remote, branch, ctx.repoRoot);
   if (fr.kind === "fatal") {
@@ -2427,7 +2654,7 @@ function previewReconcile(ctx: SdContext, opts: ReconcileRunOpts, branch: string
       hint: "Check the remote name and network connectivity.",
     });
   }
-  const ours = revParse("HEAD", ctx.repoRoot);
+  const ours = revParse(localRef, ctx.repoRoot);
 
   // An unborn branch (no commits yet) has nothing to reconcile or publish. The
   // real engine errors with "local branch <branch> has no commits", so the
@@ -2440,13 +2667,21 @@ function previewReconcile(ctx: SdContext, opts: ReconcileRunOpts, branch: string
   // reports we are ahead (pull); it is never up to date. Every local commit is
   // unpublished, so the whole branch is ahead.
   if (fr.kind === "missing") {
-    const ahead = countCommits("HEAD", ctx.repoRoot);
-    return previewRecord(opts, branch, upstreamLabel, 0, ahead, missingUpstreamText(opts, branch, upstreamLabel, ahead));
+    const ahead = countCommits(localRef, ctx.repoRoot);
+    return previewRecord(
+      opts,
+      branch,
+      upstreamLabel,
+      0,
+      ahead,
+      missingUpstreamText(opts, branch, upstreamLabel, ahead),
+      stream,
+    );
   }
 
   const theirs = fr.tip;
   if (!theirs || theirs === ours) {
-    return upToDate(opts.label, branch, upstreamLabel);
+    return upToDate(opts.label, branch, upstreamLabel, stream);
   }
   const behind = revListCount(ours, theirs, ctx.repoRoot);
   const ahead = revListCount(theirs, ours, ctx.repoRoot);
@@ -2460,7 +2695,7 @@ function previewReconcile(ctx: SdContext, opts: ReconcileRunOpts, branch: string
     parts.push(`${ahead} local commit(s) ahead of ${upstreamLabel}`);
   }
   const text = parts.length > 0 ? parts.join("; ") + "." : `${branch} is up to date with ${upstreamLabel}.`;
-  return previewRecord(opts, branch, upstreamLabel, behind, ahead, text);
+  return previewRecord(opts, branch, upstreamLabel, behind, ahead, text, stream);
 }
 
 function previewRecord(
@@ -2470,11 +2705,13 @@ function previewRecord(
   behind: number,
   ahead: number,
   text: string,
+  stream?: string,
 ): ResultSet {
   const rs = new ResultSet(opts.label);
   rs.addRecord(
     [
       { tag: "status", value: "preview" },
+      ...(stream ? [{ tag: "stream", value: stream }] : []),
       { tag: "branch", value: branch },
       { tag: "upstream", value: upstreamLabel },
       { tag: "behind", value: behind },
@@ -2561,11 +2798,12 @@ function runFetchOnly(
   return rs;
 }
 
-function upToDate(label: string, branch: string, upstreamLabel: string): ResultSet {
+function upToDate(label: string, branch: string, upstreamLabel: string, stream?: string): ResultSet {
   const rs = new ResultSet(label);
   rs.addRecord(
     [
       { tag: "status", value: "up-to-date" },
+      ...(stream ? [{ tag: "stream", value: stream }] : []),
       { tag: "branch", value: branch },
       { tag: "upstream", value: upstreamLabel },
     ],
@@ -2615,11 +2853,12 @@ function mapReconcileError(err: unknown, label: string): unknown {
   }
 }
 
-function buildResult(r: ReconcileOutcome, label: string, publish: boolean): ResultSet {
+function buildResult(r: ReconcileOutcome, label: string, publish: boolean, stream?: string): ResultSet {
   const rs = new ResultSet(label);
   const combined = r.oursOnlyPaths.length + r.theirsOnlyPaths.length;
   const fields = [
     { tag: "status", value: r.status },
+    ...(stream ? [{ tag: "stream", value: stream }] : []),
     { tag: "branch", value: r.branch },
     { tag: "remote", value: r.remote },
     { tag: "upstream", value: r.upstreamLabel },

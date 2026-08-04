@@ -2,6 +2,17 @@
 
 Use a sidequest when the work needs an isolated local worktree but should still fold back into the current repo through `sd`.
 
+## Local versus bound sidequests
+
+A local sidequest is an isolated worktree for changes that will be refreshed from
+its origin and finished back into that origin. A bound or published sidequest is
+also associated with a review or PR target; keep that sidequest and its binding
+intact while reconciling the target.
+
+For PR target work on a bound or published sidequest, use the
+[Sidequest target-pull workflow](target-pull.md). Do not use the local
+refresh/finish path as a substitute for target reconciliation.
+
 ## Start
 
 ```text
@@ -27,7 +38,9 @@ sd status
 sd submit -d "<description>"
 ```
 
-Do not run `sd pull`, `sd push`, or `sd sync` inside an active sidequest. Sidequests are local-only. If the origin advances, refresh from the origin or from inside the sidequest with:
+For a local sidequest, do not run `sd pull`, `sd push`, or ordinary `sd sync`
+inside the active sidequest. If the origin advances, refresh from the origin or
+from inside the sidequest with:
 
 ```text
 sd sidequest refresh <name>
@@ -38,6 +51,18 @@ or, from inside the sidequest:
 ```text
 sd sidequest refresh
 ```
+
+This local refresh rule does not authorize an unrestricted pull. If the sidequest
+is bound or published and its PR target must be reconciled, stop and follow
+[Sidequest target-pull workflow](target-pull.md), preserving the existing review
+binding. For ordinary bound-source reconciliation, `sd sync` is allowed: it pulls and
+pushes only the bound source branch, not the PR integration target. If it
+conflicts, resolve it with `sd resolve`; `sd continue` finalizes and publishes
+the bound source branch, so do not run `sd sync` again.
+
+After publication, a published sidequest is not a local finish candidate. Use
+`sd sidequest close <name>` or `sd sidequest abandon <name>` for its remote
+lifecycle.
 
 ## Preview, review, and inspect
 

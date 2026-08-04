@@ -340,11 +340,14 @@ export interface StaleCheckout {
   to: string;
 }
 
+export type StreamPrTargetSource = "explicit" | "repo-default" | "provider";
+
 export interface StreamPrMetadata {
   provider?: string;
   id?: string;
   url?: string;
   targetRef?: string;
+  targetSource?: StreamPrTargetSource;
   sourceRef?: string;
   baseTip?: string;
   lastSeenRemoteTip?: string;

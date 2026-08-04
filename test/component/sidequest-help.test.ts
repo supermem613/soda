@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 
-const VERBS = ["start", "list", "finish", "refresh", "sync", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
+const VERBS = ["start", "list", "finish", "refresh", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
 describe("sd sidequest — help and bare behavior", () => {
   it("sd sidequest --help emits human help on stderr and no stdout", async () => {

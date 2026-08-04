@@ -73,10 +73,21 @@ Commands:
     Merge a local stream into the current stream, or abort/continue an in-flight merge.
 
   - pull [options] [branch]
-    Reconcile the current stream inbound without publishing.
+    Pull the current stream inbound without publishing. An argumentless pull on a sidequest stream
+    uses only its existing bound branch. Pulling the recorded PR target is explicit: `sd pull
+    <target>` is a target-contained fast-forward that pulls exactly that target from the bound
+    remote and preserves the stream binding. Another branch or remote is rejected before any
+    fetch.
 
   - push [options] [branch]
-    Publish the current stream, using a protected lease when a published stream was rewritten.
+    Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
+    establishes or changes the stream binding, while argumentless `sd push` publishes using the
+    stored branch and remote binding. `sd push --target <target>` records explicit target
+    provenance in the existing PR metadata fields. When `--target` is omitted, push preserves an
+    existing recorded target; only a stream with no recorded target falls back to the repository
+    default and records repo-default provenance. Push branch and remote arguments follow push
+    binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes
+    applies to pull before fetch, not to push.
 
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).
@@ -85,7 +96,9 @@ Commands:
     List streams, or create/switch/delete a named stream.
 
   - sync [options]
-    Reconcile inbound and publish the current branch (pull + push).
+    Run the ordinary pull then push workflow. A bound sidequest sync pulls and then pushes on its
+    stored branch and remote; after conflicts are resolved, `sd continue` completes the pull and
+    publishes the result on that stored branch and remote.
 
   - uninit [options]
     Remove soda-managed git interlock state and the repo workspace.
@@ -141,10 +154,17 @@ Commands:
 
   == Sidequests ==
   - sidequest [options] [op] [name]
-    Manage sidequests: disposable local worktrees bound one-to-one to a stream. Raw remote
-    pull/push/sync stay blocked while a sidequest is active; PR-backed sidequests use 'sd
-    sidequest sync', 'sd sidequest status', and 'sd sidequest close'. Doctor remains the broader
-    repo-scoped unregistered stray audit.
+    Manage sidequests: disposable local worktrees bound one-to-one to a stream. Remote work uses
+    ordinary `sd pull`, `sd push`, and `sd sync`: argumentless `sd pull` uses only the existing
+    bound branch; explicit `sd pull <target>` pulls exactly the recorded PR target from the bound
+    remote; `sd push <branch>` explicitly establishes or changes the stream binding; and
+    argumentless `sd push` publishes and transitions the sidequest to published using the stored
+    binding. `sd sync` performs the bound pull then push on the stored branch and remote, and
+    conflict continuation publishes on that binding. The pull safeguard rejects other branches or
+    remotes before fetch; push branch and remote arguments follow push binding/publication rules
+    instead. Finish is local integration of an unpublished sidequest, while close retires a
+    published sidequest after review. Doctor remains the broader repo-scoped unregistered stray
+    audit.
 
   == Setup and help ==
   - config [options] [op] [args...]

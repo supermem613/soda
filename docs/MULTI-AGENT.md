@@ -28,7 +28,10 @@ that already exist:
   [`SIDEQUEST.md`](./SIDEQUEST.md).
 - **Stream locks** — while a sidequest is active it holds its stream as a
   **local-only lock**, making it the authoritative owner of that line of work.
-  `sd pull` / `sd push` / `sd sync` are blocked from inside a sidequest.
+  Local-only sidequests keep remote operations separate; a PR-backed sidequest
+  permits ordinary bound `sd sync` (pull the bound source branch, then push the
+  bound review branch), a separate exact recorded PR-target pull, and argumentless
+  push. Unrelated branches and remotes are rejected before fetch.
 - **First-class conflicts** — any fold-back records a durable conflict
   transaction resolved with `sd conflicts` → `sd resolve` → `sd continue`
   (or `sd abort`); nothing lands half-merged. See [`CONFLICTS.md`](./CONFLICTS.md).
@@ -80,8 +83,10 @@ The default shape is **workers in sidequests, one integrator on the origin**:
                     CAS fast-forward push  ← the only path to the remote
 ```
 
-- **Workers** never see the remote (the stream lock blocks it). They build on
-  their own stream and fold back locally.
+- **Workers** in local-only sidequests never see the remote (the stream lock
+  blocks it). A worker in a PR-backed sidequest may use the guarded recorded
+  binding, resolve its branch-divergence transaction, and push argumentlessly
+  to that binding; it still cannot use an unrelated branch or remote.
 - **The integrator** owns the origin worktree and the remote: it folds each
   sidequest back into the base stream one at a time, resolves any conflict inside
   that sidequest, then publishes with a CAS push.
@@ -92,7 +97,7 @@ The default shape is **workers in sidequests, one integrator on the origin**:
 
 | Role | Owns | May do | Must not do |
 | --- | --- | --- | --- |
-| **Worker** | one sidequest (its own stream + worktree) | inspect; edit; `chunk`/`assign`/`revert`; `pack`; `shelf`; `submit` onto its own stream; `sidequest refresh` + resolve **inside its own** sidequest | touch the remote (`pull`/`push`/`sync`); finish/abandon **any** sidequest; mutate the base stream or another worker's stream |
+| **Worker** | one sidequest (its own stream + worktree) | inspect; edit; `chunk`/`assign`/`revert`; `pack`; `shelf`; `submit` onto its own stream; `sidequest refresh` + resolve **inside its own** sidequest; in a PR-backed sidequest, bound-source `sync`, exact recorded PR-target pull, `resolve`/`continue`, argumentless `push`, and explicit target-metadata `push` | touch an unrelated branch or remote; use remote commands from a local-only sidequest; finish/abandon **any** sidequest; mutate the base stream or another worker's stream |
 | **Integrator** | the origin worktree + the base stream | everything a worker may do, plus `sidequest finish`/`abandon`; `merge`; the remote (`pull`/`push`/`sync`) | run destructive history rewrites without an explicit grant (see below) |
 | **Observer / reviewer** | nothing (read-only) | inspect only: `status`, `diff`/`vdiff`, `opened`, `chunks`, `conflicts`, `history`, `describe`, `journal`, `sidequest list` | any mutation |
 | **Operator** (human/bootstrap) | the repo itself | `init`/`connect`/`clone`, `config`, `doctor --fix`, `update`, destructive `rewind`/recovery | — |
@@ -109,8 +114,15 @@ These hold across every multi-agent run. A design that breaks one is wrong.
 
 1. **One line of work per agent.** Each worker gets its own sidequest. Two agents
    never share a worktree or a stream. ✅ (enforced by sidequest identity + lock)
-2. **No remote from inside a sidequest.** Workers cannot publish; only the
-   integrator reaches the remote. ✅ (enforced by the stream lock)
+2. **No unrestricted remote from inside a sidequest.** Local-only workers keep
+   remote operations separate; in a PR-backed sidequest, `sd pull` and ordinary
+   bound `sd sync` use the sidequest stream's bound remote. Sync runs against only
+   the bound source branch, while a PR-backed worker may use the exact recorded PR
+   target as a separate pull. A different branch or remote is rejected before fetch. Publishing
+   uses the bound push or the executable `sd push <branch> --target <target>`
+   command with recorded target provenance. Supplying `--target` records explicit
+   provenance; omitting it records repository-default provenance. ✅ (enforced by
+   the stream lock)
 3. **Fold-back is refresh-first and serialized.** `finish` refuses on a stale
    sidequest; fold-backs serialize on the repo-level workspace lock and the
    stream-ref prune is a CAS to the merged tip, so only one fold-back mutates the
@@ -131,6 +143,38 @@ These hold across every multi-agent run. A design that breaks one is wrong.
 
 ---
 
+### PR-backed worker loop
+
+For a worker assigned to a PR-backed sidequest, the stream lock permits the
+recorded review binding but not arbitrary remote selection:
+
+```bash
+sd pull                                     # bound source/review branch
+sd sync                                     # ordinary bound pull + push
+sd pull main                                # separate exact recorded PR target
+sd conflicts --chunks                       # if branch divergence is reported
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # finish the pending branch-divergence transaction
+sd push                                     # argumentless push to the bound review binding
+```
+
+Ordinary `sd sync` uses only the bound source branch and then pushes the bound
+review branch. The explicit target must be a separate pull of the exact recorded
+PR target; a different branch or remote is rejected before fetch. The pull
+preserves the review binding. Argumentless push publishes through it. A worker may
+also use `sd push <branch> --target <target>` for explicit target metadata;
+supplying `--target` records explicit provenance, while an omitted target records
+repository-default provenance.
+A successful push marks the active sidequest `published`. `sd sidequest finish`
+refuses a published sidequest, so it cannot finish locally. The coordinator's
+terminal choices are `sd sidequest close <name>` or `sd sidequest abandon <name>`.
+`target-contained` is an allowed fast-forward result whose following argumentless
+`sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run
+`sd continue`; that finalizes and publishes the bound review branch, so do not run
+`sd sync` again.
+
+---
+
 ## Role → capability (tool-grant) matrix
 
 This matrix is the policy a driver should apply when it starts agents. Each
@@ -146,7 +190,7 @@ classes use soda's own command `effect` tags (`read` / `write` / `network` /
 | Resolve in own workspace | `conflicts`, `resolve`, `continue`, `abort` | local | ✅ | ✅ | — |
 | Own a line of work | `sidequest start`/`refresh` (own), `stream` | local | ✅ (own) | ✅ | — |
 | Fold back into base | `sidequest finish`/`abandon`, `merge` | local | — | ✅ | — |
-| Talk to the remote | `pull`, `push`, `sync` | network | — | ✅ | — |
+| Talk to the remote | bound `sync` (bound-source pull + push), exact recorded PR-target `pull`, argumentless or target-metadata `push` for a PR-backed sidequest | network | ✅ (PR-bound only) | ✅ | — |
 | Bootstrap / self-update | `init`, `connect`, `clone`, `update` | write/network | — | — | — |
 | Destructive history | `rewind`, `revert -a` (wide), `undo`/`redo`, `recovery` | local | — | grant-only | — |
 
@@ -168,7 +212,7 @@ What each layer can actually deny:
 | Layer | Denies what | Real when |
 | --- | --- | --- |
 | **soda structural invariants** ✅ | corruption, remote-from-sidequest, stale/partial fold-back, racing push | always — built and enforced |
-| **Topology** ✅ | a worker publishing at all (the stream lock blocks `push`/`pull`/`sync` inside a sidequest); a worker's `rewind`/`revert -a` can only harm its own isolated line | always — a property of the model |
+| **Topology** ✅ | a local-only worker publishing or switching streams; in a PR-backed sidequest, ordinary bound `sd sync` and the exact recorded-target pull are allowed while unguarded pull targets are rejected; a worker's `rewind`/`revert -a` can only harm its own isolated line | always — a property of the model |
 | **OS credential / network isolation** | any publish, via `sd` *or* raw `git` (the worker has no remote creds/network) | the real wall against malicious/compromised agents; a **deployment** concern, not a soda feature |
 | **`sd-mcp` per-role allow-lists** | offering a worker a `network`/destructive tool at all | a **guardrail** against honest mistakes; only a wall if the agent has no raw shell |
 

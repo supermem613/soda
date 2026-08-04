@@ -10,7 +10,7 @@ import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
+import { activeSidequestFor, publishActiveSidequestFor } from "../sidequest/active.js";
 
 /**
  * sd push [<remote-branch>] [-r <remote>] [-n] — publish the current stream.
@@ -26,13 +26,8 @@ import { activeSidequestFor, remoteCommandBlockedInSidequest } from "../sideques
  *   -n  preview. Reports how many commits would be pushed without pushing.
  */
 export function registerPush(globals: SdGlobalOpts) {
-  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean }) => {
+  return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; target?: string }) => {
     return runCommand("push", globals, async (ctx) => {
-      const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
-      if (sidequest) {
-        throw new SodaError(remoteCommandBlockedInSidequest(sidequest, "push"));
-      }
-
       // On a named stream (detached HEAD at refs/sd/streams/<name>), push
       // publishes the stream tip to a bound remote BRANCH, not the current git
       // branch. The default stream uses its own binding metadata when present,
@@ -40,10 +35,21 @@ export function registerPush(globals: SdGlobalOpts) {
       const streams = readStreams(ctx.workspaceDir);
       const stream = currentStream(streams, ctx.wtName);
       if (stream !== DEFAULT_STREAM) {
-        return publishStream(ctx, stream, branch, cmdOpts);
+        const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
+        const result = await publishStream(ctx, stream, branch, cmdOpts);
+        if (!cmdOpts.n && sidequest?.state === "active") {
+          await publishActiveSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
+        }
+        return result;
       }
 
       const head = readHeadDirect(ctx.repoRoot);
+      if (cmdOpts.target !== undefined) {
+        throw new SodaError({
+          sdMessage: "soda: --target is only valid for a named stream.",
+          hint: "Start or switch to a named stream with 'sd stream <name>', then run 'sd push --target <branch>'.",
+        });
+      }
       // The default stream is the real branch. A branch positional only means a
       // remote-branch binding, which is a named-stream concept; reject it here
       // rather than silently ignore the user's explicit input.
@@ -143,7 +149,7 @@ export async function publishStream(
   ctx: SdContext,
   stream: string,
   branchArg: string | undefined,
-  cmdOpts: { r?: string; n?: boolean },
+  cmdOpts: { r?: string; n?: boolean; target?: string },
 ): Promise<ResultSet> {
   const streams = readStreams(ctx.workspaceDir);
   const binding = streams.streams[stream];
@@ -286,7 +292,7 @@ export async function publishStream(
       st.remote = remote;
       st.remoteBranch = target;
       st.lastPushedTip = ours;
-      updateStreamPrBinding(st, target, s.defaultBranch, ours);
+      updateStreamPrBinding(st, target, s.defaultBranch, ours, cmdOpts.target);
       s.streams[stream] = st;
     });
 
