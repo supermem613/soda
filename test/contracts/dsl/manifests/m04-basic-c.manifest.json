@@ -538,30 +538,8 @@
         "test": "matches git for every flat-file and directory diff parity case"
       },
       "steps": [
-        {
-          "id": "diff-noindex-flat-fixtures",
-          "category": "setup",
-          "source": {
-            "file": "test/contracts/git/diff-noindex-parity.test.ts",
-            "line": 136,
-            "evidence": "each flat parity test materializes l and r before invoking the oracle and in-process diff"
-          },
-          "fixtureId": "diff-noindex-flat-fixtures",
-          "parameters": [
-            {
-              "name": "fixtureShape",
-              "role": "generated",
-              "value": "single left and right files"
-            }
-          ],
-          "facets": [
-            "left and right file bytes are isolated per case"
-          ],
-          "dependsOn": [],
-          "obligations": [
-            "Each flat parity case compares the same materialized left and right files."
-          ]
-        },
+        {"id":"diff-flat-heading-long-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the long-heading fixture"},"fixtureId":"diff-flat-heading-long","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The long-heading fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-long-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the long-heading fixture"},"fixtureId":"diff-flat-heading-long","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-long-setup"],"obligations":["The real git oracle runs against the long-heading fixture."]},
         {
           "id": "diff-flat-heading-long-product",
           "category": "product",
@@ -591,7 +569,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-long-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the long-heading fixture."
@@ -599,7 +577,7 @@
         },
         {
           "id": "diff-flat-heading-long-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -630,6 +608,8 @@
             "The in-process hunk stream and exit status match real git for the long-heading fixture."
           ]
         },
+        {"id":"diff-flat-heading-spaces-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the trailing-space heading fixture"},"fixtureId":"diff-flat-heading-spaces","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The trailing-space heading fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-spaces-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the trailing-space heading fixture"},"fixtureId":"diff-flat-heading-spaces","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-spaces-setup"],"obligations":["The real git oracle runs against the trailing-space heading fixture."]},
         {
           "id": "diff-flat-heading-spaces-product",
           "category": "product",
@@ -659,7 +639,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-spaces-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the trailing-space heading fixture."
@@ -667,7 +647,7 @@
         },
         {
           "id": "diff-flat-heading-spaces-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -698,6 +678,8 @@
             "The in-process hunk stream and exit status match real git for the trailing-space heading fixture."
           ]
         },
+        {"id":"diff-flat-heading-crlf-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the CRLF heading fixture"},"fixtureId":"diff-flat-heading-crlf","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The CRLF heading fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-crlf-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the CRLF heading fixture"},"fixtureId":"diff-flat-heading-crlf","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-crlf-setup"],"obligations":["The real git oracle runs against the CRLF heading fixture."]},
         {
           "id": "diff-flat-heading-crlf-product",
           "category": "product",
@@ -727,7 +709,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-crlf-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the CRLF heading fixture."
@@ -735,7 +717,7 @@
         },
         {
           "id": "diff-flat-heading-crlf-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -766,6 +748,8 @@
             "The in-process hunk stream and exit status match real git for the CRLF heading fixture."
           ]
         },
+        {"id":"diff-flat-heading-tab-crlf-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the CRLF tab-heading fixture"},"fixtureId":"diff-flat-heading-tab-crlf","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The CRLF tab-heading fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-tab-crlf-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the CRLF tab-heading fixture"},"fixtureId":"diff-flat-heading-tab-crlf","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-tab-crlf-setup"],"obligations":["The real git oracle runs against the CRLF tab-heading fixture."]},
         {
           "id": "diff-flat-heading-tab-crlf-product",
           "category": "product",
@@ -795,7 +779,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-tab-crlf-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the tab-heading CRLF fixture."
@@ -803,7 +787,7 @@
         },
         {
           "id": "diff-flat-heading-tab-crlf-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -834,6 +818,8 @@
             "The in-process hunk stream and exit status match real git for the CRLF trailing-tab heading fixture."
           ]
         },
+        {"id":"diff-flat-single-replacement-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the single-replacement fixture"},"fixtureId":"diff-flat-single-replacement","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The single-replacement fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-single-replacement-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the single-replacement fixture"},"fixtureId":"diff-flat-single-replacement","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-single-replacement-setup"],"obligations":["The real git oracle runs against the single-replacement fixture."]},
         {
           "id": "diff-flat-single-replacement-product",
           "category": "product",
@@ -863,7 +849,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-single-replacement-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the single-replacement fixture."
@@ -871,7 +857,7 @@
         },
         {
           "id": "diff-flat-single-replacement-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -902,6 +888,8 @@
             "The in-process hunk stream and exit status match real git for the single-replacement fixture."
           ]
         },
+        {"id":"diff-flat-appended-no-newline-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the appended-no-newline fixture"},"fixtureId":"diff-flat-appended-no-newline","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The appended-no-newline fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-appended-no-newline-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the appended-no-newline fixture"},"fixtureId":"diff-flat-appended-no-newline","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-appended-no-newline-setup"],"obligations":["The real git oracle runs against the appended-no-newline fixture."]},
         {
           "id": "diff-flat-appended-no-newline-product",
           "category": "product",
@@ -931,7 +919,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-appended-no-newline-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the appended-no-newline fixture."
@@ -939,7 +927,7 @@
         },
         {
           "id": "diff-flat-appended-no-newline-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -970,6 +958,8 @@
             "The in-process hunk stream and exit status match real git for the appended-no-newline fixture."
           ]
         },
+        {"id":"diff-flat-newline-removed-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the removed-newline fixture"},"fixtureId":"diff-flat-newline-removed","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The removed-newline fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-newline-removed-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the removed-newline fixture"},"fixtureId":"diff-flat-newline-removed","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-newline-removed-setup"],"obligations":["The real git oracle runs against the removed-newline fixture."]},
         {
           "id": "diff-flat-newline-removed-product",
           "category": "product",
@@ -999,7 +989,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-newline-removed-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the removed-newline fixture."
@@ -1007,7 +997,7 @@
         },
         {
           "id": "diff-flat-newline-removed-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1038,6 +1028,8 @@
             "The in-process hunk stream and exit status match real git for the removed-newline fixture."
           ]
         },
+        {"id":"diff-flat-newline-added-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the added-newline fixture"},"fixtureId":"diff-flat-newline-added","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The added-newline fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-newline-added-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the added-newline fixture"},"fixtureId":"diff-flat-newline-added","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-newline-added-setup"],"obligations":["The real git oracle runs against the added-newline fixture."]},
         {
           "id": "diff-flat-newline-added-product",
           "category": "product",
@@ -1067,7 +1059,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-newline-added-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the added-newline fixture."
@@ -1075,7 +1067,7 @@
         },
         {
           "id": "diff-flat-newline-added-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1106,6 +1098,8 @@
             "The in-process hunk stream and exit status match real git for the added-newline fixture."
           ]
         },
+        {"id":"diff-flat-empty-gains-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the empty-to-content fixture"},"fixtureId":"diff-flat-empty-gains","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The empty-to-content fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-empty-gains-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the empty-to-content fixture"},"fixtureId":"diff-flat-empty-gains","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-empty-gains-setup"],"obligations":["The real git oracle runs against the empty-to-content fixture."]},
         {
           "id": "diff-flat-empty-gains-product",
           "category": "product",
@@ -1135,7 +1129,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-empty-gains-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the empty-to-content fixture."
@@ -1143,7 +1137,7 @@
         },
         {
           "id": "diff-flat-empty-gains-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1174,6 +1168,8 @@
             "The in-process hunk stream and exit status match real git for the empty-to-content fixture."
           ]
         },
+        {"id":"diff-flat-content-emptied-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the content-to-empty fixture"},"fixtureId":"diff-flat-content-emptied","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The content-to-empty fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-content-emptied-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the content-to-empty fixture"},"fixtureId":"diff-flat-content-emptied","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-content-emptied-setup"],"obligations":["The real git oracle runs against the content-to-empty fixture."]},
         {
           "id": "diff-flat-content-emptied-product",
           "category": "product",
@@ -1203,7 +1199,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-content-emptied-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the content-to-empty fixture."
@@ -1211,7 +1207,7 @@
         },
         {
           "id": "diff-flat-content-emptied-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1242,6 +1238,8 @@
             "The in-process hunk stream and exit status match real git for the content-to-empty fixture."
           ]
         },
+        {"id":"diff-flat-identical-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the identical-files fixture"},"fixtureId":"diff-flat-identical","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The identical-files fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-identical-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the identical-files fixture"},"fixtureId":"diff-flat-identical","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-identical-setup"],"obligations":["The real git oracle runs against the identical-files fixture."]},
         {
           "id": "diff-flat-identical-product",
           "category": "product",
@@ -1271,7 +1269,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-identical-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the identical-files fixture."
@@ -1279,7 +1277,7 @@
         },
         {
           "id": "diff-flat-identical-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1310,6 +1308,8 @@
             "The in-process empty hunk stream and exit status match real git for identical files."
           ]
         },
+        {"id":"diff-flat-separated-edits-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the separated-edits fixture"},"fixtureId":"diff-flat-separated-edits","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The separated-edits fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-separated-edits-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the separated-edits fixture"},"fixtureId":"diff-flat-separated-edits","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-separated-edits-setup"],"obligations":["The real git oracle runs against the separated-edits fixture."]},
         {
           "id": "diff-flat-separated-edits-product",
           "category": "product",
@@ -1339,7 +1339,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-separated-edits-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the separated-edits fixture."
@@ -1347,7 +1347,7 @@
         },
         {
           "id": "diff-flat-separated-edits-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1378,6 +1378,8 @@
             "The in-process hunk stream and exit status match real git for the separated-edits fixture."
           ]
         },
+        {"id":"diff-flat-unicode-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the unicode fixture"},"fixtureId":"diff-flat-unicode","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The unicode fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-unicode-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the unicode fixture"},"fixtureId":"diff-flat-unicode","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-unicode-setup"],"obligations":["The real git oracle runs against the unicode fixture."]},
         {
           "id": "diff-flat-unicode-product",
           "category": "product",
@@ -1407,7 +1409,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-unicode-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the unicode fixture."
@@ -1415,7 +1417,7 @@
         },
         {
           "id": "diff-flat-unicode-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1446,6 +1448,8 @@
             "The in-process hunk stream and exit status match real git for the unicode fixture."
           ]
         },
+        {"id":"diff-flat-binary-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the binary fixture"},"fixtureId":"diff-flat-binary","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The binary fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-binary-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the binary fixture"},"fixtureId":"diff-flat-binary","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-binary-setup"],"obligations":["The real git oracle runs against the binary fixture."]},
         {
           "id": "diff-flat-binary-product",
           "category": "product",
@@ -1475,7 +1479,7 @@
             "binary hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-binary-git"
           ],
           "obligations": [
             "diffNoIndex produces the product result for the binary fixture."
@@ -1483,7 +1487,7 @@
         },
         {
           "id": "diff-flat-binary-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1514,6 +1518,8 @@
             "The in-process binary comparison status and selected hunk stream match real git."
           ]
         },
+        {"id":"diff-flat-replaced-adjacent-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the adjacent-replacement fixture"},"fixtureId":"diff-flat-replaced-adjacent","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The adjacent-replacement fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-replaced-adjacent-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the adjacent-replacement fixture"},"fixtureId":"diff-flat-replaced-adjacent","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-replaced-adjacent-setup"],"obligations":["The real git oracle runs against the adjacent-replacement fixture."]},
         {
           "id": "diff-flat-replaced-adjacent-product",
           "category": "product",
@@ -1543,7 +1549,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-replaced-adjacent-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the adjacent replacement fixture."
@@ -1551,7 +1557,7 @@
         },
         {
           "id": "diff-flat-replaced-adjacent-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1582,6 +1588,8 @@
             "The in-process hunk stream and exit status match real git for the adjacent replacement fixture."
           ]
         },
+        {"id":"diff-flat-adjacent-deletions-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the adjacent-deletions fixture"},"fixtureId":"diff-flat-adjacent-deletions","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The adjacent-deletions fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-adjacent-deletions-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the adjacent-deletions fixture"},"fixtureId":"diff-flat-adjacent-deletions","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-adjacent-deletions-setup"],"obligations":["The real git oracle runs against the adjacent-deletions fixture."]},
         {
           "id": "diff-flat-adjacent-deletions-product",
           "category": "product",
@@ -1611,7 +1619,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-adjacent-deletions-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the adjacent-deletions fixture."
@@ -1619,7 +1627,7 @@
         },
         {
           "id": "diff-flat-adjacent-deletions-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1650,6 +1658,8 @@
             "The in-process hunk stream and exit status match real git for the adjacent-deletions fixture."
           ]
         },
+        {"id":"diff-flat-independent-compaction-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the independent-compaction fixture"},"fixtureId":"diff-flat-independent-compaction","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The independent-compaction fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-independent-compaction-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the independent-compaction fixture"},"fixtureId":"diff-flat-independent-compaction","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-independent-compaction-setup"],"obligations":["The real git oracle runs against the independent-compaction fixture."]},
         {
           "id": "diff-flat-independent-compaction-product",
           "category": "product",
@@ -1679,7 +1689,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-independent-compaction-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the independent-compaction fixture."
@@ -1687,7 +1697,7 @@
         },
         {
           "id": "diff-flat-independent-compaction-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1718,6 +1728,8 @@
             "The in-process hunk stream and exit status match real git for the independent-compaction fixture."
           ]
         },
+        {"id":"diff-flat-heading-multibyte-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the multibyte-heading fixture"},"fixtureId":"diff-flat-heading-multibyte","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The multibyte-heading fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-multibyte-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the multibyte-heading fixture"},"fixtureId":"diff-flat-heading-multibyte","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-multibyte-setup"],"obligations":["The real git oracle runs against the multibyte-heading fixture."]},
         {
           "id": "diff-flat-heading-multibyte-product",
           "category": "product",
@@ -1747,7 +1759,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-multibyte-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the multibyte-heading fixture."
@@ -1755,7 +1767,7 @@
         },
         {
           "id": "diff-flat-heading-multibyte-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1786,6 +1798,8 @@
             "The in-process hunk stream and exit status match real git for the multibyte-heading fixture."
           ]
         },
+        {"id":"diff-flat-heading-blank-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":136,"evidence":"the flat parity test materializes l and r for the blank-at-byte-80 fixture"},"fixtureId":"diff-flat-heading-blank","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The blank-at-byte-80 fixture is materialized before the parity oracle."]},
+        {"id":"diff-flat-heading-blank-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":144,"evidence":"the flat parity test runs runGit for the blank-at-byte-80 fixture"},"fixtureId":"diff-flat-heading-blank","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-flat-heading-blank-setup"],"obligations":["The real git oracle runs against the blank-at-byte-80 fixture."]},
         {
           "id": "diff-flat-heading-blank-product",
           "category": "product",
@@ -1815,7 +1829,7 @@
             "hunk-stream output"
           ],
           "dependsOn": [
-            "diff-noindex-flat-fixtures"
+            "diff-flat-heading-blank-git"
           ],
           "obligations": [
             "diffNoIndex produces the product hunk stream for the blank-at-byte-80 fixture."
@@ -1823,7 +1837,7 @@
         },
         {
           "id": "diff-flat-heading-blank-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 144,
@@ -1854,32 +1868,8 @@
             "The in-process hunk stream and exit status match real git for the blank-at-byte-80 fixture."
           ]
         },
-        {
-          "id": "diff-noindex-directory-fixtures",
-          "category": "setup",
-          "source": {
-            "file": "test/contracts/git/diff-noindex-parity.test.ts",
-            "line": 215,
-            "evidence": "each directory parity test creates base and target roots and materializes the tree case"
-          },
-          "fixtureId": "diff-noindex-directory-fixtures",
-          "parameters": [
-            {
-              "name": "fixtureShape",
-              "role": "generated",
-              "value": "left and right directory trees"
-            }
-          ],
-          "facets": [
-            "nested paths are materialized",
-            "left-only and right-only paths remain representable",
-            "binary and empty files remain representable"
-          ],
-          "dependsOn": [],
-          "obligations": [
-            "Each directory parity case compares the same materialized left and right trees."
-          ]
-        },
+        {"id":"diff-dir-nested-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the nested-path tree"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The nested-path directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-nested-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for nested paths"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-nested-setup"],"obligations":["The real git oracle runs against the nested-path directory fixture."]},
         {
           "id": "diff-dir-nested-product",
           "category": "product",
@@ -1909,7 +1899,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-nested-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for nested paths."
@@ -1917,7 +1907,7 @@
         },
         {
           "id": "diff-dir-nested-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -1948,6 +1938,8 @@
             "The in-process full directory output and exit status match real git for nested paths."
           ]
         },
+        {"id":"diff-dir-identical-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the identical tree"},"fixtureId":"diff-dir-identical","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The identical-tree directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-identical-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for the identical tree"},"fixtureId":"diff-dir-identical","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-identical-setup"],"obligations":["The real git oracle runs against the identical-tree directory fixture."]},
         {
           "id": "diff-dir-identical-product",
           "category": "product",
@@ -1977,7 +1969,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-identical-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for an identical tree."
@@ -1985,7 +1977,7 @@
         },
         {
           "id": "diff-dir-identical-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2016,6 +2008,8 @@
             "The in-process empty full output and exit status match real git for identical trees."
           ]
         },
+        {"id":"diff-dir-binary-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the nested-binary tree"},"fixtureId":"diff-dir-binary","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The nested-binary directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-binary-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for nested binary content"},"fixtureId":"diff-dir-binary","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-binary-setup"],"obligations":["The real git oracle runs against the nested-binary directory fixture."]},
         {
           "id": "diff-dir-binary-product",
           "category": "product",
@@ -2045,7 +2039,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-binary-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for nested binary content."
@@ -2053,7 +2047,7 @@
         },
         {
           "id": "diff-dir-binary-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2084,6 +2078,8 @@
             "The in-process full directory output and exit status match real git for nested binary content."
           ]
         },
+        {"id":"diff-dir-right-only-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the right-only tree"},"fixtureId":"diff-dir-right-only","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The right-only directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-right-only-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for a path present only on the right"},"fixtureId":"diff-dir-right-only","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-right-only-setup"],"obligations":["The real git oracle runs against the right-only directory fixture."]},
         {
           "id": "diff-dir-right-only-product",
           "category": "product",
@@ -2113,7 +2109,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-right-only-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for a right-only path."
@@ -2121,7 +2117,7 @@
         },
         {
           "id": "diff-dir-right-only-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2152,6 +2148,8 @@
             "The in-process full directory output and exit status match real git for a right-only path."
           ]
         },
+        {"id":"diff-dir-left-only-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the left-only tree"},"fixtureId":"diff-dir-left-only","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The left-only directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-left-only-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for a path present only on the left"},"fixtureId":"diff-dir-left-only","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-left-only-setup"],"obligations":["The real git oracle runs against the left-only directory fixture."]},
         {
           "id": "diff-dir-left-only-product",
           "category": "product",
@@ -2181,7 +2179,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-left-only-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for a left-only path."
@@ -2189,7 +2187,7 @@
         },
         {
           "id": "diff-dir-left-only-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2220,6 +2218,8 @@
             "The in-process full directory output and exit status match real git for a left-only path."
           ]
         },
+        {"id":"diff-dir-empty-against-content-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the empty-against-content tree"},"fixtureId":"diff-dir-empty-against-content","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The empty-against-content directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-empty-against-content-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for an empty file against content"},"fixtureId":"diff-dir-empty-against-content","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-empty-against-content-setup"],"obligations":["The real git oracle runs against the empty-against-content directory fixture."]},
         {
           "id": "diff-dir-empty-against-content-product",
           "category": "product",
@@ -2249,7 +2249,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-empty-against-content-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for an empty file against content."
@@ -2257,7 +2257,7 @@
         },
         {
           "id": "diff-dir-empty-against-content-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2288,6 +2288,8 @@
             "The in-process full directory output and exit status match real git for an empty file against content."
           ]
         },
+        {"id":"diff-dir-sibling-order-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the sibling-order tree"},"fixtureId":"diff-dir-sibling-order","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The sibling-order directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-sibling-order-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for sibling ordering"},"fixtureId":"diff-dir-sibling-order","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-sibling-order-setup"],"obligations":["The real git oracle runs against the sibling-order directory fixture."]},
         {
           "id": "diff-dir-sibling-order-product",
           "category": "product",
@@ -2317,7 +2319,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-sibling-order-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff with git's sibling ordering."
@@ -2325,7 +2327,7 @@
         },
         {
           "id": "diff-dir-sibling-order-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2356,6 +2358,8 @@
             "The in-process full directory output and exit status match real git for sibling ordering."
           ]
         },
+        {"id":"diff-dir-empty-added-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the right-only empty-file tree"},"fixtureId":"diff-dir-empty-added","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The right-only empty-file directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-empty-added-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for a right-only empty file"},"fixtureId":"diff-dir-empty-added","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-empty-added-setup"],"obligations":["The real git oracle runs against the right-only empty-file directory fixture."]},
         {
           "id": "diff-dir-empty-added-product",
           "category": "product",
@@ -2385,7 +2389,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-empty-added-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for a right-only empty file."
@@ -2393,7 +2397,7 @@
         },
         {
           "id": "diff-dir-empty-added-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
@@ -2424,6 +2428,8 @@
             "The in-process full directory output and exit status match real git for a right-only empty file."
           ]
         },
+        {"id":"diff-dir-empty-removed-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the left-only empty-file tree"},"fixtureId":"diff-dir-empty-removed","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The left-only empty-file directory fixture is materialized before the parity oracle."]},
+        {"id":"diff-dir-empty-removed-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for a left-only empty file"},"fixtureId":"diff-dir-empty-removed","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-empty-removed-setup"],"obligations":["The real git oracle runs against the left-only empty-file directory fixture."]},
         {
           "id": "diff-dir-empty-removed-product",
           "category": "product",
@@ -2453,7 +2459,7 @@
             "full directory diff output"
           ],
           "dependsOn": [
-            "diff-noindex-directory-fixtures"
+            "diff-dir-empty-removed-git"
           ],
           "obligations": [
             "diffNoIndex produces the product directory diff for a left-only empty file."
@@ -2461,7 +2467,7 @@
         },
         {
           "id": "diff-dir-empty-removed-observation",
-          "category": "asserted",
+          "category": "observation",
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
