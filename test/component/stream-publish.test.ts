@@ -631,6 +631,56 @@ describe("stream publishing", () => {
     }
   });
 
+  it("sd push --target records an explicit integration target", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      withOrigin(r);
+
+      await r.runSd(["stream", "review"]);
+      await r.open("edit", ["a.txt"], { content: "review work\n" });
+      await r.runSd(["submit", "-d", "review step"]);
+
+      const explicit = await r.runSdRaw(["push", "review", "--target", "topic"]);
+      assert.equal(explicit.status, 0, "push accepts --target and status exposes topic target");
+
+      const streamList = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
+        data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prTargetSource?: string }>;
+      }).data;
+      const review = streamList.find((entry) => entry.name === "review");
+      assert.equal(review?.prSourceRef, "refs/heads/review", "push accepts --target and status exposes topic target");
+      assert.equal(review?.prTargetRef, "refs/heads/topic", "push accepts --target and status exposes topic target");
+      assert.equal(review?.prTargetSource, "explicit", "push accepts --target and status exposes topic target");
+
+      const reviewStatus = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } };
+      }).data.summary;
+      assert.equal(reviewStatus.pr?.sourceRef, "refs/heads/review", "push accepts --target and status exposes topic target");
+      assert.equal(reviewStatus.pr?.targetRef, "refs/heads/topic", "push accepts --target and status exposes topic target");
+      assert.equal(reviewStatus.pr?.targetSource, "explicit", "push accepts --target and status exposes topic target");
+
+      await r.runSd(["stream", "fallback"]);
+      await r.open("edit", ["a.txt"], { content: "fallback work\n" });
+      await r.runSd(["submit", "-d", "fallback step"]);
+      const fallback = await r.runSdRaw(["push", "fallback"]);
+      assert.equal(fallback.status, 0);
+
+      const fallbackStatus = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+        data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } };
+      }).data.summary;
+      assert.equal(fallbackStatus.pr?.sourceRef, "refs/heads/fallback");
+      assert.equal(fallbackStatus.pr?.targetRef, "refs/heads/main");
+      assert.equal(fallbackStatus.pr?.targetSource, "repo-default");
+
+      await r.runSd(["stream", "default"]);
+      const rejected = await r.runSdRaw(["push", "--target", "topic"]);
+      assert.notEqual(rejected.status, 0, "default stream must reject --target");
+      const error = JSON.parse(rejected.stdout) as { error?: string; hint?: string };
+      assert.match(`${error.error ?? ""} ${error.hint ?? ""}`, /named stream/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("streams.json is schema 4, legacy files require doctor repair, and unknown versions fail loud", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {

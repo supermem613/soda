@@ -13,6 +13,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { testGitBackend } from "../support/testBackend.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
@@ -520,7 +521,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
   });
 
 
-  it("sidequest sync adopts remote PR changes before lease pushing local fixes", async () => {
+  it("bound sd sync adopts remote review changes before publishing local fixes", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     const remote = withOrigin(r);
@@ -535,15 +536,15 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const adoptedTip = advanceRemoteBranch(remote, "review", "REMOTE 1\n");
-      const adopt = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(adopt.status, 0, `sidequest sync failed: ${adopt.stderr || adopt.stdout}`);
+      const adopt = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(adopt.status, 0, `sd sync failed: ${adopt.stderr || adopt.stdout}`);
       assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), adoptedTip, "sync adopts the advanced remote tip first");
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL 2\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix"])).status, 0, "submit local fix in sidequest");
       const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
-      const pushed = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(pushed.status, 0, `pushing sidequest sync failed: ${pushed.stderr || pushed.stdout}`);
+      const pushed = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(pushed.status, 0, `pushing sd sync failed: ${pushed.stderr || pushed.stdout}`);
       assert.equal(remoteTip(r, "review"), localTip, "sync pushes the local fix after adoption");
       const streams = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
         streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
@@ -552,24 +553,26 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(streams.streams.review?.pr?.lastSeenRemoteTip, localTip, "sync advances lastSeenRemoteTip after push");
 
       const adoptedAgain = advanceRemoteBranch(remote, "review", "REMOTE 3\n");
-      const adoptAgain = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(adoptAgain.status, 0, `follow-up adopt sync failed: ${adoptAgain.stderr || adoptAgain.stdout}`);
+      const adoptAgain = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(adoptAgain.status, 0, `follow-up sd sync failed: ${adoptAgain.stderr || adoptAgain.stdout}`);
       assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), adoptedAgain, "sync re-adopts remote movement before the next local fix");
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL 4\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix 2"])).status, 0, "submit second local fix in sidequest");
-      const blockedPush = await r.runSdIn(sqPath, ["push"]);
-      assert.notEqual(blockedPush.status, 0, "raw push stays blocked in a published sidequest");
-      const blockedPushError = JSON.parse(blockedPush.stdout) as { error: string; hint: string };
-      assert.match(blockedPushError.error, /PR-backed sidequest pr-review/i, "the raw push refusal identifies the published sidequest lifecycle");
-      assert.match(blockedPushError.hint, /sd sidequest sync pr-review/, "the raw push refusal directs PR-backed work to sidequest sync");
+      const pushedDirectly = await r.runSdIn(sqPath, ["push"]);
+      assert.equal(pushedDirectly.status, 0, "published sidequest raw push should also succeed");
+      const finalTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(remoteTip(r, "review"), finalTip, "argumentless push publishes the current sidequest tip to review");
+      const directStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(directStatus.status, 0, `status after direct push failed: ${directStatus.stderr || directStatus.stdout}`);
+      const directSummary = (JSON.parse(directStatus.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      assert.equal(directSummary.remoteBranch, "review", "direct push leaves the review binding visible");
 
-      const syncAgain = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(syncAgain.status, 0, `follow-up sidequest sync failed: ${syncAgain.stderr || syncAgain.stdout}`);
+      const syncAgain = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(syncAgain.status, 0, `follow-up sd sync failed: ${syncAgain.stderr || syncAgain.stdout}`);
       const afterFollowUp = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
         streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
       };
-      const finalTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       assert.equal(remoteTip(r, "review"), finalTip, "sync lands the later local fix after re-adopting remote state");
       assert.equal(afterFollowUp.streams.review?.lastPushedTip, finalTip, "sync refreshes lastPushedTip on the follow-up push");
       assert.equal(afterFollowUp.streams.review?.pr?.lastSeenRemoteTip, finalTip, "sync refreshes lastSeenRemoteTip on the follow-up push");
@@ -581,7 +584,64 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("sidequest sync records inbound conflicts and does not push", async () => {
+  it("bound sd sync retries remote contention and publishes one reconciled tip", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      await r.runSd(["stream", "review"]);
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      await r.runSd(["stream", "default"]);
+      const start = await r.runSd(["sidequest", "start", "pr-review", "--from-stream", "review", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "local.txt"), "local fix\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix"])).status, 0, "submit local fix");
+      const remoteAdvanced = advanceRemoteBranch(remote, "review", "remote fix\n");
+      testGitBackend.rejectNextPushes(remote, "review", 2);
+
+      const sync = await r.runSdIn(sqPath, ["sync"]);
+      const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const streamTip = r.runGit(["rev-parse", "refs/sd/streams/review"]).stdout.trim();
+      const streams = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+        streams: Record<string, { lastPushedTip?: string; pr?: { sourceRef?: string; lastSeenRemoteTip?: string } }>;
+      };
+      const sidequest = readSidequestRegistryEntry(r, "pr-review");
+      assert.deepEqual(
+        {
+          status: sync.status,
+          remoteContainsPriorAdvance: r.runGit(["merge-base", "--is-ancestor", remoteAdvanced, head]).status === 0,
+          remoteTip: remoteTip(r, "review"),
+          head,
+          streamTip,
+          lastPushedTip: streams.streams.review?.lastPushedTip,
+          sourceRef: streams.streams.review?.pr?.sourceRef,
+          lastSeenRemoteTip: streams.streams.review?.pr?.lastSeenRemoteTip,
+          sidequestState: sidequest.state,
+        },
+        {
+          status: 0,
+          remoteContainsPriorAdvance: true,
+          remoteTip: head,
+          head,
+          streamTip: head,
+          lastPushedTip: head,
+          sourceRef: "refs/heads/review",
+          lastSeenRemoteTip: head,
+          sidequestState: "published",
+        },
+        `sd sync should reconcile and publish after contention: ${sync.stderr || sync.stdout}`,
+      );
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("bound sd sync records inbound conflicts and does not push", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     const remote = withOrigin(r);
@@ -599,11 +659,17 @@ describe("sd sidequest — native worktree lifecycle", () => {
       fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL CONFLICT\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local conflict"])).status, 0, "submit local conflict in sidequest");
 
-      const sync = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(sync.status, 0, `conflicted sidequest sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
-      const syncData = JSON.parse(sync.stdout) as { data: Array<{ status?: string; conflicts?: Array<{ path?: string }> }> };
+      const sync = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(sync.status, 0, `conflicted sd sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
+      const syncData = JSON.parse(sync.stdout) as {
+        data: Array<{ status?: string; conflicts?: number; path?: string }>;
+      };
       assert.equal(syncData.data[0]?.status, "conflicted", "sync reports conflicted when inbound review changes collide");
-      assert.equal(syncData.data[0]?.conflicts?.[0]?.path, "app.txt", "sync names the conflicted path");
+      assert.equal(syncData.data[0]?.conflicts, 1, "sync reports one conflict");
+      assert.ok(
+        syncData.data.some((conflict) => conflict.path === "app.txt" && conflict.status === "unresolved"),
+        "sync names the conflicted path",
+      );
       assert.equal(remoteTip(r, "review"), remoteAdvanced, "no push occurs while inbound conflicts are unresolved");
       const conflicts = JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(conflicts.data[0]?.path, "app.txt", "the sidequest carries the inbound conflict state");
@@ -611,9 +677,39 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal((await r.runSdIn(sqPath, ["resolve", "app.txt", "--accept", "review"])).status, 0, "resolve keeps the local side");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "merge review"])).status, 0, "submit finalizes the conflict merge");
       const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
-      const resumed = await r.runSd(["sidequest", "sync", "pr-review"]);
-      assert.equal(resumed.status, 0, `resumed sidequest sync failed: ${resumed.stderr || resumed.stdout}`);
+      const resumed = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(resumed.status, 0, `resumed sd sync failed: ${resumed.stderr || resumed.stdout}`);
       assert.equal(remoteTip(r, "review"), mergedTip, "re-running sync after resolution completes the push half");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("sd sidequest sync is removed in favor of bound sd sync", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd([ "sidequest", "start", "pr-review", "--root", root, "--setup", "off" ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "published review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "published review"])).status, 0, "submit in sidequest");
+      const pushed = await r.runSdIn(sqPath, ["push", "review"]);
+      assert.equal(pushed.status, 0, `sd push review failed: ${pushed.stderr || pushed.stdout}`);
+
+      const removed = await r.runSd(["sidequest", "sync", "pr-review"]);
+      const response = JSON.parse(removed.stdout) as { error?: string; hint?: string };
+      assert.ok(
+        removed.status !== 0 &&
+          /unknown sidequest sync/i.test(response.error ?? "") &&
+          /\bsd sync\b.*bound sidequests/i.test(response.hint ?? ""),
+        "unknown sidequest sync and hint uses sd sync",
+      );
     } finally {
       await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
       r.destroy();
@@ -693,54 +789,256 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("refuses remote commands from inside a local sidequest", async () => {
+  it("sd sync pulls and pushes the bound sidequest branch", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
+      const submit = await r.runSdIn(sqPath, ["submit", "-d", "local push"]);
+      assert.equal(submit.status, 0, `submit in sidequest failed: ${submit.stderr || submit.stdout}`);
+      const pushed = await r.runSdIn(sqPath, ["push", "review"]);
+      assert.equal(pushed.status, 0, `sd push review failed: ${pushed.stderr || pushed.stdout}`);
+
+      const advancedTip = advanceRemoteBranch(remote, "review", "remote pull\n");
+      const sync = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(sync.status, 0, "sync adopts remote review then publishes local review tip");
+      assert.equal(
+        r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(),
+        advancedTip,
+        "sync adopts the remote review tip",
+      );
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      assert.equal(summary.remoteBranch, "review", "sync preserves the review binding");
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "local follow-up\n");
+      const followUp = await r.runSdIn(sqPath, ["submit", "-d", "local follow-up"]);
+      assert.equal(followUp.status, 0, `submit follow-up in sidequest failed: ${followUp.stderr || followUp.stdout}`);
+      const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const remoteBeforePreview = remoteTip(r, "review");
+      const preview = await r.runSdIn(sqPath, ["sync", "-n"]);
+      const previewRecord = (JSON.parse(preview.stdout) as {
+        data: Array<{ status?: string; stream?: string; ahead?: number; behind?: number; text?: string }>;
+      }).data[0];
+      assert.deepEqual(
+        {
+          exit: preview.status,
+          status: previewRecord?.status,
+          stream: previewRecord?.stream,
+          ahead: previewRecord?.ahead,
+          behind: previewRecord?.behind,
+          remoteTip: remoteTip(r, "review"),
+        },
+        {
+          exit: 0,
+          status: "preview",
+          stream: "feat",
+          ahead: 1,
+          behind: 0,
+          remoteTip: remoteBeforePreview,
+        },
+        `sync preview should describe the pending publish without mutation: ${preview.stderr || preview.stdout}`,
+      );
+
+      const syncPush = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(syncPush.status, 0, `follow-up sd sync failed: ${syncPush.stderr || syncPush.stdout}`);
+      assert.equal(remoteTip(r, "review"), localTip, "sync pushes the local review tip");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "feat", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("conflicted sidequest sync publishes its bound branch after continue", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "upstream remote add failed");
+
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "initial review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "initial review"])).status, 0, "submit initial review");
+      const published = await r.runSdIn(sqPath, ["push", "review", "-r", "upstream"]);
+      assert.equal(published.status, 0, `publish review failed: ${published.stderr || published.stdout}`);
+
+      const beforeStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeStatus.status, 0, `status before sync failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
+      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+        data: { summary: { stream?: string; remote?: string; remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      const originalTarget = {
+        stream: beforeSummary.stream,
+        remote: beforeSummary.remote,
+        sourceRef: beforeSummary.pr?.sourceRef,
+        targetRef: beforeSummary.pr?.targetRef,
+      };
+      rewriteSidequestRegistryEntry(r, "feat", { state: "active" });
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "local review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local review"])).status, 0, "submit local review");
+      const remoteAdvanced = advanceRemoteBranch(remote, "review", "remote review\n");
+      const sync = await r.runSdIn(sqPath, ["sync"]);
+      assert.equal(sync.status, 0, `conflicted sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
+      const syncData = JSON.parse(sync.stdout) as {
+        data: Array<{ status?: string; conflicts?: number; path?: string }>;
+      };
+      assert.equal(syncData.data[0]?.status, "conflicted", "sync reports conflicted");
+      assert.equal(syncData.data[0]?.conflicts, 1, "sync reports one conflict");
+      assert.ok(
+        syncData.data.some((conflict) => conflict.path === "app.txt" && conflict.status === "unresolved"),
+        "sync records app.txt as unresolved",
+      );
+      assert.equal(remoteTip(r, "review"), remoteAdvanced, "conflicted sync does not push");
+
+      const resolved = await r.runSdIn(sqPath, ["resolve", "app.txt", "--accept", "upstream/review"]);
+      assert.equal(resolved.status, 0, `resolve failed: ${resolved.stderr || resolved.stdout}`);
+      const continued = await r.runSdIn(sqPath, ["continue"]);
+      assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
+      const continuedData = JSON.parse(continued.stdout) as { data: Array<Record<string, unknown>> };
+      assert.match(JSON.stringify(continuedData.data[0] ?? {}), /synced|pushed/i, "continue reports synced/pushed");
+
+      const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(remoteTip(r, "review"), mergedTip, "continue publishes resolved merge to review");
+      assert.equal(
+        readSidequestRegistryEntry(r, "feat").state,
+        "published",
+        "successful sync continuation restores the published lifecycle after an interrupted transition",
+      );
+
+      const reworded = await r.runSdIn(sqPath, ["reword", "HEAD", "-d", "rewritten merge"]);
+      assert.equal(reworded.status, 0, `reword after continue failed: ${reworded.stderr || reworded.stdout}`);
+      const rewrittenTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const rewrittenPush = await r.runSdIn(sqPath, ["push"]);
+      assert.equal(
+        rewrittenPush.status,
+        0,
+        `reworded merge pushes through force-with-lease and status observation advances: ${rewrittenPush.stderr || rewrittenPush.stdout}`,
+      );
+      assert.equal(remoteTip(r, "review"), rewrittenTip, "reworded merge pushes through force-with-lease");
+
+      const afterStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterStatus.status, 0, `status after continue failed: ${afterStatus.stderr || afterStatus.stdout}`);
+      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+        data: {
+          summary: {
+            stream?: string;
+            remote?: string;
+            remoteBranch?: string;
+            pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string };
+          };
+        };
+      }).data.summary;
+      assert.equal(afterSummary.remoteBranch, "review", "status preserves the review binding");
+      assert.equal(afterSummary.pr?.lastSeenRemoteTip, rewrittenTip, "status observation advances to the rewritten merge tip");
+      assert.deepEqual(
+        {
+          stream: afterSummary.stream,
+          remote: afterSummary.remote,
+          sourceRef: afterSummary.pr?.sourceRef,
+          targetRef: afterSummary.pr?.targetRef,
+        },
+        originalTarget,
+        "status preserves the original target metadata",
+      );
+    } finally {
+      await r.runSd(["sidequest", "abandon", "feat", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("refuses sd sync from inside an unbound active sidequest", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-      assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
-
-      const streamBefore = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
-
-      for (const args of [
-        ["push"],
-        ["push", "-n"],
-        ["push", "remote-branch"],
-      ] as Array<string[]>) {
-        const result = await r.runSdIn(sqPath, args);
-        assert.notEqual(result.status, 0, `sd ${args.join(" ")} should be refused from inside the sidequest`);
-        const error = JSON.parse(result.stdout).error as string;
-        assert.match(error, /inside a local sidequest/i, "the refusal identifies the local sidequest lifecycle");
-        assert.match(error, /sd push/i, "the refusal mentions sd push");
-        assert.equal(
-          r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
-          streamBefore,
-          `sd ${args.join(" ")} leaves the sidequest stream intact`,
-        );
-      }
 
       const sync = await r.runSdIn(sqPath, ["sync"]);
-      assert.notEqual(sync.status, 0, "sd sync should be refused from inside the sidequest");
-      const syncError = JSON.parse(sync.stdout).error as string;
-      assert.match(syncError, /inside a local sidequest/i, "sync refusal identifies the local sidequest lifecycle");
-      assert.match(syncError, /sd sync/i, "sync refusal mentions sd sync");
-
-      const pull = await r.runSdIn(sqPath, ["pull"]);
-      assert.notEqual(pull.status, 0, "sd pull should be refused from inside the sidequest");
-      const pullError = JSON.parse(pull.stdout).error as string;
-      assert.match(pullError, /inside a local sidequest/i, "pull refusal identifies the local sidequest lifecycle");
-      assert.match(pullError, /sd pull/i, "pull refusal mentions sd pull");
-
-      assert.equal(
-        r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(),
-        streamBefore,
-        "the sidequest stream ref is unchanged after push/sync/pull guards",
-      );
+      assert.notEqual(sync.status, 0, "sd sync should be refused from an unbound active sidequest");
+      const refusal = JSON.parse(sync.stdout) as { error?: string; hint?: string };
+      assert.match(JSON.stringify(refusal), /sd push <branch>/i, "sync refusal guides binding through sd push <branch>");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("explicit push from a sidequest establishes its stream binding", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
+      const submit = await r.runSdIn(sqPath, ["submit", "-d", "local push"]);
+      assert.equal(submit.status, 0, `submit in sidequest failed: ${submit.stderr || submit.stdout}`);
+
+      const pushed = await r.runSdIn(sqPath, ["push", "review"]);
+      assert.equal(pushed.status, 0, "sd push review should succeed inside the sidequest");
+      const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(remoteTip(r, "review"), localTip, "explicit push publishes the current sidequest tip to review");
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      assert.equal(summary.remoteBranch, "review", "status exposes the established review binding");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("pushing a sidequest publishes it and prevents local finish", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "published sidequest\n");
+      const submit = await r.runSdIn(sqPath, ["submit", "-d", "published sidequest"]);
+      assert.equal(submit.status, 0, `submit in sidequest failed: ${submit.stderr || submit.stdout}`);
+
+      const pushed = await r.runSdIn(sqPath, ["push", "review"]);
+      assert.equal(pushed.status, 0, `sd push review failed: ${pushed.stderr || pushed.stdout}`);
+      const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(remoteTip(r, "review"), localTip, "remote review contains the sidequest tip");
+
+      const status = await r.runSd(["sidequest", "status", "feat"]);
+      assert.equal(status.status, 0, `sidequest status failed: ${status.stderr || status.stdout}`);
+      const statusRecord = JSON.parse(status.stdout).data[0] as { state?: string };
+      assert.equal(statusRecord.state, "published", "sidequest state becomes published and finish refuses");
+
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish refuses published sidequests");
+      assert.match(JSON.parse(finish.stdout).error, /published|remote|review/i, "finish explains the published lifecycle");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "feat", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
     }
   });
 
@@ -1070,6 +1368,588 @@ describe("sd sidequest — native worktree lifecycle", () => {
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("bound pull reconciles the associated remote branch inside a sidequest", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local push"])).status, 0, "submit in sidequest");
+      const pushed = await r.runSdIn(sqPath, ["push", "review"]);
+      assert.equal(pushed.status, 0, "sd push review should succeed inside the sidequest");
+
+      const advancedTip = advanceRemoteBranch(remote, "review", "remote pull\n");
+      const pulled = await r.runSdIn(sqPath, ["pull"]);
+      assert.equal(pulled.status, 0, "sd pull should succeed for the bound review branch");
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), advancedTip, "pull reconciles the advanced review tip");
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      assert.equal(summary.remoteBranch, "review", "status preserves the bound review branch");
+    } finally {
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("bound pull updates source observation without changing target metadata", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd([ "sidequest", "start", "bound-review-observation", "--root", root, "--setup", "off" ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "bound review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "bound review"])).status, 0, "submit in sidequest");
+      const pushed = await r.runSdIn(sqPath, ["push", "review", "--target", "topic"]);
+      assert.equal(pushed.status, 0, `sd push review --target topic failed: ${pushed.stderr || pushed.stdout}`);
+
+      const beforeStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeStatus.status, 0, `status before pull failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
+      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+        data: {
+          summary: {
+            pr?: {
+              sourceRef?: string;
+              targetRef?: string;
+              targetSource?: string;
+              lastSeenRemoteTip?: string;
+            };
+          };
+        };
+      }).data.summary;
+      const beforePr = {
+        sourceRef: beforeSummary.pr?.sourceRef,
+        targetRef: beforeSummary.pr?.targetRef,
+        targetSource: beforeSummary.pr?.targetSource,
+        lastSeenRemoteTip: beforeSummary.pr?.lastSeenRemoteTip,
+      };
+      assert.equal(beforePr.sourceRef, "refs/heads/review", "status captures the review source ref");
+      assert.equal(beforePr.targetRef, "refs/heads/topic", "status captures the explicit topic target ref");
+      assert.equal(beforePr.targetSource, "explicit", "status captures explicit target provenance");
+
+      const advancedTip = advanceRemoteBranch(remote, "review", "remote observation\n");
+      const pulled = await r.runSdIn(sqPath, ["pull"]);
+      assert.equal(pulled.status, 0, `argumentless bound pull failed: ${pulled.stderr || pulled.stdout}`);
+
+      const afterStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterStatus.status, 0, `status after pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
+      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+        data: {
+          summary: {
+            pr?: {
+              sourceRef?: string;
+              targetRef?: string;
+              targetSource?: string;
+              lastSeenRemoteTip?: string;
+            };
+          };
+        };
+      }).data.summary;
+      const afterPr = {
+        sourceRef: afterSummary.pr?.sourceRef,
+        targetRef: afterSummary.pr?.targetRef,
+        targetSource: afterSummary.pr?.targetSource,
+        lastSeenRemoteTip: afterSummary.pr?.lastSeenRemoteTip,
+      };
+      assert.equal(afterPr.lastSeenRemoteTip, advancedTip, "lastSeenRemoteTip advances; explicit topic target and provenance remain");
+      assert.equal(afterPr.sourceRef, beforePr.sourceRef, "sourceRef remains review");
+      assert.equal(afterPr.targetRef, beforePr.targetRef, "targetRef remains topic");
+      assert.equal(afterPr.targetSource, beforePr.targetSource, "targetSource remains explicit");
+    } finally {
+      await r.runSd([ "sidequest", "abandon", "bound-review-observation", "-f" ]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("bound sidequest pull uses its stored remote and accepts its bound branch explicitly", async () => {
+    const r = new TestRepo({ seed: [[ "app.txt", "v1\n", "c1" ]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "upstream remote add failed");
+
+      const start = await r.runSd(["sidequest", "start", "bound-review", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "bound review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "bound review"])).status, 0, "submit in sidequest");
+      const pushed = await r.runSdIn(sqPath, ["push", "review", "-r", "upstream"]);
+      assert.equal(pushed.status, 0, `sd push review -r upstream failed: ${pushed.stderr || pushed.stdout}`);
+
+      const firstTip = advanceRemoteBranch(remote, "review", "upstream pull 1\n");
+      const argumentless = await r.runSdIn(sqPath, ["pull"]);
+      assert.equal(argumentless.status, 0, `argumentless upstream pull failed: ${argumentless.stderr || argumentless.stdout}`);
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), firstTip, "argumentless pull uses the stored upstream review branch");
+
+      const secondTip = advanceRemoteBranch(remote, "review", "upstream pull 2\n");
+      const explicit = await r.runSdIn(sqPath, ["pull", "review"]);
+      assert.equal(explicit.status, 0, `explicit review pull failed: ${explicit.stderr || explicit.stdout}`);
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), secondTip, "explicit bound-branch pull uses the stored upstream remote");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "bound-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("unbound sidequest pull reports the local lifecycle and executable next steps", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      const start = await r.runSd(["sidequest", "start", "local-pull", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const streamRef = "refs/sd/streams/local-pull";
+      const beforeStream = r.runGit(["rev-parse", streamRef]).stdout.trim();
+      const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const beforeContent = fs.readFileSync(path.join(sqPath, "app.txt"), "utf8");
+      const beforeRemoteRefs = r.runGit(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]).stdout;
+
+      for (const pullArgs of [["pull"], ["pull", "topic"]] as const) {
+        const pulled = await r.runSdIn(sqPath, [...pullArgs]);
+        assert.notEqual(pulled.status, 0, `${pullArgs.join(" ")} should be rejected for an unbound local sidequest`);
+        const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+        assert.match(refusal.error ?? "", /unbound/i, `${pullArgs.join(" ")} error identifies the unbound lifecycle`);
+        assert.match(refusal.error ?? "", /local sidequest/i, `${pullArgs.join(" ")} error identifies the local sidequest`);
+        assert.match(refusal.hint ?? "", /\bsd push\s+\S+/i, `${pullArgs.join(" ")} hint names an executable push branch`);
+        assert.match(refusal.hint ?? "", /\bsd sidequest refresh\b/i, `${pullArgs.join(" ")} hint names the local refresh workflow`);
+
+        assert.equal(r.runGit(["rev-parse", streamRef]).stdout.trim(), beforeStream, `${pullArgs.join(" ")} leaves the stream ref unchanged`);
+        assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, `${pullArgs.join(" ")} leaves HEAD unchanged`);
+        assert.equal(fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"), beforeContent, `${pullArgs.join(" ")} leaves the worktree unchanged`);
+        assert.equal(
+          r.runGit(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]).stdout,
+          beforeRemoteRefs,
+          `${pullArgs.join(" ")} refuses before fetching`,
+        );
+      }
+    } finally {
+      await r.runSd(["sidequest", "abandon", "local-pull", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-backed sidequest pulls its recorded target without changing the review binding", async () => {
+    const r = new TestRepo({ seed: [[ "app.txt", "base\n", "c1" ]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
+      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      advanceRemoteBranch(remote, "main", "target change\n");
+      const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
+      assert.equal(pulled.status, 0, "sd pull main should succeed for the recorded PR target");
+
+      const continued = await r.runSdIn(sqPath, ["continue"]);
+      assert.equal(continued.status, 0, `sd continue failed: ${continued.stderr || continued.stdout}`);
+      assert.equal(fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"), "target change\n", "target change is present after pull");
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(summary.remoteBranch, "review", "status preserves the review binding");
+      assert.equal(summary.pr?.sourceRef, "refs/heads/review", "status preserves the review source ref");
+      assert.equal(summary.pr?.targetRef, "refs/heads/main", "status preserves the recorded target ref");
+
+      const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const pushed = await r.runSdIn(sqPath, ["push"]);
+      assert.equal(pushed.status, 0, `argumentless push failed: ${pushed.stderr || pushed.stdout}`);
+      assert.equal(remoteTip(r, "review"), mergedTip, "argumentless push publishes the merged tip to review");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-target fast-forward preserves the review binding", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      const targetTip = advanceRemoteBranch(remote, "main", "target change\n");
+      const beforePreview = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const preview = await r.runSdIn(sqPath, ["pull", "main", "-n"]);
+      const previewResult = (JSON.parse(preview.stdout) as { data: Array<{ status?: string }> }).data[0];
+      assert.deepEqual(
+        {
+          exit: preview.status,
+          status: previewResult?.status,
+          head: r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(),
+        },
+        { exit: 0, status: "target-contained", head: beforePreview },
+        `preview should report the real target-contained result without mutation: ${preview.stderr || preview.stdout}`,
+      );
+
+      const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
+      assert.equal(pulled.status, 0, `sd pull main failed: ${pulled.stderr || pulled.stdout}`);
+      const pullResult = (JSON.parse(pulled.stdout) as { data: Array<{ status?: string }> }).data[0];
+      assert.equal(pullResult?.status, "target-contained", "pull result status is target-contained");
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), targetTip, "pull fast-forwards to main");
+
+      const status = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
+      const summary = (JSON.parse(status.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(summary.remoteBranch, "review", "status preserves the review binding");
+      assert.equal(summary.pr?.sourceRef, "refs/heads/review", "status preserves the review source ref");
+      assert.equal(summary.pr?.targetRef, "refs/heads/main", "status preserves the main target ref");
+
+      const pushed = await r.runSdIn(sqPath, ["push"]);
+      assert.equal(pushed.status, 0, `argumentless push failed: ${pushed.stderr || pushed.stdout}`);
+      assert.equal(remoteTip(r, "review"), targetTip, "argumentless push publishes the fast-forwarded tip to review");
+    } finally {
+      await r.runSd([ "sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-target conflict preserves the review binding through continue", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
+      assert.equal((await r.runSd(["submit", "-d", "review change"])).status, 0, "submit review change");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      advanceRemoteBranch(remote, "main", "main change\n");
+      const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
+      assert.equal(pulled.status, 0, `conflicting sd pull main failed: ${pulled.stderr || pulled.stdout}`);
+      const conflicts = JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as {
+        data: Array<{ path?: string }>;
+      };
+      assert.ok(conflicts.data.some((conflict) => conflict.path === "app.txt"), "sd conflicts records app.txt");
+
+      const beforeResolveStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeResolveStatus.status, 0, `status before resolution failed: ${beforeResolveStatus.stderr || beforeResolveStatus.stdout}`);
+      const beforeResolveSummary = (JSON.parse(beforeResolveStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(beforeResolveSummary.remoteBranch, "review", "status preserves the review binding during conflict resolution");
+      assert.equal(beforeResolveSummary.pr?.sourceRef, "refs/heads/review", "status preserves the review source ref during conflict resolution");
+      assert.equal(beforeResolveSummary.pr?.targetRef, "refs/heads/main", "status preserves the main target ref during conflict resolution");
+
+      const resolved = await r.runSdIn(sqPath, ["resolve", "app.txt", "--accept", "origin/main"]);
+      assert.equal(resolved.status, 0, `resolve failed: ${resolved.stderr || resolved.stdout}`);
+      const continued = await r.runSdIn(sqPath, ["continue"]);
+      assert.equal(continued.status, 0, `sd continue failed: ${continued.stderr || continued.stdout}`);
+
+      const afterContinueStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterContinueStatus.status, 0, `status after continue failed: ${afterContinueStatus.stderr || afterContinueStatus.stdout}`);
+      const afterContinueSummary = (JSON.parse(afterContinueStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(afterContinueSummary.remoteBranch, "review", "status preserves the review binding after continue");
+      assert.equal(afterContinueSummary.pr?.sourceRef, "refs/heads/review", "status preserves the review source ref after continue");
+      assert.equal(afterContinueSummary.pr?.targetRef, "refs/heads/main", "status preserves the main target ref after continue");
+
+      const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const pushed = await r.runSdIn(sqPath, ["push"]);
+      assert.equal(pushed.status, 0, `argumentless push failed: ${pushed.stderr || pushed.stdout}`);
+      assert.equal(remoteTip(r, "review"), mergedTip, "argumentless push publishes the resolved tip to review");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-backed sidequest rejects an unauthorized branch with safe pull guidance", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
+      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+
+      const beforeStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeStatus.status, 0, `status in sidequest failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
+      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+
+      const pulled = await r.runSdIn(sqPath, ["pull", "topic"]);
+      assert.notEqual(pulled.status, 0, "sd pull topic should be rejected");
+      const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+      assert.ok(
+        /topic/i.test(refusal.error ?? "") &&
+          /\bsd pull\b(?!\s+(?:review|main)\b)/i.test(refusal.hint ?? "") &&
+          /\bsd pull main\b/i.test(refusal.hint ?? ""),
+        "error names topic and hint names argumentless pull and main as allowed choices",
+      );
+
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, "rejected pull leaves HEAD unchanged");
+      const afterStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterStatus.status, 0, `status after rejected pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
+      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(afterSummary.remoteBranch, beforeSummary.remoteBranch, "rejected pull leaves the remote branch binding unchanged");
+      assert.equal(afterSummary.pr?.sourceRef, beforeSummary.pr?.sourceRef, "rejected pull leaves the PR source ref unchanged");
+      assert.equal(afterSummary.pr?.targetRef, beforeSummary.pr?.targetRef, "rejected pull leaves the PR target ref unchanged");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("PR-backed sidequest rejects its target from a different remote", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
+      assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
+      assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
+      assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "upstream remote add failed");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd([
+        "sidequest",
+        "start",
+        "pr-review",
+        "--from-stream",
+        "review",
+        "--root",
+        root,
+        "--setup",
+        "off",
+      ]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+
+      const beforeStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeStatus.status, 0, `status in sidequest failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
+      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(beforeSummary.remoteBranch, "review", "status binds the sidequest to review");
+      assert.equal(beforeSummary.pr?.sourceRef, "refs/heads/review", "status records the review source ref");
+      assert.equal(beforeSummary.pr?.targetRef, "refs/heads/main", "status records the main target ref");
+
+      const pulled = await r.runSdIn(sqPath, ["pull", "main", "-r", "upstream"]);
+      assert.notEqual(pulled.status, 0, "sd pull main -r upstream should be rejected");
+      const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+      assert.match(refusal.error ?? "", /upstream/i, "error names the requested remote");
+      assert.match(refusal.error ?? "", /origin/i, "error names the bound remote");
+      assert.match(refusal.hint ?? "", /sd pull main\b.*(?:-r|--remote)\s+origin/i, "hint directs pull through origin");
+
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, "rejected pull leaves HEAD unchanged");
+      const afterStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterStatus.status, 0, `status after rejected pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
+      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+        data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
+      }).data.summary;
+      assert.equal(afterSummary.remoteBranch, beforeSummary.remoteBranch, "rejected pull leaves the remote branch binding unchanged");
+      assert.equal(afterSummary.pr?.sourceRef, beforeSummary.pr?.sourceRef, "rejected pull leaves the PR source ref unchanged");
+      assert.equal(afterSummary.pr?.targetRef, beforeSummary.pr?.targetRef, "rejected pull leaves the PR target ref unchanged");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "pr-review", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+    }
+  });
+
+  it("sidequest fetch-only follows bound and recorded-target authorization without mutation", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+    const root = mkRoot();
+    const remote = withOrigin(r);
+    try {
+      assert.equal((await r.runSd(["stream", "topic"])).status, 0, "create topic stream");
+      assert.equal((await r.runSdRaw(["push", "topic"])).status, 0, "publish topic target");
+      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+
+      const start = await r.runSd(["sidequest", "start", "fetch-only", "--root", root, "--setup", "off"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+
+      fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest review\n");
+      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest review"])).status, 0, "submit in sidequest");
+      const published = await r.runSdIn(sqPath, ["push", "review", "--target", "topic"]);
+      assert.equal(published.status, 0, `publish review with topic target failed: ${published.stderr || published.stdout}`);
+
+      const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const beforeContent = fs.readFileSync(path.join(sqPath, "app.txt"), "utf8");
+      const beforeStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(beforeStatus.status, 0, `status before fetch-only failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
+      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+        data: {
+          summary: {
+            remoteBranch?: string;
+            pr?: {
+              sourceRef?: string;
+              targetRef?: string;
+              targetSource?: string;
+            };
+          };
+        };
+      }).data.summary;
+      assert.equal(beforeSummary.remoteBranch, "review", "status captures the bound review branch");
+      assert.equal(beforeSummary.pr?.sourceRef, "refs/heads/review", "status captures the review source ref");
+      assert.equal(beforeSummary.pr?.targetRef, "refs/heads/topic", "status captures the recorded target ref");
+      assert.equal(beforeSummary.pr?.targetSource, "explicit", "status captures explicit target provenance");
+
+      advanceRemoteBranch(remote, "review", "remote review advance\n");
+      const reviewTip = remoteTip(r, "review");
+      advanceRemoteBranch(remote, "topic", "remote topic advance\n");
+      const topicTip = remoteTip(r, "topic");
+
+      const boundFetch = await r.runSdIn(sqPath, ["pull", "--fetch-only"]);
+      assert.equal(boundFetch.status, 0, `bound fetch-only failed: ${boundFetch.stderr || boundFetch.stdout}`);
+      assert.equal(
+        r.runGitIn(sqPath, ["rev-parse", "refs/remotes/origin/review"]).stdout.trim(),
+        reviewTip,
+        "bound fetch-only fetches review from origin",
+      );
+      assert.equal(remoteTip(r, "review"), reviewTip, "bound fetch-only leaves the remote review tip unchanged");
+      assert.equal(remoteTip(r, "topic"), topicTip, "bound fetch-only leaves the remote topic tip unchanged");
+
+      const targetFetch = await r.runSdIn(sqPath, ["pull", "topic", "--fetch-only"]);
+      assert.equal(targetFetch.status, 0, `recorded-target fetch-only failed: ${targetFetch.stderr || targetFetch.stdout}`);
+      assert.equal(
+        r.runGitIn(sqPath, ["rev-parse", "refs/remotes/origin/topic"]).stdout.trim(),
+        topicTip,
+        "recorded-target fetch-only fetches topic from origin",
+      );
+      assert.equal(remoteTip(r, "review"), reviewTip, "recorded-target fetch-only leaves the remote review tip unchanged");
+      assert.equal(remoteTip(r, "topic"), topicTip, "recorded-target fetch-only leaves the remote topic tip unchanged");
+
+      const randomFetch = await r.runSdIn(sqPath, ["pull", "random", "--fetch-only"]);
+      assert.notEqual(randomFetch.status, 0, "random fetch-only should be rejected");
+      const refusal = JSON.parse(randomFetch.stdout) as { error?: string; hint?: string };
+      assert.match(refusal.error ?? "", /random|bound|authorized|allowed/i, "random rejection names the unsafe branch");
+      assert.match(refusal.hint ?? "", /sd pull|review|topic/i, "random rejection provides safe pull guidance");
+      assert.equal(remoteTip(r, "review"), reviewTip, "rejection leaves the remote review tip unchanged");
+      assert.equal(remoteTip(r, "topic"), topicTip, "rejection leaves the remote topic tip unchanged");
+
+      assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, "fetch-only leaves HEAD unchanged");
+      assert.equal(fs.readFileSync(path.join(sqPath, "app.txt"), "utf8"), beforeContent, "fetch-only leaves worktree content unchanged");
+
+      const afterStatus = await r.runSdIn(sqPath, ["status"]);
+      assert.equal(afterStatus.status, 0, `status after fetch-only failed: ${afterStatus.stderr || afterStatus.stdout}`);
+      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+        data: {
+          summary: {
+            remoteBranch?: string;
+            pr?: {
+              sourceRef?: string;
+              targetRef?: string;
+              targetSource?: string;
+            };
+          };
+        };
+      }).data.summary;
+      assert.equal(afterSummary.remoteBranch, beforeSummary.remoteBranch, "fetch-only preserves the remote branch binding");
+      assert.equal(afterSummary.pr?.sourceRef, beforeSummary.pr?.sourceRef, "fetch-only preserves the source ref");
+      assert.equal(afterSummary.pr?.targetRef, beforeSummary.pr?.targetRef, "fetch-only preserves the target ref");
+      assert.equal(afterSummary.pr?.targetSource, beforeSummary.pr?.targetSource, "fetch-only preserves target provenance");
+    } finally {
+      await r.runSd(["sidequest", "abandon", "fetch-only", "-f"]).catch(() => undefined);
+      r.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(path.dirname(remote), { recursive: true, force: true });
     }
   });
 

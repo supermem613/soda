@@ -23,9 +23,39 @@ attached `default` stream; `sd stream default` returns to that base stream.
 - `sd push` and `sd pull` operate from the current stream context. On the
   reserved `default` stream, that means the default stream's branch binding.
 - `sd sync` reconciles and publishes the attached `default` stream. Named
-  streams use `sd pull`; PR-backed sidequests use `sd sidequest sync`.
+  streams use `sd pull`; PR-backed sidequests use ordinary bound `sd sync` to
+  pull the bound source branch and push the bound review branch.
 - `sd stream default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
+
+### PR-backed sidequest loop
+
+A PR-backed sidequest starts from a stream whose branch binding records the
+review branch, bound remote, and exact PR target. The sidequest may use the
+remote through guarded stream commands while local-only sidequests remain
+refresh-first:
+
+```bash
+sd pull                                     # argumentless bound-branch pull
+sd pull main                                # exact recorded PR target from the bound remote
+sd conflicts --chunks                       # if branch divergence is reported
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # finalize the pending branch-divergence transaction
+sd push                                     # argumentless push to the preserved review binding
+```
+
+The explicit target is not free-form: `main` must be the exact recorded PR
+target, and a different branch or remote is rejected before fetch. The target
+pull does not replace the review branch binding, so the argumentless pull and
+argumentless push continue to use the bound review branch. An explicit
+`sd push <branch>` remains a normal explicit target operation; it is not rejected
+by this safeguard, but it is outside the binding-preserving loop.
+
+Ordinary `sd sync` pulls the stored bound source branch from the stored bound
+remote, then pushes that same binding. It is permitted in a PR-backed
+sidequest only through its bound source and review branches. It does not select the recorded PR target. For a
+local-only sidequest, keep `sd sidequest refresh` distinct from the origin-side
+`sd sidequest finish` and do not use the remote sync loop.
 
 ## Why streams exist
 
@@ -226,6 +256,8 @@ Stored per stream in `.sd/streams.json` (workspace, git-excluded):
 | --- | --- |
 | `remote` | the git remote, default `origin` |
 | `remoteBranch` | the branch name on the remote (user-chosen, never auto-generated) |
+| `targetRef` | the recorded PR target branch used for target pulls |
+| `targetProvenance` | `explicit` when supplied with `--target`; `repo-default` when resolved from the repository default |
 | `lastPushedTip` | the stream tip soda last published — the compare-and-swap / lease anchor |
 
 A stream with no `remoteBranch` is **unbound**.
@@ -250,7 +282,7 @@ foo; the current stream is the implicit context for push/pull.
 
 | Command | Behavior |
 | --- | --- |
-| `sd push <branch>` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding. A *different* branch later **retargets**. |
+| `sd push <branch> [--target <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
 | `sd pull <branch>` | integrate `<branch>` into the **current** stream, and bind/retarget to it. |
 | `sd pull` | integrate the already-bound branch into the current stream. |
@@ -446,7 +478,12 @@ sd pull teammate-work
 sd sidequest start pr-review --from-stream review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
-sd sidequest sync pr-review
+sd sync                                     # bound-source pull + bound-review push
+sd pull main                                # separate explicit recorded-target pull
+sd conflicts --chunks
+sd resolve <path> --current
+sd continue
+sd push                                     # argumentless push to the bound review branch
 sd sidequest status pr-review
 sd sidequest close pr-review
 ```
@@ -454,10 +491,14 @@ sd sidequest close pr-review
 Key rules:
 
 - `sd sidequest start --from-stream <stream>` reuses the already-bound stream; it does not create a child review stream.
-- Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest.
-- `sd sidequest sync` is the only remote verb inside a published sidequest. It adopts inbound review changes first, then publishes the local stream tip.
+- Stream switching remains guarded inside an active sidequest.
+- In a PR-backed sidequest, ordinary `sd sync` pulls only the stored bound source branch and then pushes the bound review branch. It does not select a PR target.
+- An explicit `sd pull <target>` is separate and is allowed only for the exact recorded PR target from the bound remote; other pull branches or remotes are rejected before fetch. The target pull preserves the review binding.
+- `sd push <branch> --target <target>` publishes with explicit target metadata. Supplying `--target` records explicit target provenance; omitting it uses the repository default target and records repo-default provenance. Argumentless `sd push` publishes the stored binding.
+- A successful push transitions an active sidequest to `published`; `sd sidequest finish` refuses a published sidequest. The terminal choices are `sd sidequest close <name>` after review or `sd sidequest abandon <name>` to discard it.
+- `target-contained` is an allowed fast-forward outcome of an explicit recorded-target pull; its following argumentless `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that finalizes and publishes the bound review branch, so do not run `sd sync` again.
 - `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.
-- `sd sidequest close` retires the published sidequest after the review is complete; use `sd sidequest abandon` if the review is discarded.
+- `sd sidequest close` retires the published sidequest after the review is complete.
 
 ## Status summary
 

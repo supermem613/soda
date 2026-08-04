@@ -181,16 +181,57 @@ sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real su
 Pass `-d`/`--description` so the merge commit lands with a subject describing the
 change instead of the generated one. A batch finish refuses it.
 
+Once a sidequest is published, `sd sidequest finish <name>` refuses it. The
+terminal choices are `sd sidequest close <name>` after review or
+`sd sidequest abandon <name>` to discard it.
+
 If the origin moved while the sidequest ran, `finish` refuses until you refresh.
 `sd sidequest refresh feature-x` brings the origin changes into the sidequest and
 records any conflicts to resolve there (see [Resolve conflicts](#resolve-conflicts))
 before you finish. Use `sd sidequest abandon feature-x` to drop the whole thing
 without folding it back.
 
-Inside an active sidequest, `sd push` / `sd pull` / `sd sync` are blocked by the
-stream lock: finish from the origin first, then publish from there.
+Inside a local-only sidequest, the stream lock keeps remote operations separate:
+finish from the origin first, then publish from there. A PR-backed sidequest has
+a recorded review binding; ordinary bound `sd sync` pulls only that source branch
+and pushes the bound review branch, while the stream lock still guards unrelated
+targets.
 
 Full lifecycle, git mechanics, and where sidequests live: [`SIDEQUEST.md`](./SIDEQUEST.md).
+
+### PR-backed sidequest pull and push
+
+When the sidequest inherits a bound review stream, use the recorded binding
+instead of treating every remote branch as interchangeable:
+
+```bash
+# In the PR-backed sidequest worktree:
+sd pull                                     # bound source/review branch
+sd sync                                     # ordinary bound pull + push
+sd pull main                                # separate exact recorded PR target
+sd conflicts --chunks                       # if branch divergence is reported
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # finish the pending branch-divergence transaction
+sd push                                     # argumentless push to the bound review binding
+```
+
+`sd pull` without an argument reads the bound source/review branch. Ordinary
+`sd sync` pulls the stored bound source branch from the stored bound remote, then
+pushes that same binding. It does not select the PR target. `sd pull main` is
+separate and is allowed only when `main` is the exact recorded PR target for the
+bound remote; a different branch or remote is rejected before fetch. Pulling that
+target preserves the review branch binding.
+
+Use the executable command `sd push <branch> --target <target>` for explicit
+target metadata. Supplying `--target` records explicit target provenance;
+omitting it uses the repository default target and records repo-default
+provenance. A successful push transitions an active sidequest to `published`;
+published sidequests cannot finish locally. Use `sd sidequest close <name>` after
+review or `sd sidequest abandon <name>` to discard it. An explicit recorded-target
+pull may report `target-contained` as an allowed fast-forward; its following
+argumentless `sd push` may make the review empty. If a bound `sd sync` conflicts,
+resolve it and run `sd continue`; that finalizes and publishes the bound review
+branch, so do not run `sd sync` again.
 
 ## Resolve conflicts
 
