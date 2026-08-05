@@ -5,7 +5,9 @@ import { readMergeTransaction } from "../workspace/mergeTransaction.js";
 import { finalizeMerge } from "./submit.js";
 import { completeSidequestFinishAfterContinue, sidequestNameForTransaction } from "./sidequest.js";
 import { pushFf, pushFailedMessage } from "../git/divergence.js";
+import { mutateStreams } from "../workspace/streams.js";
 import type { SdGlobalOpts, MergeTransaction } from "../domain/types.js";
+import { publishActiveSidequestFor } from "../sidequest/active.js";
 
 export function registerContinue(globals: SdGlobalOpts) {
   return async () => {
@@ -62,6 +64,23 @@ export function registerContinue(globals: SdGlobalOpts) {
           throw new SodaError({
             sdMessage: pushFailedMessage("sync", txn.remote.name, txn.remote.branch, pushed.stderr),
             hint: "The local merge is finalized. Re-run 'sd sync' after reconciling the moved remote.",
+          });
+        }
+        const targetStream = txn.targetRef.match(/^refs\/sd\/streams\/(.+)$/)?.[1];
+        if (targetStream) {
+          await publishActiveSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
+          await mutateStreams(ctx.workspaceDir, (streams) => {
+            const binding = streams.streams[targetStream];
+            if (!binding) {
+              return;
+            }
+            binding.remote = txn.remote!.name;
+            binding.remoteBranch = txn.remote!.branch;
+            binding.lastPushedTip = commit!;
+            if (binding.pr) {
+              binding.pr.lastSeenRemoteTip = commit!;
+              binding.pr.updatedAt = new Date().toISOString();
+            }
           });
         }
         const rs = new ResultSet("continue");

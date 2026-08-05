@@ -68,6 +68,9 @@ export function registerStream(globals: SdGlobalOpts) {
           if (binding.pr?.targetRef) {
             tags.push({ tag: "prTargetRef", value: binding.pr.targetRef });
           }
+          if (binding.pr?.targetSource) {
+            tags.push({ tag: "prTargetSource", value: binding.pr.targetSource });
+          }
           if (binding.pr?.lastSeenRemoteTip) {
             tags.push({ tag: "prLastSeenRemoteTip", value: binding.pr.lastSeenRemoteTip });
           }

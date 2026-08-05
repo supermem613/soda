@@ -140,10 +140,26 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git revert <commit>` | `sd revert <change>` |
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
 
-Inside an active sidequest, `sd push`/`sd pull`/`sd sync` are blocked by the stream lock.
-Do not offer or attempt push there. Fold the work back with `sd sidequest finish <name>`
-from the origin worktree or from inside the sidequest first; push, if wanted, happens later
-from origin after the sidequest is finished.
+## Stream binding for pull and push
+
+`sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
+push/pull pair is stream-bound, not checkout-bound. Before using one, run `sd status`
+and confirm that the current stream is the intended bound stream. For PR target
+reconciliation, read the target from the recorded PR target metadata and name
+that stream explicitly; `main` is only a common example, not a universal target.
+Never infer a PR target from a checkout path or branch name.
+
+Local sidequests use `sd sidequest refresh` and `sd sidequest finish`; they do not use
+generic pull or push. For a bound or published sidequest that needs PR target
+reconciliation, read the recorded target metadata and follow [Sidequest target-pull
+workflow](references/sidequest/target-pull.md). That workflow preserves the
+sidequest's review binding and handles target conflicts. Do not perform an
+unrestricted sidequest pull. Ordinary `sd sync` is allowed for a bound sidequest:
+it reconciles and publishes only the bound source branch recorded for its remote
+repository. If it conflicts, resolve it with `sd resolve`; `sd continue`
+finalizes and publishes the bound source branch, so do not run `sd sync` again.
+It never pulls the PR integration target; use the explicit target-pull workflow
+instead.
 
 For sidequest discovery and review, use the built-in sidequest workflow:
 - `sd sidequest list` to list active sidequests.
