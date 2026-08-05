@@ -9,6 +9,35 @@
       },
       "steps": [
         {
+          "id": "coexistence-harness-init",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 140,
+            "evidence": "requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "init"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": [
+            "coexistence-repository-initialized"
+          ]
+        },
+        {
           "id": "coexistence-config-user-name",
           "category": "setup",
           "source": {

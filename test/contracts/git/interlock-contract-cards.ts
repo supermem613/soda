@@ -3,7 +3,33 @@ import path from "node:path";
 import { strict as assert } from "node:assert";
 import { installGitInterlock, uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
-import { type GitCardDefinition, type GitCardRunContext } from "./harness.js";
+import {
+  type GitCardDefinition,
+  type GitCardRunContext,
+  type GitManifestHandlersFactory,
+} from "./harness.js";
+import {
+  validateContractManifest,
+  type ContractManifest,
+  type ContractManifestContract,
+} from "../dsl/manifest.js";
+
+const interlockManifest = validateContractManifest(
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m06-interlock-a.manifest.json"),
+      "utf8",
+    ),
+  ) as ContractManifest,
+);
+const coexistencePriorHookContractCandidate = interlockManifest.contracts.find(
+  (contract) => contract.id === "interlock-coexistence-prior-hook",
+);
+if (!coexistencePriorHookContractCandidate) {
+  throw new Error("manifest contract interlock-coexistence-prior-hook is required");
+}
+const coexistencePriorHookContract: ContractManifestContract = coexistencePriorHookContractCandidate;
+export { coexistencePriorHookContract };
 
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
@@ -149,40 +175,77 @@ export const userGitHookPathCard: GitCardDefinition = {
   ],
 };
 
-export const coexistencePriorHookCard: GitCardDefinition = {
-  name: "coexistence-prior-hook-is-preserved",
-  setup: async (ctx) => {
-    configureUser(ctx);
-
+export const coexistencePriorHookHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "coexistence-harness-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "coexistence-config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "coexistence-config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "coexistence-create-hooks-directory": () => {
     const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
     fs.mkdirSync(hooksDir, { recursive: true });
-    const hookPath = path.join(hooksDir, "pre-commit");
+  },
+  "coexistence-write-prior-hook": () => {
+    const hookPath = path.join(ctx.repoRoot, "custom-hooks", "pre-commit");
     fs.writeFileSync(
       hookPath,
       "#!/bin/sh\nrepo_root=$(git rev-parse --show-toplevel)\nprintf 'ran\\n' >> \"$repo_root/.hook-marker\"\nexit 0\n",
       "utf8",
     );
+  },
+  "coexistence-enable-prior-hook": () => {
+    const hookPath = path.join(ctx.repoRoot, "custom-hooks", "pre-commit");
     fs.chmodSync(hookPath, 0o755);
-
+  },
+  "coexistence-configure-hooks-path": () => {
+    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
+    const configured = ctx.runUserCommand(["config", "core.hooksPath", hooksDir]);
     assert.equal(
-      ctx.runUserCommand(["config", "core.hooksPath", hooksDir]).status,
+      configured.status,
       0,
       "a custom hooks path should be configured for the coexistence repo",
     );
+  },
+  "coexistence-install-interlock": () => {
     installGitInterlock(ctx.repoRoot, { adoptPriorHooks: true });
   },
-  commands: [
-    { args: ["commit", "--allow-empty", "-m", "raw commit"], expectStatus: 1, user: true },
-    { args: ["commit", "--allow-empty", "-m", "trusted commit"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "trusted git commits delegate to the captured prior hook",
-      assert: (ctx) => {
-        const markerPath = path.join(ctx.repoRoot, ".hook-marker");
-        assert.equal(fs.existsSync(markerPath), true, "the trusted commit should run the captured prior hook");
-        assert.equal(fs.readFileSync(markerPath, "utf8"), "ran\n", "the prior hook should run only for the trusted commit");
-      },
-    },
-  ],
-};
+  "coexistence-raw-user-commit": () => {
+    const raw = ctx.runUserCommand(["commit", "--allow-empty", "-m", "raw commit"]);
+    commands.push(raw);
+    assert.equal(
+      raw.status,
+      1,
+      "coexistence-prior-hook-is-preserved command commit --allow-empty -m raw commit should exit 1",
+    );
+  },
+  "coexistence-trusted-product-commit": () => {
+    const trusted = ctx.runCommand(["commit", "--allow-empty", "-m", "trusted commit"]);
+    commands.push(trusted);
+    assert.equal(
+      trusted.status,
+      0,
+      "coexistence-prior-hook-is-preserved command commit --allow-empty -m trusted commit should exit 0",
+    );
+  },
+  "coexistence-prior-hook-observation": () => {
+    const markerPath = path.join(ctx.repoRoot, ".hook-marker");
+    assert.equal(fs.existsSync(markerPath), true, "the trusted commit should run the captured prior hook");
+    assert.equal(fs.readFileSync(markerPath, "utf8"), "ran\n", "the prior hook should run only for the trusted commit");
+  },
+  "coexistence-command-count-observation": () => {
+    assert.equal(commands.length, 2, "the coexistence card should run the blocked and trusted commit commands");
+  },
+  "coexistence-blocked-status-observation": () => {
+    assert.equal(commands[0].status, 1, "the coexistence card should observe the blocked raw user commit");
+  },
+  "coexistence-trusted-status-observation": () => {
+    assert.equal(commands[1].status, 0, "the coexistence card should allow the trusted commit to proceed");
+  },
+});
