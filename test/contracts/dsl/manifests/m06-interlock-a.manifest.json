@@ -1029,7 +1029,36 @@
       },
       "steps": [
         {
-          "id": "pre-commit-config-user-name",
+            "id": "pre-commit-harness-init",
+            "category": "setup",
+            "source": {
+              "file": "test/contracts/git/harness.ts",
+              "line": 140,
+              "evidence": "requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+            },
+            "fixtureId": "pre-commit-hook",
+            "parameters": [
+              {
+                "name": "args",
+                "role": "incidental",
+                "value": [
+                  "init"
+                ]
+              },
+              {
+                "name": "expectedStatus",
+                "role": "incidental",
+                "value": 0
+              }
+            ],
+            "facets": [],
+            "dependsOn": [],
+            "obligations": [
+              "pre-commit-repository-initialized"
+            ]
+          },
+          {
+            "id": "pre-commit-config-user-name",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
@@ -1055,7 +1084,9 @@
             }
           ],
           "facets": [],
-          "dependsOn": [],
+          "dependsOn": [
+            "pre-commit-harness-init"
+          ],
           "obligations": [
             "pre-commit-user-name-configured"
           ]

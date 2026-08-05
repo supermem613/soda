@@ -40,6 +40,15 @@ if (!userGitHookPathContractCandidate) {
 const userGitHookPathContract: ContractManifestContract = userGitHookPathContractCandidate;
 export { userGitHookPathContract };
 
+const preCommitHookContractCandidate = interlockManifest.contracts.find(
+  (contract) => contract.id === "interlock-pre-commit",
+);
+if (!preCommitHookContractCandidate) {
+  throw new Error("manifest contract interlock-pre-commit is required");
+}
+const preCommitHookContract: ContractManifestContract = preCommitHookContractCandidate;
+export { preCommitHookContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -53,44 +62,74 @@ export function combineOutput(result: { stdout: string; stderr: string }): strin
 
 let preCommitBlockedInitialHead = "";
 
-export const preCommitHookCard: GitCardDefinition = {
-  name: "pre-commit-hook",
-  setup: async (ctx) => {
-    configureUser(ctx);
+export const preCommitHookHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "pre-commit-harness-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "pre-commit-config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "pre-commit-config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "pre-commit-write-initial-file": () => {
     ctx.writeFile("hello.txt", "hello\n");
-    assert.equal(ctx.runCommand(["add", "hello.txt"]).status, 0, "the initial file should be staged");
-    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
+  },
+  "pre-commit-stage-initial-file": () => {
+    const staged = ctx.runCommand(["add", "hello.txt"]);
+    assert.equal(staged.status, 0, "the initial file should be staged");
+  },
+  "pre-commit-create-initial-commit": () => {
+    const initial = ctx.runCommand(["commit", "-m", "initial"]);
+    assert.equal(initial.status, 0, "the initial commit should succeed");
+  },
+  "pre-commit-capture-initial-head": () => {
     const initialHead = ctx.runCommand(["rev-parse", "HEAD"]);
     assert.equal(initialHead.status, 0, "HEAD should resolve after the initial commit");
     preCommitBlockedInitialHead = initialHead.stdout.trim();
-
+  },
+  "pre-commit-write-blocking-hook": () => {
     ctx.writeFile(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+  },
+  "pre-commit-enable-blocking-hook": () => {
     fs.chmodSync(path.join(ctx.repoRoot, ".git", "hooks", "pre-commit"), 0o755);
+  },
+  "pre-commit-write-modified-file": () => {
     ctx.writeFile("hello.txt", "hello again\n");
   },
-  commands: [
-    { args: ["add", "hello.txt"], expectStatus: 0 },
-    { args: ["commit", "-m", "blocked"], expectStatus: 1, user: true },
-  ],
-  sideEffects: [
-    {
-      name: "failed hook does not advance HEAD",
-      assert: (ctx) => {
-        const head = ctx.runCommand(["rev-parse", "HEAD"]);
-        assert.equal(head.status, 0, "HEAD should still resolve after the blocked commit");
-        assert.equal(head.stdout.trim(), preCommitBlockedInitialHead, "the failed commit should not advance HEAD");
-      },
-    },
-    {
-      name: "failed hook leaves staged work pending",
-      assert: (ctx) => {
-        const status = ctx.runCommand(["status", "--short"]);
-        assert.equal(status.status, 0, "status should run after the blocked commit");
-        assert.ok(status.stdout.includes("hello.txt"), "the blocked commit should leave the modified file pending");
-      },
-    },
-  ],
-};
+  "pre-commit-product-stage-modified-file": () => {
+    const staged = ctx.runCommand(["add", "hello.txt"]);
+    commands.push(staged);
+    assert.equal(staged.status, 0, "pre-commit-hook command add hello.txt should exit 0");
+  },
+  "pre-commit-blocked-user-commit": () => {
+    const blocked = ctx.runUserCommand(["commit", "-m", "blocked"]);
+    commands.push(blocked);
+    assert.equal(blocked.status, 1, "pre-commit-hook command commit -m blocked should exit 1");
+  },
+  "pre-commit-head-observation": () => {
+    const head = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(head.status, 0, "HEAD should still resolve after the blocked commit");
+    assert.equal(head.stdout.trim(), preCommitBlockedInitialHead, "the failed commit should not advance HEAD");
+  },
+  "pre-commit-staged-work-observation": () => {
+    const status = ctx.runCommand(["status", "--short"]);
+    assert.equal(status.status, 0, "status should run after the blocked commit");
+    assert.ok(status.stdout.includes("hello.txt"), "the blocked commit should leave the modified file pending");
+  },
+  "pre-commit-command-count-observation": () => {
+    assert.equal(commands.length, 2, "the hook card should stage and attempt the blocked commit");
+  },
+  "pre-commit-stage-status-observation": () => {
+    assert.equal(commands[0].status, 0, "the hook card should stage the modified file");
+  },
+  "pre-commit-blocked-status-observation": () => {
+    assert.equal(commands[1].status, 1, "the hook card should observe the blocked commit");
+  },
+});
 
 export const rawUserGitCommitBlockedCard: GitCardDefinition = {
   name: "raw-user-git-commit-is-blocked-after-sd-init",
