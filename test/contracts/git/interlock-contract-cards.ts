@@ -22,6 +22,23 @@ const interlockManifest = validateContractManifest(
     ),
   ) as ContractManifest,
 );
+const pushManifest = validateContractManifest(
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m07-interlock-b.manifest.json"),
+      "utf8",
+    ),
+  ),
+) as ContractManifest;
+const rawUserGitPushContractCandidate = pushManifest.contracts.find(
+  (contract) => contract.id === "interlock-push",
+);
+if (!rawUserGitPushContractCandidate) {
+  throw new Error("manifest contract interlock-push is required");
+}
+const rawUserGitPushContract: ContractManifestContract = rawUserGitPushContractCandidate;
+export { rawUserGitPushContract };
+
 const coexistencePriorHookContractCandidate = interlockManifest.contracts.find(
   (contract) => contract.id === "interlock-coexistence-prior-hook",
 );
@@ -161,23 +178,6 @@ export const rawUserGitCommitUnblockedAfterUninitCard: GitCardDefinition = {
     uninstallGitInterlock(ctx.repoRoot);
   },
   commands: [{ args: ["commit", "-m", "raw commit after uninit"], expectStatus: 0, user: true }],
-  sideEffects: [],
-};
-
-export const rawUserGitPushBlockedCard: GitCardDefinition = {
-  name: "raw-user-git-push-is-blocked-after-sd-init",
-  setup: async (ctx) => {
-    ctx.writeFile("README.md", "base\n");
-    configureUser(ctx);
-    assert.equal(ctx.runCommand(["add", "README.md"]).status, 0, "the initial file should be staged");
-    assert.equal(ctx.runCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
-    assert.equal(ctx.runCommand(["branch", "-M", "main"]).status, 0, "the initial branch should be renamed to main");
-    const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
-    assert.equal(ctx.runCommand(["init", "--bare", remoteDir]).status, 0, "the remote should be initialized");
-    assert.equal(ctx.runCommand(["remote", "add", "origin", remoteDir]).status, 0, "the remote should be configured");
-    await initializeOrAdopt(ctx.repoRoot);
-  },
-  commands: [{ args: ["push", "origin", "main"], expectStatus: 1, user: true }],
   sideEffects: [],
 };
 
@@ -360,6 +360,72 @@ export const userGitHookPathHandlers: GitManifestHandlersFactory = (ctx, command
       commands[1].status,
       0,
       "the hook-path card should allow the trusted commit to proceed",
+    );
+  },
+});
+
+export const rawUserGitPushHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "push-harness-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "push-fixture": () => {
+    ctx.writeFile("README.md", "base\n");
+  },
+  "push-config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "push-config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "push-stage-initial-file": () => {
+    const staged = ctx.runCommand(["add", "README.md"]);
+    assert.equal(staged.status, 0, "the initial file should be staged");
+  },
+  "push-create-initial-commit": () => {
+    const initial = ctx.runCommand(["commit", "-m", "initial"]);
+    assert.equal(initial.status, 0, "the initial commit should succeed");
+  },
+  "push-rename-initial-branch": () => {
+    const renamed = ctx.runCommand(["branch", "-M", "main"]);
+    assert.equal(renamed.status, 0, "the initial branch should be renamed to main");
+  },
+  "push-initialize-bare-remote": () => {
+    const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
+    const initialized = ctx.runCommand(["init", "--bare", remoteDir]);
+    assert.equal(initialized.status, 0, "the remote should be initialized");
+  },
+  "push-configure-origin-remote": () => {
+    const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
+    const configured = ctx.runCommand(["remote", "add", "origin", remoteDir]);
+    assert.equal(configured.status, 0, "the remote should be configured");
+  },
+  "push-install-interlock": async () => {
+    await initializeOrAdopt(ctx.repoRoot);
+  },
+  "push-user-git-status": () => {
+    const push = ctx.runUserCommand(["push", "origin", "main"]);
+    commands.push(push);
+    assert.equal(
+      push.status,
+      1,
+      "raw-user-git-push-is-blocked-after-sd-init command push origin main should exit 1",
+    );
+  },
+  "push-output-interlock": () => {
+    assert.match(
+      combineOutput(commands[0]),
+      /raw git push blocked/i,
+      "the blocked push should mention the raw push interlock",
+    );
+  },
+  "push-output-guidance": () => {
+    assert.match(
+      combineOutput(commands[0]),
+      /sd push/i,
+      "the blocked push should point users to sd push",
     );
   },
 });
