@@ -9,6 +9,7 @@ export const CONFIG_KEYS = [
   "user.name",
   "user.email",
   "pack.client",
+  "sidequest.enabled",
   "sidequest.root",
   "sidequest.setup",
   "sidequest.sparse",
@@ -44,6 +45,7 @@ export interface SodaConfigFile {
     client?: string;
   };
   sidequest?: {
+    enabled?: string;
     root?: string;
     setup?: string;
     sparse?: string;
@@ -75,6 +77,7 @@ export interface ConfigEntry {
 export const CONFIG_DEFAULTS: Partial<Record<ConfigKey, string>> = {
   "user.name": "soda",
   "pack.client": "SODA-CLIENT",
+  "sidequest.enabled": "true",
   "sidequest.setup": "auto",
   "lifecycleHooks.enabled": "true",
 };
@@ -99,6 +102,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.user?.email;
     case "pack.client":
       return config.pack?.client;
+    case "sidequest.enabled":
+      return config.sidequest?.enabled;
     case "sidequest.root":
       return config.sidequest?.root;
     case "sidequest.setup":
@@ -135,6 +140,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "pack.client":
       next.pack = { ...(next.pack ?? {}), client: value };
+      break;
+    case "sidequest.enabled":
+      next.sidequest = { ...(next.sidequest ?? {}), enabled: value };
       break;
     case "sidequest.root":
       next.sidequest = { ...(next.sidequest ?? {}), root: value };
@@ -198,6 +206,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
     case "pack.client":
       if (next.pack) {
         delete next.pack.client;
+      }
+      break;
+    case "sidequest.enabled":
+      if (next.sidequest) {
+        delete next.sidequest.enabled;
       }
       break;
     case "sidequest.root":
@@ -316,13 +329,16 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
     if (!isRecord(raw.sidequest)) {
       throw new Error(`config file ${sourcePath} field "sidequest" must be an object.`);
     }
-    const allowedSidequest = new Set(["root", "setup", "sparse", "finishCheck"]);
+    const allowedSidequest = new Set(["enabled", "root", "setup", "sparse", "finishCheck"]);
     for (const key of Object.keys(raw.sidequest)) {
       if (!allowedSidequest.has(key)) {
         throw new Error(`config file ${sourcePath} has unknown sidequest key "${key}".`);
       }
     }
     out.sidequest = {};
+    if (raw.sidequest.enabled !== undefined) {
+      out.sidequest.enabled = parseBooleanString(raw.sidequest.enabled, sourcePath, "sidequest.enabled");
+    }
     if (raw.sidequest.root !== undefined) {
       out.sidequest.root = parseString(raw.sidequest.root, sourcePath, "sidequest.root");
     }
@@ -421,6 +437,14 @@ function parseString(value: unknown, sourcePath: string, key: string): string {
   return value;
 }
 
+function parseBooleanString(value: unknown, sourcePath: string, key: string): string {
+  const parsed = parseString(value, sourcePath, key);
+  if (parsed !== "true" && parsed !== "false") {
+    throw new Error(`config file ${sourcePath} field "${key}" must be true or false.`);
+  }
+  return parsed;
+}
+
 function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: number): RepoDefaultConfigEntry {
   const prefix = `repoDefaults[${index}]`;
   if (!isRecord(value)) {
@@ -476,6 +500,7 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   }
   if (
     next.sidequest &&
+    next.sidequest.enabled === undefined &&
     next.sidequest.root === undefined &&
     next.sidequest.setup === undefined &&
     next.sidequest.sparse === undefined &&

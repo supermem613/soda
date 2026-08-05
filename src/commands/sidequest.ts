@@ -36,6 +36,7 @@ import { formatRawError } from "../formatters/index.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
+const DISABLED_STATE_ADVANCING_VERBS = new Set(["start", "finish", "refresh", "sync", "recover"]);
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -88,6 +89,10 @@ export function registerSidequest(globals: SdGlobalOpts) {
     }
     if (verb === "start" || verb === "finish" || verb === "refresh" || verb === "sync" || verb === "status" || verb === "close") {
       return runCommand("sidequest", globals, async (ctx) => {
+        const disabled = !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir);
+        if (disabled && DISABLED_STATE_ADVANCING_VERBS.has(verb)) {
+          assertSidequestsEnabled(ctx);
+        }
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
@@ -103,39 +108,69 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return syncSidequest(ctx, name);
         }
         if (verb === "status") {
-          return statusSidequest(ctx, name);
+          return runWithDisabledState(disabled, () => statusSidequest(ctx, name));
         }
-        return closeSidequest(ctx, name);
+        return runWithDisabledState(disabled, () => closeSidequest(ctx, name));
       });
     }
     if (verb === "history") {
-      return runCommand("sidequest", globals, async (ctx) => historySidequests(ctx));
+      return runCommand("sidequest", globals, async (ctx) =>
+        runWithDisabledState(
+          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          () => historySidequests(ctx),
+        ));
     }
     if (verb === "inspect") {
-      return runCommand("sidequest", globals, async (ctx) => inspectSidequest(ctx, name));
+      return runCommand("sidequest", globals, async (ctx) =>
+        runWithDisabledState(
+          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          () => inspectSidequest(ctx, name),
+        ));
     }
     if (verb === "review") {
-      return runCommand("sidequest", globals, async (ctx) => reviewSidequest(ctx, name));
+      return runCommand("sidequest", globals, async (ctx) =>
+        runWithDisabledState(
+          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          () => reviewSidequest(ctx, name),
+        ));
     }
     return runGlobalCommand("sidequest", globals, async (gctx) => {
+      const preMigrationTargetRepoRoot = gctx.repoRoot
+        ?? (name ? readGlobalSidequests(gctx.homeDir).sidequests[name]?.repoRoot : undefined);
+      if (
+        verb === "recover"
+        && preMigrationTargetRepoRoot
+        && !sidequestsEnabledForRepo(preMigrationTargetRepoRoot, gctx.homeDir)
+      ) {
+        assertSidequestsEnabledForRepo(preMigrationTargetRepoRoot, gctx.homeDir);
+      }
       if (gctx.repoRoot) {
         await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot), gctx.homeDir);
       }
+      const targetRepoRoot = preMigrationTargetRepoRoot
+        ?? (name ? readGlobalSidequests(gctx.homeDir).sidequests[name]?.repoRoot : undefined);
+      const disabled = targetRepoRoot
+        ? !sidequestsEnabledForRepo(targetRepoRoot, gctx.homeDir)
+        : false;
       switch (verb) {
         case "list":
-          return listSidequests(gctx, owner);
+          return runWithDisabledState(disabled, () => listSidequests(gctx, owner));
         case "abandon":
-          return abandonSidequest(name, Boolean(cmdOpts.f), gctx.homeDir, owner, gctx.mainRepoRoot);
-        case "path":
+          return runWithDisabledState(
+            disabled,
+            () => abandonSidequest(name, Boolean(cmdOpts.f), gctx.homeDir, owner, gctx.mainRepoRoot),
+          );
+        case "path": {
           requireName(verb, name);
-          return pathSidequest(name!, gctx.homeDir);
+          return runWithDisabledState(disabled, () => pathSidequest(name!, gctx.homeDir));
+        }
         case "diagnose":
-          return diagnoseSidequests(gctx, name);
+          return runWithDisabledState(disabled, () => diagnoseSidequests(gctx, name));
         case "recover":
           requireName(verb, name);
           return recoverSidequest(name!, cmdOpts.to, gctx.homeDir);
         case "reclaim":
-          return reclaimSidequests(name, gctx);
+          return runWithDisabledState(disabled, () => reclaimSidequests(name, gctx));
         default:
           throw new SodaError({
             sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
@@ -144,6 +179,82 @@ export function registerSidequest(globals: SdGlobalOpts) {
       }
     });
   };
+}
+
+function assertSidequestsEnabled(ctx: SdContext): void {
+  assertSidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir);
+}
+
+function assertSidequestsEnabledForRepo(repoRoot: string, homeDir: string, workspaceDir = repoWorkspaceDir(repoRoot)): void {
+  if (!sidequestsEnabledForRepo(repoRoot, homeDir, workspaceDir)) {
+    throw new SodaError({
+      sdMessage: "soda: sidequests are disabled in this repo.",
+      hint: "Run 'sd config set sidequest.enabled true' to enable them.",
+      detail: { enabled: false },
+    });
+  }
+}
+
+function sidequestsEnabledForRepo(repoRoot: string, homeDir: string, workspaceDir = repoWorkspaceDir(repoRoot)): boolean {
+  const enabled = new ConfigResolver({
+    repoRoot,
+    workspaceDir,
+    homeDir,
+  }).resolve("sidequest.enabled")?.value ?? "true";
+  return enabled !== "false";
+}
+
+function addDisabledState(result: ResultSet | StructuredResult): ResultSet | StructuredResult {
+  if (result instanceof ResultSet) {
+    if (result.isEmpty()) {
+      result.addRecord([{ tag: "enabled", value: false }]);
+      return result;
+    }
+    for (const record of result.records) {
+      record.fields.unshift({ tag: "enabled", value: false });
+    }
+    return result;
+  }
+  if (Array.isArray(result.data)) {
+    const data = result.data.length === 0
+      ? [{ enabled: false }]
+      : result.data.map((item) =>
+        typeof item === "object" && item !== null && !Array.isArray(item)
+          ? { enabled: false, ...item }
+          : { enabled: false, value: item });
+    return structured(result.command, data);
+  }
+  if (typeof result.data === "object" && result.data !== null) {
+    return structured(result.command, { enabled: false, ...result.data });
+  }
+  return structured(result.command, { enabled: false, value: result.data });
+}
+
+async function runWithDisabledState(
+  disabled: boolean,
+  operation: () => ResultSet | StructuredResult | Promise<ResultSet | StructuredResult>,
+): Promise<ResultSet | StructuredResult> {
+  try {
+    const result = await operation();
+    return disabled ? addDisabledState(result) : result;
+  } catch (error) {
+    if (!disabled || !(error instanceof SodaError)) {
+      throw error;
+    }
+    const existingDetail = typeof error.detail === "object" && error.detail !== null && !Array.isArray(error.detail)
+      ? error.detail
+      : error.detail === undefined
+        ? {}
+        : { commandDetail: error.detail };
+    throw new SodaError({
+      sdMessage: error.sdMessage,
+      ...(error.hint !== undefined ? { hint: error.hint } : {}),
+      exitCode: error.exitCode,
+      ...(error.code !== undefined ? { code: error.code } : {}),
+      detail: { ...existingDetail, enabled: false },
+      cause: error,
+    });
+  }
 }
 
 function requireName(verb: string, name: string | undefined): void {
