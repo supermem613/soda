@@ -25,13 +25,6 @@ export interface GitCardSideEffectAssertion {
   assert: (ctx: GitCardRunContext) => void | Promise<void>;
 }
 
-export interface GitCardDefinition {
-  name: string;
-  setup?: (ctx: GitCardRunContext) => void | Promise<void>;
-  commands: GitCardCommandSpec[];
-  sideEffects?: GitCardSideEffectAssertion[];
-}
-
 export interface GitCommandResult {
   args: string[];
   status: number;
@@ -130,48 +123,6 @@ function captureGitVersion(): string {
   assert.equal(result.status, 0, "git --version should run for contract cards");
   cachedGitVersion = result.stdout.toString("utf8").trim();
   return cachedGitVersion;
-}
-
-export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunResult> {
-  const repoRoot = createTempDir("git-card-");
-  try {
-    const initResult = requireGitBackend().init?.(repoRoot, { cwd: repoRoot })
-      ?? { status: requireGitBackend().run(["init"], { cwd: repoRoot }).status, stdout: "", stderr: "" };
-    assert.equal(initResult.status, 0, "git init should succeed for contract cards");
-
-    const metadata: GitCardMetadata = {
-      platform: process.platform,
-      get gitVersion() {
-        return captureGitVersion();
-      },
-    };
-
-    const ctx = createRunContext(repoRoot, metadata);
-    if (card.setup) {
-      await card.setup(ctx);
-    }
-
-    const commands: GitCommandResult[] = [];
-    for (const command of card.commands) {
-      const run = command.user ? ctx.runUserCommand : ctx.runCommand;
-      const result = run(command.args, { stdin: command.stdin });
-      commands.push(result);
-      const expectedStatus = command.expectStatus ?? 0;
-      assert.equal(result.status, expectedStatus, `${card.name} command ${command.args.join(" ")} should exit ${expectedStatus}`);
-    }
-
-    for (const sideEffect of card.sideEffects ?? []) {
-      await sideEffect.assert(ctx);
-    }
-
-    return {
-      cardName: card.name,
-      metadata,
-      commands,
-    };
-  } finally {
-    removeTempDir(repoRoot);
-  }
 }
 
 export async function runGitManifestContract(

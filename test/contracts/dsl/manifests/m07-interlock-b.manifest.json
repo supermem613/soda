@@ -802,31 +802,197 @@
       },
       "steps": [
         {
-          "id": "uninit-fixture",
+          "id": "uninit-harness-init",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 77,
-            "evidence": "setup: async (ctx) => {"
+            "line": 219,
+            "evidence": "ctx.runCommand([\"init\"])"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
           "parameters": [
             {
-              "name": "card",
-              "role": "semantic",
-              "value": "rawUserGitCommitUnblockedAfterUninitCard"
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "init"
+              ]
             }
           ],
           "facets": [],
           "dependsOn": [],
-          "obligations": []
+          "obligations": [
+            "uninit-repository-initialized"
+          ]
+        },
+        {
+          "id": "uninit-write-readme",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 223,
+            "evidence": "ctx.writeFile(\"README.md\", \"base\\n\")"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "README.md"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-harness-init"
+          ],
+          "obligations": [
+            "uninit-initial-file-created"
+          ]
+        },
+        {
+          "id": "uninit-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 226,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-write-readme"
+          ],
+          "obligations": [
+            "uninit-user-name-configured"
+          ]
+        },
+        {
+          "id": "uninit-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 230,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-config-user-name"
+          ],
+          "obligations": [
+            "uninit-user-email-configured"
+          ]
+        },
+        {
+          "id": "uninit-add-readme",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 234,
+            "evidence": "ctx.runCommand([\"add\", \"README.md\"])"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "README.md"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-config-user-email"
+          ],
+          "obligations": [
+            "uninit-initial-file-staged"
+          ]
+        },
+        {
+          "id": "uninit-initial-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 238,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"initial\"])"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "initial"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-add-readme"
+          ],
+          "obligations": [
+            "uninit-initial-commit-created"
+          ]
         },
         {
           "id": "uninit-install-interlock",
           "category": "product",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 82,
+            "line": 242,
             "evidence": "await initializeOrAdopt(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -846,10 +1012,71 @@
             "interlock-installed"
           ],
           "dependsOn": [
-            "uninit-fixture"
+            "uninit-initial-commit"
           ],
           "obligations": [
             "uninit-interlock-installed"
+          ]
+        },
+        {
+          "id": "uninit-write-tracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 245,
+            "evidence": "ctx.writeFile(\"tracked.txt\", \"changed\\n\")"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "tracked.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "changed\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-install-interlock"
+          ],
+          "obligations": [
+            "uninit-tracked-file-created"
+          ]
+        },
+        {
+          "id": "uninit-add-tracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 248,
+            "evidence": "ctx.runCommand([\"add\", \"tracked.txt\"])"
+          },
+          "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "tracked.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "uninit-write-tracked"
+          ],
+          "obligations": [
+            "uninit-tracked-file-staged"
           ]
         },
         {
@@ -857,7 +1084,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 86,
+            "line": 254,
             "evidence": "assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -883,7 +1110,7 @@
             "before-uninit"
           ],
           "dependsOn": [
-            "uninit-install-interlock"
+            "uninit-add-tracked"
           ],
           "obligations": [
             "raw-user-git-commit-blocks-before-uninit"
@@ -894,7 +1121,7 @@
           "category": "product",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 87,
+            "line": 257,
             "evidence": "uninstallGitInterlock(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -921,12 +1148,12 @@
           ]
         },
         {
-          "id": "uninit-user-git-status",
+          "id": "uninit-successful-raw-commit",
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-uninit-contract.test.ts",
-            "line": 10,
-            "evidence": "assert.equal(result.commands[0].status, 0, \"the raw commit after uninit should succeed\");"
+            "line": 14,
+            "evidence": "assert.equal(result.commands[1].status, 0, \"the raw commit after uninit should succeed\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
           "parameters": [
