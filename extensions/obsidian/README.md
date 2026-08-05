@@ -41,10 +41,10 @@ due, and schedules the next run only after the current run finishes.
   executable, CLI version, capability verdict, status summary, and measured
   duration of each `sd` call. Durations are observations, not thresholds.
 
-Setup, version, conflict, and blocked failures pause the affected automation
-and show the reason in the status surface. Use its Resume action after fixing
-the cause. The status also shows the last outcome and successful submit and
-sync times, plus the next scheduled submit and sync.
+Setup, version, conflict, and blocked failures pause the affected automation.
+Use the compact Resume action after fixing the cause. Detailed outcomes remain
+available as hover text, while the visible status stays compact, for example
+`Soda · submit in 4m · sync in 9m`.
 
 Development dependencies:
 

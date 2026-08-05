@@ -151,6 +151,17 @@ test("Obsidian commands use one coordinator and completion-based schedules", () 
   assert.match(settings, /syncIntervalMinutes/);
   assert.doesNotMatch(settings, /observeOnly/);
 
+  const statusView = fs.readFileSync(
+    path.join(EXT_SRC_DIR, "ui", "statusView.ts"),
+    "utf8",
+  );
+  assert.match(statusView, /formatRelativeDue/);
+  assert.match(statusView, /Soda ·/);
+  assert.match(statusView, /nextSubmitAt/);
+  assert.match(statusView, /nextSyncAt/);
+  assert.doesNotMatch(statusView, /Submit:/);
+  assert.doesNotMatch(statusView, /Next submit:/);
+
   for (const filePath of [
     path.join(EXT_SRC_DIR, "main.ts"),
     ...sourceFiles(path.join(EXT_SRC_DIR, "ui")),
