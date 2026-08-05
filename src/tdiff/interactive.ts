@@ -13,15 +13,21 @@ export async function runInteractiveTdiff(
   driver: InteractiveTerminalDriver,
 ): Promise<void> {
   let status = "loading";
+  let scrollOffset = 0;
+  let lastMaxScroll = 0;
   const draw = () => {
     const snapshot = controller.snapshot();
-    driver.draw(renderReviewFrame(snapshot.records, {
+    const frame = renderReviewFrame(snapshot.records, {
       width: driver.width(),
       height: driver.height(),
       selectedFileIndex: snapshot.selectedFileIndex,
       status: snapshot.error || status,
       sources: snapshot.sources,
-    }));
+      scrollOffset,
+    });
+    scrollOffset = frame.scrollOffset;
+    lastMaxScroll = frame.maxScroll;
+    driver.draw(frame);
   };
 
   await withTerminalSession(driver, async () => {
@@ -37,12 +43,41 @@ export async function runInteractiveTdiff(
         }
         if (command === "next" || command === "previous") {
           await controller.selectNextFile(command === "next" ? 1 : -1);
+          scrollOffset = 0;
+          draw();
+          continue;
+        }
+        if (
+          command === "scrollDown"
+          || command === "scrollUp"
+          || command === "pageDown"
+          || command === "pageUp"
+          || command === "scrollTop"
+          || command === "scrollBottom"
+        ) {
+          const page = Math.max(1, driver.height() - 6);
+          if (command === "scrollDown") {
+            scrollOffset = Math.min(lastMaxScroll, scrollOffset + 1);
+          } else if (command === "scrollUp") {
+            scrollOffset = Math.max(0, scrollOffset - 1);
+          } else if (command === "pageDown") {
+            scrollOffset = Math.min(lastMaxScroll, scrollOffset + page);
+          } else if (command === "pageUp") {
+            scrollOffset = Math.max(0, scrollOffset - page);
+          } else if (command === "scrollTop") {
+            scrollOffset = 0;
+          } else {
+            scrollOffset = lastMaxScroll;
+          }
+          draw();
           continue;
         }
         if (command === "source") {
           const source = await driver.prompt("source id");
           if (source) {
             await controller.selectSource(source);
+            scrollOffset = 0;
+            draw();
           }
           continue;
         }

@@ -59,7 +59,9 @@ sd tdiff ... -m 50               # review the working tree with selectable histo
 ```
 
 Interactive terminals use terminal-kit behind a pure frame renderer. `j`/`k`
-navigate, `h` selects a history source, and the action keys route assign, chunk,
+navigate files; arrow keys and the mouse wheel scroll the selected diff;
+Page Up/Page Down move by a viewport; Home/End jump to the ends. `h` selects a
+history source, and the action keys route assign, chunk,
 revert, changelist revert, submit, and both conflict-resolution forms through
 the same mutation handler used by `sd vdiff`. `q`, Escape, or Ctrl+C restores
 the terminal and exits. Destructive and conflict-resolution actions require

@@ -56,6 +56,12 @@ export type TdiffTerminalCommand =
   | "exit"
   | "next"
   | "previous"
+  | "scrollDown"
+  | "scrollUp"
+  | "pageDown"
+  | "pageUp"
+  | "scrollTop"
+  | "scrollBottom"
   | "source"
   | "assign"
   | "chunk"
@@ -108,14 +114,26 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
     },
     nextCommand() {
       return new Promise((resolve) => {
+        const finish = (command: TdiffTerminalCommand) => {
+          term.off("key", onKey);
+          term.off("mouse", onMouse);
+          resolve(command);
+        };
         const onKey = (name: string) => {
           const command = terminalCommand(name);
           if (command) {
-            term.off("key", onKey);
-            resolve(command);
+            finish(command);
+          }
+        };
+        const onMouse = (name: string) => {
+          if (name === "MOUSE_WHEEL_UP") {
+            finish("scrollUp");
+          } else if (name === "MOUSE_WHEEL_DOWN") {
+            finish("scrollDown");
           }
         };
         term.on("key", onKey);
+        term.on("mouse", onMouse);
       });
     },
     async prompt(label) {
@@ -160,6 +178,12 @@ function stylePainter(term: typeof terminal, style: FrameStyle) {
       return term.gray;
     case "status":
       return term.bgBrightBlack.white;
+    case "scroll-add":
+      return term.green;
+    case "scroll-delete":
+      return term.red;
+    case "scroll-thumb":
+      return term.cyan.bold;
     case "border":
     case "separator":
       return term.brightBlack;
@@ -168,15 +192,19 @@ function stylePainter(term: typeof terminal, style: FrameStyle) {
   }
 }
 
-function terminalCommand(name: string): TdiffTerminalCommand | undefined {
+export function terminalCommand(name: string): TdiffTerminalCommand | undefined {
   const commands: Record<string, TdiffTerminalCommand> = {
     q: "exit",
     ESCAPE: "exit",
     CTRL_C: "exit",
-    DOWN: "next",
+    DOWN: "scrollDown",
     j: "next",
-    UP: "previous",
+    UP: "scrollUp",
     k: "previous",
+    PAGE_DOWN: "pageDown",
+    PAGE_UP: "pageUp",
+    HOME: "scrollTop",
+    END: "scrollBottom",
     h: "source",
     a: "assign",
     c: "chunk",

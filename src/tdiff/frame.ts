@@ -15,7 +15,10 @@ export type FrameStyle =
   | "delete"
   | "context"
   | "status"
-  | "separator";
+  | "separator"
+  | "scroll-thumb"
+  | "scroll-add"
+  | "scroll-delete";
 
 export interface FrameSegment {
   text: string;
@@ -27,6 +30,8 @@ export interface ReviewFrame {
   height: number;
   lines: string[];
   rows: FrameSegment[][];
+  scrollOffset: number;
+  maxScroll: number;
 }
 
 export interface FrameSize {
@@ -35,6 +40,7 @@ export interface FrameSize {
   selectedFileIndex?: number;
   status?: string;
   sources?: Array<{ id: string; label: string }>;
+  scrollOffset?: number;
 }
 
 interface DiffRow {
@@ -78,15 +84,15 @@ export function renderReviewFrame(
   rows.push([{ text: "─".repeat(width), style: "border" }]);
 
   const bodyHeight = height - 3;
-  const mainRows = selected
-    ? selectedFileRows(selected, mainWidth, bodyHeight)
-    : emptyReviewRows(mainWidth, bodyHeight);
+  const selectedPane = selected
+    ? selectedFileRows(selected, mainWidth, bodyHeight, size.scrollOffset ?? 0)
+    : { rows: emptyReviewRows(mainWidth, bodyHeight), scrollOffset: 0, maxScroll: 0 };
   const sidebarRows = sidebarWidth
     ? fileSidebarRows(files, selectedIndex, sidebarWidth, bodyHeight, size.sources ?? [])
     : [];
 
   for (let index = 0; index < bodyHeight; index += 1) {
-    const main = mainRows[index] ?? [{ text: " ".repeat(mainWidth), style: "plain" as const }];
+    const main = selectedPane.rows[index] ?? [{ text: " ".repeat(mainWidth), style: "plain" as const }];
     if (!sidebarWidth) {
       rows.push(main);
       continue;
@@ -105,6 +111,8 @@ export function renderReviewFrame(
     height,
     rows: normalizedRows,
     lines: normalizedRows.map((row) => row.map((segment) => segment.text).join("")),
+    scrollOffset: selectedPane.scrollOffset,
+    maxScroll: selectedPane.maxScroll,
   };
 }
 
@@ -188,25 +196,50 @@ function fileSidebarRows(
   return rows;
 }
 
-function selectedFileRows(file: VdiffFileRecord, width: number, height: number): FrameSegment[][] {
+function selectedFileRows(
+  file: VdiffFileRecord,
+  width: number,
+  height: number,
+  requestedOffset: number,
+): { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number } {
   const rows: FrameSegment[][] = [];
   const path = sanitizeTerminalText(file.path || file.newPath || file.oldPath || "(unknown)");
   const action = sanitizeTerminalText(file.action || "edit").toUpperCase();
   const stats = fileStats(file);
   rows.push([{ text: fit(` ${path}  ${action}${stats ? `  ${stats}` : ""}`, width), style: "file-header" }]);
 
-  if (width >= 76) {
-    rows.push(...splitDiffRows(file.diff, width, height - 1));
-  } else {
-    rows.push(...unifiedDiffRows(file.diff, width, height - 1));
+  const overviewWidth = width >= 40 ? 2 : 0;
+  const contentWidth = width - overviewWidth;
+  const renderedDiffRows = width >= 76
+    ? splitDiffRows(file.diff, contentWidth)
+    : unifiedDiffRows(file.diff, contentWidth);
+  const columnHeader = renderedDiffRows[0] ?? [{ text: " ".repeat(contentWidth), style: "column-header" as const }];
+  const allDiffRows = renderedDiffRows.slice(1);
+  const visibleCount = Math.max(0, height - 2);
+  const maxScroll = Math.max(0, allDiffRows.length - visibleCount);
+  const scrollOffset = Math.max(0, Math.min(maxScroll, Math.floor(requestedOffset)));
+  const visibleDiffRows = allDiffRows.slice(scrollOffset, scrollOffset + visibleCount);
+  const overview = overviewWidth
+    ? overviewRows(allDiffRows, visibleCount, scrollOffset)
+    : [];
+  rows.push([
+    ...columnHeader,
+    ...(overviewWidth ? [{ text: "  ", style: "column-header" as const }] : []),
+  ]);
+  for (let index = 0; index < visibleCount; index += 1) {
+    const content = visibleDiffRows[index] ?? [{ text: " ".repeat(contentWidth), style: "plain" as const }];
+    rows.push([
+      ...content,
+      ...(overviewWidth ? overview[index] : []),
+    ]);
   }
   while (rows.length < height) {
     rows.push([{ text: " ".repeat(width), style: "plain" }]);
   }
-  return rows.slice(0, height);
+  return { rows: rows.slice(0, height), scrollOffset, maxScroll };
 }
 
-function splitDiffRows(diff: unknown, width: number, maxRows: number): FrameSegment[][] {
+function splitDiffRows(diff: unknown, width: number): FrameSegment[][] {
   const gap = 1;
   const half = Math.max(8, Math.floor((width - gap) / 2));
   const rows: FrameSegment[][] = [[
@@ -214,7 +247,7 @@ function splitDiffRows(diff: unknown, width: number, maxRows: number): FrameSegm
     { text: "│", style: "separator" },
     { text: fit(" MODIFIED", width - half - 1), style: "column-header" },
   ]];
-  for (const row of parseUnifiedDiff(diff).slice(0, Math.max(0, maxRows - 1))) {
+  for (const row of parseUnifiedDiff(diff)) {
     if (row.kind === "hunk") {
       rows.push([{ text: fit(` ${row.hunk ?? ""}`, width), style: "hunk" }]);
       continue;
@@ -230,9 +263,9 @@ function splitDiffRows(diff: unknown, width: number, maxRows: number): FrameSegm
   return rows;
 }
 
-function unifiedDiffRows(diff: unknown, width: number, maxRows: number): FrameSegment[][] {
+function unifiedDiffRows(diff: unknown, width: number): FrameSegment[][] {
   const rows: FrameSegment[][] = [[{ text: fit(" CHANGES", width), style: "column-header" }]];
-  for (const line of String(diff ?? "").split(/\r?\n/).slice(0, Math.max(0, maxRows - 1))) {
+  for (const line of String(diff ?? "").split(/\r?\n/)) {
     const style: FrameStyle = line.startsWith("+")
       ? "add"
       : line.startsWith("-")
@@ -243,6 +276,47 @@ function unifiedDiffRows(diff: unknown, width: number, maxRows: number): FrameSe
     rows.push([{ text: fit(` ${sanitizeTerminalText(line)}`, width), style }]);
   }
   return rows;
+}
+
+function overviewRows(
+  diffRows: readonly FrameSegment[][],
+  visibleCount: number,
+  scrollOffset: number,
+): FrameSegment[][] {
+  if (visibleCount <= 0) {
+    return [];
+  }
+  const total = Math.max(1, diffRows.length);
+  const marks = Array.from({ length: visibleCount }, () => ({ add: false, delete: false }));
+  for (const [index, row] of diffRows.entries()) {
+    const slot = Math.min(visibleCount - 1, Math.floor(index * visibleCount / total));
+    marks[slot].add ||= row.some((segment) => segment.style === "add");
+    marks[slot].delete ||= row.some((segment) => segment.style === "delete");
+  }
+  const thumbStart = Math.min(
+    visibleCount - 1,
+    Math.floor(scrollOffset * visibleCount / total),
+  );
+  const thumbEnd = Math.max(
+    thumbStart,
+    Math.min(
+      visibleCount - 1,
+      Math.ceil((scrollOffset + visibleCount) * visibleCount / total) - 1,
+    ),
+  );
+  return marks.map((mark, slot) => {
+    const thumb = slot >= thumbStart && slot <= thumbEnd;
+    return [
+      {
+        text: mark.delete ? "▌" : thumb ? "█" : "│",
+        style: mark.delete ? "scroll-delete" : thumb ? "scroll-thumb" : "muted",
+      },
+      {
+        text: mark.add ? "▐" : thumb ? "█" : "│",
+        style: mark.add ? "scroll-add" : thumb ? "scroll-thumb" : "muted",
+      },
+    ];
+  });
 }
 
 function parseUnifiedDiff(diff: unknown): DiffRow[] {
@@ -353,5 +427,5 @@ function fitSegments(segments: readonly FrameSegment[], width: number): FrameSeg
 }
 
 function terminalHelp(): string {
-  return " j/k files   h sources   a assign   c chunk   r revert   s submit   o/x resolve   q quit ";
+  return " j/k files   ↑/↓ scroll   PgUp/PgDn page   h sources   a/c edit   r/s action   q quit ";
 }
