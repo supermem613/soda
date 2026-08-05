@@ -1,4 +1,4 @@
-import type { VdiffRecord } from "./html.js";
+import type { VdiffRecord } from "./records.js";
 
 export function getReviewStreamFiles(bundle: readonly VdiffRecord[]): VdiffRecord[] {
   return ((bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[]).sort(compareReviewStreamFiles);
