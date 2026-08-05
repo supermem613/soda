@@ -48,10 +48,6 @@ export default class SodaForObsidianPlugin extends Plugin {
       lastSubmitSuccess: this.timestamp(loaded?.automation?.lastSubmitSuccess),
       lastSyncSuccess: this.timestamp(loaded?.automation?.lastSyncSuccess),
     };
-    this.status = {
-      lastSubmit: this.formatTimestamp(this.automation.lastSubmitSuccess),
-      lastSync: this.formatTimestamp(this.automation.lastSyncSuccess),
-    };
     this.statusView = new StatusView(this.addStatusBarItem(), (kind) => {
       this.coordinator?.resume(kind);
       this.scheduler?.reschedule();
@@ -191,11 +187,9 @@ export default class SodaForObsidianPlugin extends Plugin {
     if (result.ok) {
       if (request.submit) {
         this.automation.lastSubmitSuccess = completedAt;
-        this.status.lastSubmit = this.formatTimestamp(completedAt);
       }
       if (request.sync) {
         this.automation.lastSyncSuccess = completedAt;
-        this.status.lastSync = this.formatTimestamp(completedAt);
       }
       await this.persist();
       this.scheduler?.reschedule();
@@ -236,24 +230,19 @@ export default class SodaForObsidianPlugin extends Plugin {
       : undefined;
   }
 
-  private formatTimestamp(value: number | undefined): string | undefined {
-    return value === undefined ? undefined : new Date(value).toLocaleString();
-  }
-
   private refreshStatus(outcome: string): void {
     this.status = {
       ...this.status,
       outcome,
       submitPause: this.coordinator?.pauseReason("submit"),
       syncPause: this.coordinator?.pauseReason("sync"),
-      nextSubmit: this.nextRun("submit"),
-      nextSync: this.nextRun("sync"),
+      nextSubmitAt: this.nextRun("submit"),
+      nextSyncAt: this.nextRun("sync"),
     };
     this.statusView?.render(this.status);
   }
 
-  private nextRun(kind: "submit" | "sync"): string | undefined {
-    const dueAt = this.scheduler?.nextDueAt(kind);
-    return dueAt === undefined ? undefined : new Date(dueAt).toLocaleString();
+  private nextRun(kind: "submit" | "sync"): number | undefined {
+    return this.scheduler?.nextDueAt(kind);
   }
 }

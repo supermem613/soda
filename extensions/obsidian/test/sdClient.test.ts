@@ -159,10 +159,19 @@ test("sd client shapes submit and sync and classifies actionable failures", asyn
   assert.equal((await client.sync()).ok, true);
   assert.deepEqual(fake.commands[1]?.args, ["sync"]);
   assert.equal(expectFailure(await client.submit("")).kind, "blocked");
-  const failureCases: Array<[string, SdFailureKind]> = [["merge conflict", "conflict"], ["workspace locked", "blocked"], ["mystery", "unknown"]];
+  const failureCases: Array<[string, SdFailureKind]> = [
+    ["merge conflict", "conflict"],
+    ["workspace locked", "blocked"],
+    [
+      "//depot/.github/skills/example.md - has staged changes in the git index.",
+      "blocked",
+    ],
+    ["mystery", "unknown"],
+  ];
   for (const [message, kind] of failureCases) {
     const failure = expectFailure(await createSdClient({ cwd: process.cwd(), platform: "linux", runner: queued(output(JSON.stringify({ ok: false, schemaVersion: 2, error: { message } }))).runner }).sync());
     assert.equal(failure.kind, kind);
     assert.ok(failure.message.length > 0);
+    assert.doesNotMatch(failure.message, /\/\/depot\//);
   }
 });
