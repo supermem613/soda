@@ -27,6 +27,7 @@ test("inline card manifests match execution categories", () => {
       contract: m04Manifest.contracts.find(({ id }) => id === "catfile-batch-large-blob"),
       expected: [
         "asserted",
+        "setup",
         "asserted",
         "asserted",
         "asserted",
@@ -39,12 +40,13 @@ test("inline card manifests match execution categories", () => {
     },
     {
       contract: m04Manifest.contracts.find(({ id }) => id === "hash-object-batch-nonblocking"),
-      expected: ["asserted", "product", "product", "product", "observation"],
+      expected: ["asserted", "setup", "product", "product", "product", "observation"],
       id: "hash-object-batch-nonblocking",
     },
     {
       contract: m08Manifest.contracts.find(({ id }) => id === "merge-commits-large-blob"),
       expected: [
+        "asserted",
         "asserted",
         "asserted",
         "setup",

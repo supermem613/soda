@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -8,12 +7,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
+import { runNodeSync } from "../support/childProcess.js";
 
 const sourceFile = "test/unit/contract-obligation-verifier.test.ts";
 const sourceTest = "obligation verifier accepts valid manifests and rejects incomplete ones";
-const tsxImport = import.meta.resolve("tsx");
+const currentDirectory = process.cwd();
+const repositoryRoot =
+  basename(currentDirectory) === "compiled" && basename(dirname(currentDirectory)) === "test-results"
+    ? resolve(currentDirectory, "..", "..")
+    : currentDirectory;
+const tsxImport = pathToFileURL(
+  resolve(repositoryRoot, "node_modules/tsx/dist/loader.mjs"),
+).href;
 
 function manifestFor(contractSourceFile: string, contractSourceTest: string) {
   return {
@@ -115,24 +123,16 @@ function manifestFor(contractSourceFile: string, contractSourceTest: string) {
 const validManifest = manifestFor(sourceFile, sourceTest);
 
 function runManifestVerifier(manifestPath: string) {
-  return spawnSync(
-    process.execPath,
+  return runNodeSync(
     ["--import", "tsx", "scripts/verify-contract-obligations.ts", "--manifest", manifestPath],
-    {
-      cwd: process.cwd(),
-      encoding: "utf8",
-    },
+    process.cwd(),
   );
 }
 
 function runAllVerifier(verifierPath: string, cwd: string) {
-  return spawnSync(
-    process.execPath,
+  return runNodeSync(
     ["--import", tsxImport, verifierPath, "--all", "--require-contract-files"],
-    {
-      cwd,
-      encoding: "utf8",
-    },
+    cwd,
   );
 }
 

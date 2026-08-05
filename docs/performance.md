@@ -9,6 +9,20 @@ Large-repo sidequests can be started sparsely to avoid materializing the full wo
 
 ## Coverage classification
 
+### Manifest-executed contracts
+
+The basic Git contract cards execute through `runGitManifestContract` using the
+reviewed manifest ids `basic-minimal`, `basic-blame`, `basic-conflict`,
+`basic-exec-bit`, `basic-merge-revert`, `basic-phantom`, `basic-side-effect`,
+`basic-staged-diff`, and `basic-status-tracked-file`. Each migration is checked
+against its frozen recording with `verify-contract-pilot-parity`, and the full
+contract lane remains gated by `contract-lane-gate` at 903 parent Git calls.
+
+`runGitCard` remains in `test/contracts/git/harness.ts` for the interlock
+contracts. Retiring that legacy path is a separate migration. These basic-card
+changes only move execution onto the manifest runtime; they do not reduce,
+merge, cache, or relocate Git calls.
+
 Filter-coupled contracts are split rather than deleted. A minimal contract card
 keeps the real-git boundary assertion, and the sd lifecycle moves to a
 MemoryPal component test constructed with

@@ -3,9 +3,9 @@ import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type {
-  GitCardRunContext,
-  GitManifestHandlersFactory,
-} from "../contracts/git/harness.js";
+  ManifestOracleContext,
+  ManifestOracleHandlersFactory,
+} from "./contract-manifest-oracle-types.js";
 
 describe("basic-merge-revert manifest execution", () => {
   it("uses the manifest contract and ordered handler map", async () => {
@@ -34,9 +34,9 @@ describe("basic-merge-revert manifest execution", () => {
       "function",
       handlersMessage,
     );
-    const handlersFactory = handlersFactoryValue as GitManifestHandlersFactory;
+    const handlersFactory = handlersFactoryValue as ManifestOracleHandlersFactory;
 
-    const inertContext: GitCardRunContext = {
+    const inertContext: ManifestOracleContext = {
       repoRoot: "",
       metadata: {
         platform: process.platform,

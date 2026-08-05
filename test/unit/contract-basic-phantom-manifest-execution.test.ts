@@ -3,9 +3,9 @@ import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type {
-  GitCardRunContext,
-  GitManifestHandlersFactory,
-} from "../contracts/git/harness.js";
+  ManifestOracleContext,
+  ManifestOracleHandlersFactory,
+} from "./contract-manifest-oracle-types.js";
 
 describe("basic-phantom manifest execution wiring", () => {
   it("uses the frozen manifest contract and ordered handler map", async () => {
@@ -28,7 +28,7 @@ describe("basic-phantom manifest execution wiring", () => {
 
     const handlersMessage =
       "basic-contract-cards.js must export phantomStatusHandlers as a GitManifestHandlersFactory";
-    const inertContext: GitCardRunContext = {
+    const inertContext: ManifestOracleContext = {
       repoRoot: "",
       metadata: {
         platform: process.platform,
@@ -49,7 +49,7 @@ describe("basic-phantom manifest execution wiring", () => {
     };
     const handlersValue = cards.phantomStatusHandlers;
     assert.equal(typeof handlersValue, "function", handlersMessage);
-    const handlersFactory = handlersValue as GitManifestHandlersFactory;
+    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 

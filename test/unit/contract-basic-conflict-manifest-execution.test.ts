@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import type { GitCardRunContext, GitManifestHandlersFactory } from "../contracts/git/harness.js";
+import type { ManifestOracleContext, ManifestOracleHandlersFactory } from "./contract-manifest-oracle-types.js";
 
 describe("basic-conflict manifest execution", () => {
   it("uses the manifest contract and handler factory", async () => {
@@ -29,9 +29,9 @@ describe("basic-conflict manifest execution", () => {
       "function",
       "basic-contract-cards.js must export samePathConflictContinueHandlers as a GitManifestHandlersFactory",
     );
-    const handlersFactory = handlersFactoryValue as GitManifestHandlersFactory;
+    const handlersFactory = handlersFactoryValue as ManifestOracleHandlersFactory;
 
-    const inertContext: GitCardRunContext = {
+    const inertContext: ManifestOracleContext = {
       repoRoot: "",
       metadata: {
         platform: process.platform,
