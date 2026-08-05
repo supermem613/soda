@@ -12,6 +12,7 @@ import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globa
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
 import { ConfigResolver } from "../config/resolver.js";
+import { assertSidequestsEnabledForRepo, sidequestsEnabledForRepo } from "../sidequest/policy.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { worktreeDir, repoWorkspaceDir, scratchIndexPath } from "../workspace/paths.js";
@@ -35,7 +36,7 @@ import { formatRawError } from "../formatters/index.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
-const DISABLED_STATE_ADVANCING_VERBS = new Set(["start", "finish", "refresh", "sync", "recover"]);
+const DISABLED_STATE_ADVANCING_VERBS = new Set(["start", "finish", "refresh", "recover"]);
 
 /**
  * sd sidequest [<op>] [<name>] — a native, disposable worktree bound 1:1 to a
@@ -88,7 +89,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
     }
     if (verb === "start" || verb === "finish" || verb === "refresh" || verb === "status" || verb === "close") {
       return runCommand("sidequest", globals, async (ctx) => {
-        const disabled = !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir);
+        const disabled = !sidequestsEnabledForRepo(ctx);
         if (disabled && DISABLED_STATE_ADVANCING_VERBS.has(verb)) {
           assertSidequestsEnabled(ctx);
         }
@@ -112,21 +113,21 @@ export function registerSidequest(globals: SdGlobalOpts) {
     if (verb === "history") {
       return runCommand("sidequest", globals, async (ctx) =>
         runWithDisabledState(
-          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          !sidequestsEnabledForRepo(ctx),
           () => historySidequests(ctx),
         ));
     }
     if (verb === "inspect") {
       return runCommand("sidequest", globals, async (ctx) =>
         runWithDisabledState(
-          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          !sidequestsEnabledForRepo(ctx),
           () => inspectSidequest(ctx, name),
         ));
     }
     if (verb === "review") {
       return runCommand("sidequest", globals, async (ctx) =>
         runWithDisabledState(
-          !sidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir),
+          !sidequestsEnabledForRepo(ctx),
           () => reviewSidequest(ctx, name),
         ));
     }
@@ -136,9 +137,9 @@ export function registerSidequest(globals: SdGlobalOpts) {
       if (
         verb === "recover"
         && preMigrationTargetRepoRoot
-        && !sidequestsEnabledForRepo(preMigrationTargetRepoRoot, gctx.homeDir)
+        && !sidequestsEnabledForRepo({ repoRoot: preMigrationTargetRepoRoot, homeDir: gctx.homeDir })
       ) {
-        assertSidequestsEnabledForRepo(preMigrationTargetRepoRoot, gctx.homeDir);
+        assertSidequestsEnabledForRepo({ repoRoot: preMigrationTargetRepoRoot, homeDir: gctx.homeDir });
       }
       if (gctx.repoRoot) {
         await migrateRepoSidequests(gctx.repoRoot, repoWorkspaceDir(gctx.repoRoot), gctx.homeDir);
@@ -146,7 +147,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
       const targetRepoRoot = preMigrationTargetRepoRoot
         ?? (name ? readGlobalSidequests(gctx.homeDir).sidequests[name]?.repoRoot : undefined);
       const disabled = targetRepoRoot
-        ? !sidequestsEnabledForRepo(targetRepoRoot, gctx.homeDir)
+        ? !sidequestsEnabledForRepo({ repoRoot: targetRepoRoot, homeDir: gctx.homeDir })
         : false;
       switch (verb) {
         case "list":
@@ -178,26 +179,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
 }
 
 function assertSidequestsEnabled(ctx: SdContext): void {
-  assertSidequestsEnabledForRepo(ctx.repoRoot, ctx.homeDir, ctx.workspaceDir);
-}
-
-function assertSidequestsEnabledForRepo(repoRoot: string, homeDir: string, workspaceDir = repoWorkspaceDir(repoRoot)): void {
-  if (!sidequestsEnabledForRepo(repoRoot, homeDir, workspaceDir)) {
-    throw new SodaError({
-      sdMessage: "soda: sidequests are disabled in this repo.",
-      hint: "Run 'sd config set sidequest.enabled true' to enable them.",
-      detail: { enabled: false },
-    });
-  }
-}
-
-function sidequestsEnabledForRepo(repoRoot: string, homeDir: string, workspaceDir = repoWorkspaceDir(repoRoot)): boolean {
-  const enabled = new ConfigResolver({
-    repoRoot,
-    workspaceDir,
-    homeDir,
-  }).resolve("sidequest.enabled")?.value ?? "true";
-  return enabled !== "false";
+  assertSidequestsEnabledForRepo(ctx);
 }
 
 function addDisabledState(result: ResultSet | StructuredResult): ResultSet | StructuredResult {

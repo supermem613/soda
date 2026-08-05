@@ -11,6 +11,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { activeSidequestFor, publishActiveSidequestFor, remoteCommandBlockedInSidequest } from "../sidequest/active.js";
+import { assertSidequestsEnabledForRepo } from "../sidequest/policy.js";
 import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
 
 /**
@@ -89,6 +90,9 @@ export function registerSync(globals: SdGlobalOpts) {
         const streams = readStreams(ctx.workspaceDir);
         const stream = currentStream(streams, ctx.wtName);
         const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
+        if (sidequest) {
+          assertSidequestsEnabledForRepo(ctx);
+        }
         if (stream !== DEFAULT_STREAM) {
           const binding = streams.streams[stream];
           const boundBranch = binding?.remoteBranch;

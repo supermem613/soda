@@ -38,11 +38,12 @@ sd config set sidequest.enabled true
 sd config unset sidequest.enabled
 ```
 
-When disabled, `start`, `finish`, `refresh`, `sync`, and `recover` fail with
-`soda: sidequests are disabled in this repo.` Read and cleanup commands remain
-available and include `enabled: false` in successful and error responses. This
-keeps existing sidequests inspectable and allows `abandon`, `close`, and
-`reclaim` to remove them.
+When disabled, `start`, `finish`, `refresh`, and `recover` fail with `soda:
+sidequests are disabled in this repo.` Ordinary `sd sync` also fails when run
+inside an existing sidequest. Read and cleanup commands remain available and
+include `enabled: false` in successful and error responses. This keeps existing
+sidequests inspectable and allows `abandon`, `close`, and `reclaim` to remove
+them.
 
 ---
 

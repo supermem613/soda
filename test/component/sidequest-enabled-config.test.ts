@@ -101,7 +101,6 @@ describe("sidequest.enabled config", () => {
       const commands = [
         ["sidequest", "finish", "blocked"],
         ["sidequest", "refresh", "blocked"],
-        ["sidequest", "sync", "blocked"],
         ["sidequest", "recover", "blocked", "--to", "HEAD"],
       ];
 
@@ -119,6 +118,32 @@ describe("sidequest.enabled config", () => {
         );
         assert.deepEqual(envelope.detail, { enabled: false });
       }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("blocks ordinary sync from an existing sidequest when disabled", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
+    try {
+      const started = await r.runSd(["sidequest", "start", "existing"]);
+      if (started.status !== 0) {
+        throw new Error(`failed to create test sidequest: ${started.stdout || started.stderr}`);
+      }
+      const path = ((JSON.parse(started.stdout) as { data: Array<{ path: string }> }).data[0])?.path;
+      if (!path) {
+        throw new Error(`sidequest start did not return a path: ${started.stdout}`);
+      }
+      await disableSidequests(r);
+
+      const result = await r.runSdIn(path, ["sync", "-n"]);
+      const envelope = JSON.parse(result.stdout) as {
+        error?: string;
+        detail?: unknown;
+      };
+
+      assert.equal(envelope.error, "soda: sidequests are disabled in this repo.");
+      assert.deepEqual(envelope.detail, { enabled: false });
     } finally {
       r.destroy();
     }
