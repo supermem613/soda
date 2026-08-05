@@ -1,0 +1,9 @@
+{
+  "id": "soda-for-obsidian",
+  "name": "Soda for Obsidian",
+  "version": "0.1.0",
+  "minAppVersion": "1.7.2",
+  "description": "Soda is the version-control engine for Obsidian.",
+  "author": "Marcus Markiewicz",
+  "isDesktopOnly": true
+}
