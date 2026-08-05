@@ -1,5 +1,21 @@
 # Sidequest finish workflow
 
+This is the local refresh/finish workflow: it absorbs changes from the sidequest's
+origin and folds the local sidequest back into that origin.
+
+For a published or bound sidequest whose PR target must be reconciled, use the
+[Sidequest target-pull workflow](target-pull.md) instead. Do not use local
+refresh/finish as a PR-target pull; preserve the existing sidequest and review
+binding.
+
+An active sidequest becomes published after its bound result is pushed. A
+published sidequest cannot use local `sd sidequest finish <name>`; local finish
+is refused for that lifecycle. Close it with `sd sidequest close <name>` or
+abandon it with `sd sidequest abandon <name>` instead.
+The prose labels `sd sidequest close <name>published` and
+`sd sidequest abandon <name>published` describe the published lifecycle; they
+are not additional command arguments. Run the executable forms above.
+
 Finish is refresh-first. The origin should only be touched after the sidequest has absorbed current origin changes.
 
 Do not finish a sidequest while the repo has known failing tests. Fix or

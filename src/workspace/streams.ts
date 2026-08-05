@@ -115,6 +115,13 @@ function asString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function normalizeTargetSource(value: unknown): StreamPrMetadata["targetSource"] {
+  if (value === "explicit" || value === "repo-default" || value === "provider") {
+    return value;
+  }
+  return undefined;
+}
+
 function normalizeBranchRef(ref: string | null | undefined): string | null {
   if (!ref) {
     return null;
@@ -165,11 +172,15 @@ function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
   if (!record) {
     return undefined;
   }
+  const targetSource = Object.prototype.hasOwnProperty.call(record, "targetSource")
+    ? normalizeTargetSource(record.targetSource)
+    : undefined;
   const pr: StreamPrMetadata = {
     provider: asString(record.provider) ?? undefined,
     id: asString(record.id) ?? undefined,
     url: asString(record.url) ?? undefined,
     targetRef: asString(record.targetRef) ?? undefined,
+    targetSource,
     sourceRef: asString(record.sourceRef) ?? undefined,
     baseTip: asString(record.baseTip) ?? undefined,
     lastSeenRemoteTip: asString(record.lastSeenRemoteTip) ?? undefined,
@@ -269,6 +280,14 @@ function repairStreamsStateInternal(state: StreamsState, options: RepairStreamsS
   state.schemaVersion = STREAMS_SCHEMA_VERSION;
   state.streams = state.streams ?? {};
   state.current = state.current ?? {};
+  for (const stream of Object.values(state.streams)) {
+    const pr = normalizePrMetadata(stream.pr);
+    if (pr) {
+      stream.pr = pr;
+    } else {
+      delete stream.pr;
+    }
+  }
   if (options.ensureDefaultStream ?? true) {
     if (!state.streams[DEFAULT_STREAM]) {
       state.streams[DEFAULT_STREAM] = createStream(DEFAULT_STREAM);
@@ -392,12 +411,21 @@ export function updateStreamPrBinding(
   sourceBranch: string,
   defaultBranch: string | undefined,
   observedRemoteTip: string | undefined,
+  explicitTarget?: string,
 ): void {
   const now = new Date().toISOString();
+  const existingTargetRef = stream.pr?.targetRef;
+  const targetRef = explicitTarget === undefined
+    ? existingTargetRef ?? reviewRef(defaultBranch ?? "main")
+    : reviewRef(explicitTarget);
+  const targetSource = explicitTarget === undefined
+    ? existingTargetRef === undefined ? "repo-default" : stream.pr?.targetSource
+    : "explicit";
   stream.pr = {
     ...stream.pr,
     sourceRef: reviewRef(sourceBranch),
-    targetRef: reviewRef(defaultBranch ?? "main"),
+    targetRef,
+    targetSource,
     lastSeenRemoteTip: observedRemoteTip ?? stream.pr?.lastSeenRemoteTip,
     boundAt: stream.pr?.boundAt ?? now,
     updatedAt: now,

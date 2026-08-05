@@ -20,9 +20,8 @@ import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { resolveSidequestRoot, tryRemoveWorktreeDir, hollowWorktreeDir, sweepOrphanedSidequests, reclaimRegisteredOrphanedSidequests } from "../workspace/sidequestReclaim.js";
 import type { PhysicalRemover } from "../workspace/sidequestReclaim.js";
 import { repoIdentity, tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
-import { foldFootprint, recordMerge, runReconcile } from "./reconcileShared.js";
+import { foldFootprint, recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
-import { publishStream } from "./push.js";
 import { mergeCommits } from "../merge/mergeCommits.js";
 import { updateRefCas } from "../git/refs.js";
 import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
@@ -86,7 +85,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
       );
       io.exit(1);
     }
-    if (verb === "start" || verb === "finish" || verb === "refresh" || verb === "sync" || verb === "status" || verb === "close") {
+    if (verb === "start" || verb === "finish" || verb === "refresh" || verb === "status" || verb === "close") {
       return runCommand("sidequest", globals, async (ctx) => {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
@@ -98,9 +97,6 @@ export function registerSidequest(globals: SdGlobalOpts) {
         }
         if (verb === "refresh") {
           return refreshSidequest(ctx, name);
-        }
-        if (verb === "sync") {
-          return syncSidequest(ctx, name);
         }
         if (verb === "status") {
           return statusSidequest(ctx, name);
@@ -138,8 +134,8 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return reclaimSidequests(name, gctx);
         default:
           throw new SodaError({
-            sdMessage: `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest sync [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]",
+            sdMessage: verb === "sync" ? "soda: unknown sidequest sync subcommand." : `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
+            hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.",
           });
       }
     });
@@ -1082,40 +1078,6 @@ async function refreshSidequest(ctx: SdContext, name: string | undefined): Promi
   return structured("sidequest", [{ status: "refreshed", name: entry.name, stream: entry.stream }]);
 }
 
-async function syncSidequest(ctx: SdContext, name: string | undefined): Promise<StructuredResult> {
-  const entry = resolveRefreshTarget(ctx, name);
-  if (entry.state !== "published") {
-    throw new SodaError({
-      sdMessage: `soda: sidequest ${entry.name} is not PR-backed/published.`,
-      hint: "Start it from a published review stream with '--from-stream', or use 'sd sidequest refresh' for local-only sidequests.",
-    });
-  }
-  await assertSidequestClean(entry, "sync");
-  const sqCtx = sidequestContext(ctx, entry);
-  await runReconcile(sqCtx, {
-    publish: false,
-    force: false,
-    preview: false,
-    label: "pull",
-    allowSidequestNamedStream: true,
-  });
-  const conflicts = readConflicts(sqCtx.workspaceDir, sqCtx.wtName).conflicts;
-  if (conflicts.length > 0) {
-    return structured("sidequest", [{
-      status: "conflicted",
-      name: entry.name,
-      stream: entry.stream,
-      conflicts: conflicts.map((conflict) => ({ path: conflict.path })),
-    }]);
-  }
-  if (mergeTransactionExists(sqCtx.workspaceDir, sqCtx.wtName)) {
-    return structured("sidequest", [{ status: "merged", name: entry.name, stream: entry.stream }]);
-  }
-  await publishStream(sqCtx, entry.stream, undefined, {});
-  const tip = revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot) ?? revParse("HEAD", entry.path);
-  return structured("sidequest", [{ status: "synced", name: entry.name, stream: entry.stream, tip }]);
-}
-
 type PublishedSidequestDrift = "up-to-date" | "local-ahead" | "remote-ahead" | "diverged" | "review-missing" | "unknown";
 
 interface PublishedSidequestReviewState {
@@ -1181,7 +1143,7 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
   if (!sourceRef || !targetRef) {
     throw new SodaError({
       sdMessage: `soda: stream ${entry.stream} is missing PR anchors needed to inspect or close sidequest ${entry.name}.`,
-      hint: `Run 'sd sidequest sync ${entry.name}' to refresh the review metadata, then try again.`,
+      hint: "Run 'sd status' to inspect the binding, then establish or repair binding metadata with 'sd push <branch> --target <target>' before retrying.",
     });
   }
   const localTip = safeStreamTip(entry);

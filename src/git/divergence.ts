@@ -106,6 +106,13 @@ export interface ReconcileOptions {
   repoRoot: string;
   branch: string;
   remote?: string;
+  /** Local ref whose immutable tip is reconciled (default refs/heads/<branch>). */
+  localRef?: string;
+  /**
+   * Advance a non-branch workspace after reconciliation wins. The callback must
+   * move both the worktree and `localRef` from `previousSha` to `nextSha`.
+   */
+  advanceLocal?: (nextSha: string, previousSha: string) => void;
   /** When false, reconcile against an existing local ref instead of fetching. */
   fetch?: boolean;
   /** Ref to read the upstream tip from when fetch is false (default <remote>/<branch>). */
@@ -246,7 +253,7 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
   const force = opts.force ?? false;
   const label = opts.commandLabel ?? "sync";
   const upstreamLabel = opts.upstreamRef ?? `${remote}/${branch}`;
-  const localRef = `refs/heads/${branch}`;
+  const localRef = opts.localRef ?? `refs/heads/${branch}`;
   const maxAttempts = opts.maxAttempts ?? 50;
   const deadlineMs = opts.deadlineMs ?? 60_000;
   const startedAt = Date.now();
@@ -338,7 +345,11 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     if (isAncestor(ours, theirs, cwd)) {
       opts.worktreeGuard?.();
       emit("worktree", "updating working tree");
-      applyToWorktree(theirs, force, cwd, label);
+      if (opts.advanceLocal) {
+        opts.advanceLocal(theirs, ours);
+      } else {
+        applyToWorktree(theirs, force, cwd, label);
+      }
       return outcome("fast-forward", branch, remote, upstreamLabel, theirs, theirs, false, true, attempts);
     }
  
@@ -403,7 +414,11 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     // Advance the working tree and local ref to the merged commit. merged
     // descends from ours, so this is a fast-forward of the workspace.
     emit("worktree", "updating working tree");
-    applyToWorktree(merged, force, cwd, label);
+    if (opts.advanceLocal) {
+      opts.advanceLocal(merged, ours);
+    } else {
+      applyToWorktree(merged, force, cwd, label);
+    }
     return outcome(
       "reconciled",
       branch,

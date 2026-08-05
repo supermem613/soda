@@ -28,7 +28,8 @@ and the sidequest's workspace state. Nothing touches a remote.
 
 ## PR-backed sidequests ✅
 
-A sidequest can also inherit an already-bound review stream instead of forking a new local-only child stream:
+A sidequest can inherit an already-bound review stream instead of forking a new
+local-only child stream:
 
 ```bash
 sd stream review
@@ -36,22 +37,51 @@ sd pull teammate-review-branch
 sd sidequest start pr-review --from-stream review
 ```
 
-That changes the lifecycle contract:
-
-- the sidequest reuses the bound stream instead of creating a new child `refs/sd/streams/<sidequest-name>` line,
-- raw `sd push`, `sd pull`, and `sd sync` still stay blocked inside the sidequest,
-- `sd sidequest sync` is the only in-sidequest remote verb: adopt remote review changes first, then publish your local fixes,
-- `sd sidequest status <name>` reports the local tip, remote review tip, drift, and bound PR anchors,
-- `sd sidequest finish` is refused for published sidequests,
-- `sd sidequest close <name>` retires the published sidequest after the review is complete; use `sd sidequest abandon <name>` if the review is discarded.
+The stream remains the remote-facing identity and records both its bound remote
+review branch and the PR target. The sidequest remains a disposable worktree
+over that stream. Its ordinary bound pull/push loop is:
 
 ```bash
-sd sidequest sync pr-review
-sd sidequest status pr-review
-sd sidequest close pr-review
+# In the PR-backed sidequest worktree:
+sd pull                                     # pull the bound source/review branch
+sd sync                                     # pull that bound source, then push it
+sd pull main                                # separate: exact recorded PR target
+sd conflicts --chunks                       # if branch divergence is reported
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # only after resolving reported conflicts
+sd push                                     # publish to the bound review branch
 ```
 
-The stream remains the remote-facing identity. The sidequest remains a disposable worktree over that stream.
+Argumentless `sd pull` uses the bound remote and bound source/review branch.
+Ordinary `sd sync` uses only that same bound source branch, then pushes the
+current stream to the bound review branch; it does not select the PR target.
+An explicit pull such as `sd pull main` is separate and is allowed only when
+`main` is the exact recorded PR target from that same bound remote. A different
+branch or remote is rejected before fetch, and the target pull never replaces
+the review binding. A clean divergence finalizes immediately as a local
+two-parent merge and leaves no opened transaction files. A conflicted pull keeps
+the transaction for `sd resolve` and `sd continue`.
+
+Use the executable command `sd push <branch> --target <target>` when publishing
+with explicit target metadata. Supplying `--target` records explicit target
+provenance; without it, the repository default target is used and recorded as
+repo-default provenance. A successful push transitions an active sidequest to
+`published`. Published sidequests cannot finish locally; use `sd sidequest close
+<name>` after review completion or `sd sidequest abandon <name>` if the review is
+discarded.
+The prose labels `sd sidequest close <name>published` and
+`sd sidequest abandon <name>published` describe the published lifecycle; they
+are not additional command arguments. Run the executable forms above.
+
+An explicit recorded-target pull may report `target-contained` when the target
+already contains the review stream. This is an allowed fast-forward outcome, and
+the following argumentless `sd push` may make the review empty. If a bound
+`sd sync` conflicts, resolve it and run `sd continue`; that finalizes and
+publishes the bound review branch, so do not run `sd sync` again.
+
+This lifecycle does not change local-only semantics: a local sidequest still
+uses `sd sidequest refresh` in its own worktree and then
+`sd sidequest finish` from the origin worktree.
 
 ---
 
@@ -378,13 +408,18 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 
 ---
 
-## Stream locks and remote blocking
+## Stream locks and remote permissions
 
 A sidequest lock makes the worktree the authoritative local owner of its stream.
-Raw `sd pull`, `sd push`, and `sd sync` run from the sidequest worktree are
-blocked and do not mutate stream or remote state. A PR-backed sidequest uses
-`sd sidequest sync` for its remote lifecycle; a local sidequest uses refresh and
-finish from its origin workflow.
+Stream switching remains guarded from the sidequest worktree. For a PR-backed
+sidequest, ordinary `sd sync` pulls only the bound source branch and then pushes
+the bound review branch; argumentless `sd push` publishes the stored binding,
+and argumentless `sd pull` reconciles the stored bound branch. An explicit
+`sd pull <target>` is allowed only for the exact recorded PR target from the bound
+remote; other pull branches or remotes are rejected before fetch. The target pull
+preserves the review binding. A local-only sidequest keeps the local-only rule:
+use refresh and finish from its origin workflow rather than remote pull, push, or
+sync.
 
 The origin worktree can still list, path, finish, abandon, and refresh the
 sidequest. The sidequest's `originAhead` value is the number of commits the
@@ -660,7 +695,7 @@ reports `orphaned`, and the directory can be reclaimed later with
 | `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all] [-d <text> | --description <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `-d, --description <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
-| `sd sidequest sync <name>` | For a PR-backed sidequest, reconcile the remote review branch, return structured conflicts or a pending merge when needed, then publish local fixes. |
+| `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |
 | `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes. |
 | `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
