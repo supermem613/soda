@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SodaError } from "../../src/errors.js";
 import { withTerminalSession, type TerminalSessionDriver } from "../../src/tdiff/terminal.js";
 
 test("terminal sessions restore state when the process receives a termination signal", async () => {
@@ -22,6 +23,8 @@ test("terminal sessions restore state when the process receives a termination si
   );
   signals.emit("SIGTERM");
 
-  await assert.rejects(session, /SIGTERM/);
+  await assert.rejects(session, (error: unknown) =>
+    error instanceof SodaError && error.exitCode === 143 && /SIGTERM/.test(error.message)
+  );
   assert.deepEqual(events, ["enter", "exit"]);
 });

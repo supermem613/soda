@@ -36,7 +36,7 @@ export async function runInteractiveTdiff(
           return;
         }
         if (command === "next" || command === "previous") {
-          controller.selectNextFile(command === "next" ? 1 : -1);
+          await controller.selectNextFile(command === "next" ? 1 : -1);
           continue;
         }
         if (command === "source") {
@@ -56,19 +56,20 @@ export async function runInteractiveTdiff(
         try {
           status = `running ${command}`;
           draw();
+          const action = buildTdiffAction(
+            command as TdiffMutationCommand,
+            selected,
+            await actionInput(command, driver),
+          );
           if (
             tdiffActionRequiresConfirmation(command as TdiffMutationCommand)
-            && !await driver.confirm(`confirm ${command}`)
+            && !await driver.confirm(`confirm ${command} ${JSON.stringify(action)}`)
           ) {
             status = `${command} cancelled`;
             draw();
             continue;
           }
-          await controller.dispatch(buildTdiffAction(
-            command as TdiffMutationCommand,
-            selected,
-            await actionInput(command, driver),
-          ));
+          await controller.dispatch(action);
           status = `${command} complete`;
         } catch (err) {
           status = err instanceof Error ? err.message : String(err);

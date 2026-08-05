@@ -1,4 +1,5 @@
 import terminalKit from "terminal-kit";
+import { SodaError } from "../errors.js";
 import type { ReviewFrame } from "./frame.js";
 
 const { terminal } = terminalKit;
@@ -22,8 +23,14 @@ export async function withTerminalSession<T>(
   const signal = new Promise<never>((_resolve, reject) => {
     rejectSignal = reject;
   });
-  const onSigint = () => rejectSignal(new Error("terminal session interrupted by SIGINT"));
-  const onSigterm = () => rejectSignal(new Error("terminal session interrupted by SIGTERM"));
+  const onSigint = () => rejectSignal(new SodaError({
+    sdMessage: "soda: terminal review interrupted by SIGINT.",
+    exitCode: 130,
+  }));
+  const onSigterm = () => rejectSignal(new SodaError({
+    sdMessage: "soda: terminal review interrupted by SIGTERM.",
+    exitCode: 143,
+  }));
   signals.once("SIGINT", onSigint);
   signals.once("SIGTERM", onSigterm);
   try {
@@ -58,34 +65,43 @@ export type TdiffTerminalCommand =
   | "resolveTakeRef"
   | "resolveTakeChunk";
 
-export function createTerminalKitDriver(): InteractiveTerminalDriver {
+export function createTerminalKitDriver(term: typeof terminal = terminal): InteractiveTerminalDriver {
   let entered = false;
   return {
     enter() {
-      terminal.fullscreen(true);
-      terminal.grabInput({ mouse: "button", safe: true });
+      term.fullscreen(true);
       entered = true;
+      try {
+        term.grabInput({ mouse: "button", safe: true });
+      } catch (err) {
+        term.fullscreen(false);
+        entered = false;
+        throw err;
+      }
     },
     exit() {
       if (!entered) {
         return;
       }
-      terminal.grabInput(false);
-      terminal.fullscreen(false);
-      entered = false;
+      try {
+        term.grabInput(false);
+      } finally {
+        term.fullscreen(false);
+        entered = false;
+      }
     },
     width() {
-      return terminal.width;
+      return term.width;
     },
     height() {
-      return terminal.height;
+      return term.height;
     },
     draw(frame) {
-      terminal.moveTo(1, 1);
-      terminal.clear();
+      term.moveTo(1, 1);
+      term.clear();
       for (const line of frame.lines) {
-        terminal.noFormat(line);
-        terminal.nextLine(1);
+        term.noFormat(line);
+        term.nextLine(1);
       }
     },
     nextCommand() {
@@ -93,24 +109,24 @@ export function createTerminalKitDriver(): InteractiveTerminalDriver {
         const onKey = (name: string) => {
           const command = terminalCommand(name);
           if (command) {
-            terminal.off("key", onKey);
+            term.off("key", onKey);
             resolve(command);
           }
         };
-        terminal.on("key", onKey);
+        term.on("key", onKey);
       });
     },
     async prompt(label) {
-      terminal.moveTo(1, terminal.height);
-      terminal.eraseLine();
-      terminal.noFormat(`${label}: `);
-      return (await terminal.inputField().promise) ?? "";
+      term.moveTo(1, term.height);
+      term.eraseLine();
+      term.noFormat(`${label}: `);
+      return (await term.inputField().promise) ?? "";
     },
     async confirm(label) {
-      terminal.moveTo(1, terminal.height);
-      terminal.eraseLine();
-      terminal.noFormat(`${label} [y/N] `);
-      return (await terminal.yesOrNo({ yes: ["y", "Y"], no: ["n", "N", "ENTER"] }).promise) ?? false;
+      term.moveTo(1, term.height);
+      term.eraseLine();
+      term.noFormat(`${label} [y/N] `);
+      return (await term.yesOrNo({ yes: ["y", "Y"], no: ["n", "N", "ENTER"] }).promise) ?? false;
     },
   };
 }

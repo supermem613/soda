@@ -367,10 +367,16 @@ export function registerVdiff(globals: SdGlobalOpts) {
           providers,
           (action) => handleVdiffAction(ctx, action, providers.getManifest),
         );
+        let controllerQueue: Promise<unknown> = Promise.resolve();
+        const enqueueController = <T>(operation: () => Promise<T>): Promise<T> => {
+          const result = controllerQueue.then(operation);
+          controllerQueue = result.then(() => undefined, () => undefined);
+          return result;
+        };
         const controlledProviders: VdiffProviders = {
           ...providers,
           getManifest: async () => {
-            await controller.refresh();
+            await enqueueController(() => controller.refresh());
             const snapshot = controller.snapshot();
             if (snapshot.error) {
               throw new Error(snapshot.error);
@@ -379,7 +385,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           },
           getSource: providers.getSource
             ? async (id) => {
-              await controller.selectSource(id);
+              await enqueueController(() => controller.selectSource(id));
               return controller.snapshot().records;
             }
             : undefined,
@@ -404,7 +410,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         return serveResult(
           controlledProviders,
           async (action) => {
-            await controller.dispatch(action);
+            await enqueueController(() => controller.dispatch(action));
             return controller.snapshot().records;
           },
           perf,

@@ -7,4 +7,5 @@ test("vdiff routes live data refresh and actions through ReviewController", () =
   assert.match(source, /new ReviewController\(/);
   assert.match(source, /controller\.refresh\(\)/);
   assert.match(source, /controller\.dispatch\(action\)/);
+  assert.match(source, /controllerQueue = result\.then/);
 });

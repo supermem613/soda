@@ -63,13 +63,15 @@ export function assertReviewSourceSelector(
   target: string | undefined,
   options: ReviewSourceOptions,
 ): void {
-  if (options.stream && options.c) {
+  const explicitSelectors = [options.stream, options.c, options.stdin, options.fromDiff]
+    .filter((value) => value !== undefined && value !== false);
+  if (explicitSelectors.length > 1) {
     throw new SodaError({
-      sdMessage: `soda: ${commandName} source selector conflict: --stream cannot be combined with -c.`,
-      hint: "Choose either --stream or -c, but not both.",
+      sdMessage: `soda: ${commandName} source selector conflict: explicit source selectors cannot be combined.`,
+      hint: "Choose one of --stream, -c, --stdin, or --from-diff.",
     });
   }
-  if (target !== undefined && (options.stream || options.c || options.stdin || options.fromDiff)) {
+  if (target !== undefined && explicitSelectors.length > 0) {
     throw new SodaError({
       sdMessage: `soda: ${commandName} source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.`,
       hint: "Choose either a positional target or an explicit source selector, but not both.",

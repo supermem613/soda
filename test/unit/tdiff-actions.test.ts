@@ -26,4 +26,8 @@ test("tdiff maps all seven mutation commands to the shared review action contrac
   assert.deepEqual(buildTdiffAction("resolveTakeChunk", selected, { chunk: "chunk-1", ref: "other" }), {
     action: "resolveTakeChunk", path: "a.txt", chunk: "chunk-1", ref: "other",
   });
+  assert.deepEqual(
+    buildTdiffAction("resolveTakeChunk", { kind: "mergeChunk", path: "a.txt" }, { chunk: "chunk-1", ref: "other" }),
+    { action: "resolveTakeChunk", path: "a.txt", chunk: "chunk-1", ref: "other" },
+  );
 });

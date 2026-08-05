@@ -18,7 +18,13 @@ export function sanitizeTerminalText(value: unknown): string {
   return [...String(value ?? "")]
     .filter((character) => {
       const code = character.codePointAt(0) ?? 0;
-      return code >= 32 && code !== 127 && code < 128 || code > 159;
+      const visible = code >= 32 && code !== 127 && code < 128 || code > 159;
+      const unsafeFormat = code === 0x061c
+        || code >= 0x200b && code <= 0x200f
+        || code >= 0x202a && code <= 0x202e
+        || code >= 0x2060 && code <= 0x2069
+        || code === 0xfeff;
+      return visible && !unsafeFormat;
     })
     .join("");
 }
@@ -36,7 +42,16 @@ export function renderReviewFrame(
     ));
   }
   const footer = sanitizeTerminalText(size.status || terminalHelp());
-  const visible = lines.slice(0, Math.max(0, height - 1)).map((line) => line.slice(0, width));
+  const bodyRows = Math.max(0, height - 2);
+  const body = lines.slice(1);
+  const selectedLine = body.findIndex((line) => line.startsWith("> "));
+  const bodyStart = selectedLine >= bodyRows && bodyRows > 0
+    ? Math.max(0, selectedLine - Math.floor(bodyRows / 2))
+    : 0;
+  const visible = [
+    lines[0],
+    ...body.slice(bodyStart, bodyStart + bodyRows),
+  ].slice(0, Math.max(0, height - 1)).map((line) => line.slice(0, width));
   while (visible.length < height) {
     visible.push("");
   }

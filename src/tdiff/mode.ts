@@ -12,3 +12,9 @@ export function determineTdiffMode(input: TdiffModeInput): TdiffMode {
   }
   return input.mutating ? "reject-mutation" : "read-only-text";
 }
+
+export function assertTdiffMutationAllowed(mode: TdiffMode): void {
+  if (mode !== "interactive") {
+    throw new Error("tdiff mutation actions require an interactive terminal");
+  }
+}

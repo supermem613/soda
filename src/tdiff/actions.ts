@@ -26,7 +26,6 @@ export function buildTdiffAction(
   input: TdiffActionInput,
 ): Record<string, unknown> {
   const file = requiredString(selected.path, "selected file path");
-  const cl = input.cl || requiredString(selected.cl, "selected changelist");
   switch (command) {
     case "assign":
       return { action: "assign", files: [file], cl: requiredString(input.cl, "changelist") };
@@ -40,9 +39,9 @@ export function buildTdiffAction(
     case "revert":
       return { action: "revert", files: [file] };
     case "revertCl":
-      return { action: "revertCl", cl };
+      return { action: "revertCl", cl: requiredString(selected.cl, "selected changelist") };
     case "submitCl":
-      return { action: "submitCl", cl };
+      return { action: "submitCl", cl: requiredString(selected.cl, "selected changelist") };
     case "resolveTakeRef":
       return { action: "resolveTakeRef", path: file, ref: requiredString(input.ref, "reference") };
     case "resolveTakeChunk":

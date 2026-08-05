@@ -94,6 +94,7 @@ export class ReviewController {
       if (generation === this.generation) {
         this.records = normalizeVdiffRecords(records);
         this.selectedFileIndex = 0;
+        await this.prefetchSelectedFile(generation);
       }
     } finally {
       if (generation === this.generation) {
@@ -112,17 +113,19 @@ export class ReviewController {
     if (generation === this.generation) {
       this.records = normalizeVdiffRecords(records);
       this.clampSelection();
+      await this.prefetchSelectedFile(generation);
       this.emit();
     }
   }
 
-  selectNextFile(delta: number): void {
+  async selectNextFile(delta: number): Promise<void> {
     const records = this.selectableRecords();
     if (records.length === 0) {
       this.selectedFileIndex = 0;
       return;
     }
     this.selectedFileIndex = Math.max(0, Math.min(records.length - 1, this.selectedFileIndex + delta));
+    await this.prefetchSelectedFile(this.generation);
     this.emit();
   }
 
@@ -151,10 +154,6 @@ export class ReviewController {
     this.records = this.records.map((record) =>
       record.kind === "file" && record.path === selected.path ? fullFile : record
     );
-  }
-
-  private fileRecords(): NormalizedVdiffRecord[] {
-    return this.records.filter((record) => record.kind === "file");
   }
 
   private selectableRecords(): NormalizedVdiffRecord[] {

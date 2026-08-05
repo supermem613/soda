@@ -21,7 +21,7 @@ import {
 } from "../review/source.js";
 import { runTextReadCommand } from "../runtime.js";
 import { renderReviewFrame, renderReviewText } from "../tdiff/frame.js";
-import { determineTdiffMode } from "../tdiff/mode.js";
+import { assertTdiffMutationAllowed, determineTdiffMode } from "../tdiff/mode.js";
 import { createTerminalKitDriver, withTerminalSession } from "../tdiff/terminal.js";
 import { runInteractiveTdiff } from "../tdiff/interactive.js";
 import type { VdiffRecord } from "../review/records.js";
@@ -81,7 +81,10 @@ export function registerTdiff(globals: SdGlobalOpts) {
         if (mode === "interactive") {
           const controller = new ReviewController(
             providers,
-            (action) => handleVdiffAction(ctx, action, providers.getManifest),
+            (action) => {
+              assertTdiffMutationAllowed(mode);
+              return handleVdiffAction(ctx, action, providers.getManifest);
+            },
           );
           await runInteractiveTdiff(controller, createTerminalKitDriver());
           return undefined;

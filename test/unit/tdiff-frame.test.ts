@@ -11,7 +11,7 @@ const capture = JSON.parse(
 
 test("tdiff frame renders a sanitized deterministic review from normalized records", () => {
   const records = structuredClone(capture.data);
-  records.push({ kind: "file", path: "unsafe\u001b[31m\nname.txt", action: "edit", cl: "default" });
+  records.push({ kind: "file", path: "unsafe\u001b[31m\n\u202ename.txt", action: "edit", cl: "default" });
 
   const frame = renderReviewFrame(normalizeVdiffRecords(records), { width: 50, height: 20 });
 

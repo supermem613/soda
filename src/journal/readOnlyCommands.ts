@@ -33,7 +33,6 @@ export const READ_ONLY_COMMANDS: readonly string[] = [
   "labels",
   "materialize",
   "print",
-  "tdiff",
 ];
 
 export function isReadOnlyCommand(command: string): boolean {
