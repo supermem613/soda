@@ -4,7 +4,6 @@ import type { PauseState } from "./pauseState.ts";
 export interface RunRequest {
   submit: boolean;
   sync: boolean;
-  observeOnly: boolean;
   description: string;
 }
 
@@ -58,9 +57,6 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
     ...(request.submit && hasWork ? ["submit"] : []),
     ...(request.sync ? ["sync"] : []),
   ];
-  if (request.observeOnly) {
-    return { ok: true, outcome: "observe only", wouldRun };
-  }
 
   if (request.submit && hasWork) {
     if (options.isDisposed()) {

@@ -130,6 +130,9 @@ export class ConfigResolver {
     if (value.trim().length === 0) {
       throw new SodaError({ sdMessage: `soda: config key ${key} cannot be empty.` });
     }
+    if (key === "sidequest.enabled" && value !== "true" && value !== "false") {
+      throw new SodaError({ sdMessage: "soda: config key sidequest.enabled must be true or false." });
+    }
     await this.mutate(scope, (config) => setConfigValue(config, key, value));
     return { key, value, sourceType: scope, sourcePath: this.pathFor(scope), scope };
   }

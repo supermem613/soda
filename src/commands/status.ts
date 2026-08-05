@@ -149,6 +149,7 @@ interface StreamBindingState {
   pr?: {
     sourceRef?: string;
     targetRef?: string;
+    targetSource?: string;
     lastSeenRemoteTip?: string;
   };
 }
@@ -351,7 +352,12 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     .sort((left, right) => left.localeCompare(right));
   const upstream = binding?.remoteBranch ? `${binding.remote ?? "origin"}/${binding.remoteBranch}` : gitState.upstream;
   const prView = binding?.pr
-    ? { sourceRef: binding.pr.sourceRef ?? "", targetRef: binding.pr.targetRef ?? "", lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "" }
+    ? {
+      sourceRef: binding.pr.sourceRef ?? "",
+      targetRef: binding.pr.targetRef ?? "",
+      targetSource: binding.pr.targetSource ?? "",
+      lastSeenRemoteTip: binding.pr.lastSeenRemoteTip ?? "",
+    }
     : undefined;
   const sodaStateToken = statusPerfSpan("status:soda-state-token", () => hashJson({
     counts: {
@@ -371,6 +377,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     remoteBranch: binding?.remoteBranch ?? "",
     prSourceRef: binding?.pr?.sourceRef ?? "",
     prTargetRef: binding?.pr?.targetRef ?? "",
+    prTargetSource: binding?.pr?.targetSource ?? "",
     prLastSeenRemoteTip: binding?.pr?.lastSeenRemoteTip ?? "",
     blockedSubmit,
   }));

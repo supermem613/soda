@@ -13,6 +13,11 @@ export function createCoordinator(options: CoordinatorOptions) {
   const now = options.now ?? (() => performance.now());
   const measurements: CallMeasurement[] = [];
   let inFlight: Promise<RunResult> | undefined;
+  let activeRequest: RunRequest | undefined;
+  let pendingRequest: RunRequest | undefined;
+  let pendingPromise: Promise<RunResult> | undefined;
+  let resolvePending: ((result: RunResult) => void) | undefined;
+  let rejectPending: ((error: unknown) => void) | undefined;
   let disposed = false;
 
   async function measured<T>(
@@ -25,8 +30,27 @@ export function createCoordinator(options: CoordinatorOptions) {
     return result;
   }
 
-  function runOnce(request: RunRequest): Promise<RunResult> {
-    if (inFlight) return inFlight;
+  function covers(active: RunRequest, incoming: RunRequest): boolean {
+    return (!incoming.submit || active.submit) &&
+      (!incoming.sync || active.sync) &&
+      (!incoming.submit || active.description === incoming.description);
+  }
+
+  function merge(
+    current: RunRequest | undefined,
+    incoming: RunRequest,
+  ): RunRequest {
+    return {
+      submit: (current?.submit ?? false) || incoming.submit,
+      sync: (current?.sync ?? false) || incoming.sync,
+      description: incoming.submit
+        ? incoming.description
+        : current?.description ?? incoming.description,
+    };
+  }
+
+  function start(request: RunRequest): Promise<RunResult> {
+    activeRequest = request;
     const current = runPipeline({
       client: options.client,
       pauseState,
@@ -35,10 +59,35 @@ export function createCoordinator(options: CoordinatorOptions) {
       isDisposed: () => disposed,
     });
     inFlight = current;
-    void current.finally(() => {
-      if (inFlight === current) inFlight = undefined;
-    });
+    void current.then(drain, drain);
     return current;
+  }
+
+  function drain(): void {
+    inFlight = undefined;
+    activeRequest = undefined;
+    const request = pendingRequest;
+    const resolve = resolvePending;
+    const reject = rejectPending;
+    pendingRequest = undefined;
+    pendingPromise = undefined;
+    resolvePending = undefined;
+    rejectPending = undefined;
+    if (!request || !resolve || !reject) return;
+    void start(request).then(resolve, reject);
+  }
+
+  function runOnce(request: RunRequest): Promise<RunResult> {
+    if (!inFlight) return start(request);
+    if (activeRequest && covers(activeRequest, request)) return inFlight;
+    pendingRequest = merge(pendingRequest, request);
+    if (!pendingPromise) {
+      pendingPromise = new Promise<RunResult>((resolve, reject) => {
+        resolvePending = resolve;
+        rejectPending = reject;
+      });
+    }
+    return pendingPromise;
   }
 
   return {

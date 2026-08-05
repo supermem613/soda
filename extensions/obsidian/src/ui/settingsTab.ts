@@ -29,7 +29,7 @@ export class SodaSettingsTab extends PluginSettingTab {
       );
     new Setting(this.containerEl)
       .setName("Submit description")
-      .setDesc("Description used by Submit now.")
+      .setDesc("Description used by manual and automatic submits.")
       .addText((text) =>
         text
           .setValue(this.settings.submitDescription)
@@ -38,14 +38,40 @@ export class SodaSettingsTab extends PluginSettingTab {
             await this.save(this.settings);
           }),
       );
+    this.addCadence(
+      "Submit interval (minutes)",
+      "Run automatic submit on this cadence. Use 0 to disable it.",
+      "submitIntervalMinutes",
+    );
+    this.addCadence(
+      "Sync interval (minutes)",
+      "Run automatic sync on this cadence. Use 0 to disable it.",
+      "syncIntervalMinutes",
+    );
+  }
+
+  private addCadence(
+    name: string,
+    description: string,
+    key: "submitIntervalMinutes" | "syncIntervalMinutes",
+  ): void {
     new Setting(this.containerEl)
-      .setName("Observe only")
-      .setDesc("Report intended submit and sync actions without mutating the vault.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.settings.observeOnly).onChange(async (value) => {
-          this.settings.observeOnly = value;
+      .setName(name)
+      .setDesc(description)
+      .addText((text) => {
+        text.inputEl.type = "number";
+        text.inputEl.min = "0";
+        text.inputEl.step = "any";
+        text.setValue(String(this.settings[key])).onChange(async (value) => {
+          const minutes = Number(value);
+          if (!Number.isFinite(minutes) || minutes < 0) {
+            text.inputEl.setCustomValidity("Enter zero or a positive number.");
+            return;
+          }
+          text.inputEl.setCustomValidity("");
+          this.settings[key] = minutes;
           await this.save(this.settings);
-        }),
-      );
+        });
+      });
   }
 }

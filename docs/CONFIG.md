@@ -32,6 +32,8 @@ sd config list --show-origin
 sd config get user.name
 sd config set user.email me@example.com --profile
 sd config set pack.client MY-CLIENT
+sd config get sidequest.enabled
+sd config set sidequest.enabled false
 sd config set sidequest.setup off
 sd config set sidequest.sparse src,docs
 sd config set journal.undo.maxEntries 100
@@ -52,6 +54,7 @@ Known keys:
 | `user.name` | User name for pack metadata and Git commit identity. |
 | `user.email` | User email passed to Git commit creation. |
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
+| `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `--setup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `--sparse` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `--sparse <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |

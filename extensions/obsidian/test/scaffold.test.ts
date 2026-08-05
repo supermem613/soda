@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-const packageRoot = path.join(process.cwd(), 'extensions', 'obsidian');
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
 const readJson = (fileName: string) =>
   JSON.parse(fs.readFileSync(path.join(packageRoot, fileName), 'utf8'));
 
@@ -14,11 +18,12 @@ test('Obsidian package metadata stays aligned', () => {
 
   assert.equal(manifest.id, 'soda-for-obsidian');
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.isDesktopOnly, true);
   assert.equal(versions[manifest.version], manifest.minAppVersion);
   assert.equal(packageJson.private, true);
   assert.equal(packageJson.scripts.build, 'node esbuild.mjs');
+  assert.equal(packageJson.scripts.test, 'node --test test/*.test.ts');
   assert.deepEqual(packageJson.dependencies, {});
 });
 

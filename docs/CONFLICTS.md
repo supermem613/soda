@@ -70,6 +70,43 @@ The command/state matrix is:
 | `sd sidequest finish <name>` | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
 | Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
 
+### PR-target branch-divergence transactions
+
+For a PR-backed sidequest, the review stream keeps its bound remote and review
+branch while the recorded PR target is brought in explicitly:
+The `branch-divergence` finalizer owns this pending pull transaction.
+
+```text
+sd pull                                     # argumentless bound-branch pull
+sd pull main                                # exact recorded PR target from the bound remote
+sd conflicts --chunks
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # only after resolving reported conflicts
+sd push                                     # argumentless push to the preserved review binding
+```
+
+The explicit target is valid only when `main` is the exact recorded PR target
+for the bound remote. A different branch or remote is rejected before fetch.
+Resolving and continuing finalizes the recorded branch-divergence transaction
+without replacing the review binding. Ordinary bound `sd sync` is allowed inside
+an active PR-backed sidequest: it pulls only the bound source branch and then
+pushes the bound review branch. It does not select the recorded PR target.
+When the target pull is clean, `sd pull` finalizes the local two-parent merge
+itself and leaves no pending transaction or opened merge files. For a conflicted
+target pull, `sd continue` finalizes the recorded branch-divergence transaction
+before that following push. For a conflicted ordinary bound
+`sd sync`, resolve every conflict and run `sd continue`; it finalizes and
+publishes the bound review branch, so do not run `sd sync` again.
+
+Use the executable command `sd push <branch> --target <target>` when explicit
+target metadata is needed. Supplying `--target` records explicit target
+provenance; when it is omitted, the repository default target is used and
+recorded as repo-default provenance. A successful push transitions an active
+sidequest to `published`, so it cannot finish locally; use `sd sidequest close
+<name>` or `sd sidequest abandon <name>`. An explicit recorded-target pull may
+report `target-contained` as an allowed fast-forward outcome, and its following
+argumentless `sd push` may make the review empty.
+
 No partial resolution may finalize. `sd continue` must refuse while any
 conflict record, unresolved chunk, invalid marker edit, staged-only change, or
 untracked overwrite remains inside the transaction. Abort restores the

@@ -44,6 +44,7 @@ describe("lifecycle hook config schema", () => {
       "user.name": "someone",
       "user.email": "someone@example.test",
       "pack.client": "CLIENT",
+      "sidequest.enabled": "false",
       "sidequest.root": "/tmp/sq",
       "sidequest.setup": "off",
       "sidequest.sparse": "src",
@@ -74,12 +75,20 @@ describe("lifecycle hook config schema", () => {
   it("preserves every configured key across a file round-trip", () => {
     let config = emptyConfig();
     for (const key of CONFIG_KEYS) {
-      config = setConfigValue(config, key, "7");
+      config = setConfigValue(config, key, sampleRoundTripValue(key));
     }
 
     const reparsed = parseConfigFile(JSON.parse(JSON.stringify(config)), "<test>");
     for (const key of CONFIG_KEYS) {
-      assert.equal(configValue(reparsed, key), "7", `expected ${key} to survive a serialize and parse round-trip`);
+      assert.equal(
+        configValue(reparsed, key),
+        sampleRoundTripValue(key),
+        `expected ${key} to survive a serialize and parse round-trip`,
+      );
     }
   });
 });
+
+function sampleRoundTripValue(key: ConfigKey): string {
+  return key === "sidequest.enabled" ? "false" : "7";
+}

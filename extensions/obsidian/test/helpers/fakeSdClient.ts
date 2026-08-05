@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hasDefaultChangelistWorkToSubmit } from "../../src/sd/client.ts";
 import type {
   SdClient,
@@ -11,10 +12,8 @@ import type {
 const fixture = JSON.parse(
   fs.readFileSync(
     path.join(
-      process.cwd(),
-      "extensions",
-      "obsidian",
-      "test",
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
       "fixtures",
       "sd-status-summary.recorded.json",
     ),

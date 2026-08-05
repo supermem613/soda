@@ -187,7 +187,7 @@ describe("pull / stream rebase conflict", () => {
 });
 
 describe("pull / sync stream semantics (Shadow hardening)", () => {
-  it("refuses sd sync on a named stream instead of silently rebasing without publishing", async () => {
+  it("refuses sd sync on an unbound named stream without rebasing or publishing it", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]);
@@ -197,7 +197,15 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       const sync = await r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
-      assert.match(JSON.parse(sync.stdout).error, /publish/i, "explains stream publishing is unsupported");
+      const response = JSON.parse(sync.stdout) as { error?: string; hint?: string };
+      // Exact message literals belong to sync-bound-named-stream.test.ts; do not repeat them here.
+      assert.deepEqual(
+        {
+          hasError: typeof response.error === "string" && response.error.length > 0,
+          hasHint: typeof response.hint === "string" && response.hint.length > 0,
+        },
+        { hasError: true, hasHint: true },
+      );
       assert.equal(
         r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim(),
         before,
