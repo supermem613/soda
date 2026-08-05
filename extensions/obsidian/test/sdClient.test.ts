@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   createSdClient,
   type ProcessCommand,
@@ -13,7 +14,10 @@ import {
 } from "../src/sd/client.ts";
 import type { SdFailureKind, SdResult } from "../src/sd/types.ts";
 
-const fixtures = path.join(process.cwd(), "extensions", "obsidian", "test", "fixtures");
+const fixtures = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+);
 const schemaText = fs.readFileSync(path.join(fixtures, "sd-schema-summary.recorded.json"), "utf8");
 const statusText = fs.readFileSync(path.join(fixtures, "sd-status-summary.recorded.json"), "utf8");
 

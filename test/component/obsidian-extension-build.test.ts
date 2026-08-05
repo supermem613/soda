@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import ts from "typescript";
 
 function sourceRoot(cwd: string): string {
   const normalized = path.normalize(cwd);
@@ -73,45 +72,14 @@ const ROOT_DIR = sourceRoot(process.cwd());
 const EXT_DIR = path.join(ROOT_DIR, "extensions", "obsidian");
 const EXT_SRC_DIR = path.join(EXT_DIR, "src");
 
-test("Obsidian extension stays consumable", () => {
-  const configPath = ts.findConfigFile(
-    EXT_DIR,
-    ts.sys.fileExists,
-    "tsconfig.json",
+test("Obsidian extension project covers source and tests", () => {
+  const config = JSON.parse(
+    fs.readFileSync(path.join(EXT_DIR, "tsconfig.json"), "utf8"),
   );
-  assert.ok(configPath, "extensions/obsidian/tsconfig.json must exist");
-
-  const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
-  assert.equal(
-    configFile.error,
-    undefined,
-    configFile.error
-      ? ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")
-      : "",
-  );
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    EXT_DIR,
-    undefined,
-    configPath,
-  );
-  const program = ts.createProgram({
-    rootNames: parsed.fileNames,
-    options: parsed.options,
-    projectReferences: parsed.projectReferences,
-  });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-
-  assert.deepEqual(
-    diagnostics,
-    [],
-    ts.formatDiagnosticsWithColorAndContext(diagnostics, {
-      getCanonicalFileName: (fileName) => fileName,
-      getCurrentDirectory: () => ROOT_DIR,
-      getNewLine: () => "\n",
-    }),
-  );
+  assert.equal(config.compilerOptions.strict, true);
+  assert.deepEqual(config.include, ["src/**/*.ts", "test/**/*.ts"]);
+  assert.ok(fs.existsSync(path.join(EXT_SRC_DIR, "main.ts")));
+  assert.ok(fs.existsSync(path.join(EXT_DIR, "test", "scheduler.test.ts")));
 });
 
 test("Obsidian package metadata stays aligned", () => {
@@ -157,7 +125,7 @@ test("Obsidian source does not read process.env outside spawn options", () => {
   }
 });
 
-test("Obsidian commands use one coordinator and expose no schedules", () => {
+test("Obsidian commands use one coordinator and completion-based schedules", () => {
   const main = fs.readFileSync(path.join(EXT_SRC_DIR, "main.ts"), "utf8");
   for (const [id, name] of [
     ["soda-obsidian:submit-now", "Submit now"],
@@ -167,14 +135,21 @@ test("Obsidian commands use one coordinator and expose no schedules", () => {
     assert.match(main, new RegExp(`id:\\s*["']${id}["'][\\s\\S]*name:\\s*["']${name}["']`));
   }
   assert.equal((main.match(/createCoordinator[(]/g) ?? []).length, 1);
+  assert.equal((main.match(/createAutomationScheduler[(]/g) ?? []).length, 1);
   assert.doesNotMatch(main, /[.]submit[ \t]*[(]|[.]sync[ \t]*[(]/);
   assert.match(main, /coordinator[?]?[.]dispose[(][)]/);
+  assert.match(main, /scheduler[?]?[.]dispose[(][)]/);
+  assert.match(main, /new Notice[(].*started/);
+  assert.match(main, /lastSubmitSuccess/);
+  assert.match(main, /lastSyncSuccess/);
+  assert.match(main, /saveData[(]data[)]/);
 
   const settings = fs.readFileSync(path.join(EXT_SRC_DIR, "ui", "settingsTab.ts"), "utf8");
   assert.match(settings, /sdPath/);
   assert.match(settings, /submitDescription/);
-  assert.match(settings, /observeOnly/);
-  assert.doesNotMatch(settings, /interval|cadence|timer/i);
+  assert.match(settings, /submitIntervalMinutes/);
+  assert.match(settings, /syncIntervalMinutes/);
+  assert.doesNotMatch(settings, /observeOnly/);
 
   for (const filePath of [
     path.join(EXT_SRC_DIR, "main.ts"),

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createCoordinator } from "../src/operations/coordinator.ts";
 import { createSdClient } from "../src/sd/client.ts";
 import { createFakeSdClient } from "./helpers/fakeSdClient.ts";
@@ -9,7 +10,6 @@ import { createFakeSdClient } from "./helpers/fakeSdClient.ts";
 const request = {
   submit: true,
   sync: true,
-  observeOnly: false,
   description: "dogfood checkpoint",
 };
 
@@ -53,19 +53,38 @@ test("operations coordinator serializes and coalesces overlapping requests", asy
   assert.deepEqual(fake.calls, ["status", "submit:dogfood checkpoint", "sync"]);
 });
 
-test("operations coordinator observe-only mode reports actions without mutation", async () => {
-  const fake = createFakeSdClient({ status: { clean: false, defaultOpened: 2 } });
-  const result = await createCoordinator({ client: fake.client }).runOnce({ ...request, observeOnly: true });
-  assert.deepEqual(result.wouldRun, ["submit", "sync"]);
-  assert.deepEqual(fake.calls, ["status"]);
+test("operations coordinator queues distinct work that arrives during an active request", async () => {
+  const fake = createFakeSdClient({
+    status: { clean: false, defaultOpened: 1 },
+    holdSubmit: true,
+  });
+  const coordinator = createCoordinator({ client: fake.client });
+  const submitting = coordinator.runOnce({
+    submit: true,
+    sync: false,
+    description: request.description,
+  });
+  await fake.submitStarted;
+  const syncing = coordinator.runOnce({
+    submit: false,
+    sync: true,
+    description: request.description,
+  });
+  fake.releaseSubmit();
+  await submitting;
+  await syncing;
+  assert.deepEqual(fake.calls, [
+    "status",
+    "submit:dogfood checkpoint",
+    "status",
+    "sync",
+  ]);
+  assert.equal(fake.maxActiveMutations(), 1);
 });
 
 test("operations coordinator > a dirty repository with no default-changelist content is never submitted", async () => {
   const fixturePath = path.join(
-    process.cwd(),
-    "extensions",
-    "obsidian",
-    "test",
+    path.dirname(fileURLToPath(import.meta.url)),
     "fixtures",
     "sd-status-summary.recorded.json",
   );

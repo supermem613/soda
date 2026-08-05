@@ -21,16 +21,22 @@ build.
 
 Set `sdPath` to `sd` or to the full executable path. A full path is required
 when the Obsidian host does not inherit the terminal `PATH`. Set
-`submitDescription` to the non-empty text used for submits. Observe-only mode
-is controlled by `observeOnly` and defaults to true, so initial dogfood runs
-report intended actions without changing the vault.
+`submitDescription` to the non-empty text used for submits.
+
+Automatic submit runs every 5 minutes by default, and automatic sync runs every
+10 minutes by default. Configure them independently with
+`submitIntervalMinutes` and `syncIntervalMinutes`. Set either value to `0` to
+disable that schedule. The scheduler persists each last successful run, catches
+up overdue work when Obsidian reopens, combines submit and sync when both are
+due, and schedules the next run only after the current run finishes.
 
 ## Commands and status
 
 - `soda-obsidian:submit-now` (`Submit now`) reads status and submits the default
-  changelist when work exists.
+  changelist when work exists. It shows a start notice immediately and a final
+  result notice when the command finishes.
 - `soda-obsidian:sync-now` (`Sync now`) reads status and syncs through the same
-  serialized coordinator.
+  serialized coordinator, with the same immediate and final feedback.
 - `soda-obsidian:run-diagnostics` (`Run diagnostics`) reports the resolved
   executable, CLI version, capability verdict, status summary, and measured
   duration of each `sd` call. Durations are observations, not thresholds.
@@ -38,7 +44,7 @@ report intended actions without changing the vault.
 Setup, version, conflict, and blocked failures pause the affected automation
 and show the reason in the status surface. Use its Resume action after fixing
 the cause. The status also shows the last outcome and successful submit and
-sync times.
+sync times, plus the next scheduled submit and sync.
 
 Development dependencies:
 

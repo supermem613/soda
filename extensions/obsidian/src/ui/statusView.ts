@@ -4,6 +4,8 @@ export interface StatusSnapshot {
   outcome?: string;
   lastSubmit?: string;
   lastSync?: string;
+  nextSubmit?: string;
+  nextSync?: string;
   submitPause?: string;
   syncPause?: string;
 }
@@ -21,6 +23,8 @@ export class StatusView {
       status.outcome ?? "Soda is ready.",
       status.lastSubmit ? `Submit: ${status.lastSubmit}.` : "",
       status.lastSync ? `Sync: ${status.lastSync}.` : "",
+      status.nextSubmit ? `Next submit: ${status.nextSubmit}.` : "",
+      status.nextSync ? `Next sync: ${status.nextSync}.` : "",
     ]
       .filter(Boolean)
       .join(" ");

@@ -15,24 +15,25 @@ configured `sd` executable. It never imports Soda source or bundles Soda.
   layer. They own commands, settings, notices, and status rendering.
 
 The mutation order is fixed: status, then submit, then sync. Sync runs only
-after submit succeeds. A clean status is a successful no-op. Observe-only mode
-still reads status but only reports the submit and sync actions it would take.
+after submit succeeds. A clean status is a successful no-op.
 
 Setup, version, conflict, and blocked failures pause the affected automation
 with a visible reason. An explicit Resume action clears the pause. Unknown
 failures remain visible but do not create a silent retry loop.
 
-## Manual product surface
+## Commands and automatic scheduling
 
 The commands are `soda-obsidian:submit-now`, `soda-obsidian:sync-now`, and
 `soda-obsidian:run-diagnostics`. Settings are `sdPath`, `submitDescription`,
-and `observeOnly`. See the
+`submitIntervalMinutes`, and `syncIntervalMinutes`. See the
 [package README](../extensions/obsidian/README.md) for build and install steps.
 
-Automatic scheduling is not included in the current manual-only feature set.
-The proposed 5-minute submit and 10-minute sync cadences are unmeasured
-hypotheses, not defaults. Diagnostics records real call durations so later work
-can use measured vault data instead of guessed intervals.
+Automatic submit defaults to every 5 minutes. Automatic sync defaults to every
+10 minutes. Each cadence is independent, and `0` disables that schedule. One
+completion-based timer calculates the next due operation after the current run
+finishes. When both operations are due, the coordinator runs status, submit,
+then sync. Last-success timestamps persist across Obsidian restarts, so overdue
+work catches up after the vault reopens.
 
 The plugin runs only while Obsidian is open. There is no daemon, and automation
 therefore pauses while Obsidian is closed.
