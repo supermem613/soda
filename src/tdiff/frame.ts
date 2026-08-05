@@ -10,6 +10,7 @@ export type FrameStyle =
   | "sidebar-selected"
   | "file-header"
   | "column-header"
+  | "column-header-focused"
   | "hunk"
   | "add"
   | "delete"
@@ -23,7 +24,13 @@ export type FrameStyle =
 export interface FrameSegment {
   text: string;
   style: FrameStyle;
+  target?: FrameTarget;
 }
+
+export type PaneFocus = "files" | "original" | "modified";
+export type FrameTarget =
+  | { kind: "file"; index: number }
+  | { kind: "pane"; pane: PaneFocus };
 
 export interface ReviewFrame {
   width: number;
@@ -41,6 +48,7 @@ export interface FrameSize {
   status?: string;
   sources?: Array<{ id: string; label: string }>;
   scrollOffset?: number;
+  focus?: PaneFocus;
 }
 
 interface DiffRow {
@@ -76,6 +84,7 @@ export function renderReviewFrame(
   const files = records.filter((record): record is VdiffFileRecord => record.kind === "file");
   const selectedIndex = Math.max(0, Math.min(files.length - 1, size.selectedFileIndex ?? 0));
   const selected = files[selectedIndex];
+  const focus = size.focus ?? "files";
   const sidebarWidth = width >= 80 ? Math.min(32, Math.max(22, Math.floor(width * 0.27))) : 0;
   const mainWidth = Math.max(1, width - (sidebarWidth ? sidebarWidth + 1 : 0));
   const rows: FrameSegment[][] = [];
@@ -85,10 +94,10 @@ export function renderReviewFrame(
 
   const bodyHeight = height - 3;
   const selectedPane = selected
-    ? selectedFileRows(selected, mainWidth, bodyHeight, size.scrollOffset ?? 0)
+    ? selectedFileRows(selected, mainWidth, bodyHeight, size.scrollOffset ?? 0, focus)
     : { rows: emptyReviewRows(mainWidth, bodyHeight), scrollOffset: 0, maxScroll: 0 };
   const sidebarRows = sidebarWidth
-    ? fileSidebarRows(files, selectedIndex, sidebarWidth, bodyHeight, size.sources ?? [])
+    ? fileSidebarRows(files, selectedIndex, sidebarWidth, bodyHeight, size.sources ?? [], focus)
     : [];
 
   for (let index = 0; index < bodyHeight; index += 1) {
@@ -97,6 +106,7 @@ export function renderReviewFrame(
       rows.push(main);
       continue;
     }
+
     rows.push([
       ...(sidebarRows[index] ?? [{ text: " ".repeat(sidebarWidth), style: "sidebar" as const }]),
       { text: "│", style: "separator" },
@@ -114,6 +124,26 @@ export function renderReviewFrame(
     scrollOffset: selectedPane.scrollOffset,
     maxScroll: selectedPane.maxScroll,
   };
+}
+
+export function hitTestReviewFrame(
+  frame: ReviewFrame,
+  x: number,
+  y: number,
+): FrameTarget | undefined {
+  const row = frame.rows[y - 1];
+  if (!row || x < 1) {
+    return undefined;
+  }
+  let column = 1;
+  for (const segment of row) {
+    const end = column + segment.text.length;
+    if (x >= column && x < end) {
+      return segment.target;
+    }
+    column = end;
+  }
+  return undefined;
 }
 
 export function renderReviewText(
@@ -166,6 +196,7 @@ function fileSidebarRows(
   width: number,
   height: number,
   sources: readonly { id: string; label: string }[],
+  focus: PaneFocus,
 ): FrameSegment[][] {
   const rows: FrameSegment[][] = [
     [{ text: fit(` FILES (${files.length})`, width), style: "sidebar-title" }],
@@ -187,7 +218,8 @@ function fileSidebarRows(
     const stats = fileStats(file);
     rows.push([{
       text: fit(`${selected ? ">" : " "} ${actionBadge(file.action)} ${sanitizeTerminalText(file.path || "(unknown)")}${stats ? ` ${stats}` : ""}`, width),
-      style: selected ? "sidebar-selected" : "sidebar",
+      style: selected && focus === "files" ? "sidebar-selected" : "sidebar",
+      target: { kind: "file", index },
     }]);
   }
   while (rows.length < height) {
@@ -201,6 +233,7 @@ function selectedFileRows(
   width: number,
   height: number,
   requestedOffset: number,
+  focus: PaneFocus,
 ): { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number } {
   const rows: FrameSegment[][] = [];
   const path = sanitizeTerminalText(file.path || file.newPath || file.oldPath || "(unknown)");
@@ -211,8 +244,8 @@ function selectedFileRows(
   const overviewWidth = width >= 40 ? 2 : 0;
   const contentWidth = width - overviewWidth;
   const renderedDiffRows = width >= 76
-    ? splitDiffRows(file.diff, contentWidth)
-    : unifiedDiffRows(file.diff, contentWidth);
+    ? splitDiffRows(file.diff, contentWidth, focus)
+    : unifiedDiffRows(file.diff, contentWidth, focus);
   const columnHeader = renderedDiffRows[0] ?? [{ text: " ".repeat(contentWidth), style: "column-header" as const }];
   const allDiffRows = renderedDiffRows.slice(1);
   const visibleCount = Math.max(0, height - 2);
@@ -239,13 +272,21 @@ function selectedFileRows(
   return { rows: rows.slice(0, height), scrollOffset, maxScroll };
 }
 
-function splitDiffRows(diff: unknown, width: number): FrameSegment[][] {
+function splitDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
   const gap = 1;
   const half = Math.max(8, Math.floor((width - gap) / 2));
   const rows: FrameSegment[][] = [[
-    { text: fit(" ORIGINAL", half), style: "column-header" },
+    {
+      text: fit(" ORIGINAL", half),
+      style: focus === "original" ? "column-header-focused" : "column-header",
+      target: { kind: "pane", pane: "original" },
+    },
     { text: "│", style: "separator" },
-    { text: fit(" MODIFIED", width - half - 1), style: "column-header" },
+    {
+      text: fit(" MODIFIED", width - half - 1),
+      style: focus === "modified" ? "column-header-focused" : "column-header",
+      target: { kind: "pane", pane: "modified" },
+    },
   ]];
   for (const row of parseUnifiedDiff(diff)) {
     if (row.kind === "hunk") {
@@ -255,16 +296,29 @@ function splitDiffRows(diff: unknown, width: number): FrameSegment[][] {
     const left = formatSide(row.oldNumber, row.oldText, half);
     const right = formatSide(row.newNumber, row.newText, width - half - 1);
     rows.push([
-      { text: left, style: row.kind === "change" && row.oldText !== undefined ? "delete" : "context" },
+      {
+        text: left,
+        style: row.kind === "change" && row.oldText !== undefined ? "delete" : "context",
+        target: { kind: "pane", pane: "original" },
+      },
       { text: "│", style: "separator" },
-      { text: right, style: row.kind === "change" && row.newText !== undefined ? "add" : "context" },
+      {
+        text: right,
+        style: row.kind === "change" && row.newText !== undefined ? "add" : "context",
+        target: { kind: "pane", pane: "modified" },
+      },
     ]);
   }
   return rows;
 }
 
-function unifiedDiffRows(diff: unknown, width: number): FrameSegment[][] {
-  const rows: FrameSegment[][] = [[{ text: fit(" CHANGES", width), style: "column-header" }]];
+function unifiedDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
+  const target = { kind: "pane" as const, pane: "modified" as const };
+  const rows: FrameSegment[][] = [[{
+    text: fit(" CHANGES", width),
+    style: focus === "modified" ? "column-header-focused" : "column-header",
+    target,
+  }]];
   for (const line of String(diff ?? "").split(/\r?\n/)) {
     const style: FrameStyle = line.startsWith("+")
       ? "add"
@@ -273,7 +327,7 @@ function unifiedDiffRows(diff: unknown, width: number): FrameSegment[][] {
         : line.startsWith("@@")
           ? "hunk"
           : "context";
-    rows.push([{ text: fit(` ${sanitizeTerminalText(line)}`, width), style }]);
+    rows.push([{ text: fit(` ${sanitizeTerminalText(line)}`, width), style, target }]);
   }
   return rows;
 }
@@ -427,5 +481,5 @@ function fitSegments(segments: readonly FrameSegment[], width: number): FrameSeg
 }
 
 function terminalHelp(): string {
-  return " j/k files   ↑/↓ scroll   PgUp/PgDn page   h sources   a/c edit   r/s action   q quit ";
+  return " Tab panes   arrows move   mouse select/scroll   PgUp/PgDn page   h sources   a/c edit   r/s action   q quit ";
 }

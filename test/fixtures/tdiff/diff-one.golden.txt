@@ -17,4 +17,4 @@
                                                           ██
                                                           ██
                                                           ██
- j/k files   ↑/↓ scroll   PgUp/PgDn page   h sources   a/c e
+ Tab panes   arrows move   mouse select/scroll   PgUp/PgDn p

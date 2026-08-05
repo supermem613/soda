@@ -19,3 +19,28 @@ test("terminal-kit driver leaves fullscreen when input setup fails", () => {
   assert.throws(() => driver.enter(), /input failed/);
   assert.deepEqual(events, ["fullscreen true", "grab", "fullscreen false"]);
 });
+
+test("terminal-kit driver applies mouse coordinates only to mouse commands", async () => {
+  const listeners = new Map<string, (...args: unknown[]) => void>();
+  const terminal = {
+    width: 120,
+    height: 30,
+    on(name: string, listener: (...args: unknown[]) => void) {
+      listeners.set(name, listener);
+    },
+    off(name: string) {
+      listeners.delete(name);
+    },
+  } as unknown as typeof terminalKit.terminal;
+  const driver = createTerminalKitDriver(terminal);
+
+  const wheelCommand = driver.nextCommand();
+  listeners.get("mouse")?.("MOUSE_WHEEL_DOWN", { x: 5, y: 8 });
+  assert.equal(await wheelCommand, "scrollDown");
+  assert.deepEqual(driver.mousePosition(), { x: 5, y: 8 });
+
+  const keyCommand = driver.nextCommand();
+  listeners.get("key")?.("DOWN");
+  assert.equal(await keyCommand, "scrollDown");
+  assert.equal(driver.mousePosition(), undefined);
+});

@@ -5,7 +5,12 @@ import {
   type TdiffActionInput,
   type TdiffMutationCommand,
 } from "./actions.js";
-import { renderReviewFrame } from "./frame.js";
+import {
+  hitTestReviewFrame,
+  renderReviewFrame,
+  type PaneFocus,
+  type ReviewFrame,
+} from "./frame.js";
 import { withTerminalSession, type InteractiveTerminalDriver, type TdiffTerminalCommand } from "./terminal.js";
 
 export async function runInteractiveTdiff(
@@ -15,6 +20,8 @@ export async function runInteractiveTdiff(
   let status = "loading";
   let scrollOffset = 0;
   let lastMaxScroll = 0;
+  let focus: PaneFocus = "files";
+  let lastFrame: ReviewFrame | undefined;
   const draw = () => {
     const snapshot = controller.snapshot();
     const frame = renderReviewFrame(snapshot.records, {
@@ -24,9 +31,11 @@ export async function runInteractiveTdiff(
       status: snapshot.error || status,
       sources: snapshot.sources,
       scrollOffset,
+      focus,
     });
     scrollOffset = frame.scrollOffset;
     lastMaxScroll = frame.maxScroll;
+    lastFrame = frame;
     driver.draw(frame);
   };
 
@@ -47,6 +56,24 @@ export async function runInteractiveTdiff(
           draw();
           continue;
         }
+        if (command === "focusNext" || command === "focusPrevious") {
+          focus = cycleFocus(focus, command === "focusNext" ? 1 : -1);
+          draw();
+          continue;
+        }
+        if (command === "mouseClick") {
+          const mouse = driver.mousePosition();
+          const target = mouse && lastFrame ? hitTestReviewFrame(lastFrame, mouse.x, mouse.y) : undefined;
+          if (target?.kind === "file") {
+            focus = "files";
+            await controller.selectFileIndex(target.index);
+            scrollOffset = 0;
+          } else if (target?.kind === "pane") {
+            focus = target.pane;
+          }
+          draw();
+          continue;
+        }
         if (
           command === "scrollDown"
           || command === "scrollUp"
@@ -55,6 +82,16 @@ export async function runInteractiveTdiff(
           || command === "scrollTop"
           || command === "scrollBottom"
         ) {
+          const mouse = driver.mousePosition();
+          const mouseTarget = mouse && lastFrame ? hitTestReviewFrame(lastFrame, mouse.x, mouse.y) : undefined;
+          if (focus === "files" || mouseTarget?.kind === "file") {
+            await controller.selectNextFile(
+              command === "scrollDown" || command === "pageDown" || command === "scrollBottom" ? 1 : -1,
+            );
+            scrollOffset = 0;
+            draw();
+            continue;
+          }
           const page = Math.max(1, driver.height() - 6);
           if (command === "scrollDown") {
             scrollOffset = Math.min(lastMaxScroll, scrollOffset + 1);
@@ -69,6 +106,7 @@ export async function runInteractiveTdiff(
           } else {
             scrollOffset = lastMaxScroll;
           }
+
           draw();
           continue;
         }
@@ -115,6 +153,12 @@ export async function runInteractiveTdiff(
       unsubscribe();
     }
   });
+}
+
+function cycleFocus(focus: PaneFocus, delta: number): PaneFocus {
+  const panes: PaneFocus[] = ["files", "original", "modified"];
+  const index = panes.indexOf(focus);
+  return panes[(index + delta + panes.length) % panes.length];
 }
 
 async function actionInput(

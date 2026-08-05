@@ -48,6 +48,7 @@ export interface InteractiveTerminalDriver extends TerminalSessionDriver {
   height(): number;
   draw(frame: ReviewFrame): void;
   nextCommand(): Promise<TdiffTerminalCommand>;
+  mousePosition(): { x: number; y: number } | undefined;
   prompt(label: string): Promise<string>;
   confirm(label: string): Promise<boolean>;
 }
@@ -62,6 +63,9 @@ export type TdiffTerminalCommand =
   | "pageUp"
   | "scrollTop"
   | "scrollBottom"
+  | "focusNext"
+  | "focusPrevious"
+  | "mouseClick"
   | "source"
   | "assign"
   | "chunk"
@@ -73,6 +77,7 @@ export type TdiffTerminalCommand =
 
 export function createTerminalKitDriver(term: typeof terminal = terminal): InteractiveTerminalDriver {
   let entered = false;
+  let lastMousePosition: { x: number; y: number } | undefined;
   return {
     enter() {
       term.fullscreen(true);
@@ -120,21 +125,30 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
           resolve(command);
         };
         const onKey = (name: string) => {
+          lastMousePosition = undefined;
           const command = terminalCommand(name);
           if (command) {
             finish(command);
           }
         };
-        const onMouse = (name: string) => {
+        const onMouse = (name: string, data?: { x?: number; y?: number }) => {
+          if (typeof data?.x === "number" && typeof data.y === "number") {
+            lastMousePosition = { x: data.x, y: data.y };
+          }
           if (name === "MOUSE_WHEEL_UP") {
             finish("scrollUp");
           } else if (name === "MOUSE_WHEEL_DOWN") {
             finish("scrollDown");
+          } else if (name === "MOUSE_LEFT_BUTTON_PRESSED") {
+            finish("mouseClick");
           }
         };
         term.on("key", onKey);
         term.on("mouse", onMouse);
       });
+    },
+    mousePosition() {
+      return lastMousePosition;
     },
     async prompt(label) {
       term.moveTo(1, term.height);
@@ -165,6 +179,8 @@ function stylePainter(term: typeof terminal, style: FrameStyle) {
     case "sidebar-title":
     case "column-header":
       return term.cyan.bold;
+    case "column-header-focused":
+      return term.bgCyan.black.bold;
     case "file-header":
       return term.white.bold;
     case "add":
@@ -201,6 +217,8 @@ export function terminalCommand(name: string): TdiffTerminalCommand | undefined 
     j: "next",
     UP: "scrollUp",
     k: "previous",
+    TAB: "focusNext",
+    SHIFT_TAB: "focusPrevious",
     PAGE_DOWN: "pageDown",
     PAGE_UP: "pageUp",
     HOME: "scrollTop",

@@ -19,7 +19,7 @@ test("interactive tdiff applies page scrolling to the selected diff pane", async
     getSources: undefined,
     getSource: undefined,
   };
-  const commands: TdiffTerminalCommand[] = ["pageDown", "exit"];
+  const commands: TdiffTerminalCommand[] = ["focusNext", "pageDown", "exit"];
   const frames: ReviewFrame[] = [];
   const driver: InteractiveTerminalDriver = {
     enter() {},
@@ -28,6 +28,7 @@ test("interactive tdiff applies page scrolling to the selected diff pane", async
     height: () => 10,
     draw: (frame) => frames.push(frame),
     nextCommand: async () => commands.shift() ?? "exit",
+    mousePosition: () => undefined,
     prompt: async () => "",
     confirm: async () => false,
   };

@@ -27,6 +27,7 @@ test("tdiff collects the mutation payload before confirmation", async () => {
     height: () => 20,
     draw() {},
     nextCommand: async () => commands.shift() ?? "exit",
+    mousePosition: () => undefined,
     prompt: async () => {
       events.push("prompt");
       return "other";

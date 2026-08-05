@@ -129,6 +129,20 @@ export class ReviewController {
     this.emit();
   }
 
+  async selectFileIndex(fileIndex: number): Promise<void> {
+    const selectedFile = this.records.filter((record) => record.kind === "file")[fileIndex];
+    if (!selectedFile) {
+      return;
+    }
+    const selectableIndex = this.selectableRecords().indexOf(selectedFile);
+    if (selectableIndex < 0) {
+      return;
+    }
+    this.selectedFileIndex = selectableIndex;
+    await this.prefetchSelectedFile(this.generation);
+    this.emit();
+  }
+
   selectedFile(): NormalizedVdiffRecord | undefined {
     const selected = this.selectedRecord();
     return selected?.kind === "file" ? selected : undefined;
