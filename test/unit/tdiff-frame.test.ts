@@ -13,9 +13,9 @@ test("tdiff frame renders a sanitized deterministic review from normalized recor
   const records = structuredClone(capture.data);
   records.push({ kind: "file", path: "unsafe\u001b[31m\n\u202ename.txt", action: "edit", cl: "default" });
 
-  const frame = renderReviewFrame(normalizeVdiffRecords(records), { width: 50, height: 20 });
+  const frame = renderReviewFrame(normalizeVdiffRecords(records), { width: 100, height: 20 });
 
-  assert.equal(frame.width, 50);
+  assert.equal(frame.width, 100);
   assert.equal(frame.height, 20);
   assert.equal(frame.lines.length, 20);
   assert.match(frame.lines.join("\n"), /a\.txt/);

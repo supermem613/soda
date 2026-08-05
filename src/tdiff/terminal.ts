@@ -1,6 +1,6 @@
 import terminalKit from "terminal-kit";
 import { SodaError } from "../errors.js";
-import type { ReviewFrame } from "./frame.js";
+import type { FrameSegment, FrameStyle, ReviewFrame } from "./frame.js";
 
 const { terminal } = terminalKit;
 
@@ -99,8 +99,10 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
     draw(frame) {
       term.moveTo(1, 1);
       term.clear();
-      for (const line of frame.lines) {
-        term.noFormat(line);
+      for (const row of frame.rows) {
+        for (const segment of row) {
+          drawSegment(term, segment);
+        }
         term.nextLine(1);
       }
     },
@@ -129,6 +131,41 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
       return (await term.yesOrNo({ yes: ["y", "Y"], no: ["n", "N", "ENTER"] }).promise) ?? false;
     },
   };
+}
+
+function drawSegment(term: typeof terminal, segment: FrameSegment): void {
+  const painter = stylePainter(term, segment.style);
+  painter.noFormat(segment.text);
+}
+
+function stylePainter(term: typeof terminal, style: FrameStyle) {
+  switch (style) {
+    case "header":
+      return term.bgBlue.white.bold;
+    case "sidebar-selected":
+      return term.bgBrightBlack.white.bold;
+    case "sidebar-title":
+    case "column-header":
+      return term.cyan.bold;
+    case "file-header":
+      return term.white.bold;
+    case "add":
+      return term.green;
+    case "delete":
+      return term.red;
+    case "hunk":
+      return term.cyan;
+    case "muted":
+    case "sidebar":
+      return term.gray;
+    case "status":
+      return term.bgBrightBlack.white;
+    case "border":
+    case "separator":
+      return term.brightBlack;
+    default:
+      return term;
+  }
 }
 
 function terminalCommand(name: string): TdiffTerminalCommand | undefined {

@@ -8,5 +8,5 @@ test("tdiff keeps the selected record visible in a short viewport", () => {
     { kind: "file", path: "b.txt", diff: "b1\nb2" },
   ], { width: 40, height: 5, selectedFileIndex: 1 });
 
-  assert.match(frame.lines.join("\n"), /> edit b\.txt/);
+  assert.match(frame.lines.join("\n"), /b\.txt\s+EDIT/);
 });
