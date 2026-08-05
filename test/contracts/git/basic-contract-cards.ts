@@ -49,6 +49,15 @@ if (!basicSideEffectContractCandidate) {
 const basicSideEffectContract: ContractManifestContract = basicSideEffectContractCandidate;
 export { basicSideEffectContract };
 
+const basicStagedDiffContractCandidate = basicManifest.contracts.find(
+  (contract) => contract.id === "basic-staged-diff",
+);
+if (!basicStagedDiffContractCandidate) {
+  throw new Error("manifest contract basic-staged-diff is required");
+}
+const basicStagedDiffContract: ContractManifestContract = basicStagedDiffContractCandidate;
+export { basicStagedDiffContract };
+
 const basicBlameManifest = validateContractManifest(
   JSON.parse(
     fs.readFileSync(
@@ -573,50 +582,76 @@ export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands)
 // and an untracked file. Both omissions matter because the guard must let an
 // ordinary opened edit and unrelated new files through while still catching a
 // user's staged change.
-export const stagedDiffNamesCard: GitCardDefinition = {
-  name: "staged-diff-names-lists-only-index-vs-head",
-  setup: async (ctx) => {
+export const stagedDiffNamesHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "staged.init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "staged.write-worktree-only-baseline": () => {
     ctx.writeFile("worktree-only.txt", "base\n");
+  },
+  "staged.write-staged-baseline": () => {
     ctx.writeFile("staged.txt", "base\n");
-    configureUser(ctx);
-
+  },
+  "staged.config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "staged.config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "staged.add-baseline": () => {
     const add = ctx.runCommand(["add", "worktree-only.txt", "staged.txt"]);
     assert.equal(add.status, 0, "the baseline files should be staged");
+  },
+  "staged.commit-baseline": () => {
     const commit = ctx.runCommand(["commit", "-m", "baseline"]);
     assert.equal(commit.status, 0, "the baseline commit should succeed");
-
+  },
+  "staged.write-worktree-only-edit": () => {
     // A worktree-only edit: changed on disk but never staged into the index.
     ctx.writeFile("worktree-only.txt", "worktree edit\n");
+  },
+  "staged.write-staged-edit": () => {
     // A genuine staged change: the index entry now differs from HEAD.
     ctx.writeFile("staged.txt", "staged edit\n");
+  },
+  "staged.add-index-change": () => {
     const stage = ctx.runCommand(["add", "staged.txt"]);
     assert.equal(stage.status, 0, "the staged change should enter the index");
+  },
+  "staged.write-untracked": () => {
     // An untracked file: present on disk, absent from both index and HEAD.
     ctx.writeFile("untracked.txt", "new\n");
   },
-  commands: [
-    { args: ["diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=all"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "diff --cached --name-only lists only the index-vs-HEAD staged path",
-      assert: (ctx) => {
-        const diff = ctx.runCommand([
-          "diff",
-          "--cached",
-          "--name-only",
-          "-z",
-          "--no-renames",
-          "--ignore-submodules=all",
-        ]);
-        assert.equal(diff.status, 0, "diff --cached --name-only should run");
-        const names = diff.stdout.split("\0").filter((p) => p.length > 0);
-        assert.deepEqual(
-          names,
-          ["staged.txt"],
-          `diff --cached --name-only should name only the staged path, saw: ${names.join(",")}`,
-        );
-      },
-    },
-  ],
-};
+  "staged.product-diff-names": () => {
+    const diff = ctx.runCommand([
+      "diff",
+      "--cached",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      "--ignore-submodules=all",
+    ]);
+    commands.push(diff);
+    assert.equal(diff.status, 0, "diff --cached --name-only should run");
+  },
+  "staged.observe-diff-names": () => {
+    const diff = ctx.runCommand([
+      "diff",
+      "--cached",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      "--ignore-submodules=all",
+    ]);
+    assert.equal(diff.status, 0, "diff --cached --name-only should run");
+    const names = diff.stdout.split("\0").filter((p) => p.length > 0);
+    assert.deepEqual(
+      names,
+      ["staged.txt"],
+      `diff --cached --name-only should name only the staged path, saw: ${names.join(",")}`,
+    );
+  },
+});
