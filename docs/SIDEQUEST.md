@@ -26,6 +26,27 @@ and the sidequest's workspace state. Nothing touches a remote.
 
 ---
 
+## Disable sidequests for a repository
+
+Sidequests are enabled by default. Use the workspace config to disable or
+re-enable the capability for the current repository:
+
+```bash
+sd config set sidequest.enabled false
+sd config get sidequest.enabled
+sd config set sidequest.enabled true
+sd config unset sidequest.enabled
+```
+
+When disabled, `start`, `finish`, `refresh`, and `recover` fail with `soda:
+sidequests are disabled in this repo.` Ordinary `sd sync` also fails when run
+inside an existing sidequest. Read and cleanup commands remain available and
+include `enabled: false` in successful and error responses. This keeps existing
+sidequests inspectable and allows `abandon`, `close`, and `reclaim` to remove
+them.
+
+---
+
 ## PR-backed sidequests ✅
 
 A sidequest can inherit an already-bound review stream instead of forking a new
