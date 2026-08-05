@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCard } from "./harness.js";
-import { basicSideEffectCard } from "./basic-contract-cards.js";
+import { runGitManifestContract } from "./harness.js";
+import { basicSideEffectContract, basicSideEffectHandlers } from "./basic-contract-cards.js";
 
 describe("git contract cards", () => {
   it("runs a side-effect card and compares committed command output", { concurrency: true }, async () => {
-    const result = await runGitCard(basicSideEffectCard);
+    const result = await runGitManifestContract(basicSideEffectContract, basicSideEffectHandlers);
     assert.equal(result.commands.length, 6, "the card should run the full card command sequence");
     const [initCommand, addCommand, commitCommand, revParseCommand, lsTreeCommand, showCommand] = result.commands;
 

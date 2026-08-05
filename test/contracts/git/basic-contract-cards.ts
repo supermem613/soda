@@ -40,6 +40,15 @@ if (!basicPhantomContractCandidate) {
 const basicPhantomContract: ContractManifestContract = basicPhantomContractCandidate;
 export { basicPhantomContract };
 
+const basicSideEffectContractCandidate = basicManifest.contracts.find(
+  (contract) => contract.id === "basic-side-effect",
+);
+if (!basicSideEffectContractCandidate) {
+  throw new Error("manifest contract basic-side-effect is required");
+}
+const basicSideEffectContract: ContractManifestContract = basicSideEffectContractCandidate;
+export { basicSideEffectContract };
+
 const basicBlameManifest = validateContractManifest(
   JSON.parse(
     fs.readFileSync(
@@ -132,65 +141,89 @@ export const minimalCommitHandlers: GitManifestHandlersFactory = (ctx, commands)
   },
 });
 
-export const basicSideEffectCard: GitCardDefinition = {
-  name: "basic-side-effects",
-  setup: async (ctx) => {
+export const basicSideEffectHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+  let savedHeadRef = "";
+  let savedHeadCommit = "";
+
+  return {
+  "side-effect.init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "side-effect.write-hello": () => {
     ctx.writeFile("hello.txt", "hello\n");
+  },
+  "side-effect.config-user-name": () => {
     const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
     assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "side-effect.config-user-email": () => {
     const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
     assert.equal(userEmail.status, 0, "user.email should be configured");
   },
-  commands: [
-    { args: ["init", "--quiet"], expectStatus: 0 },
-    { args: ["add", "hello.txt"], expectStatus: 0 },
-    { args: ["commit", "-m", "initial"], expectStatus: 0 },
-    { args: ["rev-parse", "HEAD"], expectStatus: 0 },
-    { args: ["ls-tree", "-r", "HEAD"], expectStatus: 0 },
-    { args: ["show", "HEAD:hello.txt"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "HEAD resolves to a symbolic ref that points at the same commit",
-      assert: (ctx) => {
-        const headRef = ctx.runCommand(["symbolic-ref", "HEAD"]);
-        assert.equal(headRef.status, 0, "HEAD should have a symbolic ref");
-        assert.ok(headRef.stdout.trim().startsWith("refs/heads/"), "HEAD should point at a local branch ref");
-
-        const headCommit = ctx.runCommand(["rev-parse", "HEAD"]);
-        assert.equal(headCommit.status, 0, "HEAD should resolve to a commit");
-
-        const refCommit = ctx.runCommand(["rev-parse", headRef.stdout.trim()]);
-        assert.equal(refCommit.status, 0, "the symbolic ref should resolve to a commit");
-        assert.equal(refCommit.stdout.trim(), headCommit.stdout.trim(), "HEAD ref and HEAD commit should match");
-      },
-    },
-    {
-      name: "the committed tree contains the file entry",
-      assert: (ctx) => {
-        const lsTree = ctx.runCommand(["ls-tree", "-r", "HEAD"]);
-        assert.equal(lsTree.status, 0, "ls-tree should run against HEAD");
-        assert.ok(lsTree.stdout.includes("hello.txt"), "the committed tree should include hello.txt");
-      },
-    },
-    {
-      name: "the blob content matches the original file bytes",
-      assert: (ctx) => {
-        const show = ctx.runCommand(["show", "HEAD:hello.txt"]);
-        assert.equal(show.status, 0, "show should read the committed blob");
-        assert.equal(show.stdout, "hello\n", "the committed blob should preserve the file content");
-      },
-    },
-    {
-      name: "the worktree still exposes the committed bytes",
-      assert: (ctx) => {
-        const contents = ctx.readFile("hello.txt");
-        const expected = Buffer.from("hello\n", "utf8");
-        const actual = Buffer.from(contents, "utf8");
-        assert.ok(actual.equals(expected), "the worktree should still contain the committed bytes");
-      },
-    },
-  ],
+  "side-effect.product-init": () => {
+    const init = ctx.runCommand(["init", "--quiet"]);
+    commands.push(init);
+    assert.equal(init.status, 0, "basic-side-effects command init --quiet should exit 0");
+  },
+  "side-effect.product-add": () => {
+    const add = ctx.runCommand(["add", "hello.txt"]);
+    commands.push(add);
+    assert.equal(add.status, 0, "basic-side-effects command add hello.txt should exit 0");
+  },
+  "side-effect.product-commit": () => {
+    const commit = ctx.runCommand(["commit", "-m", "initial"]);
+    commands.push(commit);
+    assert.equal(commit.status, 0, "basic-side-effects command commit -m initial should exit 0");
+  },
+  "side-effect.product-rev-parse": () => {
+    const revParse = ctx.runCommand(["rev-parse", "HEAD"]);
+    commands.push(revParse);
+    assert.equal(revParse.status, 0, "basic-side-effects command rev-parse HEAD should exit 0");
+  },
+  "side-effect.product-ls-tree": () => {
+    const lsTree = ctx.runCommand(["ls-tree", "-r", "HEAD"]);
+    commands.push(lsTree);
+    assert.equal(lsTree.status, 0, "basic-side-effects command ls-tree -r HEAD should exit 0");
+  },
+  "side-effect.product-show": () => {
+    const show = ctx.runCommand(["show", "HEAD:hello.txt"]);
+    commands.push(show);
+    assert.equal(show.status, 0, "basic-side-effects command show HEAD:hello.txt should exit 0");
+  },
+  "side-effect.observe-symbolic-head": () => {
+    const headRef = ctx.runCommand(["symbolic-ref", "HEAD"]);
+    assert.equal(headRef.status, 0, "HEAD should have a symbolic ref");
+    assert.ok(headRef.stdout.trim().startsWith("refs/heads/"), "HEAD should point at a local branch ref");
+    savedHeadRef = headRef.stdout.trim();
+  },
+  "side-effect.observe-head-commit": () => {
+    const headCommit = ctx.runCommand(["rev-parse", "HEAD"]);
+    assert.equal(headCommit.status, 0, "HEAD should resolve to a commit");
+    savedHeadCommit = headCommit.stdout.trim();
+  },
+  "side-effect.observe-symbolic-commit": () => {
+    const refCommit = ctx.runCommand(["rev-parse", savedHeadRef]);
+    assert.equal(refCommit.status, 0, "the symbolic ref should resolve to a commit");
+    assert.equal(refCommit.stdout.trim(), savedHeadCommit, "HEAD ref and HEAD commit should match");
+  },
+  "side-effect.observe-tree": () => {
+    const lsTree = ctx.runCommand(["ls-tree", "-r", "HEAD"]);
+    assert.equal(lsTree.status, 0, "ls-tree should run against HEAD");
+    assert.ok(lsTree.stdout.includes("hello.txt"), "the committed tree should include hello.txt");
+  },
+  "side-effect.observe-blob": () => {
+    const show = ctx.runCommand(["show", "HEAD:hello.txt"]);
+    assert.equal(show.status, 0, "show should read the committed blob");
+    assert.equal(show.stdout, "hello\n", "the committed blob should preserve the file content");
+  },
+  "side-effect.observe-worktree-bytes": () => {
+    const contents = ctx.readFile("hello.txt");
+    const expected = Buffer.from("hello\n", "utf8");
+    const actual = Buffer.from(contents, "utf8");
+    assert.ok(actual.equals(expected), "the worktree should still contain the committed bytes");
+  },
+  };
 };
 
 export const samePathConflictContinueHandlers: GitManifestHandlersFactory = (ctx, commands) => {
