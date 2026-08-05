@@ -19,7 +19,7 @@ test("tdiff is registered as a synchronous terminal review command", () => {
   assert.match(route, /import\("\.\.\/commands\/tdiff\.js"\)/);
 
   const packageJson = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
-  assert.equal(packageJson.version, "0.42.0");
+  assert.equal(packageJson.version, "0.43.0");
   const docs = readFileSync("docs/REVIEW-CORE.md", "utf8");
   assert.match(docs, /`sd tdiff` is the synchronous terminal review\s+surface/);
   assert.match(docs, /parity-now/);
