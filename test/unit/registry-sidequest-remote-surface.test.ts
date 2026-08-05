@@ -71,7 +71,7 @@ test("documents safe sidequest stream pull and push invariants", () => {
   requireMatch(pushExamples, /\bpush(?:\s+--target)?\s+review\b/i);
 });
 
-test("documents the revised bound sidequest remote lifecycle", () => {
+test("documents the revised bound stream remote lifecycle", () => {
   const pull = specFor("pull");
   const push = specFor("push");
   const sync = specFor("sync");
@@ -93,7 +93,8 @@ test("documents the revised bound sidequest remote lifecycle", () => {
   requireMatch(pullText, /\bbinding\b[\s\S]{0,160}\bpreserv\w*\b/i);
 
   requireMatch(syncText, /\bpull\b[\s\S]{0,100}\bthen\b[\s\S]{0,100}\bpush\b/i);
-  requireMatch(syncText, /\bbound\s+sidequest\b/i);
+  requireMatch(syncText, /\bbound\s+named\s+stream\b/i);
+  requireMatch(syncText, /\bany\s+worktree\b/i);
   requireMatch(syncText, /\bstored\b[\s\S]{0,120}\bbranch\b[\s\S]{0,120}\bremote\b/i);
   requireMatch(syncText, /\bconflicts?\b[\s\S]{0,120}\bcontinue\b[\s\S]{0,120}\bpublish\w*\b/i);
   assert.deepEqual(sync.examples, ["sync", "sync -n", "sync --no-hooks"], "sync schema examples stay executable");

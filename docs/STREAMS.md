@@ -12,8 +12,9 @@ stream; it is not a no-stream state. `default` is the only stream that may be
 backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached lines of
 work. `sd status`, `sd history`, `sd pull`, and `sd push` operate from the
-current stream context. `sd sync` reconciles and publishes only from the
-attached `default` stream; `sd stream default` returns to that base stream.
+current stream context. `sd sync` reconciles and publishes the current stream:
+the attached `default` stream, or a bound named stream from any
+worktree. `sd stream default` returns to the base stream.
 
 ---
 
@@ -22,9 +23,12 @@ attached `default` stream; `sd stream default` returns to that base stream.
 - `sd status` and `sd history` always report the current stream identity first.
 - `sd push` and `sd pull` operate from the current stream context. On the
   reserved `default` stream, that means the default stream's branch binding.
-- `sd sync` reconciles and publishes the attached `default` stream. Named
-  streams use `sd pull`; PR-backed sidequests use ordinary bound `sd sync` to
-  pull the bound source branch and push the bound review branch.
+- `sd sync` reconciles and publishes the current stream. On the attached
+  `default` stream it reconciles and publishes that branch. A bound named stream
+  uses ordinary `sd sync` from any worktree, including the main worktree, to pull
+  its stored source branch and push it back; PR-backed sidequests use the same
+  path. An unbound named stream still refuses: bind it with `sd push <branch>`
+  first.
 - `sd stream default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
 
@@ -53,11 +57,12 @@ by this safeguard, but it is outside the binding-preserving loop.
 The allowlist is stream metadata, so it applies in the main worktree and in
 sidequest worktrees alike.
 
-Ordinary `sd sync` pulls the stored bound source branch from the stored bound
-remote, then pushes that same binding. It is permitted in a PR-backed
-sidequest only through its bound source and review branches. It does not select the recorded PR target. For a
-local-only sidequest, keep `sd sidequest refresh` distinct from the origin-side
-`sd sidequest finish` and do not use the remote sync loop.
+Ordinary `sd sync` on a bound named stream pulls the stored source branch from
+the stored remote, then pushes that same binding from any worktree. A PR-backed
+sidequest uses this same path through its bound source and review branches. It
+does not select the recorded PR target. For a local-only sidequest, keep
+`sd sidequest refresh` distinct from the origin-side `sd sidequest finish` and
+do not use the remote sync loop.
 
 ## Why streams exist
 
@@ -495,7 +500,7 @@ Key rules:
 
 - `sd sidequest start --from-stream <stream>` reuses the already-bound stream; it does not create a child review stream.
 - Stream switching remains guarded inside an active sidequest.
-- In a PR-backed sidequest, ordinary `sd sync` pulls only the stored bound source branch and then pushes the bound review branch. It does not select a PR target.
+- A bound named stream uses ordinary `sd sync` from the main worktree or a PR-backed sidequest; it pulls only the stored source branch and then pushes that binding. It does not select a PR target.
 - An explicit `sd pull <target>` is separate and is allowed only for the exact recorded PR target from the bound remote; other pull branches or remotes are rejected before fetch. The target pull preserves the review binding.
 - `sd push <branch> --target <target>` publishes with explicit target metadata. Supplying `--target` records explicit target provenance; omitting it uses the repository default target and records repo-default provenance. Argumentless `sd push` publishes the stored binding.
 - A successful push transitions an active sidequest to `published`; `sd sidequest finish` refuses a published sidequest. The terminal choices are `sd sidequest close <name>` after review or `sd sidequest abandon <name>` to discard it.

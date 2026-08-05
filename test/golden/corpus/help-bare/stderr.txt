@@ -98,9 +98,11 @@ Commands:
     List streams, or create/switch/delete a named stream.
 
   - sync [options]
-    Run the ordinary pull then push workflow. A bound sidequest sync pulls and then pushes on its
-    stored branch and remote; after conflicts are resolved, `sd continue` completes the pull and
-    publishes the result on that stored branch and remote.
+    Run the ordinary pull then push workflow. A bound named stream, whether it is current in the
+    main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and
+    remote; after conflicts are resolved, `sd continue` completes the pull and publishes the
+    result on that stored branch and remote. An unbound named stream is refused until it is bound
+    with `sd push <branch>`.
 
   - uninit [options]
     Remove soda-managed git interlock state and the repo workspace.
